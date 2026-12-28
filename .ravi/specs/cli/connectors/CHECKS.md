@@ -156,6 +156,11 @@
   and MUST skip history rows. With no Google row it MUST fail
   `CONNECTOR_CONNECTION_REQUIRED` (exit 1); with only rows that need
   reconnecting, `CONNECTOR_REAUTH_REQUIRED` (exit 1).
+- `openExternal` MUST refuse a path, `file:`, a non-web scheme, a value
+  starting with `-`, and `http:` outside `localhost`/`127.0.0.1`/`[::1]`,
+  without starting a program; it MUST pass the normalized `href` (spaces and
+  quotes encoded) as the opener's only argument, with `rundll32` and never
+  `cmd` on Windows; `xdg-open` MUST appear in no other non-test module.
 
 ### Cron owner
 
@@ -163,8 +168,11 @@
   shell` (on any job, contact-owned included) and a `cron set` of an operator
   shell job's `env-file`/`on-error` MUST fail `CRON_SHELL_NOT_OPERATOR`
   (exit 3) with no write (`src/cli/commands/cron-commands.test.ts`); the
-  runner MUST NOT spawn a contact-owned shell job and MUST record the error
-  (`src/cron/runner.test.ts`). An operator `cron set <id> shell` on a
+  runner MUST NOT spawn a contact-owned shell job whose contact is shown not to
+  be the operator, MUST disable it and record no run, and MUST NOT spawn one whose
+  owner could not be checked either, leaving it enabled and unrecorded
+  (`src/cron/runner.test.ts`; cron CHECKS "Unproven Ownership MUST Hold, Not
+  Disable"). An operator `cron set <id> shell` on a
   contact-owned job MUST succeed and move the job to the operator.
 
 - `cron add` from the terminal MUST store `owner_principal = operator`;

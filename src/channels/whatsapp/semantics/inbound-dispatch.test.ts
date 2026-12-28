@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import * as sharedInbound from "../../../commands/inbound.js";
 import { nats } from "../../../nats.js";
 import * as routerDb from "../../../router/router-db.js";
 import { dbUpsertChat } from "../../../router/router-db.js";
@@ -186,6 +187,47 @@ describe("dispatchInbound: outcomes", () => {
 });
 
 describe("dispatchInbound: publish", () => {
+  it("excludes a native quote even when the normalized reply id is absent", async () => {
+    const result = published(
+      await dispatchInbound(
+        input({
+          message: message({
+            content: { type: "text", text: "!pause" },
+            rawPayload: {
+              message: {
+                extendedTextMessage: {
+                  contextInfo: { stanzaId: "quoted", quotedMessage: { conversation: "previous" } },
+                },
+              },
+            },
+          }),
+        }),
+        ports().value,
+      ),
+    );
+    expect(result.payload._workControl).toBeUndefined();
+  });
+
+  it("a single media caption cannot become a pause command", async () => {
+    const result = published(
+      await dispatchInbound(input({ message: message({ content: { type: "image", text: "!pause" } }) }), ports().value),
+    );
+    expect(result.payload._workControl).toBeUndefined();
+  });
+
+  it("marks only a standalone direct work control before rendering the inbound envelope", async () => {
+    for (const [text, expected] of [
+      ["!pause all", "!pause all"],
+      ["quote: !pause", undefined],
+      ["!resume 0123456789ab", "!resume 0123456789ab"],
+    ] as const) {
+      const result = published(
+        await dispatchInbound(input({ message: message({ content: { type: "text", text } }) }), ports().value),
+      );
+      expect(result.payload._workControl).toBe(expected);
+    }
+  });
+
   it("builds the prompt, source and context of an active delivery", async () => {
     const result = published(await dispatchInbound(input(), ports().value));
     expect(result.delivery).toBe("active");
@@ -511,14 +553,23 @@ describe("dispatchInbound: #commands", () => {
 
   it("expands a command of the agent workspace into the prompt and records which one", async () => {
     writeCommand("resumo", "Resuma em tres linhas: $ARGUMENTS");
-    const result = published(
-      await dispatchInbound(
-        input({ message: message({ content: { type: "text", text: "#resumo a reuniao" } }) }),
-        ports().value,
-      ),
-    );
-    expect(result.payload.prompt).toContain("Resuma em tres linhas: a reuniao");
-    expect(result.payload.commands).toHaveLength(1);
+    // The detection and the rendering are the core's shared step: the dispatcher calls it, once, with what the person
+    // wrote and the agent that answers (a local copy that renders the same prompt would not be this step).
+    const shared = spyOn(sharedInbound, "expandInboundRaviCommand");
+    try {
+      const result = published(
+        await dispatchInbound(
+          input({ message: message({ content: { type: "text", text: "#resumo a reuniao" } }) }),
+          ports().value,
+        ),
+      );
+      expect(result.payload.prompt).toContain("Resuma em tres linhas: a reuniao");
+      expect(result.payload.commands).toHaveLength(1);
+      expect(shared).toHaveBeenCalledTimes(1);
+      expect(shared.mock.calls[0]?.[0]).toMatchObject({ rawText: "#resumo a reuniao", agent: { cwd: agentCwd } });
+    } finally {
+      shared.mockRestore();
+    }
   });
 
   it("fails the turn of an invalid command name, answers the session and publishes nothing", async () => {

@@ -13,7 +13,13 @@ import type {
 } from "../runtime/types.js";
 import { hostRuntimeControlSummary } from "../runtime/runtime-control-errors.js";
 import { logger } from "../utils/logger.js";
-import { recordSessionBlob, recordSessionEvent, sha256Text, upsertSessionTurn } from "./session-trace-db.js";
+import {
+  safeJournalField,
+  recordSessionBlob,
+  recordSessionEvent,
+  sha256Text,
+  upsertSessionTurn,
+} from "./session-trace-db.js";
 import type { SessionTurnOutputState } from "./types.js";
 
 const log = logger.child("session-trace:runtime");
@@ -62,6 +68,8 @@ export interface RuntimeTraceAdapterRequestInput extends RuntimeTraceIdentity {
   fork: boolean;
   providerSessionIdBefore?: string | null;
   contextId?: string | null;
+  /** Single direct inbound only. Never store another copy of its text. */
+  journalText?: string;
   source?: RuntimeMessageTarget | null;
   deliveryBarrier?: DeliveryBarrier | null;
   deliveryBarrierSource?: DeliveryBarrierSource | null;
@@ -175,28 +183,34 @@ function sourceTraceFields(source: RuntimeMessageTarget | null | undefined) {
   };
 }
 
-export function recordRuntimeTraceEvent(input: RuntimeTraceEventInput): void {
-  safeTrace("record runtime trace event", () => {
-    recordSessionEvent({
-      sessionKey: input.sessionKey,
-      sessionName: input.sessionName,
-      agentId: input.agentId,
-      runId: input.runId,
-      turnId: input.turnId,
-      eventType: input.eventType,
-      eventGroup: input.eventGroup,
-      status: input.status,
-      ...sourceTraceFields(input.source),
-      messageId: input.messageId ?? input.source?.sourceMessageId,
-      provider: input.provider,
-      model: input.model,
-      payloadJson: input.payloadJson,
-      preview: input.preview,
-      error: input.error,
-      durationMs: input.durationMs,
-      timestamp: input.timestamp,
-    });
+/**
+ * The same trace write, for a caller that must know it failed: a trace that is part of an acceptance (a command a
+ * turn carries) is not allowed to be lost silently. Everything else keeps the swallowing `recordRuntimeTraceEvent`.
+ */
+export function recordRuntimeTraceEventOrThrow(input: RuntimeTraceEventInput): void {
+  recordSessionEvent({
+    sessionKey: input.sessionKey,
+    sessionName: input.sessionName,
+    agentId: input.agentId,
+    runId: input.runId,
+    turnId: input.turnId,
+    eventType: input.eventType,
+    eventGroup: input.eventGroup,
+    status: input.status,
+    ...sourceTraceFields(input.source),
+    messageId: input.messageId ?? input.source?.sourceMessageId,
+    provider: input.provider,
+    model: input.model,
+    payloadJson: input.payloadJson,
+    preview: input.preview,
+    error: input.error,
+    durationMs: input.durationMs,
+    timestamp: input.timestamp,
   });
+}
+
+export function recordRuntimeTraceEvent(input: RuntimeTraceEventInput): void {
+  safeTrace("record runtime trace event", () => recordRuntimeTraceEventOrThrow(input));
 }
 
 /**
@@ -271,6 +285,9 @@ export function recordAdapterRequestTrace(input: RuntimeTraceAdapterRequestInput
       fork: input.fork,
       provider_session_id_before: input.providerSessionIdBefore ?? null,
       context_id: input.contextId ?? null,
+      ...(input.journalText && input.queuedMessageCount === 1 && safeJournalField(input.journalText)
+        ? { journal_sha256: sha256Text(input.journalText) }
+        : {}),
       source: input.source ?? null,
       delivery_barrier: input.deliveryBarrier ?? null,
       delivery_barrier_source: input.deliveryBarrierSource ?? null,

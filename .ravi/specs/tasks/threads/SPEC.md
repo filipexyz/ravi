@@ -72,8 +72,8 @@ while active. This is not universal exactly-once side-effect delivery.
 Restart recovery MUST NOT republish admitted or uncertain assignments. Existing runtime
 pending-message recovery remains responsible for an already admitted execution.
 
-A typed capacity refusal before provider handoff MUST leave execution `refused`, not
-`uncertain`. Bounded pre-handoff retries stay inside the admission claim. Once exhausted,
+A typed capacity, planning or target refusal before provider handoff MUST leave execution
+`refused`. An unknown outcome remains `uncertain`. Bounded capacity retries stay inside the admission claim. Once exhausted,
 the prompt consumer retains the complete frozen envelope in its inbox before ACK. Restart
 recovery MUST NOT republish refused assignments; the inbox owns recovery. An explicit new
 transport delivery may re-admit that same refused assignment, while redelivery of the
@@ -96,3 +96,9 @@ Phase 1 does not import Slack lifecycle records or pending channel deliveries in
 Thread bindings. They retain their existing writer until the explicit phase 2 cutover;
 new task Threads do not invoke or write that lifecycle. No automatic production rollout is
 part of this change.
+
+## Assignment scope during work pause
+
+Bind the assigning session and executor by stored keys at dispatch. Snapshot active dedicated task sessions as descendants, including tasks without a chat. For a shared executor hold only the affected assignment. Independent and later assignments stay eligible. After asynchronous preparation recheck task, active assignment, handoff target and agent immediately before provider start and delivery. Never reacquire execution to resume an admitted input.
+
+Worker checkpoint reminders and comment instructions MUST carry their active assignment and executor identity independently of the initial execution claim. Revalidate before provider start and handoff. During a scoped pause, record the reminder without replay and retain an unstarted comment for one delivery after release. Other assignments on the same executor remain eligible.

@@ -63,10 +63,13 @@ The same reasoning ties the operator relay to its origin: `ravi sessions send`
 and `ask` from the terminal are the operator speaking, but a session-goal wake
 or any other producer that happens to have no caller is not.
 
-A turn context outlives its turn: turn rotation revokes the old context
-without cascading, and a child issued during the owner's turn could otherwise
-keep speaking as the owner after the session moved on to someone else. So
-every context on the lineage walk must still be live.
+A child key can outlive the context that issued it: a revoke without cascade
+leaves an ordinary child live
+(`src/sdk/gateway/context-reads-transport.test.ts`, "keeps answering an
+ordinary child whose parent was revoked without cascade, until the child
+itself is revoked"), and a child issued during the owner's turn could
+otherwise keep speaking as the owner after the session moved on to someone
+else. So every context on the lineage walk must still be live.
 
 A routine that answers into a chat is allowed only when Ravi knows that chat
 is the owner's own linked direct chat, from the `chats` table and the contact

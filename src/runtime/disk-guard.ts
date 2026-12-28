@@ -248,10 +248,33 @@ function positionalArgs(executable: string, words: string[]): string[] {
   return out;
 }
 
+/** The one script the repo documents for supervised tests; no other script is looked through. */
+const TEST_SUPERVISOR_SCRIPT = "supervise-tests.py";
+
+/** Python flags that take no value, so `python3 -I scripts/supervise-tests.py ...` is still that script. */
+const PYTHON_FLAGS_WITHOUT_VALUE = new Set(["-I", "-B", "-E", "-s", "-S", "-u", "-O", "-OO"]);
+
+/**
+ * `python3 [flags] <path>/supervise-tests.py <command...>` runs `<command...>` unchanged under the
+ * supervisor, so the guard classifies `<command...>` as if it ran directly. Only `python3[.N]` and only
+ * that script name: `python3 other.py bun test`, `python3 -c ...` and `python3 -m ...` are not looked through.
+ */
+function supervisedCommandWords(words: string[]): string[] | null {
+  if (!/^python3(\.\d+)?$/.test(basename(words[0]!))) return null;
+  let index = 1;
+  while (index < words.length && PYTHON_FLAGS_WITHOUT_VALUE.has(words[index]!)) index += 1;
+  const script = words[index];
+  if (script === undefined || basename(script) !== TEST_SUPERVISOR_SCRIPT) return null;
+  return commandWords(words.slice(index + 1));
+}
+
 /** The first heavy simple command in the line (`bun install`, `git worktree add`), or null. */
 export function findHeavyDiskCommand(command: string): string | null {
   for (const simple of splitShellCommands(command)) {
-    const words = commandWords(simple);
+    let words = commandWords(simple);
+    if (words.length === 0) continue;
+    const supervised = supervisedCommandWords(words);
+    if (supervised) words = supervised;
     if (words.length === 0) continue;
     const executable = basename(words[0]!);
     const heavy = HEAVY_SUBCOMMANDS[executable];

@@ -11,13 +11,8 @@ import type { LinkRequester } from "../cloud-auth/link-identity.js";
 import { canonicalChannelId } from "../channels/capabilities.js";
 import { logger } from "../utils/logger.js";
 import { ensureLinkedDmRoute, type LinkDmRouteDeps } from "./link-dm-route.js";
-import {
-  createChannelLinkMessenger,
-  linkAlreadyLinkedDmText,
-  linkPendingDmText,
-  linkUnavailableDmText,
-  type LinkChatTarget,
-} from "./link-dm.js";
+import { linkAlreadyLinkedDmText, linkPendingDmText, linkUnavailableDmText, type LinkChatTarget } from "./link-dm.js";
+import { createChannelLinkMessenger } from "../channels/link-messenger.js";
 import { getLocalLinkRequest } from "./link-requests-db.js";
 import { sendLinkRequest, type IdentityLinkDeps } from "./link-service.js";
 import { clearContactLinkState, getContactLinkState, markLinkSent } from "./link-states-db.js";

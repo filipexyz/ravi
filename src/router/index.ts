@@ -32,6 +32,7 @@ export {
   resolveRoute,
   commitMatchedRoute,
   previewCommittedSessionKey,
+  RouteAgentExpectationError,
   RouteSessionAgentConflictError,
   generateThreadForkSessionName,
   expandHome,

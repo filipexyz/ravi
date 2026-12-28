@@ -35,6 +35,8 @@ leased claim, resume after failure or restart, and treat the backend receipt as
 the next durable boundary. Envelope payloads MUST NOT retain verification
 tokens, response URLs, or credential material.
 
+Polling MUST use an index over outstanding envelopes within the scope, in acceptance time and envelope ID order. Reclaim processing rows only for missing or expired leases.
+
 Normal admitted Slack messages MUST enter the provider-neutral Channel Backend
 after Slack normalization, actor resolution, route selection, canonical
 Chat/Message persistence, and thread lifecycle handling. The adapter MUST NOT
@@ -204,6 +206,9 @@ The adapter MUST:
 - derive a canonical Slack instance reference and its deterministic aliases from
   explicit `RouterConfig`/`ConfigStore` configuration for the same instance, preferring
   the configured instance UUID as canonical when a slug↔UUID mapping exists;
+- keep the connection name as the account and use the canonical instance for native
+  backend text jobs and their receipts, matching the inbound chat and thread.
+  Recovery MUST NOT equate different accounts or ignore an instance mismatch;
 - resolve identities only against the canonical reference, aliases explicitly mapped to
   that same instance, and finally the exact empty legacy scope;
 - treat the empty `instance_id` scope as an exact equality only, never as a wildcard, and

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstatSync, readlinkSync, statSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readlinkSync, type Stats, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import { normalizeRuntimeBuiltinToolName } from "../cli/tool-registry.js";
@@ -83,31 +83,330 @@ function stringValue(value: unknown): string | undefined {
 
 /** Whether a tool call writes files (Write, Edit, MultiEdit, NotebookEdit, by native name). */
 export function isFileWriteTool(toolName: string): boolean {
-  return FILE_WRITE_TOOLS.has(normalizeRuntimeBuiltinToolName(toolName) ?? toolName);
+  return (
+    FILE_WRITE_TOOLS.has(normalizeRuntimeBuiltinToolName(toolName) ?? toolName) || fileToolKind(toolName) === "write"
+  );
 }
 
 /** The paths a file-writing tool call would change, by the input shapes the providers use. */
 export function fileWriteToolTargets(toolName: string, input: unknown): string[] {
-  const nativeName = normalizeRuntimeBuiltinToolName(toolName) ?? toolName;
-  if (!FILE_WRITE_TOOLS.has(nativeName) || !input || typeof input !== "object") return [];
+  if (!isFileWriteTool(toolName) || !input || typeof input !== "object") return [];
   const record = input as Record<string, unknown>;
-  const targets = [record.file_path, record.notebook_path, record.path, record.filePath]
-    .map(stringValue)
-    .filter((value): value is string => Boolean(value));
-  for (const text of [record.patch, record.input, record.content].map(stringValue)) {
+  const targets = toolInputPaths(input, { pathKeys: WRITE_PATH_KEYS, textKeys: WRITTEN_TEXT_KEYS });
+  // A plain writer's `content` is the file's text: a patch header in it names no file (a report may quote one).
+  const plainText = PLAIN_TEXT_WRITE_TOOL_KEYS.has(toolKey(toolName));
+  for (const text of [record.patch, record.input, plainText ? undefined : record.content].map(stringValue)) {
     if (!text?.includes("*** ")) continue;
     for (const match of text.matchAll(PATCH_PATH_LINE)) targets.push(match[1]!.trim());
   }
-  if (Array.isArray(record.changes)) {
-    for (const change of record.changes) {
-      const path = stringValue((change as Record<string, unknown> | null)?.path);
-      if (path) targets.push(path);
+  return [...new Set(targets)];
+}
+
+const GLOB_CHARS = /[*?[{]/;
+
+/** A tool name with case, spaces, `_` and `-` removed: `ReadFile`, `read_file` and `read-file` are one name. */
+function toolKey(toolName: string): string {
+  return toolName
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_-]+/g, "");
+}
+
+/**
+ * File tools by what they do, under every name a provider uses (Claude, Codex, Pi, Grok and the common aliases).
+ * A name here is confined to the session workspace for a person held below the agent, whatever the provider.
+ */
+const FILE_READ_TOOL_KEYS = new Set([
+  "read",
+  "readfile",
+  "fileread",
+  "fsread",
+  "viewfile",
+  "view",
+  "openfile",
+  "cat",
+  "imageview",
+  "viewimage",
+  "readimage",
+  "notebookread",
+  "listdir",
+  "listdirectory",
+  "ls",
+  "list",
+  "listfiles",
+  "glob",
+  "globfiles",
+  "find",
+  "findfiles",
+  "filesearch",
+  "searchfiles",
+  "grep",
+  "grepsearch",
+  "codebasesearch",
+  "lsp",
+]);
+const FILE_WRITE_TOOL_KEYS = new Set([
+  "write",
+  "writefile",
+  "filewrite",
+  "fswrite",
+  "createfile",
+  "edit",
+  "editfile",
+  "fileedit",
+  "fsedit",
+  "multiedit",
+  "notebookedit",
+  "strreplace",
+  "strreplaceeditor",
+  "strreplacebasededittool",
+  "applypatch",
+  "filechange",
+  "deletefile",
+  "removefile",
+  "movefile",
+  "renamefile",
+]);
+/** Writers whose `content` is the text written as is, never a patch applied. */
+const PLAIN_TEXT_WRITE_TOOL_KEYS = new Set(["write", "writefile", "filewrite", "fswrite", "createfile"]);
+const SHELL_TOOL_KEYS = new Set([
+  "bash",
+  "shell",
+  "execcommand",
+  "commandexecution",
+  "runcommand",
+  "runterminalcmd",
+  "runterminalcommand",
+  "terminal",
+  "execute",
+]);
+/**
+ * Tools that touch no file of the host and stay in this turn. A confined person has only tools proven confined, and
+ * nothing that outlives the turn: the ones that run commands outside the shell tool (`Monitor`, `EnterWorktree`,
+ * `ExitWorktree`), the ones that start or reach work running apart from the turn (`Agent`/`Task` subagents, which can
+ * run in the background, and their output and stop tools; background shells), and the ones that hand work to another
+ * session or a later moment (`SendMessage`, `ListAgents`, `CronCreate`, `ScheduleWakeup`, `RemoteTrigger`,
+ * `TeamCreate`, `Workflow`) are not listed: they stay unknown, so a confined person cannot use them. Neither is Claude's
+ * checklist (`TodoWrite`, `TaskCreate`/`TaskUpdate`/`TaskList`/`TaskGet`): it belongs to the provider session, which
+ * the agent's own turns share, and survives compaction and resume; a confined turn would leave entries a later turn
+ * takes as its own, and read the ones the agent's turns wrote.
+ */
+const NON_FILE_TOOL_KEYS = new Set([
+  "websearch",
+  "webfetch",
+  "askuserquestion",
+  "enterplanmode",
+  "exitplanmode",
+  "toolsearch",
+  "skill",
+  "updateplan",
+  "pushnotification",
+]);
+
+export type FileToolKind = "read" | "write" | "shell" | "none" | "mcp" | "unknown";
+
+/** What a tool does to files, by any of its names. An unknown name is `unknown`: a confined turn refuses it. */
+export function fileToolKind(toolName: string): FileToolKind {
+  if (toolName.startsWith("mcp__")) return "mcp";
+  const key = toolKey(toolName);
+  if (FILE_READ_TOOL_KEYS.has(key)) return "read";
+  if (FILE_WRITE_TOOL_KEYS.has(key)) return "write";
+  if (SHELL_TOOL_KEYS.has(key)) return "shell";
+  if (NON_FILE_TOOL_KEYS.has(key)) return "none";
+  return "unknown";
+}
+
+/** Whether a tool call reads files by path, under any provider's name for it. */
+export function isFileReadTool(toolName: string): boolean {
+  return fileToolKind(toolName) === "read";
+}
+
+const READ_PATH_KEYS = /(?:path|file|dir|directory|directories|folder|target|uri|location|root|cwd)(?:e?s)?$/i;
+const WRITE_PATH_KEYS =
+  /(?:path|file|filename|name|dir|directory|directories|folder|target|uri|location|destination|source)(?:e?s)?$/i;
+/** Keys whose text is written into a file or matched against content: never a file the tool opens. */
+const WRITTEN_TEXT_KEYS = new Set([
+  "content",
+  "contents",
+  "text",
+  "oldstring",
+  "newstring",
+  "oldstr",
+  "newstr",
+  "filetext",
+  "inserttext",
+  "newsource",
+  "patch",
+  "input",
+  "description",
+  "message",
+  "oldtext",
+  "newtext",
+  "data",
+  "body",
+  "replacement",
+]);
+/** Keys a content search matches against text: never opened as files. */
+const CONTENT_SEARCH_KEYS = new Set(["pattern", "regex", "query"]);
+/** Keys holding a glob over files, read by their fixed prefix. */
+const GLOB_KEYS = new Set(["pattern", "glob", "globpattern", "include", "exclude"]);
+/** Text that names a file wherever it appears: absolute, home, `file://`, or climbing with `..`. */
+const PATH_LIKE = /^(?:\/|~|file:)|(?:^|[\\/])\.\.(?:[\\/]|$)/i;
+const MAX_INPUT_DEPTH = 8;
+const MAX_BRACE_ALTERNATIVES = 64;
+
+const fieldKey = (field: string) => field.toLowerCase().replace(/[\s_-]/g, "");
+
+/**
+ * Every path a tool input names, by its shape rather than by a list of field names: the walk visits every string at
+ * any depth. A string under a path field (singular or plural: `file_path`, `paths`, `target_directories`,
+ * `locations[].path`) is a path; under a text field (what is written, what is searched for) it is not; under any
+ * other field it counts when it has the form of a path (absolute, `~`, `file://`, `..`). An input nested deeper than
+ * the walk goes counts as the root (fail closed).
+ */
+function toolInputPaths(
+  input: unknown,
+  options: { pathKeys: RegExp; textKeys: ReadonlySet<string>; globKeys?: ReadonlySet<string> },
+): string[] {
+  const targets: string[] = [];
+  const walk = (value: unknown, field: string, depth: number): void => {
+    if (depth > MAX_INPUT_DEPTH) {
+      targets.push("/");
+      return;
     }
-  }
+    if (Array.isArray(value)) {
+      for (const entry of value) walk(entry, field, depth + 1);
+      return;
+    }
+    if (value && typeof value === "object") {
+      for (const [name, entry] of Object.entries(value as Record<string, unknown>)) walk(entry, name, depth + 1);
+      return;
+    }
+    const text = stringValue(value);
+    if (!text) return;
+    const key = fieldKey(field);
+    if (options.globKeys?.has(key)) {
+      targets.push(...globTargets(text.replace(/^file:\/\//i, "")));
+      return;
+    }
+    if (options.textKeys.has(key)) return;
+    if (options.pathKeys.test(field)) {
+      targets.push(text.replace(/^file:\/\//i, ""));
+      return;
+    }
+    if (PATH_LIKE.test(text)) targets.push(...globTargets(text.replace(/^file:\/\//i, "")));
+  };
+  walk(input, "", 0);
   return targets;
 }
 
+/** The alternatives of a brace pattern (`*.{ts,tsx}` → `*.ts`, `*.tsx`), or null when there are too many. */
+function expandBracePattern(pattern: string): string[] | null {
+  const out: string[] = [];
+  const pending = [pattern];
+  while (pending.length > 0) {
+    const current = pending.pop()!;
+    const open = current.indexOf("{");
+    let depth = 0;
+    let close = -1;
+    const commas: number[] = [];
+    for (let at = open; open !== -1 && at < current.length; at++) {
+      const char = current[at];
+      if (char === "{") depth++;
+      else if (char === "}" && --depth === 0) {
+        close = at;
+        break;
+      } else if (char === "," && depth === 1) commas.push(at);
+    }
+    if (open === -1 || close === -1) {
+      out.push(current);
+    } else {
+      const bounds = [open, ...commas, close];
+      for (let index = 0; index + 1 < bounds.length; index++) {
+        pending.push(
+          current.slice(0, open) + current.slice(bounds[index]! + 1, bounds[index + 1]) + current.slice(close + 1),
+        );
+      }
+    }
+    if (out.length + pending.length > MAX_BRACE_ALTERNATIVES) return null;
+  }
+  return out;
+}
+
+/** The directories a glob pattern reads: the fixed prefix of each of its brace alternatives. */
+function globTargets(pattern: string): string[] {
+  const alternatives = expandBracePattern(pattern);
+  if (alternatives === null) return ["/"];
+  return alternatives.map((alternative) => {
+    const segments = alternative.split(/[\\/]/);
+    const cut = segments.findIndex((segment) => GLOB_CHARS.test(segment));
+    // A `..` after a wildcard climbs out of the fixed prefix: read as the root (fail closed, whatever the provider's
+    // matcher does with it).
+    if (cut !== -1 && segments.slice(cut).includes("..")) return "/";
+    const prefix = (cut === -1 ? segments : segments.slice(0, cut)).join("/");
+    return prefix === "" ? (alternative.startsWith("/") ? "/" : ".") : prefix;
+  });
+}
+
+/**
+ * The paths a file-reading tool call would read (`toolInputPaths`): a glob tool's pattern by its fixed prefixes, a
+ * content search's pattern as text. A tool with no path reads from its working directory (`"."`).
+ */
+export function fileReadToolTargets(toolName: string, input: unknown): string[] {
+  if (!isFileReadTool(toolName)) return [];
+  const key = toolKey(toolName);
+  const globTool = key.includes("glob") || key === "findfiles" || key === "find" || key === "filesearch";
+  const textKeys = new Set<string>(key.includes("grep") || key === "codebasesearch" ? CONTENT_SEARCH_KEYS : []);
+  const globKeys = new Set<string>(globTool ? [...GLOB_KEYS, "query"] : ["glob", "globpattern", "include", "exclude"]);
+  const targets = toolInputPaths(input, { pathKeys: READ_PATH_KEYS, textKeys, globKeys });
+  return targets.length > 0 ? [...new Set(targets)] : ["."];
+}
+
 type CanCheck = (permission: string, objectType: string, objectId: string) => boolean;
+
+/**
+ * Why a confined person's tool call is refused before it runs, or undefined: a tool whose effect on files is not
+ * known (a name no provider table lists) is refused, and a file-reading tool reads only the session workspace and
+ * the session's own temp directory. Break-glass lifts both. Shell tools, MCP tools and tools that touch no file are
+ * decided elsewhere.
+ */
+export function confinedToolDenial(input: {
+  can: CanCheck;
+  agentId?: string | null;
+  toolName: string;
+  toolInput: unknown;
+  cwd?: string;
+  sessionKey?: string | null;
+}): string | undefined {
+  if (input.can("admin", "system", "*") || input.can("execute", "executable", "*")) return undefined;
+  const kind = fileToolKind(input.toolName);
+  if (kind === "unknown") {
+    return `Permission denied: agent:${input.agentId ?? "unknown"} cannot use tool:${input.toolName} for the person who asked: what it does to files is not known, so it cannot be kept to the session workspace`;
+  }
+  if (kind !== "read") return undefined;
+  if (!input.cwd) {
+    return `Permission denied: agent:${input.agentId ?? "unknown"} cannot use tool:${input.toolName} for the person who asked: the turn has no session workspace to keep the read in`;
+  }
+  return providerFileReadDenial({
+    can: input.can,
+    agentId: input.agentId,
+    targets: fileReadToolTargets(input.toolName, input.toolInput),
+    cwd: input.cwd,
+    restrictToWorkspace: true,
+    sessionTempRoot: sessionTempRoot(input.sessionKey),
+  });
+}
+
+/**
+ * Why a confined person's turn may not run a shell command, or undefined: the shell runs on the agent's
+ * operating-system user and reaches every file that user reaches, so a person whose reads stay in the session
+ * workspace (the confined predicate of `source/hold.ts`, checked by the caller) has no shell. Break-glass lifts it. One sentence in
+ * Portuguese, with the reason and what to use instead.
+ */
+export function confinedShellDenial(input: { can: CanCheck }): string | undefined {
+  if (input.can("admin", "system", "*") || input.can("execute", "executable", "*")) return undefined;
+  return "Permissão negada: o turno de quem pediu não roda comandos de shell, porque o shell do agente alcança arquivos fora do workspace da sessão; use as ferramentas de arquivo: elas leem só no workspace da sessão e escrevem só no rascunho privado dela (no Codex, não escrevem).";
+}
 
 export function contextCan(context: CapabilityContextLike | undefined): CanCheck {
   return (permission, objectType, objectId) =>
@@ -124,18 +423,25 @@ export function providerConfigWriteDenial(input: {
   targets: string[];
   cwd?: string;
   /**
-   * A person's turn held below the agent's break-glass: file writes become an
-   * allowlist (the session workspace and the temp directory). Operator config
-   * (`~/.ravi/.env`, the installed bundle, shell rc, launch agents) turns into
-   * code at the next boot, which is what `execute:executable:*` guards.
+   * A person confined to the session workspace (the confined predicate of `source/hold.ts`): writes become a single
+   * allowlist entry, the session's scratch directory (`sessionTempRoot`). Nothing else, the workspace included: the
+   * runtime and the agent read files of the workspace in later turns (instructions, rules, memory, skills, commands,
+   * the heartbeat list, anything an agent decides to read), so no file there is the person's to write. Operator config
+   * (`~/.ravi/.env`, the installed bundle, shell rc, launch agents) turns into code at the next boot, which is what
+   * `execute:executable:*` guards.
    */
-  restrictToWorkspace?: boolean;
+  confined?: boolean;
+  /** The scratch directory of the session the turn was issued for (`sessionTempRoot`). */
+  sessionTempRoot?: string | null;
 }): string | undefined {
   const breakGlass = input.can("admin", "system", "*") || input.can("execute", "executable", "*");
-  if (input.restrictToWorkspace && !breakGlass) {
-    const outside = input.targets.filter((target) => !isWorkspaceOrTempPath(target, input.cwd));
-    if (outside.length > 0) {
-      return `Permission denied: agent:${input.agentId ?? "unknown"} cannot write outside the session workspace for the person who asked (${outside.join(", ")}); writing there needs execute:executable:* or admin:system:*`;
+  if (input.confined && !breakGlass) {
+    const refused = input.targets.filter((target) => !isSessionScratchPath(target, input.cwd, input.sessionTempRoot));
+    if (refused.length > 0) {
+      const scratch = input.sessionTempRoot
+        ? `the session's scratch directory, ${input.sessionTempRoot}`
+        : "the session's scratch directory (none here: the turn names no session)";
+      return `Permission denied: agent:${input.agentId ?? "unknown"} cannot write ${refused.join(", ")} for the person who asked: a confined person writes only in ${scratch}, which no later turn loads; writing anywhere else, the workspace included, needs execute:executable:* or admin:system:*`;
     }
   }
   const appTargets = input.targets.filter((target) => isAppStatePath(target, input.cwd));
@@ -197,8 +503,42 @@ export function providerFileReadDenial(input: {
 }
 
 /**
- * The per-session temp directory a held turn may read: `<tmpdir>/ravi-session-<hash of the session key>`. The name is
- * derived from the authenticated session, never from anything the caller declares.
+ * Creates the session's scratch directory for a confined turn, so the one place that person may write exists before
+ * their first write, and makes an existing one private again. Returns it when it is private to this process's user
+ * (`isPrivateScratchDir`), or null: a scratch directory that cannot be made private is not one, and writes to it are
+ * refused (the turn itself still runs).
+ */
+export function ensureSessionScratchDir(sessionKey: string | undefined | null): string | null {
+  const scratch = sessionTempRoot(sessionKey);
+  if (!scratch) return null;
+  const existing = lstatOrNull(scratch);
+  try {
+    if (!existing) mkdirSync(scratch, { recursive: true, mode: 0o700 });
+    else if (existing.isDirectory() && existing.uid === process.getuid?.()) chmodSync(scratch, 0o700);
+  } catch (error) {
+    // no-cause: a scratch directory that cannot be created is no scratch directory; the person's writes are refused.
+    void error;
+    return null;
+  }
+  return isPrivateScratchDir(scratch) ? scratch : null;
+}
+
+/** A directory (not a link) owned by this process's user, with no access for anyone else. */
+function isPrivateScratchDir(path: string): boolean {
+  const info = lstatOrNull(path);
+  if (!info?.isDirectory()) return false;
+  const uid = process.getuid?.();
+  return (uid === undefined || info.uid === uid) && (info.mode & 0o077) === 0;
+}
+
+function lstatOrNull(path: string): Stats | null {
+  return lstatSync(path, { throwIfNoEntry: false }) ?? null;
+}
+
+/**
+ * The per-session temp directory a held turn may read, and the scratch directory a confined person writes in:
+ * `<tmpdir>/ravi-session-<hash of the session key>`. The name is derived from the authenticated session, never from
+ * anything the caller declares.
  */
 export function sessionTempRoot(sessionKey: string | undefined | null): string | null {
   if (!sessionKey) return null;
@@ -208,14 +548,6 @@ export function sessionTempRoot(sessionKey: string | undefined | null): string |
     canonicalCase(base),
     `ravi-session-${createHash("sha256").update(sessionKey).digest("hex").slice(0, 16)}`,
   );
-}
-
-function tempRoots(): string[] {
-  const roots = [tmpdir(), "/tmp", "/private/tmp"];
-  return roots.flatMap((root) => {
-    const physical = physicalPathForPermissionCheck(root);
-    return physical ? [canonicalCase(physical)] : [];
-  });
 }
 
 function isUnder(path: string, root: string): boolean {
@@ -294,6 +626,17 @@ export function isHardlinkedFile(path: string): boolean {
   }
 }
 
+/** The physical target is inside the session's scratch directory (symlinks followed; hardlinks and protected roots never). */
+function isSessionScratchPath(target: string, cwd?: string, scratch?: string | null): boolean {
+  if (!target || !scratch || !isPrivateScratchDir(scratch)) return false;
+  const resolved = physicalPathForPermissionCheck(target.replace(/^~(?=\/|$)/, homedir()), cwd);
+  if (!resolved) return false;
+  const physical = canonicalCase(resolved);
+  if (isHardlinkedFile(physical)) return false;
+  if (alwaysDeniedRoots().some((root) => isUnder(physical, root))) return false;
+  return isUnder(physical, scratch);
+}
+
 /** The physical target is inside the session workspace or the session's own temp directory (symlinks followed). */
 function isWorkspaceOrSessionTempPath(target: string, cwd?: string, sessionTemp?: string | null): boolean {
   if (!target) return false;
@@ -309,21 +652,4 @@ function isWorkspaceOrSessionTempPath(target: string, cwd?: string, sessionTemp?
     return true;
   }
   return Boolean(sessionTemp) && isUnder(physical, sessionTemp as string);
-}
-
-/** The physical target is inside the session workspace or a temp directory (symlinks followed). */
-function isWorkspaceOrTempPath(target: string, cwd?: string): boolean {
-  if (!target) return false;
-  const expanded = target.replace(/^~(?=\/|$)/, homedir());
-  const resolved = physicalPathForPermissionCheck(expanded, cwd);
-  if (!resolved) return false;
-  const physical = canonicalCase(resolved);
-  if (isHardlinkedFile(physical)) return false;
-  if (alwaysDeniedRoots().some((root) => isUnder(physical, root))) return false;
-  const workspaceResolved = physicalPathForPermissionCheck(cwd ?? process.cwd());
-  const workspace = workspaceResolved ? canonicalCase(workspaceResolved) : null;
-  if (workspace && workspace !== parse(workspace).root && workspace !== homedir() && isUnder(physical, workspace)) {
-    return true;
-  }
-  return tempRoots().some((root) => isUnder(physical, root));
 }

@@ -28,7 +28,12 @@ import { ZodError, type ZodTypeAny, type ZodIssue } from "zod";
 import type { CommandRegistryEntry } from "../../cli/registry-snapshot.js";
 import { runWithContext, type ToolContext } from "../../cli/context.js";
 import { enforceCliCommandAuthorization, redactCommandAccessInput } from "../../cli/command-access.js";
-import { emitCliAuditEvent, sanitizeCliAuditValue, type CliAuditOutcome } from "../../cli/audit.js";
+import {
+  emitCliAuditEvent,
+  sanitizeCliAuditValue,
+  type CliAuditOutcome,
+  type CliProcessCost,
+} from "../../cli/audit.js";
 import { isTriggerOwnSessionKey } from "../../triggers/authority.js";
 import type { ScopeContext } from "../../permissions/scope.js";
 import type { ContextRecord } from "../../router/router-db.js";
@@ -62,6 +67,13 @@ export interface DispatchOptions {
   contextRecord?: ContextRecord | null;
   /** Caller working directory for relative file arguments (from `x-ravi-cwd`). */
   cwd?: string;
+  /** Correlates a refused call with the originating wrapper only. */
+  callerJobId?: string;
+  /**
+   * What the caller declared about its own CLI process, already read and bounded by the gateway. It is copied to the
+   * audit event under its own name and read by nothing else: not by authorization, not by `durationMs`.
+   */
+  callerDeclaredProcessCost?: CliProcessCost;
   /**
    * Called once the caller may run this command (scope, command access and the write gate all
    * passed), right before the handler runs. The gateway uses it to give the request the command's
@@ -80,6 +92,8 @@ export interface AuditEvent {
   exitCode?: number;
   errorCode?: string;
   durationMs: number;
+  /** Declared by the caller about its own process; never part of `durationMs`. */
+  callerDeclaredProcessCost?: CliProcessCost;
   contextId: string | null;
   parentContextId: string | null;
   agentId: string | null;
@@ -109,6 +123,17 @@ interface NormalizeErr {
 }
 
 type NormalizeResult = NormalizeOk | NormalizeErr;
+
+/** Denial stage of a command the gateway never serves; the CLI turns it into fixed local advice. */
+export const TERMINAL_ONLY_DENIAL_STAGE = "terminal_only";
+export const TERMINAL_ONLY_REFUSAL_MESSAGE =
+  "Nothing was run: this command runs only in a terminal on the Ravi host; the gateway does not serve it to agent turns or remote clients.";
+/**
+ * Fixed advice: it never echoes the command line, whose flags could turn a preview into a write on the host
+ * (`db prune --dry-run` read back as `db prune`).
+ */
+export const TERMINAL_ONLY_SUGGESTED_ACTION =
+  "No permission grant changes this: ask the operator to run the original request in a terminal on the Ravi host, outside an agent turn";
 
 export async function dispatch(
   cmd: CommandRegistryEntry,
@@ -143,15 +168,19 @@ async function dispatchCommand(
 ): Promise<DispatchResult> {
   const tool = `${cmd.groupSegments.join("_")}_${cmd.command}`;
   const group = cmd.groupSegments.join("_");
-  const lineage = extractLineage(opts.contextRecord);
+  const lineage: AuditLineage = {
+    ...extractLineage(opts.contextRecord),
+    ...(opts.callerDeclaredProcessCost ? { callerDeclaredProcessCost: opts.callerDeclaredProcessCost } : {}),
+  };
   const startedAt = Date.now();
 
   if (cmd.scope === "superadmin" && !opts.allowSuperadmin) {
-    const error = permissionDeniedToContractError(
-      commandOperation(group, cmd.command),
-      "Gateway access to this command was denied.",
-      { stage: "command_access" },
-    );
+    // No grant changes this refusal: say where the command runs instead of "request the permission",
+    // without naming the scope or the daemon switch that would expose it (see the dispatcher tests).
+    const error = permissionDeniedToContractError(commandOperation(group, cmd.command), TERMINAL_ONLY_REFUSAL_MESSAGE, {
+      stage: TERMINAL_ONLY_DENIAL_STAGE,
+      suggestedAction: TERMINAL_ONLY_SUGGESTED_ACTION,
+    });
     const response = contractErrorResponse(error, 403, "denied");
     const audit = buildAuditEvent(cmd, tool, {}, "denied", startedAt, lineage, 1, "PERMISSION_DENIED");
     const auditEmitted = await emitDispatchAudit(audit, opts.emitAudit);
@@ -182,6 +211,7 @@ async function dispatchCommand(
       command: cmd.command,
       access: cmd.access,
       input: validation.inputForAudit,
+      callerJobId: opts.callerJobId,
       source: "gateway",
       scope: cmd.scope,
     }),
@@ -355,6 +385,8 @@ interface AuditLineage {
   agentId: string | null;
   /** The context belongs to a trigger's own session. */
   fromTriggerOwnSession: boolean;
+  /** Carried with the lineage so that every event of the request has it; it says nothing about the context. */
+  callerDeclaredProcessCost?: CliProcessCost;
 }
 
 function extractLineage(record: ContextRecord | null | undefined): AuditLineage {
@@ -388,6 +420,7 @@ function buildAuditEvent(
     ...(exitCode !== undefined ? { exitCode } : {}),
     ...(errorCode !== undefined ? { errorCode } : {}),
     durationMs: Date.now() - startedAt,
+    ...(lineage.callerDeclaredProcessCost ? { callerDeclaredProcessCost: lineage.callerDeclaredProcessCost } : {}),
     contextId: lineage.contextId,
     parentContextId: lineage.parentContextId,
     agentId: lineage.agentId,
@@ -653,6 +686,7 @@ async function emitDispatchAudit(event: AuditEvent, override: DispatchOptions["e
     errorCode: event.errorCode,
     status: "completed",
     durationMs: event.durationMs,
+    callerDeclaredProcessCost: event.callerDeclaredProcessCost,
     contextId: event.contextId,
     parentContextId: event.parentContextId,
     agentId: event.agentId,

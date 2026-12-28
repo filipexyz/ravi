@@ -1,3 +1,4 @@
+import { observeFailureNoticeDelivery, publishFailureNotice, type FailureNotice } from "../runtime/failure-notice.js";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
@@ -8,7 +9,11 @@ import {
   recordTerminalProjectionWithRecovery,
   type TerminalProjectionRecoveryOptions,
 } from "./terminal-projection-recovery.js";
-import { handoffTerminalOutputWithRecovery, type TerminalOutputHandoffState } from "./terminal-output-handoff.js";
+import {
+  handoffTerminalOutputWithRecovery,
+  TerminalOutputHandoffError,
+  type TerminalOutputHandoffState,
+} from "./terminal-output-handoff.js";
 import type { ChannelOutputEmissionContext } from "./output-handoff.js";
 
 import {
@@ -461,6 +466,8 @@ export async function projectChannelRuntimeEvent(input: {
   afterRecordEvent?: (state: ChannelBackendRuntimeState | undefined, manifest?: SlackAutomaticTerminalManifest) => void;
   /** Internal, owned inline recovery. Never accepted from a serialized channel request. */
   terminalRecovery?: ChannelTerminalRecoveryOptions;
+  failureNotice?: FailureNotice;
+  onAssistantHandoff?: (replyId: string) => void;
 }): Promise<KnownChannelRuntimeEvent[]> {
   const metadata = parseChannelBackendMetadata(input.metadata);
   const occurredAt = input.occurredAt ?? Date.now();
@@ -480,6 +487,8 @@ export async function projectChannelRuntimeEvent(input: {
       afterRecordEvent: input.afterRecordEvent,
       prepareTerminalManifest: input.prepareTerminalManifest,
       terminalRecovery: input.terminalRecovery,
+      failureNotice: input.failureNotice,
+      onAssistantHandoff: input.onAssistantHandoff,
     });
     if (!recorded) return;
     projected.push(recorded.event);
@@ -778,6 +787,8 @@ interface RecordAndEmitInput {
   }) => SlackAutomaticTerminalManifest;
   afterRecordEvent?: (state: ChannelBackendRuntimeState | undefined, manifest?: SlackAutomaticTerminalManifest) => void;
   terminalRecovery?: ChannelTerminalRecoveryOptions;
+  failureNotice?: FailureNotice;
+  onAssistantHandoff?: (replyId: string) => void;
 }
 
 /** Preserve the recorded sequence and payload instead of rereading the later terminal row. */
@@ -993,14 +1004,40 @@ async function recordAndEmit(
         const confirmation = await requester.emitOutput(envelope, context);
         return confirmation === undefined ? undefined : confirmation;
       };
-      try {
-        if (input.terminalRecovery && output.target.channelKind === "slack") {
+      const handoff = async () => {
+        // A notification can retire the owner after commit. A single-attempt
+        // sink still owes its original send. Recovery requires a live owner
+        // and a typed refusal for the same immutable request on every retry.
+        if (input.terminalRecovery && !channelOutputSinks.isSingleAttemptSink(output.target)) {
           await handoffTerminalOutputWithRecovery(output, emitOutput, {
             mayEmit: () => input.terminalRecovery!.mayRecover() && (!input.mayWrite || input.mayWrite() === true),
             onState: input.terminalRecovery.onOutputState,
           });
         } else {
           await emitOutput(output);
+        }
+      };
+      try {
+        // The terminal event, manifest and disposal remain per turn. Only the chat text coalesces.
+        if (output.kind === "safe_error" && input.failureNotice) {
+          await publishFailureNotice(
+            input.failureNotice,
+            async (emitId) => {
+              try {
+                await handoff();
+              } catch (error) {
+                // Only typed exhaustion proves all attempts finished before persistence.
+                if (error instanceof TerminalOutputHandoffError && error.outcome.status === "retry_exhausted") {
+                  observeFailureNoticeDelivery({ emitId, status: "failed" });
+                }
+                throw error;
+              }
+            },
+            output.outputId,
+          );
+        } else {
+          if (output.kind === "assistant_message") input.onAssistantHandoff?.(output.outputId);
+          await handoff();
         }
       } catch (error) {
         // Notification failure retains precedence but never selects text retry
@@ -1164,12 +1201,18 @@ export function classifyChannelRuntimeFailure(
       // The operator's provider account has to change; retrying will not help.
       return withPersonReason({ code: "UNAVAILABLE", category: "availability", retryable: false }, person);
     default:
+      // A provider usage limit written only as text (Codex: "You've hit your usage limit ... try again
+      // at Dec 20th, 2026 10:16 AM") still tells the person why and until when.
+      if (person?.reason === "usage_limit") {
+        return withPersonReason({ code: "UNAVAILABLE", category: "availability", retryable: false }, person);
+      }
       return { code: "INTERNAL", category: "internal", retryable: recoverable };
   }
 }
 
 // Provider failures the classifier recognizes from text alone, with no status.
-const PROVIDER_FAILURE_TEXT = /\b(?:insufficient (?:balance|credits)|out of extra usage|overloaded)\b/i;
+const PROVIDER_FAILURE_TEXT =
+  /\b(?:insufficient (?:balance|credits)|out of extra usage|overloaded|(?:usage|weekly|daily|monthly) limit)\b/i;
 
 function channelAssistantPhase(metadata: RuntimeEvent["metadata"]): "commentary" | "final_answer" | "unknown" {
   const phase = metadata?.item?.phase;

@@ -11,7 +11,6 @@ import {
   type KnownChannelRuntimeEvent,
 } from "../channels/runtime-events.js";
 import { configStore } from "../config-store.js";
-import * as pricing from "../costs/pricing-catalog.js";
 import { getRecentHistory } from "../db.js";
 import { nats } from "../nats.js";
 import {
@@ -30,7 +29,7 @@ import {
 import { querySessionTrace } from "../session-trace/query.js";
 import { recordAdapterRequestTrace } from "../session-trace/runtime-trace.js";
 import { getSessionTurn, listSessionEventsByTurn } from "../session-trace/session-trace-db.js";
-import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
+import { cleanupIsolatedRuntimeState, createIsolatedRuntimeState } from "../test/runtime-state.js";
 import { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
 import { getRuntimeTurnAttempt } from "./crash-recovery-store.js";
 import { createQueuedRuntimeUserMessage } from "./delivery-queue.js";
@@ -49,23 +48,19 @@ let stateDir: string | null = null;
 const cleanups: Array<() => void> = [];
 
 beforeEach(async () => {
-  stateDir = await createIsolatedRaviState("ravi-host-reset-failure-");
+  stateDir = await createIsolatedRuntimeState("ravi-host-reset-failure-");
   dbCreateAgent({ id: "agent-a", name: "Reset fixture agent", cwd: stateDir });
   setChannelBackendPromptPublisherForTests(async () => {});
   setChannelRuntimeGenerationIdForTests("fixture-reset-generation");
   const emit = spyOn(nats, "emit").mockImplementation(async () => {});
-  const prewarm = spyOn(pricing, "prewarmPricingCatalog").mockImplementation(() => {});
-  cleanups.push(
-    () => emit.mockRestore(),
-    () => prewarm.mockRestore(),
-  );
+  cleanups.push(() => emit.mockRestore());
 });
 
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) cleanup();
   setChannelBackendPromptPublisherForTests();
   setChannelRuntimeGenerationIdForTests();
-  await cleanupIsolatedRaviState(stateDir);
+  await cleanupIsolatedRuntimeState(stateDir);
   stateDir = null;
 });
 
@@ -153,6 +148,8 @@ async function fixture(
   });
   const streaming: RuntimeHostStreamingSession = {
     sessionKey: session.sessionKey,
+    sessionCreatedAt: session.createdAt,
+    sessionAgentId: session.agentId,
     agentId: agent.id,
     queryHandle: runtime,
     starting: false,
@@ -329,7 +326,8 @@ async function fixture(
       resetRefusalHook = hook;
     },
     expireLease: () => {
-      clockOffset = 240_000;
+      // Past the default 300s crash recovery lease (DEFAULT_CRASH_RECOVERY_LEASE_MS).
+      clockOffset = 600_000;
     },
     onRuntimeSink: (hook: NonNullable<typeof runtimeSink>) => {
       runtimeSink = hook;
@@ -437,6 +435,35 @@ function expectLogicalFailureOnce(f: Fixture): void {
   }
 }
 
+for (const reason of ["provider_change", "runtime_event_loop_closed", "runtime_context_window_exhausted"]) {
+  it(`REV-N11 binds successors before restart — ${reason}`, async () => {
+    const recovery = reason === "runtime_context_window_exhausted";
+    const f = await fixture({ rejectReset: false, clearProviderStateMidTurn: !recovery });
+    const delivered = f.streaming.pendingMessages[0]!.pendingId;
+    const owner = {
+      sessionKey: f.session.sessionKey,
+      createdAt: f.session.createdAt,
+      agentId: f.session.agentId,
+      executorId: f.streaming.agentId,
+    };
+    const prior = { ...owner, executorId: "earlier-executor" };
+    const next = createQueuedRuntimeUserMessage({ prompt: "next", deliveryBarrier: "after_response" });
+    const bound = { ...createQueuedRuntimeUserMessage({ prompt: "bound" }), queueOwner: prior };
+    f.streaming.pendingMessages.push(next, bound);
+    if (reason === "provider_change") updateSessionRuntimeProviderOverride(f.session.sessionKey, "codex");
+    await f.run();
+    expect(f.restarts).toEqual([{ sessionName: f.session.name!, reason }]);
+    const queue = f.stash.get(f.session.name!)!;
+    expect(queue.map((atom) => atom.pendingId)).not.toContain(delivered);
+    if (recovery) expect(queue[0]).toMatchObject({ recoveryNotice: true, queueOwner: owner });
+    expect(queue.slice(recovery ? 1 : 0).map(({ pendingId, queueOwner }) => [pendingId, queueOwner])).toEqual([
+      [next.pendingId, owner],
+      [bound.pendingId, prior],
+    ]);
+    expect(next.queueOwner).toBeUndefined();
+  });
+}
+
 describe("host context-recovery reset failure", () => {
   for (const initiallyRunning of [true, false]) {
     it(`settles the accepted logical request after real reset failure (running=${initiallyRunning})`, async () => {
@@ -515,7 +542,15 @@ describe("host context-recovery reset failure", () => {
     expect(f.restarts).toEqual([{ sessionName: f.session.name!, reason: "runtime_context_window_exhausted" }]);
     expect(f.stash.get(f.session.name!)).toHaveLength(2);
     expect(f.stash.get(f.session.name!)?.[0]?.message.content).toContain("Fixture request a");
-    expect(f.stash.get(f.session.name!)?.[1]).toEqual(successor);
+    expect(f.stash.get(f.session.name!)?.[1]).toEqual({
+      ...successor,
+      queueOwner: {
+        sessionKey: f.session.sessionKey,
+        createdAt: f.session.createdAt,
+        agentId: f.session.agentId,
+        executorId: f.streaming.agentId,
+      },
+    });
     expect(resolveSession(f.session.sessionKey)?.providerSessionId).toBeUndefined();
   });
 
@@ -943,3 +978,175 @@ const runtimeCapabilities: RuntimeCapabilities = {
   supportsMcpServers: false,
   supportsRemoteSpawn: false,
 };
+
+it("binds a successful shell creation to the authorized session across interleaved tool calls", async () => {
+  const { observeGhBashCommand } = await import("../hooks/gh-watch.js");
+  const { readPendingGhFollows } = await import("../hooks/gh-follow-pending.js");
+  const f = await fixture({ rejectReset: false });
+  const command = "gh pr create -R o/r -dHrelease --fill";
+  await observeGhBashCommand(
+    command,
+    { toolUseId: "call1", sessionKey: f.session.sessionKey, sessionName: f.session.name!, cwd: stateDir! },
+    { localOnly: true },
+  );
+  expect(readPendingGhFollows()[0]?.target).toMatchObject({ kind: "create" });
+  f.runtime.events = (async function* () {
+    yield {
+      type: "tool.started" as const,
+      toolUse: { id: "call1", name: "shell", input: { command: "/bin/zsh -lc '" + command + "'" } },
+    };
+    yield {
+      type: "tool.started" as const,
+      toolUse: { id: "call2", name: "shell", input: { command: "gh pr view 41" } },
+    };
+    yield {
+      type: "tool.completed" as const,
+      toolUseId: "call2",
+      isError: false,
+      content: "https://github.com/o/r/pull/41",
+    };
+    yield {
+      type: "tool.completed" as const,
+      toolUseId: "call1",
+      isError: false,
+      content: "https://github.com/o/r/pull/73\n",
+      rawEvent: { item: { status: "completed", exit_code: 0 } },
+    };
+    yield { type: "turn.complete" as const, usage: USAGE };
+  })();
+  await f.run();
+  expect(readPendingGhFollows()).toMatchObject([
+    { sessionKey: f.session.sessionKey, target: { kind: "create", number: 73 } },
+  ]);
+});
+
+it("binds a host-approved shell edit to the original tool start", async () => {
+  const { observeGhBashCommand } = await import("../hooks/gh-watch.js");
+  const { readPendingGhFollows } = await import("../hooks/gh-follow-pending.js");
+  const f = await fixture({ rejectReset: false });
+  const originalCommand = "gh pr create --fill";
+  const command = "gh pr create -R o/r --head topic --fill";
+  const toolUseId = "pi-edit";
+  f.runtime.events = (async function* () {
+    yield {
+      type: "tool.started" as const,
+      toolUse: { id: toolUseId, name: "bash", input: { command: originalCommand } },
+    };
+    await observeGhBashCommand(
+      command,
+      { toolUseId, sessionKey: f.session.sessionKey, sessionName: f.session.name!, cwd: stateDir! },
+      { localOnly: true },
+    );
+    yield { type: "tool.command_rewritten" as const, toolUseId, originalCommand, command };
+    yield { type: "tool.completed" as const, toolUseId, isError: false, content: "https://github.com/o/r/pull/73" };
+    yield { type: "turn.complete" as const, usage: USAGE };
+  })();
+  await f.run();
+  expect(readPendingGhFollows()).toMatchObject([
+    { sessionKey: f.session.sessionKey, target: { kind: "create", toolUseId, number: 73 } },
+  ]);
+});
+
+describe("creation through the command execution adapter", () => {
+  const pushed = [
+    "Enumerating objects: 3, done.",
+    "Writing objects: 100% (3/3), done.",
+    "remote: ",
+    "remote: Create a pull request for 'topic' on GitHub by visiting:",
+    "remote:      https://github.com/o/r/pull/new/topic",
+    "remote: ",
+    "To github.com:o/r.git",
+    " * [new branch]      topic -> topic",
+    "branch 'topic' set up to track 'origin/topic'.",
+    "",
+  ].join("\n");
+  const url = "https://github.com/o/r/pull/73\n";
+  for (const [name, output, exitCode, confirmed] of [
+    ["push suggestion and receipt", pushed + url, 0, true],
+    ["suggestion without receipt", pushed, 0, false],
+    ["failed creation", pushed + url, 1, false],
+    ["two numeric PR URLs", pushed + "https://github.com/o/r/pull/41\n" + url, 0, false],
+  ] as const) {
+    it(name, async () => {
+      const { createCodexRuntimeProvider } = await import("./codex-provider.js");
+      const { ContextCommands } = await import("../cli/commands/context.js");
+      const { runWithContext } = await import("../cli/context.js");
+      const { readPendingGhFollows } = await import("../hooks/gh-follow-pending.js");
+      const f = await fixture({ rejectReset: false });
+      const command = "git push -u origin topic && gh pr create -R o/r --fill";
+      const context = {
+        contextId: "fixture",
+        contextKey: "fixture",
+        kind: "agent-runtime",
+        createdAt: Date.now(),
+        agentId: "agent-a",
+        sessionKey: f.session.sessionKey,
+        sessionName: f.session.name!,
+        capabilities: ["git", "gh"].map((objectId) => ({ permission: "execute", objectType: "executable", objectId })),
+      };
+      const payload = { tool_name: "Bash", tool_use_id: "shell1", tool_input: { command } };
+      const decision = await runWithContext({ context, suppressCliOutput: true }, () =>
+        new ContextCommands().codexBashHook(false, JSON.stringify(payload)),
+      );
+      expect(decision).toEqual({});
+      const before = readPendingGhFollows();
+      expect(before).toMatchObject([
+        { sessionKey: context.sessionKey, target: { kind: "create", toolUseId: "shell1" } },
+      ]);
+      expect(before[0]?.target).not.toHaveProperty("number");
+      const item = { type: "command_execution", id: "shell1", command: "/bin/zsh -lc '" + command + "'" };
+      const provider = createCodexRuntimeProvider({
+        transport: {
+          startTurn: () => ({
+            events: (async function* () {
+              yield { type: "thread.started", thread_id: "fixture-thread" };
+              yield { type: "turn.started" };
+              yield { type: "item.started", item: { ...item, status: "in_progress" } };
+              yield {
+                type: "item.completed",
+                item: {
+                  ...item,
+                  status: exitCode ? "failed" : "completed",
+                  exit_code: exitCode,
+                  aggregated_output: output,
+                },
+              };
+              yield { type: "turn.completed", usage: { input_tokens: 1, cached_input_tokens: 0, output_tokens: 1 } };
+            })(),
+            result: Promise.resolve({ exitCode: 0, signal: null, stderr: "" }),
+            interrupt() {},
+          }),
+        },
+      });
+      const adapter = provider.startSession({
+        prompt: (async function* () {
+          yield {
+            type: "user" as const,
+            message: { role: "user" as const, content: "fixture" },
+            session_id: "",
+            parent_tool_use_id: null,
+          };
+        })(),
+        cwd: stateDir!,
+        model: "gpt-5",
+        abortController: new AbortController(),
+        systemPromptAppend: "",
+        env: { PATH: process.env.PATH ?? "", RAVI_CODEX_TRANSPORT: "stdio" },
+      });
+      const completions: unknown[] = [];
+      f.runtime.events = (async function* () {
+        for await (const event of adapter.events) {
+          if (event.type === "tool.completed") completions.push(event.content);
+          yield event;
+        }
+      })();
+      await f.run();
+      expect(completions).toEqual([output]);
+      if (confirmed)
+        expect(readPendingGhFollows()).toMatchObject([
+          { sessionKey: context.sessionKey, target: { kind: "create", number: 73 } },
+        ]);
+      else expect(readPendingGhFollows()).toEqual(before);
+    });
+  }
+});

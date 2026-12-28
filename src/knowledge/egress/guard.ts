@@ -12,9 +12,9 @@ import type { Database } from "bun:sqlite";
 import { executeWrite } from "../../db/write-retry.js";
 import { dbGetInstanceByInstanceId } from "../../router/router-db.js";
 import { logger } from "../../utils/logger.js";
-import { listMarkedUrlsForInstance, listRaviHosts } from "../mirror/store.js";
-import { knowledgeSettings } from "../settings.js";
-import { getKnowledgeDb, openKnowledgeDbReadonly } from "../store/db.js";
+import { listMarkedUrlsForInstance, listRaviHosts, readEgressMirror } from "../mirror/store.js";
+import { knowledgeSettings, readEgressAllow } from "../settings.js";
+import { getKnowledgeDb, openKnowledgeDbReadonly, openKnowledgeDbReadonlyChecked } from "../store/db.js";
 
 const log = logger.child("knowledge:egress");
 
@@ -129,19 +129,39 @@ export function guardedSessionForChat(
 ): GuardedSession | null {
   const chat = chatId?.trim();
   if (!chat) return null;
+  return readGuardDb((db) => findChatGuard(db, channel, chat, now), null);
+}
+
+function findChatGuard(db: Database, channel: string, chat: string, now: number): GuardedSession | null {
   const normalized = normalizeOutboundJid(chat);
   const channelKey = channel?.trim().toLowerCase() ?? "";
-  return readGuardDb((db) => {
-    const rows = db
-      .prepare(
-        `SELECT * FROM knowledge_guarded_sessions
+  const rows = db
+    .prepare(
+      `SELECT * FROM knowledge_guarded_sessions
          WHERE (chat_id = ? OR normalized_chat_id = ? OR chat_id = ? OR normalized_chat_id = ?) AND guarded_until > ?
          ORDER BY guarded_until DESC`,
-      )
-      .all(chat, chat, normalized, normalized, now) as GuardRow[];
-    const row = rows.find((candidate) => !channelKey || candidate.channel.toLowerCase() === channelKey);
-    return row ? rowToGuarded(row) : null;
-  }, null);
+    )
+    .all(chat, chat, normalized, normalized, now) as GuardRow[];
+  const row = rows.find((candidate) => !channelKey || candidate.channel.toLowerCase() === channelKey);
+  return row ? rowToGuarded(row) : null;
+}
+
+/** Null means confirmed absence. Propagate read errors before any content can be projected. */
+export function readChatEgressPolicy(channel: string, chatId: string, now = Date.now()): EgressGuardContext | null {
+  const chat = chatId.trim();
+  if (!chat) throw new Error("Missing chat for egress policy");
+  const db = openKnowledgeDbReadonlyChecked();
+  if (!db) return null;
+  try {
+    return db.transaction(() => {
+      const guard = findChatGuard(db, channel, chat, now);
+      if (!guard) return null;
+      const { instanceId } = guard;
+      return { instanceId, allowHosts: readEgressAllow(instanceId), ...readEgressMirror(db, instanceId, now) };
+    })();
+  } finally {
+    db.close();
+  }
 }
 
 /**

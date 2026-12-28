@@ -110,7 +110,10 @@ export class SyncCommands {
     });
     const payload = trace ? { ...result, trace } : result;
     if (asJson) printJson(payload);
-    else printPushResult(result);
+    else {
+      printPushResult(result);
+      if (trace) printTraceResult(trace);
+    }
     return payload;
   }
 
@@ -362,7 +365,7 @@ function buildStatusPayload() {
   };
 }
 
-function printPushResult(result: ConsoleSyncPushResult): void {
+export function printPushResult(result: ConsoleSyncPushResult): void {
   if (!result.linked) {
     console.log("Sync push skipped: not linked. Run `ravi login` to enable Console sync.");
     return;
@@ -371,15 +374,26 @@ function printPushResult(result: ConsoleSyncPushResult): void {
     `Sync push: ${result.status} | attempted ${result.attempted} | sent ${result.sent} | acked ${result.acked}`,
   );
   if (result.errorCode) console.log(`Error: ${result.errorCode}`);
+  if (result.nextStep) console.log(`Next: ${result.nextStep}.`);
 }
 
-function printPullResult(result: ConsoleSyncPullResult): void {
+export function printTraceResult(trace: Awaited<ReturnType<typeof pushTraceExportBatch>>): void {
+  if (!trace.linked) return;
+  console.log(
+    `Trace export: ${trace.status} | attempted ${trace.attempted} | acked ${trace.acked} | failed ${trace.failed}`,
+  );
+  if (trace.errorCode) console.log(`Error: ${trace.errorCode}`);
+  if (trace.nextStep) console.log(`Next: ${trace.nextStep}.`);
+}
+
+export function printPullResult(result: ConsoleSyncPullResult): void {
   if (!result.linked) {
     console.log("Sync pull skipped: not linked. Run `ravi login` to enable Console sync.");
     return;
   }
   console.log(`Sync pull: ${result.status} | downloaded ${result.downloaded} | applied ${result.applied}`);
   if (result.errorCode) console.log(`Error: ${result.errorCode}`);
+  if (result.nextStep) console.log(`Next: ${result.nextStep}.`);
 }
 
 function clean(value: string | undefined): string | undefined {

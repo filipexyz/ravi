@@ -1,6 +1,12 @@
 import { Buffer } from "node:buffer";
 import { CliExpectedError } from "../../cli/expected-error.js";
 import type { SlackBlockKitBlock } from "./block-kit.js";
+import {
+  SlackFileDownloadHttpError,
+  SlackFileOriginRefusedError,
+  SlackFileTooLargeError,
+  isSlackFileDownloadUrl,
+} from "./file-read.js";
 
 export interface SlackWebApiClientOptions {
   readonly appToken: string;
@@ -28,6 +34,7 @@ export interface SlackPostEphemeralInput extends SlackPostMessageInput {
 }
 
 export interface SlackUpdateMessageInput {
+  readonly signal?: AbortSignal;
   readonly channel: string;
   readonly ts: string;
   readonly text: string;
@@ -85,6 +92,18 @@ export interface SlackPostMessageResult {
 export interface SlackDownloadFileInput {
   readonly url: string;
   readonly maxBytes?: number;
+  /**
+   * Send the bot token only to a Slack file host: the URL and every redirect
+   * hop must be https on SLACK_FILE_DOWNLOAD_HOSTS, else SlackFileOriginRefusedError
+   * before any credential leaves. Redirects are followed by hand (at most 3).
+   */
+  readonly slackOriginOnly?: boolean;
+}
+
+const SLACK_FILE_DOWNLOAD_MAX_REDIRECTS = 3;
+
+function hostOf(value: string): string {
+  return URL.canParse(value) ? new URL(value).host : "";
 }
 
 export interface SlackDownloadFileResult {
@@ -452,7 +471,9 @@ export class SlackWebApiClient {
       body.blocks = JSON.stringify(input.blocks);
     }
 
-    const response = await this.apiRequest<SlackPostMessageResponse>("chat.update", this.botToken, body);
+    const response = await this.apiRequest<SlackPostMessageResponse>("chat.update", this.botToken, body, {
+      signal: input.signal,
+    });
     if (!response.channel || !response.ts) {
       throw new Error("Slack chat.update did not return channel and ts");
     }
@@ -838,7 +859,10 @@ export class SlackWebApiClient {
   }
 
   async downloadFile(input: SlackDownloadFileInput): Promise<SlackDownloadFileResult> {
-    const res = await this.fetchSlack("files.download", this.fileProxyUrl ?? input.url, {
+    if (input.slackOriginOnly && !isSlackFileDownloadUrl(input.url)) {
+      throw new SlackFileOriginRefusedError(hostOf(input.url));
+    }
+    let res = await this.fetchSlack("files.download", this.fileProxyUrl ?? input.url, {
       method: this.fileProxyUrl ? "POST" : "GET",
       headers: {
         ...this.defaultHeaders,
@@ -848,25 +872,43 @@ export class SlackWebApiClient {
       ...(this.fileProxyUrl
         ? { body: JSON.stringify({ url: input.url, ...(input.maxBytes ? { maxBytes: input.maxBytes } : {}) }) }
         : {}),
+      ...(input.slackOriginOnly && !this.fileProxyUrl ? { redirect: "manual" as const } : {}),
       signal: AbortSignal.timeout(30_000),
     });
+    if (input.slackOriginOnly && !this.fileProxyUrl) {
+      // Follow redirects by hand so each hop is checked first. No hop carries a
+      // credential, not even on the same host: the token goes out once, on the first GET.
+      let current = input.url;
+      for (let hop = 0; res.status >= 300 && res.status < 400; hop += 1) {
+        const location = res.headers.get("location");
+        await res.body?.cancel();
+        const next = location && URL.canParse(location, current) ? new URL(location, current).toString() : "";
+        if (!next || !isSlackFileDownloadUrl(next) || hop >= SLACK_FILE_DOWNLOAD_MAX_REDIRECTS) {
+          throw new SlackFileOriginRefusedError(hostOf(next));
+        }
+        current = next;
+        res = await this.fetchSlack("files.download", current, {
+          method: "GET",
+          redirect: "manual",
+          signal: AbortSignal.timeout(30_000),
+        });
+      }
+    }
     if (!res.ok) {
-      throw new Error(`Slack file download failed: ${res.status} ${res.statusText}`);
+      await res.body?.cancel();
+      throw new SlackFileDownloadHttpError(res.status, res.statusText);
     }
 
     const maxBytes = input.maxBytes;
     const contentLength = Number(res.headers.get("content-length"));
     if (maxBytes && Number.isFinite(contentLength) && contentLength > maxBytes) {
-      throw new Error(`Slack file download exceeded max size: ${contentLength}`);
+      await res.body?.cancel();
+      throw new SlackFileTooLargeError(contentLength);
     }
 
-    const arrayBuffer = await res.arrayBuffer();
-    if (maxBytes && arrayBuffer.byteLength > maxBytes) {
-      throw new Error(`Slack file download exceeded max size: ${arrayBuffer.byteLength}`);
-    }
-
+    const buffer = maxBytes ? await readBodyWithLimit(res, maxBytes) : Buffer.from(await res.arrayBuffer());
     return {
-      buffer: Buffer.from(arrayBuffer),
+      buffer,
       contentType: res.headers.get("content-type") ?? undefined,
     };
   }
@@ -912,6 +954,7 @@ export class SlackWebApiClient {
       ...(options.signal ? { signal: options.signal } : {}),
     });
 
+    if (res.status === 429) throw rateLimitError(method, res.headers);
     const payload = (await res.json()) as T;
     if (!res.ok || payload.ok !== true) {
       const error = payload.error ?? `${res.status} ${res.statusText}`;
@@ -940,7 +983,15 @@ export class SlackWebApiClient {
       signal: options.signal,
     });
 
+    if (res.status === 429) throw rateLimitError(method, res.headers);
     const payload = (await res.json()) as T;
+    // A malformed post or edit acknowledgement does not prove refusal, even if it carries an error name.
+    if (
+      (method === "chat.postMessage" || method === "chat.postEphemeral" || method === "chat.update") &&
+      payload?.ok !== false &&
+      !(res.ok && payload?.ok === true)
+    )
+      throw new Error(`Slack ${method} returned an inconclusive acknowledgement`);
     if (!res.ok || payload.ok !== true) {
       const error = payload.error ?? `${res.status} ${res.statusText}`;
       if (payload.ok === false && options.okErrors?.includes(error)) {
@@ -1012,6 +1063,29 @@ export class SlackTransportError extends CliExpectedError {
 }
 
 /** The typed error for a connection that never opened, or undefined for any other failure. */
+/** Read a response body in a stream and cancel it as soon as it passes maxBytes. */
+async function readBodyWithLimit(res: Response, maxBytes: number): Promise<Buffer> {
+  if (!res.body) {
+    const whole = Buffer.from(await res.arrayBuffer());
+    if (whole.byteLength > maxBytes) throw new SlackFileTooLargeError(whole.byteLength);
+    return whole;
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel();
+      throw new SlackFileTooLargeError(total);
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks, total);
+}
+
 export function slackTransportError(method: string, url: string, error: unknown): SlackTransportError | undefined {
   const code = error && typeof error === "object" ? (error as { code?: unknown }).code : undefined;
   if (typeof code !== "string" || !SLACK_CONNECTION_FAILURE_CODES.has(code)) return undefined;
@@ -1019,11 +1093,23 @@ export function slackTransportError(method: string, url: string, error: unknown)
   return new SlackTransportError(method, host, code, error);
 }
 
+/** A rate limit is definitive even when the body is empty, HTML or unrelated JSON. */
+function rateLimitError(method: string, headers: Headers) {
+  const value = headers.get("retry-after")?.trim() ?? "";
+  const delay = /^\d+$/.test(value) ? Number(value) * 1000 : NaN;
+  return new SlackApiError(method, "ratelimited", "HTTP 429", Number.isSafeInteger(delay) ? delay : undefined);
+}
+
 export class SlackApiError extends CliExpectedError {
   readonly method: string;
   readonly slackError: string;
 
-  constructor(method: string, slackError: string, detail: string = slackError) {
+  constructor(
+    method: string,
+    slackError: string,
+    detail: string = slackError,
+    readonly retryAfterMs?: number,
+  ) {
     super(
       `Slack ${method} failed: ${detail}`,
       slackApiErrorCode(slackError),

@@ -34,6 +34,7 @@
 - `src/gateway-session-trace.test.ts` covers the notice rule with and without a message
   id, queued, bounded by the deadline, the batch end, the id collision and the silent
   answer.
+- Replay a suppressed cron rejection in both receipt orders and with a queued person. Include a matching, distinct or absent message ID and a missing source. Verify zero stops until the person's own terminal, then exactly one. Rejecting one of two notices must still allow the other to close a real batch.
 - Presence transitions MUST be queryable with
   `ravi sessions trace <session> --only presence`.
 - Presence transitions MUST be replayable from `ravi.presence.typing`.

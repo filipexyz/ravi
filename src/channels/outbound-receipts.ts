@@ -201,6 +201,20 @@ export function findChannelOutboundPlatformMessageIdByCanonicalMessageId(canonic
   return row?.platform_message_id ?? null;
 }
 
+/** A job/session pair identifies delivery evidence only when it names one receipt. */
+export function readChannelOutboundEvidence(jobId: string, sessionName: string) {
+  const lookup = getDb().query<{ state: ChannelOutboundReceiptState; refused: number }, [string, string]>(`
+    SELECT r.state,
+      -- Only a refusal that released this claim is terminal. A former owner
+      -- can leave a refusal beside another sender's live claim or sent receipt.
+      coalesce(r.state = 'claimed' AND r.last_error_phase = 'send'
+        AND r.last_error_at = f.failed_at AND r.claim_expires_at = f.failed_at, 0) AS refused
+    FROM channel_outbound_receipts r LEFT JOIN channel_outbound_final_failures f USING (idempotency_key)
+    WHERE r.job_id = ? AND r.session_name = ? LIMIT 2`);
+  const rows = lookup.all(jobId, sessionName);
+  return rows.length === 1 ? rows[0] : undefined;
+}
+
 export function claimChannelOutboundReceipt(input: {
   idempotencyKey: string;
   requestFingerprint: string;

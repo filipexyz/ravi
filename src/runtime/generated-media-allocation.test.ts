@@ -486,6 +486,8 @@ describe("accepted-recorder media disposal", () => {
       },
       channelBackendEgressRequester: undefined,
       channelOutputSinks: {
+        // This fixture exercises the recoverable text sink and its outcome observer.
+        isSingleAttemptSink: () => false,
         tryEmitWithHandoff: async () => {
           step("output");
           return { emitted: true, confirmation: undefined };

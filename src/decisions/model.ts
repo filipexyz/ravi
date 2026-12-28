@@ -2,9 +2,12 @@ import type { Decision, DecisionOwnerType, DecisionScope, DecisionStatus } from 
 
 /** A verified rejection before queueing or execution; safe to retry with the same delivery id. */
 export class DecisionDispatchRejectedError extends Error {
-  readonly reason = "DECISION_AGENT_MISSING";
-  constructor() {
-    super("The waiting session's agent is unavailable; the decision was not admitted.");
+  constructor(readonly reason: "DECISION_AGENT_MISSING" | "DECISION_BOOTSTRAP_PENDING" = "DECISION_AGENT_MISSING") {
+    super(
+      reason === "DECISION_BOOTSTRAP_PENDING"
+        ? "The waiting session has not admitted its first instruction."
+        : "The waiting session's agent is unavailable; the decision was not admitted.",
+    );
     this.name = "DecisionDispatchRejectedError";
   }
 }
@@ -19,13 +22,19 @@ export type DecisionErrorCode =
   | "DECISION_INVALID_ASK"
   | "DECISION_INVALID_ANSWER"
   | "DECISION_SOURCE_NOT_OWNER"
+  | "DECISION_ANSWERER_NOT_OWNER"
   | "DECISION_SOURCE_BEFORE_QUESTION"
   | "DECISION_SOURCE_AMBIGUOUS"
   | "DECISION_SOURCE_NO_MATCH"
   | "DECISION_INVALID_SCOPE"
   | "DECISION_SCOPE_NOT_AUTHORIZED"
   | "DECISION_NOT_ANSWERED"
-  | "DECISION_STALE_CARD";
+  | "DECISION_STALE_CARD"
+  | "DECISION_RISK_NOT_CONFIRMED"
+  | "DECISION_ALREADY_OPEN"
+  | "DECISION_REF_NOT_OPEN"
+  | "DECISION_REDUNDANT_REF_INVALID"
+  | "DECISION_REDUNDANT_NOT_PARENT";
 
 export class DecisionError extends Error {
   readonly code: DecisionErrorCode;

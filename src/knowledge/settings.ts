@@ -35,6 +35,15 @@ export interface KnowledgeSettingsDeps {
   getSetting?: (key: string) => string | null;
 }
 
+/** Read only the outbound setting and propagate storage failures to callers that must defer. */
+export function readEgressAllow(instanceName: string): string[] | null {
+  const raw = dbGetSetting(KNOWLEDGE_EGRESS_ALLOW_SETTING)?.trim();
+  if (!raw) return null;
+  const map = parseEgressAllowLenient(raw);
+  if (map === "invalid") throw new Error("Invalid knowledge egress policy");
+  return map.get(instanceName.trim()) ?? null;
+}
+
 export function knowledgeSettings(deps: KnowledgeSettingsDeps = {}): KnowledgeSettings {
   const read = (key: string): string | null => {
     try {

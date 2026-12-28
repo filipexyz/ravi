@@ -315,6 +315,18 @@ MUST revalidate the human caller chain and contact before each protected call.
       `connector_approval_denied` (403) exits 3, with
       `connector_approval_invalid` (400) exits 1, with the copy of
       invariant 4.
+12a. Every link the CLI opens in a browser (`ravi login`, `connectors
+    connect`, gmail approvals and step-up, MCP login) goes through
+    `openExternal` in `src/link/open-external.ts`, and no other module starts
+    a browser opener. The link MUST parse as a URL and MUST be `https:`, or
+    `http:` only on `localhost`, `127.0.0.1` or `[::1]`; anything else (a
+    path, `file:`, another scheme, a value that starts with `-`) is refused
+    before a program starts. The opener receives the parsed `href`, never the
+    raw text, as its only argument, and no shell is involved on any platform
+    (`open` on macOS, `rundll32 url.dll,FileProtocolHandler` on Windows,
+    `xdg-open` elsewhere). The links come from Console and authorization
+    server answers, so a hostile answer can at most open a web page; the
+    caller prints the link first, so a refused link stays usable by hand.
 
 ### Cron owner
 
@@ -379,7 +391,10 @@ MUST revalidate the human caller chain and contact before each protected call.
     `CRON_SHELL_NOT_OPERATOR` (exit 3, policy) with no write, suggesting an
     agent job (`--message`, which acts as its creator) or the operator
     creating it. The runner MUST NOT spawn a shell job whose owner does not
-    act as the operator: it records `lastStatus: error` with that reason.
+    act as the operator, and it records no run and no `lastStatus` for it: past
+    outcomes stay as they were. What happens to the job depends on the proof, see
+    "Reconcile shell ownership" in the cron SPEC (shown not to be the operator:
+    disabled and the operator is told once; not proven: held, not disabled).
 13c. A shell job whose owner acts as the operator MUST run with a
     short-lived root context in `RAVI_CONTEXT_KEY` (kind `cron-shell`), so
     `ravi ...` in its command reaches the installed daemon's gateway and acts
@@ -399,9 +414,13 @@ MUST revalidate the human caller chain and contact before each protected call.
       tools, sessions, tasks or anything else;
     - a job whose agent does not exist gets no context, and its command runs
       without a key. A shell job whose owner does not act as the operator
-      never reaches this point: the runner refuses it with
-      `CRON_SHELL_NOT_OPERATOR`, disables it, runs no command and schedules
-      no retry (13b);
+      never reaches this point. When the owner is shown not to be the operator
+      the runner refuses it with `CRON_SHELL_NOT_OPERATOR`, disables it, runs no
+      command and schedules no retry (13b); when that could not be shown (no
+      readable login or binding) it runs no command, does not disable the job
+      and records no run (`CRON_SHELL_OWNER_UNPROVEN`, cron SPEC). Only a due,
+      enabled job is pushed back 5 minutes; a job whose next run is in the
+      future keeps that time, and one with no next run stays unscheduled;
     - the context records the daemon process that issued it (`pid`, `host`).
       When a daemon starts, before its gateway accepts any request, it
       revokes (`cron_shell_daemon_restart`) every live `cron-shell` context

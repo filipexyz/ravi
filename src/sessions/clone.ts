@@ -22,8 +22,14 @@
 import { randomBytes } from "node:crypto";
 
 import { redactText } from "../session-trace/session-trace-db.js";
+import { logger } from "../utils/logger.js";
 import type { SessionEntry } from "../router/types.js";
 import type { SessionRecap } from "./recap.js";
+
+const log = logger.child("sessions:clone");
+
+/** What a person reads when the clone exists but its seed was not confirmed. Said by every surface. */
+export const CLONE_SEED_UNCONFIRMED_TEXT = "Não consegui confirmar que o resumo chegou; confira o canal.";
 
 /** Lowercase letters, digits, `-` and `_`, starting with a letter or digit: valid as a chat name on every platform we serve. */
 export const SESSION_CLONE_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,79}$/;
@@ -296,13 +302,19 @@ export interface SessionClonePlan {
     readonly sessionName: string;
     readonly invited: number;
     readonly inviteFailed: boolean;
+    /**
+     * False when the chat and the session were created but publishing the seed failed: the
+     * recap may not have reached the new chat. The clone exists and is not repeated.
+     */
+    readonly seedDelivered: boolean;
   } | null;
 }
 
 /**
  * Plan, then (with `execute`) create the chat, the session and deliver the seed.
  * Everything the clone needs is checked before the first write: name, channel
- * support and the seed. A failure after the chat exists says so in its message.
+ * support and the seed. Once the chat and the session exist, an unconfirmed seed returns
+ * the clone with `seedDelivered: false`.
  */
 export async function runSessionClone(request: SessionCloneRequest, deps: SessionCloneDeps): Promise<SessionClonePlan> {
   const name = validateSessionCloneName(request.name);
@@ -350,32 +362,37 @@ export async function runSessionClone(request: SessionCloneRequest, deps: Sessio
     agentCwd: request.origin.agentCwd,
     name,
   });
+  const sessionKey = session.sessionKey;
   const sessionName = session.name ?? session.sessionKey;
+  // The chat and the session exist from here on: a seed that could not be confirmed is a
+  // partial success, never a refusal (a refusal made people clone again and get a duplicate).
+  let seedDelivered = true;
   try {
     await deps.publishSeed({
-      sessionKey: session.sessionKey,
+      sessionKey,
       agentId: request.origin.agentId,
       sessionName,
       prompt: seed.prompt,
       source: provisioned.source,
     });
   } catch (error) {
-    throw new SessionCloneError(
-      "CLONE_PROVISION_FAILED",
-      `The chat ${provisioned.chatId} and session ${sessionName} exist, but the context was not delivered: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-    );
+    seedDelivered = false;
+    log.warn("Clone seed not confirmed; the chat and the session exist", {
+      chatId: provisioned.chatId,
+      sessionName,
+      error,
+    });
   }
   return {
     status: "cloned",
     ...base,
     clone: {
       chatId: provisioned.chatId,
-      sessionKey: session.sessionKey,
+      sessionKey,
       sessionName,
       invited: provisioned.invited,
       inviteFailed: provisioned.inviteFailed,
+      seedDelivered,
     },
   };
 }

@@ -99,6 +99,17 @@ Quoting regressions (`bun test src/bash/`):
   `coreutilsx` and copies elsewhere stay untrusted), and regressions for keywords
   (#813), disguised substitutions (#767/#776), quoted assignment values and env
   spoofing inside substitutions.
+- `src/bash/ravi-match-bound.test.ts` MUST keep: the expressions it tests are
+  the ones `hook.ts` runs (read from `ravi-match-bound.expressions.json`, no
+  second regex literal in the tests); lines that stalled the expressions are
+  refused in under 50 ms; every line the bound lets through is read exactly as
+  the expressions read it (generated corpus); the slowest shapes at the budget
+  stay fast; a line without `ravi` is never refused and runs no expression;
+  each of `extractRaviToolName`, `extractRaviTarget` and `extractAnswerTarget`
+  throws on a refused line whose expression would match at once; the refusal
+  names the way out; a costly line is refused as `unknown_parse` by the bound,
+  not by a guard failure. Mutants: dropping the guard from any one extractor
+  fails 2 tests; dropping the no-`ravi` short cut fails 1.
 - A line that starts with a flag (`ls\n--set a=b`) MUST be refused with the
   flag named in the reason; `ls\n--x; curl ...` MUST be refused before `curl`
   is considered; flags in arguments (`ls --set a=b`) MUST NOT become

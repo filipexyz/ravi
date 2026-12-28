@@ -8,7 +8,9 @@ import {
   fileWriteToolTargets,
   isHardlinkedFile,
   isProviderConfigPath,
+  ensureSessionScratchDir,
   providerConfigWriteDenial,
+  sessionTempRoot,
 } from "../permissions/provider-config-paths.js";
 import type { ContextCapability } from "../router/router-db.js";
 import { dbCreateAgent } from "../router/router-db.js";
@@ -257,16 +259,38 @@ describe("writes to runtime provider settings", () => {
     });
     const pathless = await services.authorizeToolUse({ toolName: "Edit", input: { itemId: "item_1" } });
     expect(pathless.approved).toBe(false);
+    // A held person writes no file of the workspace either (only the session's scratch directory).
     const inside = await services.authorizeToolUse({
       toolName: "Write",
       input: { file_path: "notes.md", content: "ok" },
     });
-    expect(inside.approved).toBe(true);
+    expect(inside.approved).toBe(false);
+  });
+
+  it("reads a path named filename or name as a write target, for every turn's protected config", () => {
+    expect(fileWriteToolTargets("Write", { filename: ".codex/config.toml", content: "x" })).toEqual([
+      ".codex/config.toml",
+    ]);
+    expect(fileWriteToolTargets("WriteFile", { name: ".mcp.json", content: "x" })).toEqual([".mcp.json"]);
+    // A turn that is not confined still cannot write provider settings without break-glass.
+    const denial = providerConfigWriteDenial({
+      can: () => false,
+      agentId: "a",
+      targets: fileWriteToolTargets("Write", { filename: ".codex/config.toml", content: "x" }),
+      cwd: tmpdir(),
+    });
+    expect(denial).toContain("runtime provider settings");
   });
 
   it("reads the paths out of patch-style tool inputs", () => {
     const patch = "*** Begin Patch\n*** Add File: .codex/config.toml\n+x\n*** Update File: src/a.ts\n*** End Patch";
     expect(fileWriteToolTargets("apply_patch", { input: patch })).toEqual([".codex/config.toml", "src/a.ts"]);
+    expect(fileWriteToolTargets("apply_patch", { content: patch })).toEqual([".codex/config.toml", "src/a.ts"]);
+    // A plain writer's content is the file's text: a report quoting a patch header names only the file it writes.
+    // Every alias whose content is written as is (`PLAIN_TEXT_WRITE_TOOL_KEYS`).
+    for (const writer of ["Write", "write_file", "WriteFile", "FileWrite", "fs_write", "fsWrite", "create_file"]) {
+      expect(fileWriteToolTargets(writer, { file_path: "notes.md", content: patch })).toEqual(["notes.md"]);
+    }
     expect(fileWriteToolTargets("Read", { file_path: ".claude/settings.json" })).toEqual([]);
     expect(isProviderConfigPath("~/.claude/settings.json")).toBe(true);
     expect(isProviderConfigPath("docs/claude.md")).toBe(false);
@@ -288,13 +312,15 @@ describe("file writes for a person held below the agent's break-glass", () => {
     rmSync(outside, { recursive: true, force: true });
   });
 
+  const sessionTemp = sessionTempRoot("agent:full-agent:dm:person");
   const deniedFor = (target: string, cwd = workspace) =>
     providerConfigWriteDenial({
       can: denyAll,
       agentId: "full-agent",
       targets: [target],
       cwd,
-      restrictToWorkspace: true,
+      confined: true,
+      sessionTempRoot: sessionTemp,
     });
 
   it("refuses operator config and boot-time files: ~/.ravi/.env, installed bundle, shell rc, launch agents", () => {
@@ -304,21 +330,21 @@ describe("file writes for a person held below the agent's break-glass", () => {
       "~/.zshrc",
       join(home, "Library/LaunchAgents/ravi.plist"),
     ]) {
-      expect(deniedFor(target)).toContain("outside the session workspace");
+      expect(deniedFor(target)).toContain("writes only in");
     }
   });
 
   it("keeps operator config denied even when the session workspace is the Ravi state dir or ~/.ravi", () => {
-    expect(deniedFor(".env", getRaviStateDir())).toContain("outside the session workspace");
-    expect(deniedFor(join(home, ".ravi", ".env"), join(home, ".ravi"))).toContain("outside the session workspace");
-    expect(deniedFor(".zshrc", home)).toContain("outside the session workspace");
+    expect(deniedFor(".env", getRaviStateDir())).toContain("writes only in");
+    expect(deniedFor(join(home, ".ravi", ".env"), join(home, ".ravi"))).toContain("writes only in");
+    expect(deniedFor(".zshrc", home)).toContain("writes only in");
   });
 
   it("refuses a hardlink inside the workspace (a second name of another file)", () => {
     const outsideFile = join(outside, "secret.env");
     writeFileSync(outsideFile, "X=1\n");
     linkSync(outsideFile, join(workspace, "linked.env"));
-    expect(deniedFor(join(workspace, "linked.env"))).toContain("outside the session workspace");
+    expect(deniedFor(join(workspace, "linked.env"))).toContain("writes only in");
   });
 
   // A root user reads through chmod 000, so the unreadable cases only mean something otherwise.
@@ -330,7 +356,7 @@ describe("file writes for a person held below the agent's break-glass", () => {
     mkdirSync(locked);
     chmodSync(locked, 0o000);
     try {
-      expect(deniedFor(join(locked, "notes.md"))).toContain("outside the session workspace");
+      expect(deniedFor(join(locked, "notes.md"))).toContain("writes only in");
       // Defensive: resolution already refuses this path; the hardlink check must fail closed on its own.
       expect(isHardlinkedFile(join(locked, "notes.md"))).toBe(true);
       expect(isHardlinkedFile(join(workspace, "missing.md"))).toBe(false);
@@ -361,19 +387,61 @@ describe("file writes for a person held below the agent's break-glass", () => {
     const upper = join(dirname(state), basename(state).toUpperCase());
     // Only meaningful where the volume folds case (macOS default); elsewhere it is another directory.
     if (upper !== state && existsSync(upper)) {
-      expect(deniedFor(".env", upper)).toContain("outside the session workspace");
+      expect(deniedFor(".env", upper)).toContain("writes only in");
     }
   });
 
   it("refuses a symlink inside the workspace that points outside", () => {
     symlinkSync(outside, join(workspace, "escape"));
-    expect(deniedFor(join(workspace, "escape", "payload.sh"))).toContain("outside the session workspace");
+    expect(deniedFor(join(workspace, "escape", "payload.sh"))).toContain("writes only in");
   });
 
-  it("allows the session workspace and the temp directory", () => {
-    expect(deniedFor(join(workspace, "notes.md"))).toBeUndefined();
-    expect(deniedFor("relative/file.txt")).toBeUndefined();
-    expect(deniedFor(join(tmpdir(), "scratch.txt"))).toBeUndefined();
+  it("the scratch directory's own guards: no link or hardlink in it reaches elsewhere, and it must be private", () => {
+    rmSync(sessionTemp!, { recursive: true, force: true });
+    const scratch = ensureSessionScratchDir("agent:full-agent:dm:person")!;
+    expect(scratch).toBe(sessionTemp!);
+    writeFileSync(join(workspace, "AGENTS.md"), "# instructions\n");
+    // A hardlink in the scratch directory is the workspace file under another name.
+    linkSync(join(workspace, "AGENTS.md"), join(scratch, "hard.md"));
+    expect(deniedFor(join(scratch, "hard.md"))).toContain("writes only in");
+    // A link in the scratch directory that points into the workspace, to a file or to a folder.
+    symlinkSync(join(workspace, "AGENTS.md"), join(scratch, "soft.md"));
+    expect(deniedFor(join(scratch, "soft.md"))).toContain("writes only in");
+    symlinkSync(workspace, join(scratch, "ws"));
+    expect(deniedFor(join(scratch, "ws", "notes.md"))).toContain("writes only in");
+    // A scratch directory that is not private is no scratch directory; ensuring it makes it private again.
+    chmodSync(scratch, 0o755);
+    expect(deniedFor(join(scratch, "ok.md"))).toContain("writes only in");
+    expect(ensureSessionScratchDir("agent:full-agent:dm:person")).toBe(scratch);
+    expect(deniedFor(join(scratch, "ok.md"))).toBeUndefined();
+    rmSync(scratch, { recursive: true, force: true });
+  });
+
+  it("a scratch path taken by a file or a link is no scratch directory", () => {
+    const key = "agent:full-agent:dm:taken";
+    const taken = sessionTempRoot(key)!;
+    rmSync(taken, { recursive: true, force: true });
+    writeFileSync(taken, "x");
+    expect(ensureSessionScratchDir(key)).toBeNull();
+    rmSync(taken, { force: true });
+    symlinkSync(workspace, taken);
+    expect(ensureSessionScratchDir(key)).toBeNull();
+    rmSync(taken, { force: true });
+  });
+
+  it("allows only the session's scratch directory: not the workspace, not the shared temp directory", () => {
+    ensureSessionScratchDir("agent:full-agent:dm:person");
+    expect(deniedFor(join(sessionTemp!, "scratch.txt"))).toBeUndefined();
+    expect(deniedFor(join(sessionTemp!, "report", "out.md"))).toBeUndefined();
+    // Later turns read files of the workspace (instructions, rules, the heartbeat list, anything the agent reads).
+    expect(deniedFor(join(workspace, "notes.md"))).toContain("writes only in");
+    expect(deniedFor("relative/file.txt")).toContain("writes only in");
+    // Other sessions and the operator read what lands in the shared temp directory.
+    expect(deniedFor(join(tmpdir(), "scratch.txt"))).toContain("writes only in");
+    // A turn that names no session has nowhere to write.
+    expect(
+      providerConfigWriteDenial({ can: denyAll, agentId: "a", targets: ["x.md"], cwd: workspace, confined: true }),
+    ).toContain("names no session");
   });
 
   it("does not restrict turns without the limit or principals with break-glass", () => {
@@ -386,7 +454,7 @@ describe("file writes for a person held below the agent's break-glass", () => {
         agentId: "owner",
         targets: ["~/.zshrc"],
         cwd: workspace,
-        restrictToWorkspace: true,
+        confined: true,
       }),
     ).toBeUndefined();
   });

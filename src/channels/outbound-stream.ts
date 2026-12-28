@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { AckPolicy, DeliverPolicy, RetentionPolicy, StringCodec, type JetStreamManager } from "nats";
 import { ensureConnected, getNats } from "../nats.js";
 import type { ChannelAutomaticOutputOrigin, MessageTarget, ResponseMessage } from "../runtime/message-types.js";
@@ -608,4 +608,17 @@ async function ensureConsumerExistsAfterRace(jsm: JetStreamManager, originalErro
   } catch {
     throw originalError;
   }
+}
+
+export function channelOutboundRequestFingerprint(job: ChannelOutboundJob): string {
+  const canonicalRequest = JSON.stringify(job.request, (_key, value: unknown) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>).sort(([left], [right]) =>
+        left < right ? -1 : left > right ? 1 : 0,
+      ),
+    );
+  });
+  if (!canonicalRequest) throw new Error("Outbound request cannot be fingerprinted");
+  return createHash("sha256").update(canonicalRequest).digest("hex");
 }

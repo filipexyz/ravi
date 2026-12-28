@@ -1,0 +1,47 @@
+name: Release catalog expiry
+
+# Daily check WITHOUT any secret: for EACH channel, the newest complete signed
+# release must stay valid for at least 21 more days (validity is 90; renew every 60).
+# Fails with an alert otherwise. A schedule runs only on the default branch (dev),
+# so this file must exist there; the job checks out MAIN explicitly, so the anchor
+# and the checker are the production ones, never dev's.
+on:
+  schedule:
+    - cron: "17 9 * * *"
+  workflow_dispatch: {}
+
+permissions: {}
+
+env:
+  BUN_ZIP_URL: https://github.com/oven-sh/bun/releases/download/bun-v1.3.11/bun-linux-x64-baseline.zip
+  BUN_ZIP_SHA256: abe346f63414547cdf6b35b7a649a490c728b93d006226156923918a84c0e59b
+
+jobs:
+  expiry:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          ref: main
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            release/signer/
+            release/trust-anchor.json
+            src/distribution/artifact.ts
+            src/distribution/anchor-fingerprint.ts
+            src/utils/account-home.ts
+      - name: Bun (pinned sha256, no cache)
+        run: |
+          set -euo pipefail
+          zip="$RUNNER_TEMP/bun.zip"
+          curl -sSfL --retry 3 --retry-all-errors --retry-delay 2 -o "$zip" "$BUN_ZIP_URL"
+          echo "$BUN_ZIP_SHA256  $zip" | sha256sum -c -
+          unzip -q -o "$zip" -d "$RUNNER_TEMP/bun-pinned"
+          echo "$RUNNER_TEMP/bun-pinned/bun-linux-x64-baseline" >> "$GITHUB_PATH"
+      - name: Newest signed catalog of each channel still valid for 21 days
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bun --no-install --no-env-file --config=/dev/null release/signer/expiry-check.ts

@@ -1,4 +1,6 @@
-import { chmodSync, existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { chmodSync, existsSync, lstatSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import {
@@ -9,6 +11,7 @@ import {
   getRaviEnvKey,
   setRaviEnvKey,
   unsetRaviEnvKey,
+  ENV_FILE_BUSY_MESSAGE,
 } from "./ravi-env-file.js";
 import { markRaviEnvFileSourced } from "./ravi-env-file-origin.js";
 
@@ -168,5 +171,67 @@ describe("ravi-env-file", () => {
     expect(next).toContain("# keep me");
     expect(next).toContain("CODEX_HOME=/tmp/b");
     expect(next).toContain("GROK_HOME=/tmp/g");
+  });
+  describe("a held or orphaned lock", () => {
+    // Synthetic value assembled at run time; never a real credential.
+    const secret = () => ["sk-ant-oat01", randomUUID().replaceAll("-", "")].join("-");
+    const lockPath = () => `${getRaviEnvFilePath()}.lock`;
+    const plant = (path: string, text: string) => writeFileSync(path, text, { mode: 0o600, flag: "wx" });
+    const busy = (): RaviEnvFileError => {
+      try {
+        setRaviEnvKey("CODEX_HOME", "/tmp/after");
+      } catch (error) {
+        if (error instanceof RaviEnvFileError) return error;
+        throw error;
+      }
+      throw new Error("expected ENV_FILE_BUSY");
+    };
+
+    beforeEach(() => {
+      setRaviEnvKey("CODEX_HOME", "/tmp/before");
+    });
+
+    it("explains in Portuguese when removing the lock is safe, prints no command and removes nothing", () => {
+      const value = secret();
+      const temporary = `${getRaviEnvFilePath()}.${randomUUID()}.tmp`;
+      plant(lockPath(), "");
+      plant(temporary, `CLAUDE_CODE_OAUTH_TOKEN=${value}\n`);
+      const before = readFileSync(getRaviEnvFilePath(), "utf8");
+
+      const error = busy();
+
+      expect(error.code).toBe("ENV_FILE_BUSY");
+      // A fixed text: no path, no value from the environment.
+      expect(error.message).toBe(ENV_FILE_BUSY_MESSAGE);
+      expect(error.message).not.toContain(dirname(getRaviEnvFilePath()));
+      expect(error.message.startsWith("O arquivo .env.lock na pasta de estado do Ravi")).toBe(true);
+      expect(error.message).toContain("espere ele terminar e tente de novo");
+      expect(error.message).toContain("Se nenhum `ravi` estiver rodando (confirme antes, com os escritores parados)");
+      expect(error.message).toContain("manutenção manual do operador");
+      expect(error.message).toContain(".env.<id>.tmp (modo 0600, pode conter segredo)");
+      expect(error.message).toContain("O Ravi não apaga nada.");
+      expect(error.message).toContain("inspecione antes de qualquer remoção");
+      // No executable guidance and no enumeration: the temporary is never named, its contents never read.
+      expect(error.message).not.toMatch(/\brm\b/);
+      expect(error.message).not.toContain(temporary);
+      expect(error.message).not.toContain(value);
+      expect(readFileSync(lockPath(), "utf8")).toBe("");
+      expect(readFileSync(temporary, "utf8")).toContain(value);
+      expect(readFileSync(getRaviEnvFilePath(), "utf8")).toBe(before);
+    });
+
+    it("keeps ENV_FILE_BUSY whatever the lock is, without inspecting it", () => {
+      const dir = dirname(getRaviEnvFilePath());
+      const other = join(dir, "other.txt");
+      plant(other, "keep");
+      symlinkSync(other, lockPath());
+
+      const error = busy();
+
+      expect(error.code).toBe("ENV_FILE_BUSY");
+      expect(error.message).toBe(ENV_FILE_BUSY_MESSAGE);
+      expect(lstatSync(lockPath()).isSymbolicLink()).toBe(true);
+      expect(readFileSync(other, "utf8")).toBe("keep");
+    });
   });
 });

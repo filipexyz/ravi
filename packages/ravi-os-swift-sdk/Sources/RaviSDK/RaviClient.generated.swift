@@ -5778,6 +5778,14 @@ public struct RuntimeCredentialsNamespace: Sendable {
     return try await transport.call(groupSegments: ["runtime","credentials"], command: "refresh", body: requestBody, as: RuntimeCredentialsRefreshReturn.self)
   }
 
+  public func rename(_ id: String, _ label: String, _ options: RuntimeCredentialsRenameOptions = .init()) async throws -> RuntimeCredentialsRenameReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["id"] = try RaviJSON.fromEncodable(id)
+    requestBody["label"] = try RaviJSON.fromEncodable(label)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["runtime","credentials"], command: "rename", body: requestBody, as: RuntimeCredentialsRenameReturn.self)
+  }
+
   public func resetHealth(_ id: String) async throws -> RuntimeCredentialsResetHealthReturn {
     var requestBody: [String: RaviJSON] = [:]
     requestBody["id"] = try RaviJSON.fromEncodable(id)
@@ -5796,6 +5804,14 @@ public struct RuntimeCredentialsNamespace: Sendable {
       requestBody["id"] = try RaviJSON.fromEncodable(id)
     }
     return try await transport.call(groupSegments: ["runtime","credentials"], command: "status", body: requestBody, as: RuntimeCredentialsStatusReturn.self)
+  }
+
+  public func usage(_ id: String? = nil) async throws -> RuntimeCredentialsUsageReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    if let id {
+      requestBody["id"] = try RaviJSON.fromEncodable(id)
+    }
+    return try await transport.call(groupSegments: ["runtime","credentials"], command: "usage", body: requestBody, as: RuntimeCredentialsUsageReturn.self)
   }
 }
 
@@ -7310,6 +7326,13 @@ public struct SlackNamespace: Sendable {
     var requestBody: [String: RaviJSON] = [:]
     try options.encodeBody(into: &requestBody)
     return try await transport.call(groupSegments: ["slack"], command: "files-list", body: requestBody, as: SlackFilesListReturn.self)
+  }
+
+  public func filesRead(_ ref: String, _ options: SlackFilesReadOptions = .init()) async throws -> SlackFilesReadReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["ref"] = try RaviJSON.fromEncodable(ref)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["slack"], command: "files-read", body: requestBody, as: SlackFilesReadReturn.self)
   }
 
   public func interactionsRespond(_ responseUrlId: String, _ file: String, _ options: SlackInteractionsRespondOptions = .init()) async throws -> SlackInteractionsRespondReturn {

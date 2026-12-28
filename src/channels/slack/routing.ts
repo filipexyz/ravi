@@ -97,8 +97,25 @@ export function resolveSlackThreadContext(
   return {};
 }
 
+/**
+ * Marks an event that arrived without `channel_type`. The type is never guessed from the event: the adapter asks
+ * Slack for the conversation, and holds the message when Slack does not answer (spec channels/owner-dm-guard).
+ */
+export const SLACK_CHANNEL_TYPE_UNKNOWN = "unknown";
+
+/** The conversation types the adapter routes on without asking: a DM (`im`) and the three group kinds. */
+const SLACK_RECOGNIZED_CHANNEL_TYPES: ReadonlySet<string> = new Set(["im", "mpim", "channel", "group"]);
+
 export function slackPeerKindForChannelType(channelType: string | undefined): "dm" | "group" {
   return channelType === "im" ? "dm" : "group";
+}
+
+/**
+ * True when the event named a conversation type the adapter knows. A type that is absent, empty, the sentinel or any
+ * other string (`app_home`, a value Slack adds later) is not recognized: Slack is asked, or the message is held.
+ */
+export function slackChannelTypeIsRecognized(channelType: string | undefined): boolean {
+  return channelType !== undefined && SLACK_RECOGNIZED_CHANNEL_TYPES.has(channelType);
 }
 
 /**

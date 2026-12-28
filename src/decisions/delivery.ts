@@ -1,3 +1,4 @@
+import { enqueueDecisionPresentations } from "./schema.js";
 import { runThreadMutation } from "../threads/schema-fence.js";
 import { RuntimeStartCapacityError } from "../runtime/start-admission.js";
 import { randomUUID } from "node:crypto";
@@ -44,6 +45,25 @@ export function decisionDeliveries(decisionId: string): DecisionDelivery[] {
     ({ payload: _payload, transportMessageId: _transport, claimId: _claim, claimUntil: _until, ...publicRow }) =>
       publicRow,
   );
+}
+
+/** Authorized show only. Counts deliberately exclude all recipient and provider identifiers. */
+export function decisionPresentationSummary(decision: Decision) {
+  if (decision.origin.type !== "thread" || decision.ownerType !== "human") return null;
+  // Only answering advances past the question. Retiring an open wait keeps its revision.
+  const revision = decision.answeredAt == null ? decision.revision : decision.revision - 1;
+  const rows = getDb()
+    .query("SELECT state FROM decision_presentations WHERE decision_id=? AND revision=?")
+    .all(decision.id, revision) as { state: string }[];
+  if (!rows.length) return null;
+  const counts = { pending: 0, sending: 0, sent: 0, closed: 0, unknown: 0, failed: 0 };
+  for (const { state } of rows) counts[state as keyof typeof counts]++;
+  const guidance = counts.unknown
+    ? "Verify the existing receipt before taking action. Do not repost."
+    : counts.failed
+      ? "Check the recipient, origin binding and delivery logs. Do not repost."
+      : null;
+  return { revision, counts, guidance };
 }
 
 export interface DecisionDeliveryDeps {
@@ -108,6 +128,16 @@ async function deliver(candidate: DeliveryRow, deps: DecisionDeliveryDeps): Prom
       threadId: record.providerThreadId,
     };
     if (row.kind === "question") {
+      if (decision.ownerType === "human") {
+        // Hand the adapter two references, never a public text job (even on retry of a frozen notice).
+        // A crash before finish is harmless: the unique key preserves both claims and receipts.
+        decisionWrite((db) => {
+          enqueueDecisionPresentations(db, decision.id, row.revision);
+          finish(row.id, claim, "delivered");
+        });
+        await refreshDecisionCard(row.decisionId, deps);
+        return;
+      }
       const text = decisionQuestionNotice(decision);
       const job = row.payload
         ? (JSON.parse(row.payload) as ReturnType<typeof buildChannelTextOutboundJob>)
@@ -348,18 +378,24 @@ export function decisionQuestionNotice(decision: Decision): string {
     lines.push(`_Ref. ${decision.id}_`);
     return lines.join("\n");
   }
-  const body = askedByWait ? summarizeWaitQuestion(decision.ask) : decision.ask;
-  return `${title}\n\n${body}\n\nResponsável: ${owner}. ${how}\n_Ref. ${decision.id}_`;
+  // The question is the asker's text: quoted line by line, so nothing it says reads as the notice's own instruction.
+  const wait = askedByWait ? summarizeWaitQuestion(decision.ask) : null;
+  const body = (wait ? wait.text : decision.ask.trim())
+    .split("\n")
+    .map((line) => (line.trim() ? `> ${line}` : ">"))
+    .join("\n");
+  const report = wait?.clipped ? "\n(relatório completo enviado à sessão que abriu esta thread)" : "";
+  return `${title}\n\n${body}${report}\n\nResponsável: ${owner}. ${how}\n_Ref. ${decision.id}_`;
 }
 
 const WAIT_QUESTION_MAX = 280;
 
-function summarizeWaitQuestion(ask: string): string {
+function summarizeWaitQuestion(ask: string): { text: string; clipped: boolean } {
   const first =
     ask
       .split("\n")
       .find((line) => line.trim())
       ?.trim() ?? ask.trim();
   const clipped = first.length > WAIT_QUESTION_MAX ? `${first.slice(0, WAIT_QUESTION_MAX - 1)}…` : first;
-  return clipped === ask.trim() ? clipped : `${clipped}\n(relatório completo enviado à sessão que abriu esta thread)`;
+  return { text: clipped, clipped: clipped !== ask.trim() };
 }

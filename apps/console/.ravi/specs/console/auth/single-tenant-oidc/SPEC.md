@@ -1,0 +1,57 @@
+---
+id: console/auth/single-tenant-oidc
+title: Single-tenant OIDC
+kind: feature
+domain: console
+capability: auth
+status: draft
+normative: true
+---
+
+# Single-tenant OIDC
+
+An installation configured with `RAVI_AUTH_MODE=oidc` MUST use OIDC, never
+anonymous auth or a WorkOS fallback. Its configured Ravi organization ID is the
+only selectable organization. Existing resource/role/feature authorization stays
+authoritative. The user, org and membership IDs remain Ravi-owned.
+
+OIDC MUST use HTTPS discovery of the exact issuer, code + S256 PKCE, state and
+nonce, issuer/audience/expiry/signature validation. Only verified-email identities
+explicitly provisioned by issuer and subject may sign in. Claims MUST NOT grant
+roles or operator privileges. Email matching MUST NOT link identities implicitly.
+Unknown identities, suspended users/orgs, and revoked memberships MUST fail closed.
+
+Bootstrap is an explicit installation operation, not a login side effect. Its
+manifest MUST match the configured issuer/org, name user IDs/subjects/roles, and
+MUST NOT overwrite existing links, reactivate membership, or grant global operator.
+
+Browser sessions MUST have high-entropy opaque tokens, stored only as hashes in a
+dedicated table, bounded expiry, and per-request active user/org/membership checks.
+Cookies MUST be Secure, HttpOnly, host-only, SameSite=Lax and Path=/; authentication
+transaction cookies MUST be encrypted, purpose-bound, expire in five minutes, and
+be consumed on callback. No IdP tokens may reach client component props or logs.
+
+All browser-session mutations, including internal approval endpoints outside
+`/api/console`, MUST require the exact configured Console Origin. Missing/null,
+other Page origins and sibling subdomains MUST fail closed. Public machine
+endpoints remain separate and MUST authenticate their own scoped credentials.
+
+Behind a reverse proxy, browser redirect URLs, organization referer checks and
+CLI device verification URLs MUST use the configured Console HTTPS origin in
+OIDC mode. The container request URL, Host and forwarded headers MUST NOT set
+that authority. Local redirect paths MUST reject absolute/protocol-relative
+targets. Browser mutation Origin MUST match that configured origin exactly;
+the internal transport origin is not an allowed browser origin.
+
+Logout MUST revoke the local session and clear its cookie before redirecting via
+the IdP end-session endpoint. Failure of discovery MUST NOT prevent local logout.
+The signed-out screen MUST NOT immediately restart login. Back-channel IdP logout
+is not yet implemented; local authorization revocation is immediate and sessions
+have a bounded lifetime.
+Browser subresource/iframe/fetch requests carrying Fetch Metadata MUST NOT start
+or end an interactive session; only document navigation is accepted. This prevents
+an absent static resource redirect from silently restarting sign-in after logout.
+
+OIDC sign-up and provider org switching MUST NOT create another organization.
+No production behavior, client IdP certification or remote test result is implied
+by unit tests or a local UI preview.

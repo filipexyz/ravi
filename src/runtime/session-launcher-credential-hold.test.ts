@@ -7,10 +7,9 @@ import { holdStartForRuntimeCredential } from "./session-launcher.js";
 const SELECTION = { runtimeProvider: "claude" as const, model: "sonnet", agentId: "main" };
 const SOURCE = { channel: "slack", accountId: "ravi-slack", chatId: "C0TEST" };
 
-function arm(record: Array<{ sessionName: string; userPrompt: boolean }>, notify = true) {
-  return (input: { sessionName: string; userPrompt: boolean }) => {
-    record.push({ sessionName: input.sessionName, userPrompt: input.userPrompt });
-    return notify;
+function arm(record: string[]) {
+  return (input: { sessionName: string }) => {
+    record.push(input.sessionName);
   };
 }
 
@@ -25,23 +24,23 @@ function contents(stash: Map<string, RuntimeUserMessage[]>, sessionName = "s1"):
 describe("holdStartForRuntimeCredential", () => {
   it("keeps a new message whose start found the pool empty and arms the wait", () => {
     const stashedMessages = new Map<string, RuntimeUserMessage[]>();
-    const armed: Array<{ sessionName: string; userPrompt: boolean }> = [];
+    const armed: string[] = [];
     const prompt = { prompt: "continua", source: SOURCE };
     const hold = holdStartForRuntimeCredential(
       { sessionName: "s1", prompt, stashedMessages, holdForRuntimeCredential: arm(armed) },
       [queued(prompt)],
       SELECTION,
     );
-    expect(hold).toEqual({ held: true, notify: true });
+    expect(hold).toEqual({ held: true });
     expect(contents(stashedMessages)).toEqual(["continua"]);
-    expect(armed).toEqual([{ sessionName: "s1", userPrompt: true }]);
+    expect(armed).toEqual(["s1"]);
   });
 
   it("keeps every message that arrived while the start was running, in order, after the ones already held", () => {
     const stashedMessages = new Map<string, RuntimeUserMessage[]>([
       ["s1", [queued({ prompt: "older", source: SOURCE })]],
     ]);
-    const armed: Array<{ sessionName: string; userPrompt: boolean }> = [];
+    const armed: string[] = [];
     const first = { prompt: "first", source: SOURCE };
     const hold = holdStartForRuntimeCredential(
       { sessionName: "s1", prompt: first, stashedMessages, holdForRuntimeCredential: arm(armed) },
@@ -52,17 +51,17 @@ describe("holdStartForRuntimeCredential", () => {
     expect(contents(stashedMessages)).toEqual(["older", "first", "second", "third"]);
   });
 
-  it("does not hold a rebuilt start's messages twice, and only says so again when someone sent something new", () => {
+  it("does not hold a rebuilt start's messages twice", () => {
     const original = queued({ prompt: "first", source: SOURCE });
     const stashedMessages = new Map<string, RuntimeUserMessage[]>([["s1", [original]]]);
-    const armed: Array<{ sessionName: string; userPrompt: boolean }> = [];
+    const armed: string[] = [];
     const rebuilt = { prompt: "rebuilt", source: SOURCE, _resumeStashedMessages: true };
     const quiet = holdStartForRuntimeCredential(
-      { sessionName: "s1", prompt: rebuilt, stashedMessages, holdForRuntimeCredential: arm(armed, false) },
+      { sessionName: "s1", prompt: rebuilt, stashedMessages, holdForRuntimeCredential: arm(armed) },
       [],
       SELECTION,
     );
-    expect(quiet).toEqual({ held: true, notify: false });
+    expect(quiet).toEqual({ held: true });
     expect(stashedMessages.get("s1")).toHaveLength(1);
 
     holdStartForRuntimeCredential(
@@ -71,22 +70,19 @@ describe("holdStartForRuntimeCredential", () => {
       SELECTION,
     );
     expect(contents(stashedMessages)).toEqual(["first", "arrived during start"]);
-    expect(armed).toEqual([
-      { sessionName: "s1", userPrompt: false },
-      { sessionName: "s1", userPrompt: true },
-    ]);
+    expect(armed).toEqual(["s1", "s1"]);
   });
 
   it("never holds an automation turn for a later replay", () => {
     const stashedMessages = new Map<string, RuntimeUserMessage[]>();
-    const armed: Array<{ sessionName: string; userPrompt: boolean }> = [];
+    const armed: string[] = [];
     const prompt = { prompt: "cron run", source: SOURCE, _cron: true };
     const hold = holdStartForRuntimeCredential(
       { sessionName: "s1", prompt, stashedMessages, holdForRuntimeCredential: arm(armed) },
       [queued(prompt)],
       SELECTION,
     );
-    expect(hold).toEqual({ held: false, notify: true });
+    expect(hold).toEqual({ held: false });
     expect(stashedMessages.has("s1")).toBe(false);
     expect(armed).toEqual([]);
   });
@@ -99,7 +95,7 @@ describe("holdStartForRuntimeCredential", () => {
       [queued(prompt)],
       SELECTION,
     );
-    expect(hold).toEqual({ held: false, notify: true });
+    expect(hold).toEqual({ held: false });
     expect(stashedMessages.has("s1")).toBe(false);
   });
 });

@@ -657,7 +657,7 @@ function planComposition(
  * passed on: they open `apps delete`, `apps scaffold` and `apps import-cli` too. An invoker that holds none of these
  * gets the semantic one named, and the child context is refused: it could not have run an app through the gateway.
  */
-const APPS_RUN_ACCESS_FORMS = ["mutate:apps:run", "mutate:apps.run:*", "execute:group:apps_run"] as const;
+export const APPS_RUN_ACCESS_FORMS = ["mutate:apps:run", "mutate:apps.run:*", "execute:group:apps_run"] as const;
 
 export function publicRoutingCapability(invoker: ContextRecord | undefined): string | undefined {
   if (!invoker) return undefined;

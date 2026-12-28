@@ -9,15 +9,17 @@ status: active
 
 # CI Quality Gates Runbook
 
-## When Version And Publish Fails In Git Hooks
+## When An npm Release (SDK or voice) Fails In Git Hooks
 
-Inspect the failing step's commands: `Commit and tag version` also pushes the
-tag and branch, so a failure there is not necessarily a pre-commit failure.
+The CLI no longer has a Version And Publish job: its release is `release-signed.yml` (runbook `design/release-ci-operator.md`). This section applies to `sdk-release.yml` and `voice-release.yml`.
+
+Inspect the failing step's commands: the version commit step also pushes the
+branch, so a failure there is not necessarily a pre-commit failure.
 `REAL_STATE_ACCESS_REFUSED` from a test means missing fixture/launcher isolation.
 Repair both owners; keep the guard and hooks active. Run only the affected
 tests and `bun test src/ci/pre-push.test.ts` locally on the production host.
-After merge, verify final dev CI, the release run, its remote tag and the npm
-`next` version. A green CI or local tag is not a completed release.
+After merge, verify final dev CI, the release run and the npm version under
+its dist-tag. A green CI or local tag is not a completed release.
 
 ## When The Runtime Isolation Regression Fails
 
@@ -41,7 +43,7 @@ gh api repos/<repo>/check-runs/<job_id>/annotations --jq '.[] | .message'
 
 ## Before merging a pull request that touches the launcher or the preload guards
 
-The push run no longer has a macOS job, so the `@next` release waits for none. For a pull request that touches the paths listed in `SPEC.md` (managed runtime launcher, PM2, state boundary and schema fence, retained preload guards, `ci.yml`), read the two macOS jobs on its head before merging. `success` goes on. `cancelled` with no steps is a missing runner: re-run it and wait. `failure` with steps blocks the merge, even when `Quality Gate` is green. Other pull requests need no macOS job to be green.
+The push run no longer has a macOS job, and no release waits for one. For a pull request that touches the paths listed in `SPEC.md` (managed runtime launcher, PM2, state boundary and schema fence, retained preload guards, `ci.yml`), read the two macOS jobs on its head before merging. `success` goes on. `cancelled` with no steps is a missing runner: re-run it and wait. `failure` with steps blocks the merge, even when `Quality Gate` is green. Other pull requests need no macOS job to be green.
 
 ## When The Gate Says A Test File Runs In No CI Job
 
@@ -49,6 +51,7 @@ The push run no longer has a macOS job, so the `@next` release waits for none. F
 
 1. It should run in CI: add its path to a `test:shard-N` script in `package.json`. A directory filter such as `src/watch/` also covers files added later, so prefer it when every test under the directory belongs together; where the directory mixes files with different needs (a preload, a process of their own), list the file in the segment of its neighbours. A file that mocks a shared module with `mock.module` gets its own `bun test` segment, because the mock outlives the file. So does a file that only passes alone because it relies on module state other files also touch (a throttle, a cache, a singleton): the first CI run of several files in one process finds it, and the cheaper fix is to give the test keys of its own. Run `bun test src/ci/test-discovery.test.ts` again. Do not run the whole suite on the production host: CI runs the shard.
    Keep the shards balanced by measured time: the slowest `Tests / shard N` job is the wall clock of every PR. To measure, read the `Tests / shard N` check-runs of a few recent PR heads (`gh api "repos/filipexyz/ravi/commits/<sha>/check-runs?per_page=100"`, completed_at minus started_at) and move whole `bun test` segments from the slowest shard to the fastest; keep `src/cron/ src/automation/` in one segment.
+   When rebalancing, compare the expanded commands and selected files against the base, including multiplicities, supervisors, preloads and timeouts. File discovery alone cannot prove this equivalence. In run 51342213230 on dev, shard 2 ran out of time in the CLI loop after the recovery controls had passed. Keep the two supervised commands of `test:runtime-recovery` together on shard 2 and the rest of `test:runtime-host` on a different shard. Check `src/ci/quality-gate-shards.test.ts` and compare every `Recovery control` label in the job log (one mutant and one restored run per case). These controls run only in Actions.
    A new test file in `src/cli/commands/` whose first letter is not in the globs of `test:cli-commands-1` or `test:cli-commands-2` fails `src/ci/test-discovery.test.ts`: add that letter to the glob list of one of the two scripts.
 2. It must not run in CI (a live test that needs real credentials, a retired gate kept as inert material): add it to `src/ci/test-discovery-exclusions.ts` with the reason, and `runBy` when a package script runs it outside CI (`test:live`). A file that fails today is not a reason by itself: fix it, or link the issue that tracks the fix in the reason.
 3. The gate also fails for the reverse: an exclusion whose file is gone or that CI runs now (delete the line), and a filter that selects nothing (fix the path or delete it).

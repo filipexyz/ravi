@@ -120,6 +120,15 @@ export function dropExpiredMirror(now: number = Date.now()): number {
   );
 }
 
+/** Load the mirror policy on the same read-only snapshot as the chat guard. */
+export function readEgressMirror(db: Database, instanceId: string, now: number) {
+  const stored = readStoredRaviHosts(db, true);
+  return {
+    raviHosts: stored && stored.expiresAt > now ? stored.hosts : [],
+    markedUrls: listMarkedUrlsForInstance(instanceId, now, db),
+  };
+}
+
 /** This org's Ravi hosts from the last mirror; [] once the mirror expired. */
 export function listRaviHosts(now: number = Date.now()): string[] {
   const stored = readStoredRaviHosts(getKnowledgeDb());
@@ -196,8 +205,9 @@ export function listMarkedSectionsForInstance(input: {
 export function listMarkedUrlsForInstance(
   instanceId: string,
   now: number = Date.now(),
+  db: Database = getKnowledgeDb(),
 ): Array<{ host: string; path: string }> {
-  return getKnowledgeDb()
+  return db
     .prepare(
       `SELECT p.host, p.path FROM knowledge_marked_pages p
        WHERE p.expires_at > ? AND EXISTS (SELECT 1 FROM json_each(p.instances_json) WHERE value = ?)
@@ -245,17 +255,25 @@ function clearMirror(db: Database, fts: boolean): void {
   db.exec("DELETE FROM knowledge_marked_pages");
 }
 
-function readStoredRaviHosts(db: Database): StoredRaviHosts | null {
+function readStoredRaviHosts(db: Database, strict = false): StoredRaviHosts | null {
   const raw = readKnowledgeMeta(RAVI_HOSTS_META_KEY, db);
-  if (!raw) return null;
+  if (raw === null) return null;
   try {
     const parsed = JSON.parse(raw) as Partial<StoredRaviHosts>;
+    if (
+      strict &&
+      (!Array.isArray(parsed.hosts) ||
+        parsed.hosts.some((host) => typeof host !== "string") ||
+        !Number.isFinite(parsed.expiresAt))
+    )
+      throw new Error("Invalid knowledge mirror hosts");
     if (!Array.isArray(parsed.hosts) || typeof parsed.expiresAt !== "number") return null;
     return {
       hosts: parsed.hosts.filter((host): host is string => typeof host === "string"),
       expiresAt: parsed.expiresAt,
     };
-  } catch {
+  } catch (error) {
+    if (strict) throw error;
     return null;
   }
 }

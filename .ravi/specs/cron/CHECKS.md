@@ -1,5 +1,20 @@
 # Cron / CHECKS
 
+- In `src/runtime/session-trace.test.ts`, serialize the launch prompt and reopen the stores after isolated admission. Require one tracked publication after inbound sync selects the same output again. Verify the pending emission, queued synthetic receipt and idempotent settlement. Include a valid group alias and a threaded output on a second channel. Silent runs with and without a binding require no delivery.
+- Require zero publications, no current source and `missing_target` for a moved, replaced or reselected output (including same-millisecond detach and reattach), a different input, stale session generation or agent, expired session, missing admission, or mismatched source, account, channel, chat, instance or thread. A previous worker destination cannot substitute. Reject lookups under a different job, worker or after the turn terminal.
+
+- In `src/runtime/session-trace.test.ts`, dispatch a missing explicit reply session with an attached default chat through the request builder and host. Require zero publications, a successful turn, dropped delivery and a retained one-shot. Control for silence, a valid named session and default routing. Check media without assistant text is registered and emitted before the terminal.
+- In `src/cron/runner-thread.test.ts`, use the real open-child check with a controlled clock, change the schedule during the run, then verify exactly one subsequent admission for every, cron and at. Race the schedule edit against admission and count sessions. Check the reply obligation at binding and in `src/channels/slack/automation-surface.test.ts` at publication.
+- In `src/cron/delivery.test.ts`, verify both orders of registration failure and concrete loss, queued refusal, multiple receipts, unmatched reasons and missing job ids. Check repeated delivery failures in `src/cron/failure-notification.test.ts`.
+
+- With a controlled clock in `src/cron/runner.test.ts`, count admissions and prompts across a database reopen and two due passes before reconciliation for both an interval with delete-after and an early manual one-shot. Cover late confirmation, drop, expiry, a stale due row, explicit manual retry and normal recurrence. Migration in `src/router/router.test.ts` must consume only the outstanding one-shot.
+- After a failed turn, `src/cron/delivery.test.ts` must reconcile queued sends, final refusals and expiration in both event orders without replacing the error or claiming a second notice. In `src/cli/commands/cron-commands.test.ts` inspect text for queued, delivered, silent and doubly failed runs.
+
+- In `src/runtime/session-trace.test.ts`, refuse the registration write with a SQLite trigger. Require exactly one authorized publication without a tracking reference, an ok turn, unknown delivery and a retained failed one-shot on both live and recovered terminals. Cover unresolved source and declared destination separately from suppressed, headless and silent turns. Check launch and continuation intent in `src/cron/runner.test.ts` and `src/runtime/delivery-queue.test.ts`.
+- Check that a stale refusal cannot preempt a live claim or a confirmed send in `src/cron/delivery.test.ts`. Exercise the runner’s periodic pass just before, at and after expiry in `src/cron/runner.test.ts` and require only one notice and one prompt.
+- Reproduce a missing instance in both orders through the gateway and runner in `src/gateway-session-trace.test.ts`. Check publication and silence in `src/runtime/session-trace.test.ts`, matching, queue receipts, expiry and overlap in `src/cron/delivery.test.ts`, restart and child closure in the runner suites, migration in `src/router/router.test.ts` and text and JSON inspection in `src/cli/commands/cron-commands.test.ts`.
+
+- `src/runtime/session-trace.test.ts` checks terminal failure after tool use with 0, 1 and 3 successors and distinguishes replay from successor-only restarts after interruption. It forces response failure after completed tools and verifies one recoverable interruption, successor preservation and single settlement. `src/runtime/delivery-queue.test.ts` checks that adjacent non-cron input never shares an admitted turn in either order, with or without a channel binding. `src/cron/runner-thread.test.ts` checks 35/50/65-minute turns, scheduled admission, concurrent and late terminals, replay-safe reconciliation after DB reopen, and a failed row followed by a recoverable terminal.
 - Router migration MUST create `cron_runs` without replaying existing jobs and preserve pending run identity and admitted notification owner across job deletion and DB reopen (`src/router/router.test.ts`).
 
 ## Test State MUST Be Isolated
@@ -24,6 +39,41 @@
   main session's prompt, with the cron authority it carried, whenever the message
   does not reach the operator, also when the owner has a chat. Run the files
   separately if module mocks are shared.
+
+## Unproven Ownership MUST Hold, Not Disable
+
+Proven by a named test today:
+
+- `src/link/connector-turn.test.ts` ("tells apart an owner shown not to be the operator
+  from one that could not be checked"): `operator` and a contact bound to the active
+  user are `operator`; a contact bound to another user, `agent:helper` and NULL are
+  `not-operator`; a null binding, no active login and a throwing reader are `unproven`
+  with `binding_unreadable_or_expired`, `active_login_unreadable` and `resolution_error`.
+  `cronOwnerActsAsOperator` is asserted false only for the null binding.
+- `src/cron/runner.test.ts`: an `unproven` shell job stays enabled, does not execute, records
+  no run and sends no notice with no login and no binding, and stays enabled and sends no
+  notice with a login and no binding (that case does not assert the absence of a run);
+  a due one is pushed back at least 5 minutes at `start()` and, once the owner is proven,
+  runs by a manual `triggerJob`; contact-owned `not-operator` jobs (a binding naming another
+  user) still disable and notify.
+- `src/cron/cron-db.test.ts`: `dbDeferShellJobForOwner` moves a due, enabled shell job of the
+  same owner only later, leaves `lastRunAt`/`lastStatus` alone, and does nothing after the
+  owner changed or on a disabled job.
+- `src/cli/commands/cron-commands.test.ts`: an enabled `unproven` job shows
+  `ownershipError: CRON_SHELL_OWNER_UNPROVEN`, `runsAsOperator: false` and `owner-unproven`
+  in JSON and text, without mutating rows.
+
+Stated by this SPEC but not yet proven by a named test (pending; do not read the lines
+above as covering them):
+
+- resumption by the scheduler timer (`runDueJobs`), not only by a manual trigger, with
+  a controlled clock and the exact retry instant;
+- the once-an-hour log limit, and a disabled job with an unproven owner in the runner;
+- `retryInMs` in the log only when the next run was actually written;
+- the verdict for `unknown`, and for an org that differs while the user matches;
+  `cronOwnerActsAsOperator` false for no login and for a throwing reader;
+- the `execution_type = 'shell'` and `next_run_at IS NOT NULL` guards of the defer UPDATE,
+  and a concurrent reschedule between the read and the UPDATE.
 
 ## Distant Jobs MUST NOT Overflow The Timer
 
@@ -141,7 +191,7 @@ RAVI_CONTEXT_KEY=<viewer-ctx> ravi cron disable <other-agent-job-id> --json
 
 ## Thread mode
 
-- `bun test src/cron/runner-thread.test.ts` MUST cover: a fresh child per run, named after the run id, with the job's authority and no source; silent close and runtime release; one automatic return read from the run's own history; `@@SILENT@@` closing silently; no second return after an explicit close; one classified error return on failure (raw provider text absent); another agent's parent refused with no child; the main-session fallback; a scheduled run skipped while the previous one is open; a stale run closed as failed; pruning removing sessions too.
+- `bun test src/cron/runner-thread.test.ts` MUST cover: a fresh child per run, named after the run id, with the job's authority and no source; silent close and runtime release; one automatic return read from the run's own history; `@@SILENT@@` closing silently; no second return after an explicit close; one classified error return on failure (raw provider text absent); another agent's parent refused with no child; the main-session fallback; a scheduled run skipped while the previous one is open; a stale run closed as failed; a run whose turn a restart dropped held at 35 min (no verdict yet), closed at 50 min after the real orphaned-turn recovery's `defer_next_schedule` verdict with its admission failed and the next slot run, and the new run still holding the slot at 65 min; such a run kept open when its session ran a later turn; the background reconcile closing it once and nothing on a second pass; pruning removing sessions too.
 - `bun test src/cli/commands/sessions-automation-run.test.ts` MUST cover `close-thread --return` (delivered once, `THREAD_CLOSED` after), the silent close, `report` keeping the run open, and the Slack-only wait flags refused.
 - `bun test src/cli/commands/cron-commands.test.ts` MUST cover `--thread`, `--report-to`, the refused pairs on `cron add` and on `cron set agent|reply-session`, the usage errors, and the `--isolated` warning.
 - `bun test src/router/router.test.ts -t "automation child-run"` MUST create the child-run table on reopen and refuse unknown states.
@@ -149,6 +199,15 @@ RAVI_CONTEXT_KEY=<viewer-ctx> ravi cron disable <other-agent-job-id> --json
 - `bun test src/triggers/__tests__/runner-thread.test.ts` MUST cover: a `--thread` fire in a fresh run-id-named session with no source (not the creator's frozen chat) and no owner lending; a fire skipped while the previous run is open; the run's reply returned once when its turn ends and the runtime released; one classified error on a failed turn; no run when the report-to session belongs to another agent.
 - `bun test src/cli/commands/triggers.test.ts` MUST cover the `--thread` conflicts, the `--session isolated` deprecation warning and its Bases exception, and the report-to pairing.
 - Each guard of thread mode is killed by a test: the run session counted as trigger-originated (`isTriggerOriginatedEvent`), the trigger watcher leaving cron runs alone, the fire-time refusal of an unstable parent, the `triggers set` mode conflicts before authorization, and the `--report-to` the caller may not modify read as not found (cron and triggers).
+- `bun test src/cron/failure-notification.test.ts` MUST show an agent-owned job's failure told once to that agent's main session (not to a chat, joined within the window, bounded retry then `owner_agent_unreachable`, one digest for several jobs, free-text job name kept on one bounded line) and an unknown-owner failure settled with no message.
 - `bun test src/cron/failure-notification.test.ts` MUST cover the undelivered-return notice (sent once with the origin and where to look, inbox item per run, nothing for an unowned run, settled with no reachable chat); `bun test src/cron/runner-thread.test.ts` MUST show the leader's reconciliation telling a trigger's owner.
 - `bun test src/cron/failure-notification.test.ts` MUST show the undelivered-return window: 24 losses of one origin send one message, another origin its own, and the next loss after the window counts the 24; a contact owner gets no command and no internal name. `bun test src/automation/child-runs.test.ts` MUST loop over every control but tab (C0, DEL, C1) and LS/PS and find every line of the run's text quoted.
 - `bun test src/channels/slack/automation-surface.test.ts` MUST show a run's Slack thread starting with the run's launch (the job's envelope, no bootstrap origin, the thread as source), the run bound to the thread's session, nothing published on a replayed finalization, the launch published on a creation retried after a failed publish (same message id), nothing started in the late thread of a closed run or of a run whose row is gone (and that thread closed), the run closed without a return when a person closes its thread, no surface for a parent with no Slack chat, and a parent answering in WhatsApp with a Slack chat attached for input never shown in Slack; `src/channels/slack/thread-turn-health.test.ts` MUST show no `thread.attention` for a run's failed turn while an ordinary thread beside it still gets its notice; `src/automation/child-runs.test.ts` MUST show a stale run reported as stale-closed even when its error return could not be published, the launch handed back until `markChildRunLaunched`, no bind on a closed run, a surface that refused to close asked again by reconciliation and its run kept until then (pruned after a day); `src/cron/runner-thread.test.ts` and `src/triggers/__tests__/runner-thread.test.ts` MUST show a thread job or trigger headless unless it asked for visible runs, a visible run publishing nothing until bound with the visible prompt note, the trigger's launch without owner lending, the outcome/close after the bound turn, a visible fire's thread session counted as trigger-originated (a cron run's not), and a stale visible cron run failing its admission so a one-shot is deleted after a later success; the CLI tests MUST refuse `--visible` without `--thread`, keep `threadVisible` absent unless asked, refuse `visible` on a non-thread job or trigger and turn it off when leaving thread mode; `src/router/router.test.ts -t automation` MUST rebuild a first-version table with its rows. Each guard is proven by a mutant that undoes it and fails these tests.
+
+### Child execution identity
+
+Run `bun test src/cron/closed-run-turn-gate.test.ts` with synthetic state and mocked transports. Cover the runner's return, late JobsRunner notification, queue, abort stash, debounce, release after a name change, retention deleting both run and session, and task and credential wakeups. Assert no start or session recreation after prune and preserve the new owner's stash, snapshot and start after a name change. Keep an ordinary conversation and an open run as positive controls.
+
+For COR-N2, deliver visible job outcomes with and without a wire execution ID before and after pruning. Exercise jobs from both sides of closure and an unbound historical row. Verify zero starts from stale outcomes, human admission throughout and an independent job start after pruning.
+
+For 5039064433, give a closed visible run's name to an ordinary session. Create an independent job, return the name and prune. Check the independent job remains unbound even if registration later supplies a matching context. Exercise historical jobs with matching, foreign and absent turn evidence. Only the matching historical job may acquire the execution ID. Verify completion in the ordinary session.

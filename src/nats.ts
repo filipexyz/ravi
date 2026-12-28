@@ -9,16 +9,24 @@
 
 import { connect, type Msg, type NatsConnection, type Subscription, StringCodec } from "nats";
 import { natsConnectAuth, type NatsRole } from "./nats-auth.js";
+import { isInstalledRaviPackage } from "./db/state-boundary.js";
+import { natsTargetOptions } from "./nats-target.js";
 import { redactNatsUrl } from "./security/nats-exposure.js";
 import { logger } from "./utils/logger.js";
 
 const log = logger.child("nats");
 const sc = StringCodec();
 
-const DEFAULT_URL = process.env.NATS_URL || "nats://127.0.0.1:4222";
+const installedUrl = process.env.NATS_URL || "nats://127.0.0.1:4222";
+
+function defaultNatsUrl(): string {
+  // Keep the installed boot setting. Tests can close one fixture and select another in this process.
+  return isInstalledRaviPackage() && process.env.NODE_ENV !== "test" ? installedUrl : (process.env.NATS_URL ?? "");
+}
 
 let nc: NatsConnection | null = null;
-let connecting: { promise: Promise<void>; failureLogged: boolean } | null = null;
+let fixtureUrl: string | undefined;
+let connecting: { promise: Promise<void>; failureLogged: boolean; url: string } | null = null;
 let explicitConnect = false;
 
 /**
@@ -28,10 +36,11 @@ let explicitConnect = false;
  * to handle PM2 parallel startup where NATS might not be ready yet.
  */
 export async function connectNats(
-  url = DEFAULT_URL,
+  url = defaultNatsUrl(),
   opts?: { explicit?: boolean; retry?: boolean; quiet?: boolean; role?: NatsRole },
 ): Promise<void> {
-  const maxRetries = opts?.retry !== false && opts?.explicit ? 30 : 1;
+  const target = natsTargetOptions(url, isInstalledRaviPackage());
+  const maxRetries = !target.ignoreClusterUpdates && opts?.retry !== false && opts?.explicit ? 30 : 1;
   const retryInterval = 2000;
 
   // This process's role credential, when the host has one. A credential file
@@ -41,12 +50,13 @@ export async function connectNats(
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
     try {
       nc = await connect({
-        servers: url,
         reconnect: true,
+        ...target,
         maxReconnectAttempts: -1,
         ...(auth.user ? { user: auth.user, pass: auth.pass } : {}),
       });
 
+      fixtureUrl = target.ignoreClusterUpdates ? url : undefined;
       if (opts?.explicit) explicitConnect = true;
 
       log.info("Connected to NATS", {
@@ -96,11 +106,12 @@ export function isExplicitConnect(): boolean {
  * per attempt, even when they join an attempt a quiet caller started.
  */
 export async function ensureConnected(opts?: { quiet?: boolean }): Promise<NatsConnection> {
-  if (nc) return nc;
+  if (nc) return getNats();
   if (!connecting) {
     const quiet = opts?.quiet === true;
     // A loud attempt logs its own failure inside connectNats.
-    const next = { failureLogged: !quiet, promise: connectNats(DEFAULT_URL, { quiet }) };
+    const url = defaultNatsUrl();
+    const next = { url, failureLogged: !quiet, promise: connectNats(url, { quiet }) };
     next.promise = next.promise.finally(() => {
       if (connecting === next) connecting = null;
     });
@@ -112,11 +123,11 @@ export async function ensureConnected(opts?: { quiet?: boolean }): Promise<NatsC
   } catch (err) {
     if (!opts?.quiet && !attempt.failureLogged) {
       attempt.failureLogged = true;
-      log.error("Failed to connect to NATS after all retries", { url: redactNatsUrl(DEFAULT_URL), attempts: 1 });
+      log.error("Failed to connect to NATS after all retries", { url: redactNatsUrl(attempt.url), attempts: 1 });
     }
     throw err;
   }
-  return nc!;
+  return getNats();
 }
 
 export function isSessionResponseTopic(topic: string): boolean {
@@ -125,6 +136,8 @@ export function isSessionResponseTopic(topic: string): boolean {
 
 export function getNats(): NatsConnection {
   if (!nc) throw new Error("NATS not connected — call connectNats() first");
+  // A nested fixture must never reuse its parent's lazy connection.
+  if (fixtureUrl) natsTargetOptions(fixtureUrl, false);
   return nc;
 }
 
@@ -396,12 +409,16 @@ export async function closeNats(options: { drainTimeoutMs?: number } = {}): Prom
   }
   if (nc) {
     const current = nc;
-    if (options.drainTimeoutMs && options.drainTimeoutMs > 0) {
-      await drainWithTimeout(current, options.drainTimeoutMs);
-    } else {
-      await current.drain();
+    // Fixtures never reconnect. A terminal fixture has nothing left to drain.
+    if (!fixtureUrl || !current.isClosed()) {
+      if (options.drainTimeoutMs && options.drainTimeoutMs > 0) {
+        await drainWithTimeout(current, options.drainTimeoutMs);
+      } else {
+        await current.drain();
+      }
     }
     nc = null;
+    fixtureUrl = undefined;
     explicitConnect = false;
     log.info("NATS connection closed");
   }

@@ -8151,6 +8151,19 @@ class RuntimeCredentialsNamespace {
     );
   }
 
+  Future<RuntimeCredentialsRenameReturn> rename(String id, String label, [RuntimeCredentialsRenameOptions options = const RuntimeCredentialsRenameOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["id"] = RaviJson.from(id);
+    requestBody["label"] = RaviJson.from(label);
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["runtime", "credentials"],
+      command: "rename",
+      body: requestBody,
+      decode: runtimeCredentialsRenameReturnFromJson,
+    );
+  }
+
   Future<RuntimeCredentialsResetHealthReturn> resetHealth(String id) async {
     final requestBody = <String, RaviJson>{};
     requestBody["id"] = RaviJson.from(id);
@@ -8183,6 +8196,19 @@ class RuntimeCredentialsNamespace {
       command: "status",
       body: requestBody,
       decode: runtimeCredentialsStatusReturnFromJson,
+    );
+  }
+
+  Future<RuntimeCredentialsUsageReturn> usage([String? id]) async {
+    final requestBody = <String, RaviJson>{};
+    if (id != null) {
+      requestBody["id"] = RaviJson.from(id);
+    }
+    return _transport.callJson(
+      groupSegments: const ["runtime", "credentials"],
+      command: "usage",
+      body: requestBody,
+      decode: runtimeCredentialsUsageReturnFromJson,
     );
   }
 }
@@ -10496,6 +10522,18 @@ class SlackNamespace {
       command: "files-list",
       body: requestBody,
       decode: slackFilesListReturnFromJson,
+    );
+  }
+
+  Future<SlackFilesReadReturn> filesRead(String ref, [SlackFilesReadOptions options = const SlackFilesReadOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["ref"] = RaviJson.from(ref);
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["slack"],
+      command: "files-read",
+      body: requestBody,
+      decode: slackFilesReadReturnFromJson,
     );
   }
 

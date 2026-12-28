@@ -5,7 +5,7 @@
  * ("essa PR ainda existe e ainda vive?"):
  *
  * 1. Resolver pendências. `gh pr create` registra intenção sem número, porque o
- *    número nasce durante a execução. O tick seguinte descobre a PR pelo cwd.
+ *    número nasce durante a execução. O tick verifica a PR pelo número confirmado na saída.
  * 2. Remover acompanhamento de PR morta. Trigger não tem TTL, então sem isso cada
  *    PR já fechada deixa um trigger eterno avaliando filtro em todo evento.
  *
@@ -24,7 +24,8 @@ import {
   type TriggerInput,
 } from "../triggers/index.js";
 import { validateFilter } from "../triggers/filter.js";
-import { removeWatch as removeWatchOperation, listWatchRecords } from "../watch/index.js";
+import { listWatchRecords } from "../watch/index.js";
+import { localWatchPauseCode } from "../watch/local-state.js";
 import type { WatchRecord } from "../watch/types.js";
 import { nats } from "../nats.js";
 import { logger } from "../utils/logger.js";
@@ -37,6 +38,7 @@ import {
   ghFollowDeliveryPatch,
   ghFollowReplyTargetPatch,
   isGhFollowManagedWatch,
+  retireGhFollowWatch,
   isSupersededGhFollowFilter,
   isSupersededGhFollowMessage,
 } from "./gh-watch.js";
@@ -45,7 +47,7 @@ import {
   dropExpiredPendingGhFollows,
   readPendingGhFollows,
   type PendingGhFollow,
-  writePendingGhFollows,
+  consumePendingGhFollows,
 } from "./gh-follow-pending.js";
 
 const log = logger.child("gh-follow");
@@ -73,9 +75,9 @@ export interface GhFollowMaintenanceDeps {
   deleteTrigger?: (id: string) => boolean;
   updateTrigger?: (id: string, updates: Partial<TriggerInput>) => unknown;
   listWatches?: () => WatchRecord[];
-  removeWatch?: (id: string) => Promise<boolean>;
+  retireWatch?: typeof retireGhFollowWatch;
   ensureFollow?: typeof ensureGhWatchFollow;
-  ensureWatches?: (repo: string) => Promise<unknown>;
+  ensureWatches?: (repo: string, options: { retireWatch: typeof retireGhFollowWatch }) => Promise<unknown>;
   resolvePrNumber?: (entry: PendingGhFollow) => number | null | Promise<number | null>;
   /** States of the repo's PRs; must cover `followed` (the PRs a follow names), not only the recent ones. */
   listPrStates?: (repo: string, followed: number[]) => Map<number, string> | null | Promise<Map<number, string> | null>;
@@ -94,7 +96,7 @@ export function selectOrphanGhFollowWatches(watches: WatchRecord[], remainingTri
   return watches.filter((watch) => {
     if (watch.placement !== "local" || watch.status !== "active") return false;
     if (!isGhFollowManagedWatch(watch)) return false;
-    return !remainingTriggerRepos.has(watch.resourceRef);
+    return !remainingTriggerRepos.has(watch.resourceRef) && !localWatchPauseCode(watch);
   });
 }
 
@@ -190,13 +192,76 @@ async function runGh(args: string[], options: { cwd?: string; timeout: number })
   return String(stdout);
 }
 
-async function defaultResolvePrNumber(entry: PendingGhFollow): Promise<number | null> {
-  if (!entry.cwd) return null;
+export async function resolvePendingPrNumber(entry: PendingGhFollow, lookup = runGh): Promise<number | null> {
+  const { head, target, repo } = entry;
+  // A legacy row could describe a creation. Never promote it from a listing.
+  if (!target) return null;
+  const matchesHead = (pr: {
+    headRefName?: string;
+    headRepositoryOwner?: { login?: string };
+    headRepository?: { name?: string };
+    baseRefName?: string;
+  }) =>
+    head &&
+    pr?.headRefName === head.branch &&
+    pr.headRepositoryOwner?.login?.toLowerCase() === head.owner.toLowerCase() &&
+    (!head.repository || pr.headRepository?.name?.toLowerCase() === head.repository.toLowerCase()) &&
+    (head.base === undefined || pr.baseRefName === head.base);
   try {
-    const raw = await runGh(["pr", "view", "--json", "number", "-q", ".number"], { cwd: entry.cwd, timeout: 8_000 });
-    const value = Number.parseInt(raw.trim(), 10);
-    return Number.isFinite(value) ? value : null;
-  } catch {
+    if (target.kind === "create") {
+      const { number, base } = target;
+      if (!number) return null;
+      const pr = JSON.parse(
+        await lookup(
+          [
+            "pr",
+            "view",
+            String(number),
+            "--repo",
+            repo,
+            "--json",
+            "number,url,state,headRefName,headRepositoryOwner,headRepository,baseRefName",
+          ],
+          { timeout: 8000 },
+        ),
+      );
+      if (
+        pr?.number !== number ||
+        pr.state !== "OPEN" ||
+        pr.url?.toLowerCase() !== ("https://github.com/" + repo + "/pull/" + number).toLowerCase() ||
+        (base !== undefined && pr.baseRefName !== base) ||
+        (head && !matchesHead(pr))
+      )
+        return null;
+      return number;
+    }
+    if (!head) return null;
+    // A positional gh pr view selector interprets numeric branch names as
+    // PR numbers. List open heads instead, then disambiguate forks locally.
+    const limit = 100;
+    const args = [
+      "pr",
+      "list",
+      "--repo",
+      entry.repo,
+      "--head",
+      head.branch,
+      "--state",
+      "open",
+      "--limit",
+      String(limit),
+      "--json",
+      "number,headRefName,headRepositoryOwner,headRepository,baseRefName",
+    ];
+    if (head.base) args.push("--base", head.base);
+    const rows = JSON.parse(await lookup(args, { timeout: 8000 }));
+    if (!Array.isArray(rows) || rows.length >= limit) return null;
+    const matches = rows.filter(matchesHead);
+    const number = matches.length === 1 ? matches[0].number : null;
+    return Number.isSafeInteger(number) && number > 0 ? number : null;
+  } catch (error) {
+    // The observer runs before creation, so the branch may not have a PR yet.
+    log.debug("Pending PR lookup will retry within its TTL", { repo: entry.repo, error });
     return null;
   }
 }
@@ -279,14 +344,12 @@ async function defaultListRecentPrStates(repo: string): Promise<Map<number, stri
 
 export async function runGhFollowMaintenance(deps: GhFollowMaintenanceDeps = {}): Promise<GhFollowMaintenanceResult> {
   const now = deps.now ?? (() => Date.now());
-  const readPending = deps.readPending ?? (() => readPendingGhFollows());
-  const writePending = deps.writePending ?? ((entries: PendingGhFollow[]) => writePendingGhFollows(entries));
+  const readPending = deps.readPending ?? readPendingGhFollows;
   const listTriggers = deps.listTriggers ?? dbListTriggers;
   const deleteTrigger = deps.deleteTrigger ?? dbDeleteTrigger;
   const updateTrigger = deps.updateTrigger ?? dbUpdateTrigger;
   const ensureFollow = deps.ensureFollow ?? ensureGhWatchFollow;
-  const ensureWatches = deps.ensureWatches ?? ensureFollowWatchProducer;
-  const resolvePrNumber = deps.resolvePrNumber ?? defaultResolvePrNumber;
+  const resolvePrNumber = deps.resolvePrNumber ?? resolvePendingPrNumber;
   const listPrStates = deps.listPrStates ?? defaultListPrStates;
   const emitRefresh = deps.emitTriggersRefresh ?? (() => nats.emit("ravi.triggers.refresh", {}));
 
@@ -318,13 +381,25 @@ export async function runGhFollowMaintenance(deps: GhFollowMaintenanceDeps = {})
   }
 
   // 1. Pendências: `gh pr create` sem número.
-  const pending = readPending();
-  const expired = pending.length - dropExpiredPendingGhFollows(pending, now()).length;
-  let remaining = dropExpiredPendingGhFollows(pending, now());
-  result.pendingDropped = expired;
-
-  const stillPending: PendingGhFollow[] = [];
-  for (const entry of remaining) {
+  let queueAvailable = true;
+  const unavailable = (error: unknown) => {
+    queueAvailable = false;
+    result.errors += 1;
+    log.warn("Pending follow queue unavailable, suspending automatic retirement for this tick", { error });
+  };
+  const readQueue = () => {
+    try {
+      return readPending();
+    } catch (error) {
+      unavailable(error);
+      return null;
+    }
+  };
+  const pending = readQueue() ?? [];
+  const timestamp = now();
+  const active = dropExpiredPendingGhFollows(pending, timestamp);
+  const stillPending = new Set<PendingGhFollow>();
+  for (const entry of active) {
     let prNumber: number | null = null;
     try {
       prNumber = await resolvePrNumber(entry);
@@ -334,29 +409,57 @@ export async function runGhFollowMaintenance(deps: GhFollowMaintenanceDeps = {})
     }
     if (prNumber === null) {
       // Ainda não existe (ou não deu pra ver): tenta no próximo tick.
-      stillPending.push(entry);
+      stillPending.add(entry);
       continue;
     }
     try {
-      await ensureFollow({
-        repo: entry.repo,
-        prNumber,
-        context: {
-          agentId: entry.agentId,
-          sessionName: entry.sessionName,
-          sessionKey: entry.sessionKey,
-          source: entry.source,
+      await ensureFollow(
+        {
+          repo: entry.repo,
+          prNumber,
+          context: {
+            agentId: entry.agentId,
+            sessionName: entry.sessionName,
+            sessionKey: entry.sessionKey,
+            source: entry.source,
+          },
         },
-      });
+        // Registration may create a producer. Defer retirement until the queue
+        // commit succeeds and all known follows are reconciled below.
+        { retireWatch: () => false },
+      );
       result.pendingResolved += 1;
     } catch (error) {
       log.warn("Could not create follow trigger for resolved PR", { repo: entry.repo, prNumber, error });
-      stillPending.push(entry);
+      stillPending.add(entry);
       result.errors += 1;
     }
   }
-  remaining = stillPending;
-  if (remaining.length !== pending.length) writePending(remaining);
+  // Another observation can replace the same (repo, cwd) while resolution awaits
+  // GitHub. Consume only the exact expired or resolved entries from this pass.
+  let remaining = pending;
+  if (stillPending.size !== pending.length) {
+    let lockedSnapshot: PendingGhFollow[] = [];
+    try {
+      const { remaining: latest, consumed } = consumePendingGhFollows(
+        pending.filter((entry) => !stillPending.has(entry)),
+        () => {
+          lockedSnapshot = readPending();
+          return lockedSnapshot;
+        },
+        deps.writePending,
+      );
+      remaining = latest;
+      // A concurrent replacement can also supersede an expired observation.
+      result.pendingDropped = consumed.length - dropExpiredPendingGhFollows(consumed, timestamp).length;
+      if (result.pendingDropped)
+        log.warn("Pending PR follows expired without registration", { count: result.pendingDropped });
+    } catch (error) {
+      unavailable(error);
+      // A write failure cannot invalidate a successful locked read for positive repairs.
+      remaining = dropExpiredPendingGhFollows(lockedSnapshot, timestamp);
+    }
+  }
 
   // 2. Triggers de PR morta.
   const triggers = listTriggers().filter((trigger) => parseGhFollowTriggerName(trigger.name ?? "") !== null);
@@ -442,9 +545,14 @@ export async function runGhFollowMaintenance(deps: GhFollowMaintenanceDeps = {})
   // caso do CI local) fica mudo para sempre: o follow só garantia watch na hora
   // em que nascia. Reparar aqui também é o que faz uma correção de declaração de
   // eventos chegar em acompanhamentos antigos.
+  // One failed read vetoes both paths for the rest of this tick, even
+  // if another process restores the queue before the next candidate.
+  const retireWatch: typeof retireGhFollowWatch = (selected, eligible) =>
+    queueAvailable && (deps.retireWatch ?? retireGhFollowWatch)(selected, eligible, readQueue);
+  const ensureWatches = deps.ensureWatches ?? ensureFollowWatchProducer;
   for (const repo of inUseRepos) {
     try {
-      const ensured = (await ensureWatches(repo)) as { ciWatchId?: string | null } | undefined;
+      const ensured = (await ensureWatches(repo, { retireWatch })) as { ciWatchId?: string | null } | undefined;
       // Criar o watch pode falhar sem lançar (o reconciliador engole o erro e
       // devolve ciWatchId nulo). Contar isso como sucesso esconderia o repo mudo.
       if (ensured && "ciWatchId" in ensured && !ensured.ciWatchId) {
@@ -459,14 +567,22 @@ export async function runGhFollowMaintenance(deps: GhFollowMaintenanceDeps = {})
     }
   }
 
-  const orphans = selectOrphanGhFollowWatches(
-    (deps.listWatches ?? (() => listWatchRecords({ status: "active", limit: 500 }).items))(),
-    inUseRepos,
-  );
-  const removeWatch = deps.removeWatch ?? removeWatchOperation;
+  const orphans = queueAvailable
+    ? selectOrphanGhFollowWatches(
+        (deps.listWatches ?? (() => listWatchRecords({ status: "active", limit: 500 }).items))(),
+        inUseRepos,
+      )
+    : [];
   for (const watch of orphans) {
     try {
-      if (await removeWatch(watch.id)) result.watchesRemoved += 1;
+      const retired = retireWatch(
+        watch,
+        (current, claims) =>
+          !listTriggers().some(
+            (trigger) => parseGhFollowTriggerName(trigger.name ?? "")?.repo === current.resourceRef,
+          ) && !claims.some((entry) => entry.repo === current.resourceRef),
+      );
+      if (retired) result.watchesRemoved += 1;
     } catch (error) {
       log.warn("Could not remove orphan follow watch", { watchId: watch.id, error });
       result.errors += 1;

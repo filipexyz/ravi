@@ -12,7 +12,14 @@ import {
   parseDecisionScope,
   sameDecisionScope,
 } from "../../decisions/model.js";
-import { validateDecisionAsk, validateDecisionAnswer } from "../../decisions/store.js";
+import {
+  decisionAttribution,
+  decisionRetirement,
+  validateDecisionAsk,
+  validateDecisionAnswer,
+} from "../../decisions/store.js";
+import type { Decision } from "../../decisions/types.js";
+import { formatDecisionChoice, parseDecisionChoice } from "../../decisions/question.js";
 import {
   resolveDecisionOrigin,
   requireVisibleDecision,
@@ -21,12 +28,14 @@ import {
   askDecision,
   answerDecision,
   checkDecisionAnswer,
+  resolveChosenAnswer,
   checkSupersede,
   supersedeDecision,
   decisionHistory,
 } from "../../decisions/service.js";
 import {
   decisionDeliveries,
+  decisionPresentationSummary,
   reconcileDecisionDeliveries,
   resetFailedDecisionDeliveries,
   validateDeliveryResolution,
@@ -47,10 +56,26 @@ export const decisionSchema = z.object({
   ownerType: z.enum(["human", "agent", "unassigned"]),
   ownerId: z.string().nullable(),
   ask: z.string(),
+  choice: z
+    .object({
+      kind: z.enum(["single", "yes_no"]),
+      question: z.string(),
+      options: z.array(
+        z.object({
+          id: z.string(),
+          label: z.string(),
+          fullText: z.string(),
+          risk: z.enum(["none", "irreversible", "unknown"]),
+        }),
+      ),
+      recommendation: z.object({ text: z.string(), optionId: z.string().nullable() }).nullable(),
+    })
+    .nullable(),
   askedBy: z.string().nullable(),
   askedAt: z.number(),
   revisedAt: z.number(),
   answer: z.string().nullable(),
+  answerChoiceId: z.string().nullable(),
   answeredBy: z.string().nullable(),
   answeredAt: z.number().nullable(),
   blocks: z.boolean(),
@@ -78,6 +103,20 @@ const mutationSchema = z.object({
   deliveries: z.array(deliverySchema),
 });
 const detailSchema = mutationSchema.extend({
+  presentationSummary: z
+    .object({
+      revision: z.number(),
+      counts: z.object({
+        pending: z.number(),
+        sending: z.number(),
+        sent: z.number(),
+        closed: z.number(),
+        unknown: z.number(),
+        failed: z.number(),
+      }),
+      guidance: z.string().nullable(),
+    })
+    .nullable(),
   history: z.array(
     z.object({
       id: z.number(),
@@ -99,6 +138,28 @@ function parseSince(raw: string): number {
       2,
     );
   return at;
+}
+
+function decisionReceipt(decision: Decision): string {
+  if (decision.answeredAt === null) {
+    const retired = decisionRetirement(decision);
+    if (!retired) return "Waiting for an explicit answer.";
+    const status = { closed: "Closed", acknowledged: "Acknowledged", replaced: "Superseded" };
+    return status[retired] + " without an answer · " + new Date(decision.updatedAt).toISOString();
+  }
+  if (decision.origin.type === "task") return decision.answer ?? "";
+  const actor = decisionAttribution(decision);
+  const by = actor
+    ? {
+        owner_card: "Verified owner on card",
+        ravi: "Ravi",
+        ravi_recorded:
+          actor.sourceExtent === "whole" ? "Owner message recorded by Ravi" : "Owner message excerpt recorded by Ravi",
+        operator: "Local operator",
+      }[actor.kind]
+    : "Unverified author";
+  const model = actor?.model ? " (" + actor.model + ")" : "";
+  return by + model + " · " + new Date(decision.answeredAt).toISOString() + "\n" + decision.answer;
 }
 
 function output<T>(value: T, asJson: boolean | undefined, text: string): T {
@@ -144,12 +205,26 @@ export class DecisionsCommands {
     })
     scope?: string,
     @Option({ flags: "--json", description: "Print JSON" }) asJson?: boolean,
+    @Option({
+      flags: "--choice-json <json>",
+      description:
+        'Structured choice instead of --ask (thread decisions); the question text is generated from it. kind single|yes_no (yes_no: 2 options), 2-6 options, label <= 70 and the start of fullText (<= 500), risk none|irreversible|unknown (absent = unknown), recommendation.optionId optional; the whole generated question fits 2900 characters; no invisible, control or direction characters (visible emoji pass: a zero-width joiner between pictographs, a variation selector right after a pictograph, keycaps; tag characters never). Example: {"kind":"single","question":"Faço o deploy hoje?","options":[{"id":"hoje","label":"Sim, hoje","fullText":"Sim, hoje às 22h","risk":"irreversible"},{"id":"esperar","label":"Esperar","risk":"none"}],"recommendation":{"text":"Esperar a revisão","optionId":"esperar"}}',
+    })
+    choiceJson?: string,
     @Option({ flags: "--execute", description: "Required for a thread: publishes the question" }) execute?: boolean,
   ) {
     return run(async () => {
+      if (choiceJson !== undefined && ask !== undefined)
+        throw new CliExpectedError(
+          "--choice-json generates the question; pass it or --ask, not both",
+          "USAGE_ERROR",
+          2,
+        );
+      const choice = choiceJson !== undefined ? parseDecisionChoice(choiceJson) : null;
       const input = validateDecisionAsk({
         key: key ?? "",
-        ask: ask ?? "",
+        ask: choice ? formatDecisionChoice(choice) : (ask ?? ""),
+        choice,
         ...parseDecisionOwner(owner),
         blocks,
         scope: parseDecisionScope(scope),
@@ -202,18 +277,54 @@ export class DecisionsCommands {
     @Option({ flags: "--supersedes <id>", description: "An answered decision this answer replaces" })
     supersedes?: string,
     @Option({ flags: "--json", description: "Print JSON" }) asJson?: boolean,
+    @Option({
+      flags: "--chosen <option>",
+      description: "The option chosen, by id, from the question's structured choice; records that option's full text",
+    })
+    chosen?: string,
+    @Option({
+      flags: "--confirm-risk",
+      description: "Needed with --chosen when the option's risk is irreversible or unknown: its full effect was read",
+    })
+    confirmRisk?: boolean,
+    @Option({
+      flags: "--revision <n>",
+      description:
+        "Required with --chosen: the revision whose options you read (decisions show); a question asked again since refuses the answer",
+    })
+    revision?: string,
     @Option({ flags: "--execute", description: "Required for a thread: queues work in the waiting session" })
     execute?: boolean,
   ) {
     return run(async () => {
-      const answer = validateDecisionAnswer(text ?? "");
+      if (chosen !== undefined && text !== undefined)
+        throw new CliExpectedError(
+          "A chosen option records its own full text; pass --chosen or --text, not both",
+          "USAGE_ERROR",
+          2,
+        );
+      if (confirmRisk && chosen === undefined)
+        throw new CliExpectedError("--confirm-risk only applies with --chosen", "USAGE_ERROR", 2);
+      if ((revision !== undefined) !== (chosen !== undefined))
+        throw new CliExpectedError(
+          "--chosen and --revision go together: the option and the revision it was read at",
+          "USAGE_ERROR",
+          2,
+        );
+      const chosenRevision = revision !== undefined ? Number(revision) : undefined;
+      if (chosenRevision !== undefined && (!Number.isInteger(chosenRevision) || chosenRevision < 1))
+        throw new CliExpectedError("--revision must be a positive integer", "USAGE_ERROR", 2);
+      // A free-text answer is checked before the lookup, as it always was; a chosen option needs the stored choice.
+      const typed = chosen === undefined ? validateDecisionAnswer(text ?? "") : null;
       const current = requireVisibleDecision(id);
       validateDecisionMutation(current.origin, "answer", current);
       const options = {
         scope: scope !== undefined ? parseDecisionScope(scope) : undefined,
         sourceQuote,
         supersedes,
+        ...(chosen !== undefined ? { chosen, riskConfirmed: confirmRisk === true, chosenRevision } : {}),
       };
+      const answer = chosen !== undefined ? resolveChosenAnswer(current, undefined, options)!.text : typed!;
       // Checked before the dry-run so a wrong source, scope or replacement fails the preview too.
       const checked = checkDecisionAnswer(current, sourceMessage, options, answer);
       if (current.origin.type === "thread" && !execute)
@@ -247,12 +358,16 @@ export class DecisionsCommands {
   ) {
     return run(() => {
       const decision = requireVisibleDecision(id);
+      const receipt = asJson ? "" : decisionReceipt(decision);
       return output(
-        { decision, deliveries: decisionDeliveries(id), history: decisionHistory(id) },
+        {
+          decision,
+          deliveries: decisionDeliveries(id),
+          history: decisionHistory(id),
+          presentationSummary: decisionPresentationSummary(decision),
+        },
         asJson,
-        `${id} [${decision.status}] ${decision.ask}\n${decision.answer ?? "Waiting for an explicit answer."}\n${decisionDeliveries(
-          id,
-        )
+        `${id} [${decision.status}] ${decision.ask}\n${receipt}\n${decisionDeliveries(id)
           .map((d) => `${d.kind}: ${d.status}`)
           .join("\n")}`,
       );

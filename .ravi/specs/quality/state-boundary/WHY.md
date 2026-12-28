@@ -16,6 +16,10 @@ The P0 investigation reproduced the exact chain: the generic-decisions harness s
 
 The fixture restoration fix also landed through PR #768 and is retained when integrating current dev. The guard independently handles a future deletion of the variable. Live table recovery belongs to the P0 thread, not this PR.
 
+## Why refusal ends the entire test process
+
+Bun reported an exception from the default preload against the first file and then ran two tests from the second file. A failing command and an absent first test result were both compatible with later code running. The preload now writes a fixed diagnostic synchronously before exiting. Independent events at module scope and in test bodies detect even partial execution. A successful isolated run proves that Bun selected both files and could record those events.
+
 ## Selected boundary
 
 An environment opt-in was rejected: it confuses environment with caller role, propagates into build/test children, and creates an outage risk at rollout. Automatic per-worktree directories were also rejected because they hide a missing target. Source/build/worktree calls must fail closed; only the installed runtime process can own real-state initialization.

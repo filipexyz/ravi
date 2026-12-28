@@ -27,7 +27,7 @@
  *   na hora, com cascata, como antes.
  */
 
-import { getDb, dbGetContext, dbListContexts, dbUpdateContextMetadata } from "../router/router-db.js";
+import { getDb, dbGetContext, dbUpdateContextMetadata } from "../router/router-db.js";
 import { revokeRuntimeContext } from "../runtime/context-registry.js";
 import {
   isJobContinuationContext,
@@ -136,10 +136,27 @@ export function releaseJobContinuationForJob(jobId: string): void {
  * ou cujo processo já não existe. Devolve quantas foram revogadas.
  */
 export function sweepJobContinuations(deps: HoldDeps = {}): number {
+  // Match dbListContexts' live snapshot and order, but sort only candidate IDs.
+  // A JSON key can contain Unicode escapes. Keep those rows too, including
+  // false positives: releaseJobContinuation re-reads and validates the record.
+  const now = Date.now();
+  const candidates = getDb()
+    .prepare(
+      String.raw`SELECT context_id FROM contexts
+        WHERE (revoked_at IS NULL OR revoked_at = 0 OR revoked_at > ?)
+          AND context_id IN (
+            SELECT context_id FROM contexts WHERE expires_at IS NULL
+            UNION ALL SELECT context_id FROM contexts WHERE expires_at = 0
+            UNION ALL SELECT context_id FROM contexts WHERE expires_at > ?
+          )
+          AND (instr(metadata_json, ?) > 0 OR instr(metadata_json, '\u') > 0)
+        ORDER BY created_at DESC`,
+    )
+    .all(now, now, JSON.stringify(JOB_CONTINUATION_METADATA_KEY)) as { context_id: string }[];
+
   let released = 0;
-  for (const context of dbListContexts({ includeInactive: false })) {
-    if (!isJobContinuationContext(context)) continue;
-    if (releaseJobContinuation(context.contextId, deps)) released += 1;
+  for (const { context_id } of candidates) {
+    if (releaseJobContinuation(context_id, deps)) released += 1;
   }
   return released;
 }
@@ -150,15 +167,23 @@ export function sweepJobContinuations(deps: HoldDeps = {}): number {
  * gravado no job: ele fecha `failed` e o aviso diz o motivo, em vez de o
  * script tratar a recusa como "zero resultados".
  */
-export function recordJobAuthDenial(contextId: string, command: string, reason: string): number {
+export function recordJobAuthDenial(
+  contextId: string,
+  callerJobId: string | undefined,
+  command: string,
+  reason: string,
+): number {
+  // A turn can run a publisher, a poller and foreground commands at once.
+  // Keep uncorrelated denials in the command audit. Never guess by context.
+  if (!callerJobId) return 0;
   try {
     const note = `${command}: ${reason}`.slice(0, 300);
     const result = getDb()
       .prepare(
         `UPDATE jobs SET auth_denials = COALESCE(auth_denials, 0) + 1, last_auth_denial = ?, updated_at = ?
-          WHERE context_id = ? AND status IN ('pending','running')`,
+          WHERE id = ? AND context_id = ? AND origin = 'detach' AND status IN ('pending','running')`,
       )
-      .run(note, Date.now(), contextId);
+      .run(note, Date.now(), callerJobId, contextId);
     return Number(result.changes ?? 0);
   } catch (error) {
     log.warn("Could not record a job auth denial", { contextId, error });

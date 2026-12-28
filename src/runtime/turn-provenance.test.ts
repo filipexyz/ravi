@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { classifyTurnProvenance, isObserverOriginated } from "./turn-provenance.js";
+import { CLOUD_RESULT_PROVENANCE_REASON, classifyTurnProvenance, isObserverOriginated } from "./turn-provenance.js";
 import { buildSessionRelayTurnOrigin } from "./turn-origin.js";
 import { buildBackgroundTaskLostPrompt, publishBackgroundWake } from "./background-work.js";
 import type { RuntimeLaunchPrompt } from "./message-types.js";
@@ -136,6 +136,29 @@ describe("classifyTurnProvenance", () => {
       background: true,
       automationOriginated: true,
     });
+  });
+
+  it("records a cloud result as system with its own reason, below every stronger signal", () => {
+    const source = { channel: "slack", accountId: "a", chatId: "c", actorType: "system" as const };
+    expect(classifyTurnProvenance({ prompt: { source, _cloudDeliveryItemId: "cloud-delivery:x" } })).toEqual({
+      origin: "system",
+      background: true,
+      automationOriginated: true,
+      reason: CLOUD_RESULT_PROVENANCE_REASON,
+    });
+    // The marker means nothing without the system source, and an explicit task still wins.
+    expect(
+      classifyTurnProvenance({
+        prompt: { source: { ...source, actorType: "contact" }, _cloudDeliveryItemId: "cloud-delivery:x" },
+      }).origin,
+    ).toBe("human");
+    expect(classifyTurnProvenance({ prompt: { source, _cloudDeliveryItemId: " " } }).reason).toBe(
+      "source.actorType=system",
+    );
+    expect(
+      classifyTurnProvenance({ prompt: { source, _cloudDeliveryItemId: "cloud-delivery:x", taskBarrierTaskId: "t1" } })
+        .origin,
+    ).toBe("task");
   });
 
   it("uses typed relay provenance instead of the target reply surface", () => {

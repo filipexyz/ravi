@@ -1,3 +1,6 @@
+import { acceptSlackThreadRoot } from "../../channels/slack/thread-root.js";
+import { ROOT_ISSUES, describeRootIssue } from "../../threads/root-outcome.js";
+import { isWorkPaused } from "../../runtime/work-pause.js";
 import { threadAgentWithinCaller } from "../../permissions/source/thread-agent.js";
 import { isOwnersDirectChat, resolveConnectorTurn } from "../../link/connector-turn.js";
 import { dmContactForChat } from "../../knowledge/contacts.js";
@@ -58,6 +61,7 @@ import {
 } from "./operational-return-schemas.js";
 import { buildSessionRecap, formatSessionRecap, parseSessionRecapTailCount } from "../../sessions/recap.js";
 import {
+  CLONE_SEED_UNCONFIRMED_TEXT,
   parseSessionCloneMessages,
   runSessionClone,
   SESSION_CLONE_DEFAULT_MESSAGES,
@@ -139,12 +143,17 @@ import { enforceCliCommandAccess, listCliCommandAccessCandidates } from "../comm
 import { askSnapshotSource } from "../../permissions/source/snapshot-ask.js";
 import {
   decisionHeadline,
-  formatDecisionQuestion,
-  resolveDecisionQuestion,
+  decisionWaitQuestion,
   splitDecisionOptions,
+  type DecisionChoice,
 } from "../../decisions/question.js";
-import { askDecisionForWait } from "../../decisions/service.js";
-import { retireDecisionIfWaitFails } from "../../decisions/store.js";
+import {
+  recordDecisionWait,
+  DecisionWaitNotRecorded,
+  assertRedundantDecisionWait,
+  resolveDecisionWaitRef,
+} from "../../decisions/service.js";
+import { DecisionError } from "../../decisions/model.js";
 import { redactText } from "../../session-trace/session-trace-db.js";
 import { CliExpectedError } from "../expected-error.js";
 import { resolveEffectiveSessionRuntime } from "../../runtime/runtime-selection.js";
@@ -178,7 +187,6 @@ import {
 import { resolveRouteSeededSlackChat } from "../../channels/slack/route-seeded-chat.js";
 import { buildThreadFromContext, THREAD_SEND_DEDUPE_WINDOW_SECONDS } from "../../sessions/thread-reuse.js";
 import {
-  createSlackThreadLifecycle,
   findRecentSlackThreadRequest,
   findSlackThreadLifecycleByChildSession,
   findSlackThreadLifecycleByChildRef,
@@ -202,7 +210,6 @@ import {
   sendSlackThreadMessage,
   slackThreadError,
   slackThreadParentSessionKey,
-  slackThreadRuntimeLabel,
   slackThreadTitle,
   splitSlackThreadPlatformChatId,
   summarizeSlackThread,
@@ -210,6 +217,7 @@ import {
 import { THREAD_WAIT_KINDS } from "../../threads/wait.js";
 import {
   deriveQueueStatesForSessions,
+  markQueueUnknownWhenRetainedIncomplete,
   readRetainedStartsForQueue,
   readSessionQueue,
   requestSessionQueueLiveSnapshot,
@@ -235,6 +243,7 @@ import { assessSessionThreadIdentity } from "../../router/thread-identity.js";
 import { listStickers, stickerAllowedForAgent, stickerAllowedOnChannel } from "../../stickers/catalog.js";
 import { revokeAgentRuntimeContextsForSession } from "../../runtime/context-registry.js";
 import {
+  getDb,
   dbFindAgentChatMessageByRef,
   dbFindChat,
   dbFindChatByRef,
@@ -604,6 +613,15 @@ const sessionReadMessageReturnSchema = z
   })
   .passthrough();
 const sessionReadReturnSchema = z.union([sessionReadHistoryReturnSchema, sessionReadMessageReturnSchema]);
+/** What `ravi sessions clone --execute` prints without `--json`. */
+export function sessionCloneSummaryLines(plan: SessionClonePlan): string[] {
+  const lines = [`Cloned ${plan.origin.sessionName} → ${plan.clone?.sessionName} (chat ${plan.clone?.chatId})`];
+  if (plan.clone && !plan.clone.seedDelivered) lines.push(`  context: ${CLONE_SEED_UNCONFIRMED_TEXT}`);
+  else lines.push(`  context: ${plan.seed.messages} messages${plan.seed.redacted ? ", secrets masked" : ""}`);
+  if (plan.clone?.inviteFailed) lines.push("  invite: failed (add the people to the chat by hand)");
+  return lines;
+}
+
 /** `sessions clone`: the plan (dry-run) or what was created. */
 export const sessionCloneReturnSchema = z
   .object({
@@ -619,6 +637,7 @@ export const sessionCloneReturnSchema = z
         sessionName: z.string(),
         invited: z.number(),
         inviteFailed: z.boolean(),
+        seedDelivered: z.boolean(),
       })
       .strict()
       .nullable(),
@@ -880,6 +899,7 @@ const slackThreadSummarySchema = z
     childSessionKey: z.string().nullable(),
     childSessionName: z.string().nullable(),
     childSessionMissing: z.boolean(),
+    rootIssue: z.enum(ROOT_ISSUES).optional(),
     openDecisionCount: z.number(),
     pendingAnswerCount: z.number(),
     uncertainAnswerCount: z.number(),
@@ -978,7 +998,43 @@ export const sessionThreadsReturnSchema = z
       sessionName: z.string(),
     }),
     includeClosed: z.boolean(),
+    state: z.enum(["open", "closed", "all"]),
+    limit: z.number(),
+    offset: z.number(),
+    total: z.number(),
+    openTotal: z.number(),
     threads: z.array(slackThreadSummarySchema),
+    audit: z
+      .object({
+        openTotal: z.number(),
+        prsRead: z.number(),
+        readFailures: z.number(),
+        counts: z
+          .object({
+            live: z.number(),
+            prEnded: z.number(),
+            headMoved: z.number(),
+            untied: z.number(),
+            unread: z.number(),
+            targetConflict: z.number(),
+          })
+          .strict(),
+        findings: z.array(
+          z
+            .object({
+              requestId: z.string(),
+              childSessionName: z.string().nullable(),
+              title: z.string().nullable(),
+              via: z.enum(["wait", "review"]).nullable(),
+              verdict: z.enum(["live", "pr-ended", "head-moved", "untied", "unread", "target-conflict"]),
+              pr: z.string().nullable(),
+              reason: z.string().nullable(),
+            })
+            .strict(),
+        ),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 const slackThreadReportReturnSchema = z
@@ -1041,6 +1097,15 @@ const slackThreadReportReturnSchema = z
             runtimeNote: z.string().optional(),
           })
           .strict(),
+        z
+          .object({
+            status: z.literal("partial"),
+            reason: z.string(),
+            lenses: z.array(z.object({ lens: z.enum(["security", "correctness"]), requestId: z.string() }).strict()),
+            pending: z.array(z.enum(["security", "correctness"])),
+            uncertain: z.array(z.enum(["security", "correctness"])),
+          })
+          .strict(),
         z.object({ status: z.literal("skipped"), reason: z.string() }).strict(),
       ])
       .optional(),
@@ -1064,9 +1129,37 @@ export const sessionHandoffsReturnSchema = z
           status: z.enum(["open", "acknowledged", "superseded"]),
           acknowledgedAt: z.number().nullable(),
           ackReason: z.string().nullable(),
+          /** The decision this wait recorded (`--awaiting decision`), or null. */
+          decisionId: z.string().nullable(),
         })
         .strict(),
     ),
+    audit: z
+      .object({
+        prsRead: z.number(),
+        readFailures: z.number(),
+        counts: z
+          .object({
+            live: z.number(),
+            prEnded: z.number(),
+            headMoved: z.number(),
+            untied: z.number(),
+            unread: z.number(),
+          })
+          .strict(),
+        findings: z.array(
+          z
+            .object({
+              handoffId: z.string(),
+              verdict: z.enum(["live", "pr-ended", "head-moved", "untied", "unread"]),
+              pr: z.string().nullable(),
+              reason: z.string().nullable(),
+            })
+            .strict(),
+        ),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 const sessionObservationSchema = z
@@ -4188,6 +4281,84 @@ function failSessionNotFound(op: string, _ref: string, asJson?: boolean): never 
     },
     diagnostic: errorDiagnostic("Session not found, or not visible to this context.", { operation: op }),
   });
+}
+
+type ReviewDispatchResult =
+  | {
+      status: "dispatched";
+      requestId: string;
+      replayed: boolean;
+      provider: string;
+      model: string;
+      publishPending: boolean;
+      gate: { name: string; checkRunId: number | null; completedAt: string | null };
+      lenses?: Array<{
+        lens: ReviewLens;
+        requestId: string;
+        replayed: boolean;
+        provider: string;
+        model: string;
+        publishPending: boolean;
+      }>;
+      riskReasons?: string[];
+      runtimeNote?: string;
+    }
+  | {
+      status: "partial";
+      reason: string;
+      lenses: Array<{ lens: ReviewLens; requestId: string }>;
+      pending: ReviewLens[];
+      uncertain: ReviewLens[];
+    }
+  | { status: "skipped"; reason: string };
+
+type ReviewRow = NonNullable<ReturnType<typeof getSlackThreadLifecycle>>;
+// A queued lifecycle reserves an identity before the outbox accepts the root card.
+const reviewRootReceipt = (row: ReviewRow) => {
+  if (row.status !== "queued" || row.providerThreadId) return "delivered";
+  const job = buildChannelChatActionJob({
+    requestId: row.requestId,
+    sessionName: row.parentSessionName,
+    target: {
+      channel: "slack",
+      accountId: row.accountId,
+      instanceId: row.instanceId,
+      chatId: row.platformChatId,
+      canonicalChatId: row.rootCanonicalChatId,
+    },
+    content: { type: "chat_action", actionId: "thread.create", text: row.initialPrompt ?? "" },
+  });
+  return getChannelOutboundPublishJob(job.request.idempotencyKey)?.status;
+};
+
+// The caller owns the SQLite snapshot. A receipt observed before repairing another
+// lens cannot certify that the first reviewer is still active.
+function currentReviewPair(candidate: ReviewDispatchResult): ReviewDispatchResult {
+  if (candidate.status === "skipped" || !candidate.lenses) return candidate;
+  const uncertain = candidate.status === "partial" ? [...candidate.uncertain] : [];
+  const lenses: Array<{ lens: ReviewLens; requestId: string }> = [];
+  for (const { lens, requestId } of candidate.lenses) {
+    try {
+      const row = getSlackThreadLifecycle(requestId);
+      if (!row || !replayedReviewDecision(row.status).usable) continue;
+      const receipt = reviewRootReceipt(row);
+      if (receipt && receipt !== "suppressed") lenses.push({ lens, requestId });
+    } catch (error) {
+      logger.child("cli:sessions").warn("Cannot verify review receipt", { lens, error });
+      uncertain.push(lens);
+    }
+  }
+  const pending = REVIEW_LENSES.filter(
+    (lens) => !lenses.some((sent) => sent.lens === lens) && !uncertain.includes(lens),
+  );
+  if (!pending.length && !uncertain.length) return candidate;
+  return {
+    status: "partial",
+    reason: candidate.status === "partial" ? candidate.reason : "review pair changed before handoff",
+    lenses,
+    pending,
+    uncertain,
+  };
 }
 
 @Group({
@@ -7351,7 +7522,7 @@ export class SessionCommands {
   @Command({
     name: "clone",
     description:
-      "Clone a session into a new chat with the chosen name: same agent, new session seeded with the recap; dry-run unless --execute",
+      "Clone a session into a new chat with the chosen name: same agent, new session, then an attempt to publish the recap to it (clone.seedDelivered says whether it was confirmed); dry-run unless --execute",
   })
   @CommandAccess({
     kind: "mutate",
@@ -7431,9 +7602,7 @@ export class SessionCommands {
     }
     if (asJson) printJson(plan);
     else {
-      console.log(`Cloned ${plan.origin.sessionName} → ${plan.clone?.sessionName} (chat ${plan.clone?.chatId})`);
-      console.log(`  context: ${plan.seed.messages} messages${plan.seed.redacted ? ", secrets masked" : ""}`);
-      if (plan.clone?.inviteFailed) console.log("  invite: failed (add the people to the chat by hand)");
+      for (const line of sessionCloneSummaryLines(plan)) console.log(line);
     }
     return plan;
   }
@@ -8914,7 +9083,11 @@ export class SessionCommands {
 
     // For a request that already exists this changes nothing and returns what was stored, so the job and the
     // answer below describe what was accepted the first time, not what this repeat carried.
-    const lifecycle = createSlackThreadLifecycle({
+    const {
+      lifecycle,
+      idempotencyKey: rootKey,
+      job,
+    } = acceptSlackThreadRoot({
       requestId,
       parentSessionKey: creationTarget.parentSession.sessionKey,
       parentSessionName: sessionActionRef(creationTarget.parentSession),
@@ -8940,39 +9113,7 @@ export class SessionCommands {
     // row is another message or runtime, this call asked for what the key already refused, so it gets the same
     // refusal as a retry that arrives later, not the success of a thread that is not the one it asked for.
     if (explicitKey && !replayed && !matchesKey(lifecycle)) throw keyReused();
-    const requestedRuntimeLabel = slackThreadRuntimeLabel({
-      ...(lifecycle.providerOverride ? { providerOverride: lifecycle.providerOverride } : {}),
-      ...(lifecycle.modelOverride ? { modelOverride: lifecycle.modelOverride } : {}),
-      ...(lifecycle.effortOverride ? { effortOverride: lifecycle.effortOverride } : {}),
-      ...(lifecycle.thinkingLevel ? { thinkingLevel: lifecycle.thinkingLevel } : {}),
-    });
-    const job = buildChannelChatActionJob({
-      sessionName: sessionActionRef(creationTarget.parentSession),
-      requestId: lifecycle.requestId,
-      target: {
-        channel: "slack",
-        accountId: lifecycle.accountId,
-        instanceId: lifecycle.instanceId,
-        chatId: lifecycle.platformChatId,
-        canonicalChatId: lifecycle.rootCanonicalChatId,
-      },
-      content: {
-        type: "chat_action",
-        actionId: "thread.create",
-        text: lifecycle.initialPrompt ?? initialMessage,
-        ...(lifecycle.requestedBy ? { requestedBy: lifecycle.requestedBy } : {}),
-        ...(requestedRuntimeLabel ? { runtime: requestedRuntimeLabel } : {}),
-      },
-    });
-    // The outbox keys the job by the request id, so publishing a request it already holds sends nothing new. What it
-    // holds is what it accepted, whatever the parent is called now: its fingerprint includes the parent's name, so a
-    // job rebuilt after a rename would conflict with the saved one. A repeat of a thread whose root card is already
-    // out (status past `queued`), or whose saved job was suppressed, has nothing left to publish.
-    const savedJob = replayed ? getChannelOutboundPublishJob(job.request.idempotencyKey) : null;
-    const published =
-      replayed && (lifecycle.status !== "queued" || savedJob?.status === "suppressed")
-        ? null
-        : await publishChannelOutboundJobDurably(savedJob && savedJob.status !== "suppressed" ? savedJob.job : job);
+    const published = job ? await publishChannelOutboundJobDurably(job) : null;
     // `satisfies` ties this literal to the declared return schema: a key added here and not declared there is a
     // compile error, not a 500 (or a field the gateway silently drops) after the thread already exists.
     const payload = {
@@ -8982,7 +9123,7 @@ export class SessionCommands {
       executionMode: "durable",
       requestId: lifecycle.requestId,
       title: slackThreadTitle({ initialPrompt: lifecycle.initialPrompt }) ?? null,
-      idempotencyKey: job.request.idempotencyKey,
+      idempotencyKey: rootKey,
       publishedNow: published?.ok === true && published.publishedNow,
       publishPending: published !== null && !published.ok,
       ...(published && !published.ok ? { nextAttemptAt: published.nextAttemptAt } : {}),
@@ -9362,6 +9503,21 @@ export class SessionCommands {
     sessionOverride?: string,
     @Option({ flags: "--json", description: "Print raw JSON result" })
     asJson?: boolean,
+    @Option({
+      flags: "--state <state>",
+      description: "Which threads to list: open (default), closed or all (--all is all)",
+    })
+    stateOption?: string,
+    @Option({ flags: "--limit <n>", description: "Threads per page, newest first (1-500, default 50)" })
+    limitOption?: string,
+    @Option({ flags: "--offset <n>", description: "Skip this many threads of the state before the page (default 0)" })
+    offsetOption?: string,
+    @Option({
+      flags: "--audit",
+      description:
+        "Judge every open thread, all pages, against its PR (the PR and SHA of a review the runtime opened, or else the PR its open wait names): live, pr-ended, head-moved, untied, unread, or target-conflict when a review's wait names another PR. Reads at most 30 PRs within 20 s; changes nothing",
+    })
+    audit?: boolean,
   ) {
     const target = sessionOverride?.trim() || resolveCurrentSessionRef();
     if (!target) {
@@ -9370,9 +9526,23 @@ export class SessionCommands {
       );
       return;
     }
+    const state = stateOption?.trim() || (includeClosed ? "all" : "open");
+    if (state !== "open" && state !== "closed" && state !== "all")
+      throw new CliExpectedError(`--state must be open, closed or all (got ${state})`, "USAGE_ERROR", 2);
+    if (stateOption?.trim() && includeClosed && state !== "all")
+      throw new CliExpectedError("--all lists every state; use --state alone", "USAGE_ERROR", 2);
+    const parseCount = (value: string | undefined, flag: string, min: number, max: number, fallback: number) => {
+      if (value === undefined) return fallback;
+      const n = Number(value.trim());
+      if (!Number.isInteger(n) || n < min || n > max)
+        throw new CliExpectedError(`${flag} must be an integer from ${min} to ${max} (got ${value})`, "USAGE_ERROR", 2);
+      return n;
+    };
+    const limit = parseCount(limitOption, "--limit", 1, 500, 50);
+    const offset = parseCount(offsetOption, "--offset", 0, Number.MAX_SAFE_INTEGER, 0);
     const session = this.resolveTarget(target);
     if (!session) return;
-    const listed = listSlackThreadsForSession(session, { includeClosed: Boolean(includeClosed) });
+    const listed = listSlackThreadsForSession(session, { state, limit, offset, withAudit: Boolean(audit) });
     const threadScope = getScopeContext();
     const threadScopeEnforced = isScopeEnforced(threadScope);
     // The live activity of a child is shown only when the caller may read that child, and never for a
@@ -9394,6 +9564,7 @@ export class SessionCommands {
     if (openThreads.length > 0) {
       const live = await requestSessionQueueLiveSnapshot();
       const now = Date.now();
+      const retainedForThreads = readRetainedStartsForQueue();
       const states = deriveQueueStatesForSessions(
         openThreads.map((thread) => ({
           sessionName: thread.childSessionName as string,
@@ -9407,8 +9578,9 @@ export class SessionCommands {
             : null,
         })),
         live,
-        readRetainedStartsForQueue(),
+        retainedForThreads,
       );
+      markQueueUnknownWhenRetainedIncomplete(states, retainedForThreads);
       queueByRequest = new Map(
         openThreads.flatMap((thread) => {
           const state = states.get(thread.childSessionName as string);
@@ -9421,21 +9593,57 @@ export class SessionCommands {
         sessionKey: listed.parentSessionKey,
         sessionName: listed.parentSessionName,
       },
-      includeClosed: Boolean(includeClosed),
+      // Legacy field: true whenever closed threads can appear (`closed` or `all`); `state` says which.
+      includeClosed: state !== "open",
+      state,
+      limit,
+      offset,
+      total: listed.total,
+      openTotal: listed.openTotal,
       threads: listed.threads.map((thread) => {
         const queue = queueByRequest.get(thread.requestId);
         return queue ? { ...thread, queue } : thread;
       }),
     };
-    if (asJson) printJson(payload);
+    let auditResult: z.infer<typeof sessionThreadsReturnSchema>["audit"];
+    if (audit) {
+      const { auditSlackThreadsForSession } = await import("../../channels/slack/thread-lifecycle.js");
+      const { readPullLifecycle, reviewGithubRead } = await import("../../handoffs/review-dispatch.js");
+      const read = reviewGithubRead();
+      const result = await auditSlackThreadsForSession(session, (pr) => readPullLifecycle(pr, read), {
+        ...(listed.auditSnapshot ? { snapshot: listed.auditSnapshot } : {}),
+      });
+      const count = (verdict: string) => result.findings.filter((finding) => finding.verdict === verdict).length;
+      auditResult = {
+        openTotal: result.openTotal,
+        prsRead: result.prsRead,
+        readFailures: result.readFailures,
+        counts: {
+          live: count("live"),
+          prEnded: count("pr-ended"),
+          headMoved: count("head-moved"),
+          untied: count("untied"),
+          unread: count("unread"),
+          targetConflict: count("target-conflict"),
+        },
+        findings: result.findings,
+      };
+    }
+    const output = auditResult ? { ...payload, audit: auditResult } : payload;
+    const shownFrom = listed.threads.length === 0 ? 0 : offset + 1;
+    const header = `${state === "all" ? "" : `${state} `}Slack threads for ${listed.parentSessionName}: ${shownFrom}-${offset + listed.threads.length} of ${listed.total} (${listed.openTotal} open)`;
+    if (asJson) printJson(output);
     else if (listed.threads.length === 0) {
-      console.log(`No ${includeClosed ? "" : "open "}Slack threads for ${listed.parentSessionName}`);
+      console.log(
+        `No ${state === "all" ? "" : `${state} `}Slack threads for ${listed.parentSessionName} in this page (${listed.total} in total, ${listed.openTotal} open)`,
+      );
     } else {
-      console.log(`Slack threads for ${listed.parentSessionName}:`);
+      console.log(header);
       for (const thread of payload.threads) {
         const name = thread.childSessionName ?? thread.requestId;
         const title = thread.title ? ` — ${thread.title}` : "";
         const pending = thread.parentReturn.pending ? " (return pending)" : "";
+        const root = thread.rootIssue ? `; ${describeRootIssue(thread.rootIssue)}` : "";
         const health = thread.turnHealth ? `; ${thread.turnHealth.reason ?? thread.turnHealth.state}` : "";
         const missing = thread.childSessionMissing ? " (session missing)" : "";
         const decisions = thread.openDecisionCount ? ` (${thread.openDecisionCount} decisions pending)` : "";
@@ -9454,11 +9662,29 @@ export class SessionCommands {
         const queued = (thread as { queue?: { text: string } }).queue;
         const queue = queued ? ` [${queued.text}]` : "";
         console.log(
-          `  [${thread.status}${health}] ${name}${title}${pending}${missing}${decisions}${answers}${uncertain}${wait}${runtime ? ` (${runtime})` : ""}${queue}`,
+          `  [${thread.status}${root}${health}] ${name}${title}${pending}${missing}${decisions}${answers}${uncertain}${wait}${runtime ? ` (${runtime})` : ""}${queue}`,
         );
       }
+      if (offset + listed.threads.length < listed.total)
+        console.log(
+          `  (${listed.total - offset - listed.threads.length} more: --offset ${offset + listed.threads.length})`,
+        );
     }
-    return payload;
+    if (auditResult && !asJson) {
+      const { counts } = auditResult;
+      console.log(
+        `Auditoria de ${auditResult.openTotal} thread(s) aberta(s): ${counts.live} viva(s), ${counts.prEnded} com a PR encerrada, ` +
+          `${counts.headMoved} em head antigo, ${counts.untied} sem PR, ${counts.unread} sem leitura, ` +
+          `${counts.targetConflict} com conflito de alvo ` +
+          `(${auditResult.prsRead} PR lidas de no máximo 30, ${auditResult.readFailures} falha(s) de leitura).`,
+      );
+      for (const finding of auditResult.findings)
+        if (finding.verdict !== "live")
+          console.log(
+            `- ${finding.childSessionName ?? finding.requestId} ${finding.pr ?? ""} ${finding.verdict}${finding.reason ? `: ${finding.reason}` : ""}`,
+          );
+    }
+    return output;
   }
 
   @Command({
@@ -9484,7 +9710,7 @@ export class SessionCommands {
     asJson?: boolean,
     @Option({
       flags: "--awaiting <kind>",
-      description: `Declare that this thread now waits for the parent: ${HANDOFF_KINDS.join(", ")}. The parent is reminded after 15 min and the owner told once after 45 min until the parent acts on this thread`,
+      description: `Declare that this thread now waits for the parent: ${HANDOFF_KINDS.join(", ")}. The parent is reminded after 15 min until it acts on this thread; the owner is told once after 45 min only if the parent could not be reminded`,
     })
     awaiting?: string,
     @Option({
@@ -9513,9 +9739,16 @@ export class SessionCommands {
     optionsText?: string,
     @Option({
       flags: "--recommend <recommendation>",
-      description: "With --awaiting decision and --ask: what this thread recommends",
+      description:
+        "With --awaiting decision and --ask, copy the exact text of one unique option when there are two or more choices. If a label cannot fit, omit --recommend or use --choice-json with short labels.",
     })
     recommend?: string,
+    @Option({
+      flags: "--choice-json <json>",
+      description:
+        'With --awaiting decision, use instead of --ask/--options/--recommend. A recommendation requires optionId. Its text may explain the choice but cannot name a different option verbatim. Risk "none" becomes "unknown" so the owner always confirms. Example: {"kind":"single","question":"Faço o deploy hoje?","options":[{"id":"hoje","label":"Sim, hoje","fullText":"Sim, hoje às 22h","risk":"irreversible"},{"id":"esperar","label":"Esperar","risk":"none"}],"recommendation":{"text":"Esperar a revisão","optionId":"esperar"}}',
+    })
+    choiceJson?: string,
   ) {
     if (!message.trim()) {
       throw new CliExpectedError("Report message is required", "USAGE_ERROR", 2);
@@ -9536,18 +9769,26 @@ export class SessionCommands {
         2,
       );
     }
+    if (choiceJson !== undefined && awaitingKind !== "decision")
+      throw new CliExpectedError("--choice-json only applies with --awaiting decision", "USAGE_ERROR", 2);
+    if (choiceJson !== undefined && (ask !== undefined || optionsText !== undefined || recommend !== undefined))
+      throw new CliExpectedError(
+        "--choice-json carries the question, the options and the recommendation; do not pass --ask, --options or --recommend with it",
+        "USAGE_ERROR",
+        2,
+      );
     // The question is settled before anything is published: a refused question sends no report and opens no wait.
-    const decisionQuestion =
-      awaitingKind === "decision"
-        ? formatDecisionQuestion(
-            resolveDecisionQuestion({
-              ask: ask ?? null,
-              options,
-              recommend: recommend ?? null,
-              report: decodeLiteralLineBreaks(message),
-            }),
-          )
-        : null;
+    let decisionSettled: { text: string; choice: DecisionChoice | null } | null = null;
+    if (awaitingKind === "decision") {
+      decisionSettled = decisionWaitQuestion({
+        ask: ask ?? null,
+        options,
+        recommend: recommend ?? null,
+        optionsRaw: optionsText ?? null,
+        report: decodeLiteralLineBreaks(message),
+        ...(choiceJson !== undefined ? { choiceJson } : {}),
+      });
+    }
     if (ref?.trim() && awaitingKind === undefined) {
       throw new CliExpectedError("--ref only applies with --awaiting", "USAGE_ERROR", 2);
     }
@@ -9594,6 +9835,8 @@ export class SessionCommands {
       return this.reportAutomationRun(childRun, decodeLiteralLineBreaks(message), asJson);
     }
     assertSlackThreadChildSession("thread.report", session);
+    // A ref that names a decision is checked before anything is published: a refused wait sends no report.
+    if (awaitingKind === "decision") asCliError(() => resolveDecisionWaitRef(session.sessionKey, ref));
     let result: Awaited<ReturnType<typeof reportSlackThreadProgress>>;
     let handoff: Awaited<ReturnType<typeof declareHandoff>> | null = null;
     let reportText = decodeLiteralLineBreaks(message);
@@ -9607,10 +9850,15 @@ export class SessionCommands {
     if (awaitingKind === "merge") {
       // Only a review the runtime itself opened is checked: its request id is the one derived from its own brief. A review
       // a person opened by hand (the lens model main uses while the dispatch is still the old one) carries a title and
-      // nothing else, and is not refused.
+      // nothing else, and is not refused. Pass the entire wait target so the core checks both PR and SHA
+      // (plain or inside `owner/repo#n@<sha>`, the form `handoffs --audit` prints to tie a wait to its PR).
       const reviewRecord = findSlackThreadLifecycleByChildSession(session.sessionKey);
       if (reviewRecord && isRuntimeReviewRecord(reviewRecord, slackThreadRequestIdForKey)) {
-        const problem = reviewMergeReportProblem(reviewRecord.initialPrompt ?? "", reportText, ref ?? null);
+        const problem = reviewMergeReportProblem(
+          reviewRecord.initialPrompt ?? "",
+          reportText,
+          reviewTarget ? formatPullRequestHandoffRef(reviewTarget) : ref?.trim() || null,
+        );
         if (problem) throw new CliExpectedError(problem, "REVIEW_RECORD_REQUIRED", 2);
       }
     }
@@ -9621,7 +9869,12 @@ export class SessionCommands {
       const parentSessionKey = findSlackThreadLifecycleByChildSession(session.sessionKey)?.parentSessionKey;
       if (!parentSessionKey) fail("This session has no parent session to wait for.");
       const now = Date.now();
+      // The waits this child has open now, before the report goes out: a wait another report of this child opens while
+      // this one is publishing is kept, and this report's wait is not written over it (#1529 review B1).
+      const { listHandoffs } = await import("../../handoffs/store.js");
+      const observedOpen = listHandoffs({ childSessionKey: session.sessionKey }).map((open) => open.id);
       pendingHandoff = {
+        observedOpen,
         id: newHandoffId(),
         childSessionKey: session.sessionKey,
         parentSessionKey: parentSessionKey!,
@@ -9629,7 +9882,7 @@ export class SessionCommands {
         // With --pr the ref names the PR too, so the wait closes when the PR is merged or closed.
         ref: reviewTarget ? formatPullRequestHandoffRef(reviewTarget) : ref?.trim() || null,
         // A decision wait's reminder to the owner shows the question, not the report the parent reads.
-        note: decisionQuestion ? decisionHeadline(decisionQuestion) : reportText.split("\n")[0]?.trim() || null,
+        note: decisionSettled ? decisionHeadline(decisionSettled.text) : reportText.split("\n")[0]?.trim() || null,
         callerContextId: getContext({ localOnly: true })?.contextId ?? null,
         now,
       };
@@ -9654,8 +9907,9 @@ export class SessionCommands {
     // A review of a PR whose head is this SHA, with its gate green, is opened by the runtime itself. It runs
     // before the report so the parent reads that it was dispatched and does not dispatch a second one. It never
     // fails the report: a review it could not open stays an ordinary wait on the parent.
-    const reviewDispatch =
+    const candidate =
       reviewTarget && awaitingKind === "review" ? await this.dispatchReview(session, reviewTarget, message) : undefined;
+    let reviewDispatch = candidate ? getDb().transaction(() => currentReviewPair(candidate))() : undefined;
     // A PR that already ended before this wait existed sent its merged/closed event to nobody: read it once
     // and record the wait already closed. A failed read leaves the wait open, as before.
     const prClosure =
@@ -9685,6 +9939,9 @@ export class SessionCommands {
       reportText = `${reportText}\nRisco ALTO (${(reviewDispatch.riskReasons ?? []).slice(0, 3).join("; ")}): duas revisões despachadas pelo runtime no mesmo SHA, ${parts.join(" e ")}, ${reviewDispatch.gate.name} ${reviewDispatch.gate.checkRunId} success.`;
     } else if (reviewDispatch?.status === "dispatched") {
       reportText = `${reportText}\nRevisão despachada pelo runtime: ${reviewDispatch.requestId} (${reviewDispatch.provider}/${reviewDispatch.model}), ${reviewDispatch.gate.name} ${reviewDispatch.gate.checkRunId} success.`;
+    } else if (reviewDispatch?.status === "partial") {
+      const queued = reviewDispatch.lenses.map((l) => l.lens + " " + l.requestId).join(", ");
+      reportText += `\nRevisão parcial. ${queued ? "Enfileirada " + queued + ". " : ""}${reviewDispatch.uncertain.length ? "Publicação incerta de " + reviewDispatch.uncertain.join(", ") + ". Confira a chave antes de repetir. " : ""}${reviewDispatch.pending.length ? "Pendente " + reviewDispatch.pending.join(", ") + ". " : ""}Use o mesmo SHA após a retomada.`;
     } else if (reviewDispatch) {
       reportText = `${reportText}\nRevisão não despachada pelo runtime: ${reviewDispatch.reason}.`;
     }
@@ -9700,37 +9957,47 @@ export class SessionCommands {
     // again. It is returned instead, and the parent still has the report text.
     let handoffError: string | undefined;
     let decisionError: string | undefined;
-    if (pendingHandoff?.kind === "decision") {
+    let waitPending = pendingHandoff;
+    if (waitPending?.kind === "decision") {
       // A decision wait records its question as a decision, so the answer is recorded (not just a message) and
-      // closes the wait. A decision that cannot be recorded leaves an ordinary wait, as before.
+      // closes the wait. Question and wait are written in one transaction (#1529 review B1): a report that a newer
+      // report of this thread overtook changes neither the newer wait nor its decision.
       try {
         // The question is the short one resolved above, never the report: the report is the parent's context.
-        pendingHandoff.decisionId = (
-          await askDecisionForWait(session.sessionKey, pendingHandoff.ref, decisionQuestion!)
-        ).id;
+        handoff = await recordDecisionWait({ ...waitPending, now: waitPending.now ?? Date.now() }, decisionSettled!);
+        waitPending = null;
       } catch (error) {
-        logger.child("cli:sessions").warn("Decision wait not recorded as a decision; the wait opens without one", {
-          error: error instanceof Error ? error.message : String(error),
-        });
-        decisionError = redactText(error instanceof Error ? error.message : String(error)).value;
+        if (error instanceof DecisionWaitNotRecorded) {
+          handoffError = error.message;
+          waitPending = null;
+        } else {
+          // A decision that cannot be recorded leaves an ordinary wait, as before.
+          logger.child("cli:sessions").warn("Decision wait not recorded as a decision; the wait opens without one", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+          decisionError = redactText(error instanceof Error ? error.message : String(error)).value;
+        }
       }
     }
-    if (pendingHandoff) {
+    if (waitPending) {
       try {
         // A dispatched review leaves nothing for the parent: the wait is recorded already closed, so observers
         // never see a wait that did not exist.
-        // A decision recorded without its wait would block the thread on its own: it is retired if this fails.
-        const wait = pendingHandoff;
-        handoff = await retireDecisionIfWaitFails(wait.decisionId, () =>
-          declareHandoff({
-            ...wait,
-            ...(reviewDispatch?.status === "dispatched"
-              ? { closedReason: `review dispatched: ${reviewDispatch.requestId}` }
-              : prClosure
-                ? { closedReason: prClosure.merged ? "PR merged" : "PR closed" }
-                : {}),
-          }),
-        );
+        handoff = await declareHandoff({
+          ...waitPending,
+          ...(candidate?.status === "dispatched"
+            ? {
+                closedReason: () => {
+                  reviewDispatch = currentReviewPair(candidate);
+                  return reviewDispatch.status === "dispatched"
+                    ? `review dispatched: ${reviewDispatch.requestId}`
+                    : null;
+                },
+              }
+            : prClosure
+              ? { closedReason: prClosure.merged ? "PR merged" : "PR closed" }
+              : {}),
+        });
       } catch (error) {
         handoffError = error instanceof Error ? error.message : String(error);
       }
@@ -9774,28 +10041,8 @@ export class SessionCommands {
     session: SessionEntry,
     target: ReviewTarget,
     note: string,
-  ): Promise<
-    | {
-        status: "dispatched";
-        requestId: string;
-        replayed: boolean;
-        provider: string;
-        model: string;
-        publishPending: boolean;
-        gate: { name: string; checkRunId: number | null; completedAt: string | null };
-        lenses?: Array<{
-          lens: ReviewLens;
-          requestId: string;
-          replayed: boolean;
-          provider: string;
-          model: string;
-          publishPending: boolean;
-        }>;
-        riskReasons?: string[];
-        runtimeNote?: string;
-      }
-    | { status: "skipped"; reason: string }
-  > {
+  ): Promise<ReviewDispatchResult> {
+    if (isWorkPaused(session.sessionKey)) return { status: "skipped", reason: "work paused" };
     if (!reviewAutoDispatchEnabled()) return { status: "skipped", reason: "auto-dispatch is off" };
     // Opening the reviewer is a thread creation: the caller needs that authority, not only the right to report.
     if (getContext()?.context) {
@@ -9829,11 +10076,58 @@ export class SessionCommands {
               ),
             ) ?? row)
           : row;
+      const reconcileRoot = async (row: ReviewRow, originalKey: string) => {
+        const replay = replayedReviewDecision(row.status);
+        if (!replay.usable) return replay;
+        const receipt = reviewRootReceipt(row);
+        if (receipt === "suppressed") return { usable: false as const, reason: "review publication was suppressed" };
+        if (receipt) return replay;
+        // Recover through the authorized creation path and original stable key.
+        const parent = slackThreadParentSessionKey(session.sessionKey);
+        const originalId = slackThreadRequestIdForKey(parent, originalKey);
+        const stableKey = row.requestId === originalId ? originalKey : reviewFallbackKey(originalId);
+        if (
+          !row.initialPrompt ||
+          row.requestId !== slackThreadRequestIdForKey(parent, stableKey) ||
+          row.initiatorSessionKey !== session.sessionKey
+        )
+          return { usable: false as const, reason: "missing review root receipt" };
+        const evidence = await readReviewEvidence(target, reviewGithubRead());
+        const gate = decideReviewDispatch(target, evidence);
+        if (!gate.dispatch) return { usable: false as const, reason: gate.reason };
+        const current = getSlackThreadLifecycle(row.requestId);
+        if (
+          !current ||
+          current.status !== "queued" ||
+          isWorkPaused(session.sessionKey) ||
+          isWorkPaused(current.parentSessionKey)
+        )
+          return { usable: false as const, reason: "review changed or paused during reconciliation" };
+        if (!reviewRootReceipt(current)) {
+          await this.queueThread({
+            message: row.initialPrompt,
+            model: row.modelOverride,
+            provider: row.providerOverride,
+            effort: row.effortOverride,
+            thinking: row.thinkingLevel,
+            sessionOverride: session.sessionKey,
+            idempotencyKey: stableKey,
+            childAgent: row.childAgentId,
+            cleanContext: row.workspaceInstructions === "skip",
+            childAgentCeiling: row.childAgentCeiling,
+          });
+        }
+        const saved = getSlackThreadLifecycle(row.requestId);
+        const accepted = saved && reviewRootReceipt(saved);
+        return saved && accepted && accepted !== "suppressed"
+          ? replayedReviewDecision(saved.status)
+          : { usable: false as const, reason: "review root not accepted by outbox" };
+      };
       const existing = effectiveRow(
         getSlackThreadLifecycle(slackThreadRequestIdForKey(slackThreadParentSessionKey(session.sessionKey), key)),
       );
       if (existing) {
-        const replay = replayedReviewDecision(existing.status);
+        const replay = await reconcileRoot(existing, key);
         if (!replay.usable) return { status: "skipped", reason: replay.reason };
         return {
           status: "dispatched",
@@ -9856,11 +10150,48 @@ export class SessionCommands {
           getSlackThreadLifecycle(slackThreadRequestIdForKey(parentKey, reviewThreadKey(target, lens))),
         ),
       }));
-      if (lensRows.every((entry) => entry.row)) {
-        for (const entry of lensRows) {
-          const replay = replayedReviewDecision(entry.row!.status);
-          if (!replay.usable) return { status: "skipped", reason: replay.reason };
+      const confirmed = new Set<ReviewLens>();
+      const lenses: Array<{
+        lens: ReviewLens;
+        requestId: string;
+        replayed: boolean;
+        provider: string;
+        model: string;
+        publishPending: boolean;
+      }> = [];
+      const incomplete = (reason: string, uncertain: ReviewLens[] = []) => {
+        const receipts = lenses.map(({ lens, requestId }) => ({ lens, requestId }));
+        for (const { lens, row } of lensRows) {
+          if (row && confirmed.has(lens) && !receipts.some((sent) => sent.lens === lens))
+            receipts.push({ lens, requestId: row.requestId });
         }
+        if (!receipts.length && !uncertain.length) return { status: "skipped" as const, reason };
+        return {
+          status: "partial" as const,
+          reason,
+          lenses: receipts,
+          uncertain,
+          pending: lensRows
+            .map((row) => row.lens)
+            .filter((lens) => !receipts.some((sent) => sent.lens === lens) && !uncertain.includes(lens)),
+        };
+      };
+      const uncertain: ReviewLens[] = [];
+      let replayFailure: string | undefined;
+      for (const { lens, row } of lensRows) {
+        if (!row) continue;
+        try {
+          const result = await reconcileRoot(row, reviewThreadKey(target, lens));
+          if (result.usable) confirmed.add(lens);
+          else replayFailure = result.reason;
+        } catch (error) {
+          logger.child("cli:sessions").warn("Cannot establish review publication", { lens, error });
+          uncertain.push(lens);
+          replayFailure = "publication uncertain";
+        }
+      }
+      if (replayFailure) return incomplete(replayFailure, uncertain);
+      if (confirmed.size === lensRows.length) {
         const first = lensRows[0]!.row!;
         return {
           status: "dispatched",
@@ -9880,9 +10211,14 @@ export class SessionCommands {
           })),
         };
       }
-      const evidence = await readReviewEvidence(target, reviewGithubRead());
+      let evidence: Awaited<ReturnType<typeof readReviewEvidence>>;
+      try {
+        evidence = await readReviewEvidence(target, reviewGithubRead());
+      } catch (error) {
+        return incomplete(error instanceof Error ? error.message : String(error));
+      }
       const decision = decideReviewDispatch(target, evidence);
-      if (!decision.dispatch) return { status: "skipped", reason: decision.reason };
+      if (!decision.dispatch) return incomplete(decision.reason);
       const gate = evidence.gate!;
       const author = resolveSessionRuntimeOptions(session);
       // A runtime default is not the author's model: nothing says which model actually wrote the change.
@@ -9898,21 +10234,12 @@ export class SessionCommands {
         level: "high" as const,
         reasons: [`file list not read (${error instanceof Error ? error.message : String(error)}); both lenses open`],
       }));
-      if (risk.level === "high") {
-        if (!authorModel)
-          return { status: "skipped", reason: "the author's model is unknown, so another model cannot be chosen" };
-        const lenses: Array<{
-          lens: ReviewLens;
-          requestId: string;
-          replayed: boolean;
-          provider: string;
-          model: string;
-          publishPending: boolean;
-        }> = [];
+      if (risk.level === "high" || confirmed.size) {
+        if (!authorModel) return incomplete("the author's model is unknown, so another model cannot be chosen");
         for (const entry of lensRows) {
           if (entry.row) {
             const replay = replayedReviewDecision(entry.row.status);
-            if (!replay.usable) return { status: "skipped", reason: replay.reason };
+            if (!replay.usable) return incomplete(replay.reason);
             lenses.push({
               lens: entry.lens,
               requestId: entry.row.requestId,
@@ -9930,25 +10257,31 @@ export class SessionCommands {
             health: reviewHealth,
             now: Date.now(),
           });
-          if (!lensReviewer)
-            return { status: "skipped", reason: "the author's model is unknown, so another model cannot be chosen" };
-          const queuedLens = await this.queueThread({
-            message: buildReviewerBrief({
-              target,
-              gate,
-              authorSessionName: sessionDisplayName(session.sessionKey),
-              authorModel,
-              note: decodeLiteralLineBreaks(note).split("\n")[0]?.trim() || null,
-              lens: entry.lens,
-            }),
-            model: lensReviewer.model,
-            provider: lensReviewer.provider,
-            effort: lensReviewer.effort,
-            sessionOverride: session.sessionKey,
-            idempotencyKey: reviewThreadKey(target, entry.lens),
-            ...reviewerThreadOptions(),
-          });
-          if (!queuedLens) return { status: "skipped", reason: "the review thread could not be queued" };
+          if (!lensReviewer) return incomplete("the author's model is unknown, so another model cannot be chosen");
+          if (isWorkPaused(session.sessionKey)) return incomplete("work paused");
+          let queuedLens;
+          try {
+            queuedLens = await this.queueThread({
+              message: buildReviewerBrief({
+                target,
+                gate,
+                authorSessionName: sessionDisplayName(session.sessionKey),
+                authorModel,
+                note: decodeLiteralLineBreaks(note).split("\n")[0]?.trim() || null,
+                lens: entry.lens,
+              }),
+              model: lensReviewer.model,
+              provider: lensReviewer.provider,
+              effort: lensReviewer.effort,
+              sessionOverride: session.sessionKey,
+              idempotencyKey: reviewThreadKey(target, entry.lens),
+              ...reviewerThreadOptions(),
+            });
+          } catch (error) {
+            logger.child("cli:sessions").warn("Review queue outcome unknown", { lens: entry.lens, error });
+            return incomplete("publication uncertain", [entry.lens]);
+          }
+          if (!queuedLens) return incomplete("the review thread could not be queued");
           lenses.push({
             lens: entry.lens,
             requestId: queuedLens.payload.requestId,
@@ -9981,6 +10314,7 @@ export class SessionCommands {
       });
       if (!reviewer)
         return { status: "skipped", reason: "the author's model is unknown, so another model cannot be chosen" };
+      if (isWorkPaused(session.sessionKey)) return { status: "skipped", reason: "work paused" };
       const queued = await this.queueThread({
         message: buildReviewerBrief({
           target,
@@ -10037,6 +10371,12 @@ export class SessionCommands {
         "Also list closed handoffs (acknowledged, superseded, expired), newest 100, to audit how each wait ended",
     })
     includeClosed?: boolean,
+    @Option({
+      flags: "--audit",
+      description:
+        "Read the PR of each open wait (at most 30 PRs within 20 s) and report the waits that outlived it: PR merged or closed, or a head the PR no longer has. Reads only and closes nothing: the parent closes a wait (handoff-ack); the reconciler closes only a review or merge wait whose PR ended",
+    })
+    audit?: boolean,
   ) {
     let parentSessionKey: string | undefined;
     if (sessionOverride?.trim()) {
@@ -10073,16 +10413,57 @@ export class SessionCommands {
         status: handoff.status,
         acknowledgedAt: handoff.acknowledgedAt,
         ackReason: handoff.ackReason,
+        decisionId: handoff.decisionId ?? null,
       })),
     };
-    if (asJson) printJson(payload);
+    let auditResult: z.infer<typeof sessionHandoffsReturnSchema>["audit"];
+    if (audit) {
+      const { auditHandoffPullRequests } = await import("../../handoffs/audit.js");
+      const { readPullLifecycle, reviewGithubRead } = await import("../../handoffs/review-dispatch.js");
+      const read = reviewGithubRead();
+      // Every open wait the caller can see, before the 100-row cut of the history listing (review of #1435, B5).
+      const result = await auditHandoffPullRequests(
+        visible.filter((handoff) => handoff.status === "open"),
+        (target) => readPullLifecycle(target, read),
+      );
+      const count = (verdict: string) => result.findings.filter((finding) => finding.verdict === verdict).length;
+      auditResult = {
+        prsRead: result.prsRead,
+        readFailures: result.readFailures,
+        counts: {
+          live: count("live"),
+          prEnded: count("pr-ended"),
+          headMoved: count("head-moved"),
+          untied: count("untied"),
+          unread: count("unread"),
+        },
+        findings: result.findings,
+      };
+    }
+    const output = auditResult ? { ...payload, audit: auditResult } : payload;
+    if (asJson) printJson(output);
     else if (handoffs.length === 0) console.log(includeClosed ? "No handoffs" : "No open handoffs");
     else
       for (const handoff of handoffs) {
         const line = describeHandoff(handoff, sessionDisplayName(handoff.childSessionKey), now);
         console.log(handoff.status === "open" ? line : `${line} — ${handoff.status}: ${handoff.ackReason ?? ""}`);
       }
-    return payload;
+    if (auditResult && !asJson) {
+      const { counts } = auditResult;
+      console.log(
+        `Auditoria: ${counts.live} viva(s), ${counts.prEnded} com a PR encerrada, ${counts.headMoved} em head antigo, ` +
+          `${counts.untied} sem PR identificável, ${counts.unread} sem leitura (${auditResult.prsRead} PR lidas de no máximo 30, ` +
+          `${auditResult.readFailures} falha(s) de leitura).`,
+      );
+      // Every finding with something to act on is printed: an untied wait with a reason carries the command
+      // that ties it (review of #1435, B9).
+      for (const finding of auditResult.findings)
+        if (finding.verdict !== "live")
+          console.log(
+            `- ${finding.handoffId} ${finding.pr ?? ""} ${finding.verdict}${finding.reason ? `: ${finding.reason}` : ""}`,
+          );
+    }
+    return output;
   }
 
   /**
@@ -10141,9 +10522,23 @@ export class SessionCommands {
     reason?: string,
     @Option({ flags: "--json", description: "Print raw JSON result" })
     asJson?: boolean,
+    @Option({
+      flags: "--redundant-with <decision>",
+      description:
+        "Close a decision wait whose question another decision of the same thread already carries (open or answered). Nothing is answered and nothing reaches the thread; the reason recorded is fixed, so --reason is refused with it",
+    })
+    redundantWith?: string,
   ) {
     const id = handoffId.trim();
     if (!id) throw new CliExpectedError("Handoff id is required", "USAGE_ERROR", 2);
+    if (redundantWith !== undefined && reason !== undefined)
+      throw new CliExpectedError(
+        "--redundant-with records a fixed reason; do not pass --reason with it",
+        "USAGE_ERROR",
+        2,
+      );
+    if (redundantWith !== undefined && !redundantWith.trim())
+      throw new CliExpectedError("--redundant-with needs a decision id", "USAGE_ERROR", 2);
     const { getHandoff } = await import("../../handoffs/store.js");
     const existing = getHandoff(id);
     const scopeCtx = getScopeContext();
@@ -10165,7 +10560,22 @@ export class SessionCommands {
         1,
       );
     }
-    const acked = await acknowledgeHandoffById(id, reason?.trim() || "acknowledged by parent");
+    const other = redundantWith?.trim();
+    const acked = await asCliErrorAsync(() =>
+      acknowledgeHandoffById(
+        id,
+        other ? `redundant with ${other}` : reason?.trim() || "acknowledged by parent",
+        Date.now(),
+        other
+          ? {
+              guard: (open) => {
+                assertRedundantDecisionWait(open, other);
+              },
+              retirementDetail: { redundantWith: other },
+            }
+          : {},
+      ),
+    );
     const payload = {
       id,
       changed: acked !== null,
@@ -11165,4 +11575,25 @@ function extractCodexTranscriptMessages(raw: string): NormalizedTranscriptMessag
   }
 
   return messages;
+}
+
+/** A decisions refusal keeps its code, exit code and suggested action through the sessions commands. */
+function asCliError<T>(fn: () => T): T {
+  try {
+    return fn();
+  } catch (error) {
+    if (error instanceof DecisionError)
+      throw new CliExpectedError(error.message, error.code, error.exitCode, error.suggestedAction);
+    throw error;
+  }
+}
+
+async function asCliErrorAsync<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (error) {
+    if (error instanceof DecisionError)
+      throw new CliExpectedError(error.message, error.code, error.exitCode, error.suggestedAction);
+    throw error;
+  }
 }

@@ -1,8 +1,11 @@
+import { openChildRun, closeChildRun, pruneClosedChildRuns } from "../automation/child-runs.js";
+import { getOrCreateSession } from "../router/sessions.js";
+import { createIsolatedRaviState, cleanupIsolatedRaviState } from "../test/ravi-state.js";
 import { afterEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getDb } from "../router/router-db.js";
+import { dbCreateContext, dbDeleteContext, dbGetContext, getDb } from "../router/router-db.js";
 import {
   buildJobEnv,
   buildJobOutcomeSummary,
@@ -48,6 +51,34 @@ afterEach(() => {
 });
 
 describe("job store", () => {
+  it("keeps the child ID through retention without binding a later ordinary session", async () => {
+    const dir = await createIsolatedRaviState("jobs-child-binding-");
+    try {
+      const key = "agent:main:cron:fixture:run:original";
+      const name = "main-run-original";
+      getOrCreateSession(key, "main", dir, { name });
+      const run = openChildRun({
+        id: "original",
+        originKind: "cron",
+        originId: "fixture",
+        originName: "fixture",
+        agentId: "main",
+        parentSessionKey: "agent:main:parent",
+        parentSessionName: "parent",
+        childSessionKey: key,
+        childSessionName: name,
+      });
+      const input = { sessionName: name, command: "unused", logPath: join(dir, "unused") };
+      const job = dbCreateJob(input);
+      await closeChildRun(run, null);
+      expect(pruneClosedChildRuns("cron", "fixture", 0)).toContain(key);
+      getOrCreateSession("agent:main:replacement", "main", dir, { name });
+      expect(dbGetJob(job.id)?.childRunId).toBe(run.id);
+      expect(dbCreateJob(input).childRunId).toBeUndefined();
+    } finally {
+      await cleanupIsolatedRaviState(dir);
+    }
+  });
   it("creates a job pending, then running, then terminal", () => {
     const job = makeJob();
     expect(job.status).toBe("pending");
@@ -191,6 +222,31 @@ describe("process liveness", () => {
 });
 
 describe("job runner", () => {
+  it("reconciles a held context after its job row is gone and leaves an ordinary turn alone", async () => {
+    const runner = new JobsRunner({ notifySession: async () => {} });
+    const held = crypto.randomUUID();
+    const ordinary = crypto.randomUUID();
+    try {
+      dbCreateContext({
+        contextId: held,
+        contextKey: crypto.randomUUID(),
+        kind: "turn-runtime",
+        metadata: { jobContinuation: { jobIds: ["missing"] } },
+      });
+      dbCreateContext({ contextId: ordinary, contextKey: crypto.randomUUID(), kind: "turn-runtime" });
+
+      await runner.reconcileOrphans();
+      const releasedAt = dbGetContext(held)!.revokedAt;
+      expect(releasedAt).toBeGreaterThan(0);
+      await runner.reconcileOrphans();
+      expect(dbGetContext(held)!.revokedAt).toBe(releasedAt);
+      expect(dbGetContext(ordinary)!.revokedAt).toBeUndefined();
+    } finally {
+      dbDeleteContext(held);
+      dbDeleteContext(ordinary);
+    }
+  });
+
   it("starts the command as acting for the job, never as the operator's terminal", () => {
     const job = makeJob();
     const envs: Array<Record<string, string>> = [];

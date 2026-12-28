@@ -36,10 +36,20 @@ describe("slackAppHomeOpenedFromEnvelope", () => {
           view: { id: "V1", type: "home", private_metadata: "ravi.home.default.v1:abc" },
         }),
       ),
-    ).toEqual({ userId: "U123", tab: "home", currentPrivateMetadata: "ravi.home.default.v1:abc" });
+    ).toEqual({ userId: "U123", tab: "home", teamId: "T123", currentPrivateMetadata: "ravi.home.default.v1:abc" });
     expect(
       slackAppHomeOpenedFromEnvelope(homeOpened({ type: "app_home_opened", user: "U123", tab: "messages" })),
-    ).toEqual({ userId: "U123", tab: "messages" });
+    ).toEqual({ userId: "U123", tab: "messages", teamId: "T123" });
+  });
+
+  it("leaves the workspace out when the envelope does not carry one", () => {
+    expect(
+      slackAppHomeOpenedFromEnvelope({
+        envelope_id: "Ev-home",
+        type: "events_api",
+        payload: { type: "event_callback", event: { type: "app_home_opened", user: "U123", tab: "home" } },
+      }),
+    ).toEqual({ userId: "U123", tab: "home" });
   });
 
   it("is null for any other envelope or an event without a user", () => {

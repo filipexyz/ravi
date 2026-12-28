@@ -1,3 +1,4 @@
+import { THREAD_WORK_ELIGIBLE_SQL } from "./thread-work-eligibility.js";
 import { runThreadMutation } from "../../threads/schema-fence.js";
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import { CliExpectedError } from "../../cli/expected-error.js";
@@ -20,6 +21,8 @@ export interface SlackThreadLifecycleRecord {
   status: SlackThreadLifecycleStatus;
   parentSessionKey: string;
   parentSessionName: string;
+  /** Parent name frozen when the root was accepted; a rename of the parent never changes it. Absent on older rows. */
+  rootSessionName?: string;
   initiatorSessionKey?: string;
   initiatorSessionName?: string;
   childSessionKey?: string;
@@ -66,6 +69,8 @@ export interface SlackThreadLifecycleRecord {
   /** Runtime context of the turn that closed the thread; the parent return never exceeds its overlay. */
   closeContextId?: string;
   closedAt?: number;
+  /** When the thread was last reopened. Only a reopen moves it, unlike updatedAt (messages, parent returns). */
+  reopenedAt?: number;
   parentReturnRequested: boolean;
   parentEventId?: string;
   parentNotificationClaimId?: string;
@@ -82,6 +87,7 @@ interface SlackThreadLifecycleRow {
   status: SlackThreadLifecycleStatus;
   parent_session_key: string;
   parent_session_name: string;
+  root_session_name?: string | null;
   initiator_session_key: string | null;
   initiator_session_name: string | null;
   child_session_key: string | null;
@@ -109,6 +115,7 @@ interface SlackThreadLifecycleRow {
   close_sequence: number;
   close_result: string | null;
   close_context_id: string | null;
+  reopened_at?: number | null;
   origin_json: string | null;
   closed_at: number | null;
   parent_return_requested: number;
@@ -181,14 +188,17 @@ export interface CloseSlackThreadLifecycleResult {
   handedOffTriggerIds?: string[];
 }
 
-export function createSlackThreadLifecycle(input: CreateSlackThreadLifecycleInput): SlackThreadLifecycleRecord {
+export function createSlackThreadLifecycle(
+  input: CreateSlackThreadLifecycleInput,
+  stageRoot?: (record: SlackThreadLifecycleRecord) => void,
+): SlackThreadLifecycleRecord {
   const requestId = requireText(input.requestId ?? `slack-thread:${randomUUID()}`, "requestId");
   const initialPrompt = requireText(input.initialPrompt, "initialPrompt");
   const now = input.createdAt ?? Date.now();
   executeWrite(
     getDb(),
     (database) => {
-      runThreadMutation(
+      const inserted = runThreadMutation(
         database,
         `
           INSERT INTO slack_thread_lifecycle (
@@ -196,9 +206,9 @@ export function createSlackThreadLifecycle(input: CreateSlackThreadLifecycleInpu
             initiator_session_key, initiator_session_name, account_id, instance_id,
             platform_chat_id, root_canonical_chat_id, initial_prompt, requested_by, model_override,
             provider_override, effort_override, thinking_level, initiator_context_id, origin_json,
-            workspace_instructions, child_agent_id, child_agent_ceiling, created_at, updated_at
+            workspace_instructions, child_agent_id, child_agent_ceiling, root_session_name, created_at, updated_at
           )
-          VALUES (?, 'action', 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          VALUES (?, 'action', 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(request_id) DO NOTHING
         `,
         requestId,
@@ -224,9 +234,12 @@ export function createSlackThreadLifecycle(input: CreateSlackThreadLifecycleInpu
         cleanOptional(input.childAgentId)
           ? JSON.stringify(input.childAgentCeiling ?? threadAgentCeilingSnapshot(cleanOptional(input.childAgentId)!))
           : null,
+        // The name the root job is staged under. Renames update parent_session_name only, so verification survives them.
+        requireText(input.parentSessionName, "parentSessionName"),
         now,
         now,
       );
+      if (inserted.changes) stageRoot?.(requireSlackThreadLifecycle(requestId));
     },
     { label: "slack_thread_lifecycle_create" },
   );
@@ -396,7 +409,7 @@ export function markSlackThreadRootDelivered(input: {
               failure_reason = NULL,
               updated_at = ?
           WHERE request_id = ?
-            AND source = 'action'
+            AND source = 'action' AND status != 'failed'
             AND (provider_thread_id IS NULL OR provider_thread_id = ?)
         `,
         requireText(input.providerThreadId, "providerThreadId"),
@@ -489,6 +502,35 @@ export function releaseSlackThreadCreationClaim(input: {
   );
 }
 
+// Publish only after the child is visible to the same snapshot that stops its initiator.
+// Keep the claim and publication receipt separate. A retry reuses the materialized child.
+export function bindSlackThreadCreation(input: {
+  requestId: string;
+  claimId: string;
+  childSessionKey: string;
+  childSessionName: string;
+  threadCanonicalChatId: string;
+}): boolean {
+  return executeWrite(
+    getDb(),
+    (db) =>
+      runThreadMutation(
+        db,
+        `
+   UPDATE slack_thread_lifecycle AS t SET child_session_key=?, child_session_name=?, thread_canonical_chat_id=?
+   WHERE request_id=? AND creation_claim_id=? AND status='starting' AND prompt_published_at IS NULL
+     AND (child_session_key IS NULL OR child_session_key=?) AND ${THREAD_WORK_ELIGIBLE_SQL}`,
+        input.childSessionKey,
+        input.childSessionName,
+        input.threadCanonicalChatId,
+        input.requestId,
+        input.claimId,
+        input.childSessionKey,
+      ).changes === 1,
+    { label: "slack_thread_lifecycle_bind_creation" },
+  );
+}
+
 export function completeSlackThreadCreation(input: {
   requestId: string;
   claimId: string;
@@ -538,7 +580,8 @@ export const REVIEW_THREAD_PROMPT_PREFIXES = ["Revisão independente: ", "Smoke 
 
 /**
  * Threads of a review or a smoke that are not finished: the ones the review liveness rule watches. A thread in
- * `queued`, `root_delivered` or `starting` has no turn yet, and that is exactly what a dead provider looks like.
+ * Only after a root lands can absence of a turn implicate a provider. An unconfirmed post must never
+ * trigger a second review, even for a historic request whose publication evidence has expired.
  */
 export function listLiveReviewThreadLifecycles(input: { limit?: number } = {}): SlackThreadLifecycleRecord[] {
   const limit = Math.max(1, Math.min(input.limit ?? 200, 500));
@@ -546,8 +589,9 @@ export function listLiveReviewThreadLifecycles(input: { limit?: number } = {}): 
     .prepare(
       `
       SELECT *
-      FROM slack_thread_lifecycle
-      WHERE status IN ('queued', 'root_delivered', 'starting', 'open')
+      FROM slack_thread_lifecycle AS t
+      WHERE status IN ('root_delivered', 'starting', 'open')
+        AND ${THREAD_WORK_ELIGIBLE_SQL}
         AND (initial_prompt LIKE ? OR initial_prompt LIKE ?)
       ORDER BY created_at ASC
       LIMIT ?
@@ -590,10 +634,11 @@ export function listPendingSlackThreadCreations(
     .prepare(
       `
       SELECT *
-      FROM slack_thread_lifecycle
+      FROM slack_thread_lifecycle AS t
       WHERE source = 'action'
         AND provider_thread_id IS NOT NULL
         AND prompt_published_at IS NULL
+        AND ${THREAD_WORK_ELIGIBLE_SQL}
         AND (
           status = 'root_delivered'
           OR (status = 'starting' AND COALESCE(creation_claim_expires_at, 0) <= ?)
@@ -648,6 +693,10 @@ export function registerInboundSlackThread(input: RegisterInboundSlackThreadInpu
                 THEN slack_thread_lifecycle.closed_at
               ELSE NULL
             END,
+            reopened_at = CASE
+              WHEN slack_thread_lifecycle.status = 'closed' THEN excluded.updated_at
+              ELSE slack_thread_lifecycle.reopened_at
+            END,
             updated_at = excluded.updated_at
         `,
         requestId,
@@ -684,6 +733,8 @@ export function closeSlackThreadLifecycle(input: {
    * With it, an active PR follow no longer blocks the close; any other active trigger still does.
    */
   handOffFollows?: (database: ReturnType<typeof getDb>) => string[];
+  /** Runs in the close transaction once the close went through (e.g. owe the closed card projection). */
+  afterClose?: (database: ReturnType<typeof getDb>, record: SlackThreadLifecycleRecord) => void;
 }): CloseSlackThreadLifecycleResult {
   const now = input.closedAt ?? Date.now();
   const returnResult = cleanOptional(input.returnResult);
@@ -780,8 +831,10 @@ export function closeSlackThreadLifecycle(input: {
           changed: false,
         };
       }
+      const closedRecord = selectSlackThreadLifecycle(database, existing.requestId);
+      input.afterClose?.(database, closedRecord);
       return {
-        record: selectSlackThreadLifecycle(database, existing.requestId),
+        record: closedRecord,
         changed: true,
         ...(handedOffTriggerIds.length ? { handedOffTriggerIds } : {}),
       };
@@ -805,11 +858,12 @@ export function claimSlackThreadParentReturn(input: {
       const updated = runThreadMutation(
         database,
         `
-          UPDATE slack_thread_lifecycle
+          UPDATE slack_thread_lifecycle AS t
           SET parent_notification_claim_id = ?,
               parent_notification_claim_expires_at = ?,
               updated_at = ?
           WHERE request_id = ?
+            AND ${THREAD_WORK_ELIGIBLE_SQL}
             AND parent_return_requested = 1
             AND parent_notified_at IS NULL
             AND (
@@ -904,8 +958,9 @@ export function listPendingSlackThreadParentReturns(
     .prepare(
       `
       SELECT *
-      FROM slack_thread_lifecycle
+      FROM slack_thread_lifecycle AS t
       WHERE parent_return_requested = 1
+        AND ${THREAD_WORK_ELIGIBLE_SQL}
         AND parent_notified_at IS NULL
         AND (
           parent_notification_claim_id IS NULL
@@ -919,31 +974,81 @@ export function listPendingSlackThreadParentReturns(
   return rows.map(rowToSlackThreadLifecycle);
 }
 
+/**
+ * Which threads a listing covers: `open` (anything not closed), `closed`, or `all`. `includeClosed` is the older
+ * spelling of `all`; an explicit `state` wins.
+ */
+export type SlackThreadListState = "open" | "closed" | "all";
+
+function threadListState(input: { includeClosed?: boolean; state?: SlackThreadListState }): SlackThreadListState {
+  return input.state ?? (input.includeClosed ? "all" : "open");
+}
+
+/**
+ * Whether each lifecycle status is a live thread: the states of a creation in progress or a thread running. `closed`
+ * and `failed` (a creation the runtime gave up on) are terminal. "Open" in a listing, its totals and the thread audit
+ * means exactly the live ones (review of #1435, round 11, B18: thirty failed creations counted as open used up every
+ * PR read of the audit). A `Record` over the status type, so a new status must be classified here.
+ */
+export const SLACK_THREAD_STATUS_IS_LIVE: Record<SlackThreadLifecycleStatus, boolean> = {
+  queued: true,
+  root_delivered: true,
+  starting: true,
+  open: true,
+  closed: false,
+  failed: false,
+};
+
+const LIVE_STATUSES_SQL = (Object.keys(SLACK_THREAD_STATUS_IS_LIVE) as SlackThreadLifecycleStatus[])
+  .filter((status) => SLACK_THREAD_STATUS_IS_LIVE[status])
+  .map((status) => `'${status}'`)
+  .join(", ");
+
+const THREAD_STATE_CLAUSE: Record<SlackThreadListState, string> = {
+  open: `status IN (${LIVE_STATUSES_SQL})`,
+  closed: "status = 'closed'",
+  all: "1 = 1",
+};
+
 export function listSlackThreadLifecyclesByParent(
   parentSessionKey: string,
-  input: { includeClosed?: boolean; limit?: number; offset?: number } = {},
+  input: {
+    includeClosed?: boolean;
+    state?: SlackThreadListState;
+    limit?: number;
+    offset?: number;
+    /** Only threads of this Slack account and these instance ids, applied before the page limit. */
+    scope?: { accountId: string; instanceIds: readonly string[] };
+  } = {},
 ): SlackThreadLifecycleRecord[] {
   const limit = Math.max(1, Math.min(input.limit ?? 50, 500));
   const offset = Math.max(0, Math.floor(input.offset ?? 0));
+  const instanceIds = input.scope ? [...new Set(input.scope.instanceIds)] : [];
+  // A scope with no instance id matches nothing (never "every instance").
+  const scopeClause = input.scope
+    ? `AND account_id = ? AND instance_id IN (${instanceIds.length ? instanceIds.map(() => "?").join(",") : "NULL"})`
+    : "";
+  const scopeParams = input.scope ? [input.scope.accountId, ...instanceIds] : [];
   const rows = getDb()
     .prepare(
       `
       SELECT *
       FROM slack_thread_lifecycle
       WHERE parent_session_key = ?
-        AND (? = 1 OR status != 'closed')
+        AND ${THREAD_STATE_CLAUSE[threadListState(input)]}
+        ${scopeClause}
       ORDER BY created_at DESC, request_id DESC
       LIMIT ? OFFSET ?
     `,
     )
-    .all(parentSessionKey, input.includeClosed ? 1 : 0, limit, offset) as SlackThreadLifecycleRow[];
+    .all(parentSessionKey, ...scopeParams, limit, offset) as SlackThreadLifecycleRow[];
   return rows.map(rowToSlackThreadLifecycle);
 }
 
 /** How many threads a parent session has, with no page limit: a count never undercounts. */
 export function countSlackThreadLifecyclesByParent(
   parentSessionKey: string,
-  input: { includeClosed?: boolean } = {},
+  input: { includeClosed?: boolean; state?: SlackThreadListState } = {},
 ): number {
   const row = getDb()
     .prepare(
@@ -951,11 +1056,35 @@ export function countSlackThreadLifecyclesByParent(
       SELECT COUNT(*) AS count
       FROM slack_thread_lifecycle
       WHERE parent_session_key = ?
-        AND (? = 1 OR status != 'closed')
+        AND ${THREAD_STATE_CLAUSE[threadListState(input)]}
     `,
     )
-    .get(parentSessionKey, input.includeClosed ? 1 : 0) as { count: number };
+    .get(parentSessionKey) as { count: number };
   return row.count;
+}
+
+/**
+ * Every thread of a parent in a state, in the listing's order, with no cap, in ONE read: paging with OFFSET while
+ * threads close or open in between skips a thread that stayed open the whole time (review of #1435, B6), and a
+ * sweep that must not stop at the newest page (11/12: 252 thread sessions of `main` were older than the 50 the
+ * listing shows) must not lose one either.
+ */
+export function listAllSlackThreadLifecyclesByParent(
+  parentSessionKey: string,
+  state: SlackThreadListState,
+): SlackThreadLifecycleRecord[] {
+  const rows = getDb()
+    .prepare(
+      `
+      SELECT *
+      FROM slack_thread_lifecycle
+      WHERE parent_session_key = ?
+        AND ${THREAD_STATE_CLAUSE[state]}
+      ORDER BY created_at DESC, request_id DESC
+    `,
+    )
+    .all(parentSessionKey) as SlackThreadLifecycleRow[];
+  return rows.map(rowToSlackThreadLifecycle);
 }
 
 /** Reopen a closed thread for new work; a pending parent completion is kept. */
@@ -969,10 +1098,12 @@ export function reopenSlackThreadLifecycle(requestId: string, now = Date.now()):
           UPDATE slack_thread_lifecycle
           SET status = 'open',
               closed_at = NULL,
+              reopened_at = ?,
               updated_at = ?
           WHERE request_id = ?
             AND status = 'closed'
         `,
+        now,
         now,
         requestId,
       );
@@ -1039,6 +1170,7 @@ function rowToSlackThreadLifecycle(row: SlackThreadLifecycleRow): SlackThreadLif
     status: row.status,
     parentSessionKey: row.parent_session_key,
     parentSessionName: row.parent_session_name,
+    ...(row.root_session_name ? { rootSessionName: row.root_session_name } : {}),
     ...(row.initiator_session_key ? { initiatorSessionKey: row.initiator_session_key } : {}),
     ...(row.initiator_session_name ? { initiatorSessionName: row.initiator_session_name } : {}),
     ...(row.child_session_key ? { childSessionKey: row.child_session_key } : {}),
@@ -1066,6 +1198,7 @@ function rowToSlackThreadLifecycle(row: SlackThreadLifecycleRow): SlackThreadLif
     closeSequence: row.close_sequence,
     ...(row.close_result ? { closeResult: row.close_result } : {}),
     ...(row.close_context_id ? { closeContextId: row.close_context_id } : {}),
+    ...(row.reopened_at ? { reopenedAt: row.reopened_at } : {}),
     ...(parseSlackThreadOrigin(row.origin_json) ? { origin: parseSlackThreadOrigin(row.origin_json)! } : {}),
     ...(row.closed_at !== null ? { closedAt: row.closed_at } : {}),
     parentReturnRequested: row.parent_return_requested === 1,

@@ -40,9 +40,9 @@ export async function writeSecret(input: SecretWriteInput, deps: SecretBackendDe
   return writeVaultSecret(input);
 }
 
-export async function readSecret(secretRef: string): Promise<string> {
+export async function readSecret(secretRef: string, deps: SecretBackendDependencies = {}): Promise<string> {
   if (secretRef.startsWith("file:")) return readFileSecret(secretRef);
-  if (secretRef.startsWith("keychain:")) return readKeychainSecret(secretRef);
+  if (secretRef.startsWith("keychain:")) return readKeychainSecret(secretRef, deps.spawnSync ?? spawnSync);
   if (secretRef.startsWith("vault:")) return readVaultSecret(secretRef);
   throw new Error(`Unsupported secret ref: ${redactSecretRef(secretRef)}`);
 }
@@ -242,9 +242,110 @@ function quoteSecurityArgument(value: string): string {
   return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 }
 
-function readKeychainSecret(secretRef: string): string {
+/**
+ * Read with `-g`, never `-w`. With `-w`, macOS prints the password as bare hex
+ * when it holds a line break or another non-printable byte, and the same output
+ * is indistinguishable from a password that is itself made of hex digits (a
+ * multi-line Slack secret came back as hex and failed to parse). With `-g`, the
+ * `password:` line on stderr is unambiguous: `0x<HEX>` for bytes, `"<text>"`
+ * for printable text, nothing for an empty value. This reads items written
+ * before this change the same way: the stored bytes never changed, only how
+ * they are read back. stderr is never logged or put into an error: on success
+ * it carries the password.
+ */
+function readKeychainSecret(secretRef: string, spawn: typeof spawnSync): string {
   const { service, account } = parseKeychainRef(secretRef);
-  return runSecurity(["find-generic-password", "-a", account, "-s", service, "-w"]).trim();
+  const result = spawn("/usr/bin/security", ["find-generic-password", "-a", account, "-s", service, "-g"], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin" },
+  });
+  if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {
+    throw new CredentialBrokerError(
+      "backend_unavailable",
+      "The keychain backend needs the macOS `security` CLI, which is not on PATH.",
+    );
+  }
+  const stderr = typeof result.stderr === "string" ? result.stderr : "";
+  if (result.error || result.signal) {
+    // no-cause: a process error can carry the captured output; only the fixed failure may escape.
+    throw new CredentialBrokerError("backend_unavailable", "The Keychain read failed or timed out.");
+  }
+  if (result.status === SECURITY_ITEM_NOT_FOUND_STATUS) {
+    throw new CredentialBrokerError("secret_unavailable", "The Keychain item for this connection was not found.");
+  }
+  if (result.status !== 0) {
+    // no-cause: stderr of a find can carry the item; only the fixed failure and the exit status may escape.
+    throw new CredentialBrokerError(
+      "backend_unavailable",
+      `The Keychain read failed (exit ${result.status ?? "none"}).`,
+    );
+  }
+  const secret = parseSecurityPasswordLine(stderr);
+  if (secret === undefined) {
+    throw new CredentialBrokerError(
+      "secret_unavailable",
+      "The Keychain read returned a password output this backend does not recognize; refusing to guess the secret.",
+    );
+  }
+  // Byte for byte what was stored: no trim, no line-ending change. A caller
+  // that wants trimmed input trims it before writing.
+  return secret;
+}
+
+/** `security` exits 44 (errSecItemNotFound) when the item does not exist, whatever the locale of its message. */
+const SECURITY_ITEM_NOT_FOUND_STATUS = 44;
+
+/**
+ * The `password:` line of `security find-generic-password -g`, in the exact
+ * shape Apple's SecurityTool prints (`print_buffer`, keychain_utilities.c):
+ *   - empty value: `password: `
+ *   - only printable bytes (0x20-0x7e, no backslash): `password: "<text>"`
+ *   - otherwise: `password: 0x<UPPER HEX> ` followed, when at least one byte
+ *     is printable, by ` "<render>"`, where each byte is itself if printable
+ *     and not a backslash, else `\ooo` (3-digit octal).
+ * Anything else (no line, more than one line, an unknown suffix, an empty or
+ * odd hex marker, an annotation that does not match the hex, non-UTF-8 bytes)
+ * returns undefined so the read fails closed instead of guessing.
+ */
+export function parseSecurityPasswordLine(stderr: string): string | undefined {
+  const lines = stderr.split("\n").filter((candidate) => candidate.startsWith("password:"));
+  if (lines.length !== 1) return undefined;
+  const rest = (lines[0] as string).slice("password:".length);
+  if (!rest.startsWith(" ")) return rest === "" ? "" : undefined;
+  const value = rest.slice(1);
+  if (value === "") return "";
+  if (value.startsWith('"')) {
+    if (value.length < 2 || !value.endsWith('"')) return undefined;
+    const text = value.slice(1, -1);
+    // Apple quotes only all-printable values without a backslash; anything else would have come as hex.
+    for (const char of text) if (!isSecurityPrintable(char.charCodeAt(0))) return undefined;
+    return text;
+  }
+  const hex = /^0x([0-9A-F]+)( .*)$/.exec(value);
+  if (!hex) return undefined;
+  const digits = hex[1] as string;
+  if (digits.length % 2 !== 0) return undefined;
+  const bytes = Buffer.from(digits, "hex");
+  const hasPrintable = bytes.some((byte) => isSecurityPrintable(byte));
+  const expectedSuffix = hasPrintable ? `  "${renderSecurityBytes(bytes)}"` : " ";
+  if (hex[2] !== expectedSuffix) return undefined;
+  const text = bytes.toString("utf8");
+  // The writer only stores valid UTF-8; anything else is not a secret this backend wrote.
+  if (Buffer.from(text, "utf8").compare(bytes) !== 0) return undefined;
+  return text;
+}
+
+function isSecurityPrintable(byte: number): boolean {
+  return byte >= 0x20 && byte < 0x7f && byte !== 0x5c;
+}
+
+function renderSecurityBytes(bytes: Buffer): string {
+  let out = "";
+  for (const byte of bytes) {
+    out += isSecurityPrintable(byte) ? String.fromCharCode(byte) : `\\${byte.toString(8).padStart(3, "0")}`;
+  }
+  return out;
 }
 
 function deleteKeychainSecret(secretRef: string): boolean {
@@ -255,20 +356,6 @@ function deleteKeychainSecret(secretRef: string): boolean {
   if (result.status === 0) return true;
   if ((result.stderr ?? "").includes("could not be found")) return false;
   throw new Error(`security failed: ${redactSecurityError(result.stderr || result.stdout)}`);
-}
-
-function runSecurity(args: string[]): string {
-  const result = spawnSync("security", args, { encoding: "utf8" });
-  if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {
-    throw new CredentialBrokerError(
-      "backend_unavailable",
-      "The keychain backend needs the macOS `security` CLI, which is not on PATH.",
-    );
-  }
-  if (result.status !== 0) {
-    throw new Error(`security failed: ${redactSecurityError(result.stderr || result.stdout)}`);
-  }
-  return result.stdout ?? "";
 }
 
 function redactSecurityError(value: string): string {

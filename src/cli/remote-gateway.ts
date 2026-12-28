@@ -23,6 +23,7 @@ import { errorDiagnostic } from "../utils/error-diagnostic.js";
  * structured issues) are preserved so file/project failures stay actionable.
  */
 
+import { RELAY_HANDOFF_MISSES } from "../cloud-auth/turn-refusal.js";
 import { projectDiagnosticContext, redactDiagnosticText } from "../utils/error-diagnostic.js";
 import { request as httpRequest } from "node:http";
 import { isAbsolute, join } from "node:path";
@@ -36,6 +37,7 @@ import {
   type UnixSocketProbeFailure,
   type UnixSocketProbeResult,
 } from "../isolation/execution-plane.js";
+import { DETACHED_JOB_HEADER, detachedJobId } from "./caller-job.js";
 import { resolveRuntimeContext } from "../runtime/context-registry.js";
 import { readCredentialsFile, selectDefaultCredentialsKey } from "../runtime/credentials-store.js";
 import {
@@ -49,7 +51,7 @@ import {
 } from "./agent-contract.js";
 import { APPROVAL_ID_PATTERN } from "../link/client.js";
 import { CALLER_CWD_HEADER, parseCallerCwd } from "./caller-cwd.js";
-import { cloudContractCatalogCopy, safeDomainSetupMessage } from "./cloud-error-contract.js";
+import { cloudContractCatalogCopy, LOGIN_RENEWAL_NEXT_STEP, safeDomainSetupMessage } from "./cloud-error-contract.js";
 import { plannedPageDomainDns, plannedPageDomainDnsLines, projectPageDomainSetups } from "../pages/domain-setup.js";
 import { localMediaSendCatalogCopy } from "./media-send-auth.js";
 import {
@@ -372,6 +374,8 @@ export function gatewayRequiredError(
     ...{
       retryable: true,
       transient: true,
+      // The command never left this process: no gateway was reachable, so nothing was sent (not a guess).
+      mayHaveRun: false,
       suggestedAction: `Retry the command; nothing was run. Operator: start the Ravi daemon so its host CLI gateway socket is available, or set ${REMOTE_GATEWAY_URL_ENV}`,
     },
   });
@@ -523,6 +527,14 @@ export interface RemoteDispatchInput {
   contextKey: string;
   /** Caller's working directory; sent as `x-ravi-cwd` so relative file args resolve. */
   cwd?: string;
+  /**
+   * Reads what this CLI process spent so far and returns it as the three declared headers (the registry passes
+   * `callerProcessCostHeaders` over a fresh reading). It is called once, after the body was serialized and as the
+   * request is handed to the transport, so the reading covers everything this process did before the sending. The
+   * caller owns the reading so that this module, which the hook entry loads too, imports nothing for it. Only the
+   * three names of `CALLER_PROCESS_COST_HEADER_NAMES` are copied from what it returns.
+   */
+  declareProcessCost?: () => Readonly<Record<string, string>>;
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
 }
@@ -1120,6 +1132,11 @@ function actorUnknownRemoteCopy(
   if (suggestedAction) details.suggestedAction = suggestedAction;
   switch (remote.refusalReason) {
     case "agent_relay":
+      details.refusalReason = remote.refusalReason;
+      if (typeof remote.handoff === "string" && (RELAY_HANDOFF_MISSES as readonly string[]).includes(remote.handoff)) {
+        details.handoff = remote.handoff;
+      }
+      break;
     case "ended":
     case "unknown":
       details.refusalReason = remote.refusalReason;
@@ -1530,6 +1547,24 @@ function boundedStringList(value: unknown, pattern: RegExp): string[] | undefine
   return items.length > 0 ? items : undefined;
 }
 
+/**
+ * The gateway never serves this command (stage `terminal_only`, set by the dispatcher): no grant changes the refusal,
+ * so the advice is where it runs, never "request the permission" (11/12: an agent reported it as a missing grant).
+ */
+const REMOTE_TERMINAL_ONLY_STAGE = "terminal_only";
+
+function isRemoteTerminalOnlyDenial(body: CompleteContractErrorBody): boolean {
+  return (
+    body.outcome === "denied" &&
+    body.error.code === "PERMISSION_DENIED" &&
+    boundedRemoteField(body.error, ["stage"], REMOTE_DENIAL_STAGE_PATTERN) === REMOTE_TERMINAL_ONLY_STAGE
+  );
+}
+
+/** Fixed copy, same as the dispatcher's: never a command line rebuilt from the request (a preview's flags would drop). */
+const REMOTE_TERMINAL_ONLY_SUGGESTED_ACTION =
+  "No permission grant changes this: ask the operator to run the original request in a terminal on the Ravi host, outside an agent turn";
+
 function projectRemoteDenial(body: CompleteContractErrorBody): ContractErrorDetails | undefined {
   if (body.outcome !== "denied") return undefined;
   const remote = body.error;
@@ -1584,6 +1619,14 @@ function remoteDenialId(remote: Record<string, unknown>): number | undefined {
   return undefined;
 }
 
+function isRemoteLoginWait(remote: CompleteContractErrorBody["error"]): boolean {
+  return (
+    (remote.code === "CONSOLE_REQUEST_TIMEOUT" || remote.code === "CONSOLE_REQUEST_CANCELLED") &&
+    remote.transient === false &&
+    remote.mayHaveRun === false
+  );
+}
+
 function projectRemoteContractDetails(
   op: string,
   body: CompleteContractErrorBody,
@@ -1593,9 +1636,14 @@ function projectRemoteContractDetails(
   const details: ContractErrorDetails = {
     retryable: remote.retryable,
     // A transient failure that may have run (a busy daemon, a timeout after the effect) must reach the agent as
-    // such, or it treats the outcome as a plain failure and repeats a write blind. Booleans only.
-    ...(remote.transient === true ? { transient: true } : {}),
-    ...(remote.transient === true && remote.mayHaveRun === true ? { mayHaveRun: true } : {}),
+    // such, or it treats the outcome as a plain failure and repeats a write blind. Booleans only, and an explicit
+    // `false` ("nothing ran") stays `false`: it is a different decision from the field being absent.
+    // `transient: false` next to a known `mayHaveRun` is a failure that is not temporary (a wait for a new login): it
+    // keeps both, so the remote JSON says what the local envelope says.
+    ...(typeof remote.transient === "boolean" ? { transient: remote.transient } : {}),
+    ...(typeof remote.transient === "boolean" && typeof remote.mayHaveRun === "boolean"
+      ? { mayHaveRun: remote.mayHaveRun }
+      : {}),
     status,
     ...(typeof remote.cause === "string" ? { cause: redactDiagnosticText(remote.cause) } : {}),
     ...(remote.context ? { context: projectDiagnosticContext(remote.context) } : {}),
@@ -1635,6 +1683,8 @@ function projectRemoteContractDetails(
   if (automationHold) {
     details.automationHold = automationHold;
     details.suggestedAction = AUTOMATION_HOLD_SUGGESTED_ACTION[automationHold];
+  } else if (isRemoteTerminalOnlyDenial(body)) {
+    details.suggestedAction = REMOTE_TERMINAL_ONLY_SUGGESTED_ACTION;
   } else if (op === PAGES_DOMAINS_OP && remote.code === "DOMAIN_SETUP_REQUIRED") {
     details.suggestedAction = DOMAIN_SETUP_SUGGESTED_ACTION;
     const domainSetup = projectPageDomainSetups(remote.domainSetup);
@@ -1655,6 +1705,11 @@ function projectRemoteContractDetails(
     }
   } else if (profileCatalog) {
     details.suggestedAction = profileCatalog.suggestedAction;
+  } else if (isRemoteLoginWait(remote) && (identityCatalog || connectorCatalog)) {
+    // A wait for a new login (the one pair this process's own classifier produces: not transient, nothing ran): the local
+    // words say what to do. The generic catalog line of an identity or connector op would send the person to repeat a read.
+    // Any other op keeps the words the daemon sent (a partial import says how many rows exist and how to resume it).
+    details.suggestedAction = LOGIN_RENEWAL_NEXT_STEP;
   } else if (identityCatalog && body.outcome === "failed") {
     details.suggestedAction = identityCatalog.suggestedAction;
   } else if (connectorCatalog) {
@@ -1718,7 +1773,7 @@ function projectRemoteContractDetails(
     Object.assign(details, projectPublicationDetails(remote));
     details.suggestedAction =
       body.outcome === "failed"
-        ? publicationRecoveryAction(remote.code)
+        ? publicationRecoveryAction(remote.code, details)
         : remoteSuggestedAction(op, body.outcome, remote.code);
   }
   return details;
@@ -1854,6 +1909,8 @@ export async function dispatchRemote(input: RemoteDispatchInput): Promise<Remote
     authorization: `Bearer ${input.contextKey}`,
     ...(socketPath ? { "x-ravi-gateway-internal": "1" } : {}),
   };
+  const callerJobId = detachedJobId(process.env.RAVI_DETACHED_JOB_ID);
+  if (callerJobId) headers[DETACHED_JOB_HEADER] = callerJobId;
   const parsedCwd = parseCallerCwd(input.cwd ?? process.cwd());
   if (parsedCwd.ok && parsedCwd.cwd) {
     headers[CALLER_CWD_HEADER] = parsedCwd.cwd;
@@ -1862,7 +1919,14 @@ export async function dispatchRemote(input: RemoteDispatchInput): Promise<Remote
   const timeoutMs = input.timeoutMs ?? REMOTE_GATEWAY_DEFAULT_TIMEOUT_MS;
 
   if (socketPath && !input.fetchImpl) {
-    return fetchViaUnixSocket({ socketPath, path, headers, body, timeoutMs });
+    return fetchViaUnixSocket({
+      socketPath,
+      path,
+      // Read here, as the last thing before the transport gets the request.
+      headers: withDeclaredProcessCost(headers, input.declareProcessCost),
+      body,
+      timeoutMs,
+    });
   }
 
   const controller = new AbortController();
@@ -1875,7 +1939,8 @@ export async function dispatchRemote(input: RemoteDispatchInput): Promise<Remote
     const fetchFn = input.fetchImpl ?? fetch;
     const response = await fetchFn(url, {
       method: "POST",
-      headers,
+      // Read here, as the last thing before the transport gets the request.
+      headers: withDeclaredProcessCost(headers, input.declareProcessCost),
       body,
       signal: controller.signal,
       ...(socketPath ? { unix: socketPath } : {}),
@@ -1887,6 +1952,31 @@ export async function dispatchRemote(input: RemoteDispatchInput): Promise<Remote
   } finally {
     clearTimeout(timeout);
   }
+}
+
+/**
+ * The names of the three headers in which a CLI process declares its cost to the gateway. They repeat the ones the
+ * header writer of `./audit.js` writes, so that this module does not import it; a test holds the two lists equal.
+ */
+export const CALLER_PROCESS_COST_HEADER_NAMES = [
+  "x-ravi-cli-startup-ms",
+  "x-ravi-cli-cpu-user-ms",
+  "x-ravi-cli-cpu-system-ms",
+] as const;
+
+// Copies the three named headers and nothing else: whatever else the reader returns cannot add or replace a header.
+function withDeclaredProcessCost(
+  headers: Record<string, string>,
+  declare: RemoteDispatchInput["declareProcessCost"],
+): Record<string, string> {
+  if (!declare) return headers;
+  const declared = declare();
+  const withCost = { ...headers };
+  for (const name of CALLER_PROCESS_COST_HEADER_NAMES) {
+    const value = declared[name];
+    if (typeof value === "string") withCost[name] = value;
+  }
+  return withCost;
 }
 
 async function fetchViaUnixSocket(input: {

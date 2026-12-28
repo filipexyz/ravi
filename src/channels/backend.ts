@@ -16,6 +16,7 @@ import {
 import { getAgentCwd } from "../router/resolver.js";
 import { attachChatToSession, getOrCreateSession, getSession, updateSessionName } from "../router/sessions.js";
 import type { ChannelBackendPromptMetadata, MessageContext, MessageTarget } from "../runtime/message-types.js";
+import { traceAcceptedRaviCommand } from "../commands/inbound.js";
 import { isSqliteLockError } from "../db/write-retry.js";
 import { logger } from "../utils/logger.js";
 import { logRef } from "./log-ref.js";
@@ -268,6 +269,13 @@ export class ChannelOutputSinkRegistry {
     return () => {
       if (this.sinks.get(key) === sink) this.sinks.delete(key);
     };
+  }
+
+  /** An untyped local sink has only its original post-commit send. An absent
+   * local sink routes to the remote protocol, which verifies its own evidence. */
+  isSingleAttemptSink(target: Pick<ExternalChannelIdentity, "channelKind" | "connectionId">): boolean {
+    const sink = this.sinks.get(sinkKey(target.channelKind, target.connectionId));
+    return sink !== undefined && sink.handoffCapability !== CHANNEL_OUTPUT_HANDOFF_CAPABILITY;
   }
 
   async emit(
@@ -676,6 +684,11 @@ async function publishAcceptedChannelIngressReceipt(
   status: "published" | "busy";
   receipt: ChannelBackendIngressReceiptRecord;
 }> {
+  // A command the turn carries is traced from its durable acceptance, here, before the claim: the intake that created
+  // the receipt, a repeat of it and the reconciler after a restart all pass this point. A trace that cannot be
+  // written FAILS this attempt before anything is claimed or published, so the receipt stays pending and the next
+  // attempt (the reconciler's included) writes it: a command that runs is a command that was traced.
+  traceAcceptedRaviCommand(receipt);
   const claimId = randomUUID();
   const claim = dbClaimChannelBackendIngressPublication({
     receiptId: receipt.id,

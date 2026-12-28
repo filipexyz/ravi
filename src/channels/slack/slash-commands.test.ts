@@ -2,15 +2,23 @@ import { describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { RaviCommandError } from "../../commands/index.js";
+
 import {
   buildSlackCommandEvent,
   isSlackCommandAnsweredInAck,
+  parseSlackAgentCommandInvocation,
   parseSlackCommandEvent,
   parseSlackCommandText,
   readSlackCommandPayload,
   SLACK_COMMAND_DEFAULT_IDLE_HOURS,
   SLACK_COMMAND_MAX_TEXT_LENGTH,
+  SLACK_COMMAND_RAW_TEXT_CAP,
+  slackAgentCommandArgsLength,
+  slackAgentCommandArgsTooLong,
+  slackAgentCommandText,
   slackCommandAckPayload,
+  slackCommandFailureForPeople,
   slackCommandHelpMessage,
   verifySlackCommandOrigin,
 } from "./slash-commands.js";
@@ -117,9 +125,117 @@ describe("readSlackCommandPayload", () => {
     expect(readSlackCommandPayload(payload({ team_id: undefined }))).toBeNull();
   });
 
-  it("cuts a text no subcommand needs", () => {
-    const read = readSlackCommandPayload(payload({ text: "x".repeat(SLACK_COMMAND_MAX_TEXT_LENGTH * 3) }));
-    expect(read?.text.length).toBe(SLACK_COMMAND_MAX_TEXT_LENGTH);
+  it("holds the text as typed up to Slack's ceiling and cuts nothing a control or a command could read", () => {
+    const text = `  status   ${"x".repeat(SLACK_COMMAND_MAX_TEXT_LENGTH * 2)}  `;
+    const read = readSlackCommandPayload(payload({ text }));
+    expect(read?.text).toBe(text);
+    expect(read?.textTooLong).toBeUndefined();
+  });
+
+  it("says a text past the ceiling was cut, and never passes the cut one as a command", () => {
+    const read = readSlackCommandPayload(payload({ text: `resumo ${"x".repeat(SLACK_COMMAND_RAW_TEXT_CAP)}` }));
+    expect(read?.text.length).toBe(SLACK_COMMAND_RAW_TEXT_CAP);
+    expect(read?.textTooLong).toBe(true);
+  });
+
+  it("publishes a control for the daemon cut to what a control needs", () => {
+    const read = readSlackCommandPayload(payload({ text: `status ${"x".repeat(SLACK_COMMAND_MAX_TEXT_LENGTH * 2)}` }))!;
+    const event = buildSlackCommandEvent({
+      payload: read,
+      accountId: "a",
+      routeAccountId: "a",
+      instanceId: "i",
+      ackedWithHelp: false,
+      receivedAt: 1,
+    });
+    expect(event.text.length).toBe(SLACK_COMMAND_MAX_TEXT_LENGTH);
+  });
+});
+
+describe("parseSlackAgentCommandInvocation", () => {
+  it("takes the first word that is not a control as the bare name and the rest exactly as typed", () => {
+    expect(parseSlackAgentCommandInvocation("resumo a reuniao  de hoje")).toEqual({
+      name: "resumo",
+      args: "a reuniao  de hoje",
+      text: "resumo a reuniao  de hoje",
+    });
+    expect(parseSlackAgentCommandInvocation("  review-pr 123\nlinha dois  ")).toEqual({
+      name: "review-pr",
+      args: "123\nlinha dois  ",
+      text: "review-pr 123\nlinha dois  ",
+    });
+    expect(parseSlackAgentCommandInvocation("resumo")).toEqual({ name: "resumo", args: "", text: "resumo" });
+  });
+
+  it("never takes a control word, in any case or accent, as an invocation", () => {
+    for (const word of [
+      "help",
+      "?",
+      "status",
+      "Status",
+      "STATUS x",
+      "STÁTUS",
+      "threads",
+      "stop",
+      "close",
+      "close idle",
+      "clone x",
+      "Clone",
+    ]) {
+      expect(parseSlackAgentCommandInvocation(word)).toBeNull();
+    }
+  });
+
+  it("takes nothing that cannot be a bare command name, `#` and namespaces included", () => {
+    for (const text of [
+      "",
+      "   ",
+      "foo_bar",
+      "a/b",
+      "-x",
+      "x".repeat(65),
+      "#resumo",
+      "#Resumo",
+      "##resumo",
+      "#status",
+      "ns:resumo",
+    ]) {
+      expect(parseSlackAgentCommandInvocation(text)).toBeNull();
+    }
+  });
+
+  it("counts the argument in Unicode characters and nothing else", () => {
+    const at = (args: string) => parseSlackAgentCommandInvocation(`resumo ${args}`)!;
+    expect(slackAgentCommandArgsLength(at("😀".repeat(3)))).toBe(3);
+    expect(slackAgentCommandArgsTooLong(at("x".repeat(SLACK_COMMAND_MAX_TEXT_LENGTH)))).toBe(false);
+    expect(slackAgentCommandArgsTooLong(at("x".repeat(SLACK_COMMAND_MAX_TEXT_LENGTH + 1)))).toBe(true);
+    expect(slackAgentCommandArgsTooLong(at("😀".repeat(SLACK_COMMAND_MAX_TEXT_LENGTH)))).toBe(false);
+    // The name and the separator are not the argument: a long name does not shorten what may follow it.
+    const long = parseSlackAgentCommandInvocation(`${"n".repeat(64)} ${"x".repeat(SLACK_COMMAND_MAX_TEXT_LENGTH)}`)!;
+    expect(slackAgentCommandArgsTooLong(long)).toBe(false);
+  });
+
+  it("writes the message a person would have typed, character for character", () => {
+    const invocation = parseSlackAgentCommandInvocation("  resumo  a b \n  ")!;
+    expect(slackAgentCommandText(invocation)).toBe("#resumo  a b \n  ");
+  });
+});
+
+describe("the ack of a command of the agent", () => {
+  const read = (text: string) => readSlackCommandPayload(payload({ text }))!;
+
+  it("is empty for a candidate: the registry is read after the ack, and nothing is called unknown before it", () => {
+    expect(slackCommandAckPayload(read("resumo a reuniao"))).toBeUndefined();
+    expect(slackCommandAckPayload(read("naoexiste"))).toBeUndefined();
+  });
+
+  it("is empty for a candidate whose argument is too long as well: the person is told on the response URL", () => {
+    expect(slackCommandAckPayload(read(`resumo ${"x".repeat(SLACK_COMMAND_MAX_TEXT_LENGTH + 1)}`))).toBeUndefined();
+  });
+
+  it("still carries the help for a word that cannot be a command name", () => {
+    expect(JSON.stringify(slackCommandAckPayload(read("foo_bar")))).toContain("I don't know");
+    expect(JSON.stringify(slackCommandAckPayload(read("#status")))).toContain("I don't know");
   });
 });
 
@@ -169,6 +285,29 @@ describe("the help", () => {
     expect(text).not.toContain("button");
     expect(text).toContain("`/ravi close <thread>`");
     expect(text).toContain("`/ravi stop <thread>`");
+  });
+
+  it("claims nothing about what Slack accepts in a thread, and only tells to name the thread", () => {
+    const { text } = slackCommandHelpMessage("/ravi");
+
+    expect(text).not.toMatch(/does not accept|não aceita/i);
+    expect(text).not.toMatch(/payload|thread_ts/i);
+    expect(text).toContain("name the thread when you mean one");
+  });
+
+  it("reads the channel of the command as its target, whatever thread field a payload carries", () => {
+    const read = readSlackCommandPayload({
+      team_id: "T0B9FP1H2JE",
+      channel_id: "C0CPJ45QEHZ",
+      user_id: "U0BAA2B1LTS",
+      command: "/ravi",
+      text: "close",
+      thread_ts: "1796906814.780179",
+    });
+
+    expect(read?.channelId).toBe("C0CPJ45QEHZ");
+    expect(read).not.toHaveProperty("threadId");
+    expect(read).not.toHaveProperty("thread_ts");
   });
 
   it("falls back to /ravi when the typed name is not a command name", () => {
@@ -303,5 +442,54 @@ describe("the reference manifest in the docs", () => {
 
   it("lists the scope in the table the docs tell operators to follow", () => {
     expect(doc).toContain("| `commands` | The `/ravi` slash command |");
+  });
+});
+
+describe("the false platform limit is not written anywhere in the product", () => {
+  const FILES = [
+    "src/channels/slack/slash-commands.ts",
+    "src/channels/slack/thread-controls.ts",
+    "docs/channels/slack.mdx",
+    ".ravi/specs/channels/slack/commands/SPEC.md",
+    ".ravi/specs/channels/slack/commands/WHY.md",
+  ];
+
+  it("no text says Slack does not accept or run a command inside a thread", () => {
+    for (const file of FILES) {
+      const text = readFileSync(join(import.meta.dir, "../../../", file), "utf8");
+      expect(text).not.toMatch(/Slack does not (accept|run|let)[^.]*(inside|within) a thread/i);
+      expect(text).not.toMatch(/Slack não aceita comandos dentro de uma thread/i);
+      expect(text).not.toMatch(/payload carries no thread|payload has no thread|no `thread_ts`/i);
+    }
+  });
+});
+
+describe("slackCommandFailureForPeople", () => {
+  it("never carries a path of the agent's workspace, whatever the core said", () => {
+    const duplicate = new RaviCommandError(
+      "Command #dup is ambiguous: /home/agente/.ravi/commands/dup.md, /home/agente/.ravi/commands/x/dup.md",
+      "duplicate_command",
+      "dup",
+    );
+    const broken = new RaviCommandError(
+      "Bad frontmatter in /home/agente/.ravi/commands/dup.md",
+      "invalid_frontmatter",
+      "dup",
+    );
+    for (const failure of [duplicate, broken]) {
+      const said = slackCommandFailureForPeople(failure);
+      expect(said.message).not.toContain("/home/");
+      expect(said.message).toContain("`#dup`");
+      expect(said.message).toContain("Nenhum turno foi aberto");
+      expect(said.code).toBe(failure.code);
+    }
+  });
+
+  it("says a disabled command and keeps a bad name's own words, which repeat what the person wrote", () => {
+    expect(
+      slackCommandFailureForPeople(new RaviCommandError("Command #x is disabled.", "disabled_command", "x")).message,
+    ).toContain("desativado");
+    const badName = new RaviCommandError('Invalid command name "a_b".', "invalid_command_name");
+    expect(slackCommandFailureForPeople(badName)).toBe(badName);
   });
 });

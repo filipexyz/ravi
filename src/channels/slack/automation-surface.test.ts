@@ -39,6 +39,7 @@ const LAUNCH = {
   _jobId: "job-1",
   _cronAuthority: { jobId: "job-1", ownerPrincipal: "contact:c1", ownerIsOperator: false },
   _cronRunId: "run-1",
+  _cronReplyExpected: true,
 };
 const REF = childRunSurfaceRef("run-1");
 
@@ -105,6 +106,7 @@ describe("Slack surface for automation runs", () => {
       prompt: LAUNCH.prompt,
       _cron: true,
       _cronRunId: "run-1",
+      _cronReplyExpected: true,
       _cronAuthority: LAUNCH._cronAuthority,
     });
     expect(payload._turnOrigin).toBeUndefined();

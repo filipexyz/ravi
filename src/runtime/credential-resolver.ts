@@ -3,7 +3,12 @@ import { executeWrite } from "../db/write-retry.js";
 import { getDb } from "../router/router-db.js";
 import { selectRuntimeCredential, type RuntimeCredentialSelectionResult } from "./credential-pool.js";
 import { refreshRuntimeCredentialPool } from "./credential-refresh.js";
-import { applyRuntimeCredentialShapeInvalid } from "./credential-store.js";
+import { recoverCodexProfile } from "./codex-profile-recovery.js";
+import {
+  applyRuntimeCredentialShapeInvalid,
+  getRuntimeCredential,
+  getRuntimeCredentialHealth,
+} from "./credential-store.js";
 import { describeResolvedSecretShapeMismatch } from "./credential-secret-shape.js";
 import { resolveRuntimeCredentialUpstreamProvider } from "./credential-upstream.js";
 import type {
@@ -77,12 +82,30 @@ export function previewRuntimeCredentialResolution(
   return { request, selected: null, candidates: selection.candidates, rejected, managedPoolConfigured };
 }
 
+/** Do generic refresh first. Spend at most one native account read per
+ * empty-pool selection, never delaying an already bindable credential. */
+export async function refreshForRuntimeStart(options: RuntimeCredentialResolveOptions): Promise<void> {
+  const refreshed = await refreshRuntimeCredentialPool({ ...options, reason: "preselect" });
+  if (options.runtimeProvider !== "codex" || !refreshed.length || previewRuntimeCredentialResolution(options).selected)
+    return;
+  for (const result of refreshed) {
+    if (result.action !== "unsupported") continue;
+    const credential = getRuntimeCredential(result.credentialId);
+    if (!credential) continue;
+    const probe = recoverCodexProfile(credential, getRuntimeCredentialHealth(credential.id));
+    if (probe) {
+      await probe;
+      return;
+    }
+  }
+}
+
 export async function resolveRuntimeCredentialAttemptBinding(
   rawOptions: RuntimeCredentialResolveOptions,
 ): Promise<RuntimeCredentialResolutionResult> {
   const options = normalizeRuntimeCredentialSelectionRequest(rawOptions, rawOptions.env ?? process.env);
   if (options.refreshPool !== false) {
-    await refreshRuntimeCredentialPool({ ...options, reason: "preselect" });
+    await refreshForRuntimeStart(options);
   }
   return executeWrite(
     getDb(),

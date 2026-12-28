@@ -3,6 +3,7 @@ import { getDb } from "../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import {
   dbCreateCronJob,
+  dbDeferShellJobForOwner,
   dbGetCronJob,
   dbMarkJobDispatched,
   dbRecordJobOutcome,
@@ -185,5 +186,50 @@ describe("agent job dispatch and outcome state", () => {
 
   it("dbRecordJobOutcome reports false for jobs that no longer exist", () => {
     expect(dbRecordJobOutcome("missing-job", { lastStatus: "ok" })).toBe(false);
+  });
+});
+
+describe("dbDeferShellJobForOwner", () => {
+  const shellJob = (ownerPrincipal: string, enabled = true) => {
+    const job = dbCreateCronJob({
+      name: `defer-${Math.random().toString(36).slice(2)}`,
+      schedule: { type: "every", every: 600_000 },
+      message: "",
+      executionType: "shell",
+      shellCommand: "true",
+      ownerPrincipal,
+    });
+    dbUpdateJobState(job.id, { lastRunAt: 123, lastStatus: "ok", nextRunAt: 1_000 });
+    if (!enabled) dbUpdateCronJob(job.id, { enabled: false });
+    return dbGetCronJob(job.id)!;
+  };
+
+  it("pushes a due enabled shell job back without recording a run or disabling it", () => {
+    const job = shellJob("contact:c_luis");
+    expect(dbDeferShellJobForOwner(job, 5_000)).toBe(true);
+    const after = dbGetCronJob(job.id)!;
+    expect(after.nextRunAt).toBe(5_000);
+    expect(after.enabled).toBe(true);
+    expect(after.lastRunAt).toBe(123);
+    expect(after.lastStatus).toBe("ok");
+  });
+
+  it("only moves the next run later", () => {
+    const job = shellJob("contact:c_luis");
+    expect(dbDeferShellJobForOwner(job, 1_000)).toBe(false);
+    expect(dbDeferShellJobForOwner(job, 500)).toBe(false);
+    expect(dbGetCronJob(job.id)?.nextRunAt).toBe(1_000);
+  });
+
+  it("does nothing when the owner changed since it was read", () => {
+    const job = shellJob("contact:c_luis");
+    dbUpdateCronJob(job.id, { ownerPrincipal: "operator" });
+    expect(dbDeferShellJobForOwner(job, 5_000)).toBe(false);
+    expect(dbGetCronJob(job.id)?.nextRunAt).toBe(1_000);
+  });
+
+  it("does nothing to a disabled job", () => {
+    const job = shellJob("contact:c_luis", false);
+    expect(dbDeferShellJobForOwner(job, 5_000)).toBe(false);
   });
 });

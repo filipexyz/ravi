@@ -1,3 +1,6 @@
+import { reserveDecisionEdit } from "./decision-edit-retry.js";
+import * as presentations from "./decision-presentations.js";
+import { SLACK_LINK_OPEN_ACTION_ID } from "./link-open.js";
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -6,6 +9,7 @@ import { join } from "node:path";
 import { configStore } from "../../config-store.js";
 import {
   addContactTag,
+  removeContactTag,
   createContact,
   ensureContactFromInbound,
   findContactsByTag,
@@ -26,6 +30,7 @@ import { dbGetCloudChatApproval, dbRecordCloudChatApproval } from "../../cloud-a
 import { dbSetLibraryAgentDescription, dbSetLibraryAgentListed } from "../../library/agents-db.js";
 import { InstancesPendingCommands } from "../../cli/commands/instances.js";
 import { nats } from "../../nats.js";
+import { matchRoute } from "../../router/resolver.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import { storeSlackInteractionResponseUrl } from "./interactions.js";
 import { canWithCapabilities } from "../../permissions/provider-runtime.js";
@@ -82,6 +87,7 @@ import { SlackApiError, type SlackWebApiClient } from "./client.js";
 import { processChannelPresenceRequest } from "../presence-consumer.js";
 import { postSlackMarkdown } from "./markdown-delivery.js";
 import { buildSlackThreadCard } from "./thread-card.js";
+import { claimCardEdit, dueCardRetries } from "./thread-card-store.js";
 import {
   acceptSlackInboundEnvelope,
   claimSlackInboundEnvelope,
@@ -90,10 +96,20 @@ import {
   pruneProcessedSlackInboundEnvelopes,
 } from "./inbound-inbox.js";
 import {
+  claimSlackThreadCreation,
+  completeSlackThreadCreation,
   createSlackThreadLifecycle,
   getSlackThreadLifecycle,
   markSlackThreadRootDelivered,
 } from "./thread-lifecycle-store.js";
+import { encodeSlackBackendConversationId, decodeSlackBackendConversationId } from "./backend-conversation-id.js";
+import { SlackGatewayModeService } from "./gateway-mode.js";
+import { addOpsHomeRecipient } from "./ops-home.js";
+import { readOwnerHomeTab, writeOwnerHomeTab } from "../../ops/owner-home.js";
+import { askDecisionRecord } from "../../decisions/store.js";
+import { setApprovalGrantorRouterConfigForTest } from "./grantors.js";
+import { formatDecisionChoice, parseDecisionChoice } from "../../decisions/question.js";
+import { runThreadMutation } from "../../threads/schema-fence.js";
 import type { SlackNormalizedMessage, SlackRoutingPolicy, SlackSocketEnvelope } from "./types.js";
 
 class FakeSlackWebSocket extends EventEmitter {
@@ -895,6 +911,7 @@ describe("Slack Socket Mode routing", () => {
     const runtime = runtimes[0]!;
     expect(runtime.accountId).toBe(slug);
     expect(runtime.instanceId).toBe(slug);
+    expect(runtime.canonicalInstanceId).toBe(uuid);
     expect(
       runtime.delivery.supports({
         channel: "slack",
@@ -1236,15 +1253,19 @@ describe("Slack Socket Mode routing", () => {
       },
     });
 
-    const card = buildSlackThreadCard("Investigate this branch", { status: "open", runtime });
+    const card = buildSlackThreadCard("Investigate this branch", {
+      status: "open",
+      activity: { kind: "starting" },
+      runtime,
+    });
     expect(postMessage).toHaveBeenCalledWith(
       expect.objectContaining({
         channel: "C123",
-        text: "Investigate this branch",
+        text: "Investigate this branch — Aguardando início",
         blocks: card.blocks,
       }),
     );
-    expect(JSON.stringify(card.blocks)).toContain(`runtime ${runtime}`);
+    expect(JSON.stringify(card.blocks)).toContain(runtime);
   });
 
   it("creates a native Slack thread root with a stable client message id", async () => {
@@ -1280,8 +1301,9 @@ describe("Slack Socket Mode routing", () => {
     });
     expect(postMessage).toHaveBeenCalledWith({
       channel: "C123",
-      text: "Investigate this branch",
-      blocks: buildSlackThreadCard("Investigate this branch", { status: "open" }).blocks,
+      text: "Investigate this branch — Aguardando início",
+      blocks: buildSlackThreadCard("Investigate this branch", { status: "open", activity: { kind: "starting" } })
+        .blocks,
       clientMsgId: slackClientMessageId(idempotencyKey),
     });
     // A one-line brief fits the card: nothing more is posted in the thread.
@@ -1308,12 +1330,12 @@ describe("Slack Socket Mode routing", () => {
       action: { type: "chat_action", actionId: "thread.create", text: brief, requestedBy: "Luís" },
     });
 
-    const card = buildSlackThreadCard(brief, { status: "open", requestedBy: "Luís" });
+    const card = buildSlackThreadCard(brief, { status: "open", activity: { kind: "starting" }, requestedBy: "Luís" });
     expect(JSON.stringify(card.blocks)).toContain("pedido por Luís");
     expect(card.fullBrief).toBeDefined();
     expect(postMessage).toHaveBeenNthCalledWith(1, {
       channel: "C123",
-      text: "Estudo do Ravi Knowledge para o Luis.",
+      text: "Estudo do Ravi Knowledge para o Luis. — Aguardando início",
       blocks: card.blocks,
       clientMsgId: slackClientMessageId("thread-long"),
     });
@@ -1344,7 +1366,7 @@ describe("Slack Socket Mode routing", () => {
       }),
     ).resolves.toMatchObject({ platformMessageId: "1713000000.000400" });
 
-    const card = buildSlackThreadCard("Investigate this branch", { status: "open" });
+    const card = buildSlackThreadCard("Investigate this branch", { status: "open", activity: { kind: "starting" } });
     expect(posted.map((input) => input.blocks)).toEqual([card.blocks, card.fallbackBlocks]);
     expect(posted[0]!.clientMsgId).toBe(posted[1]!.clientMsgId);
   });
@@ -1392,9 +1414,91 @@ describe("Slack Socket Mode routing", () => {
     expect(updateMessage).toHaveBeenCalledWith({
       channel: "C123",
       ts: "1713000000.000100",
-      text: "Investigate this branch",
+      text: buildSlackThreadCard("Investigate this branch", threadCard).text,
       blocks: buildSlackThreadCard("Investigate this branch", threadCard).blocks,
     });
+  });
+
+  const cardEdit = (revision: { requestId: string; id: string }) => ({
+    sessionName: "ravi-slack-channel",
+    idempotencyKey: `card-${revision.id}`,
+    target: { channel: "slack" as const, accountId: "ravi-slack", chatId: "C123" },
+    action: {
+      type: "chat_action" as const,
+      actionId: "message.edit" as const,
+      providerMessageId: "1713000000.000100",
+      text: "Investigate this branch",
+      threadCard: { status: "open" as const },
+      threadCardRevision: revision,
+    },
+  });
+
+  it("keeps a newer card due when an older in-flight edit gets is_inactive", async () => {
+    const record = createSlackThreadLifecycle({
+      requestId: "slack-thread:card-inactive",
+      parentSessionKey: "parent",
+      parentSessionName: "parent",
+      accountId: "ravi-slack",
+      instanceId: "ravi-slack",
+      platformChatId: "C123",
+      initialPrompt: "Investigate this branch",
+    });
+    const first = claimCardEdit(record, "a", "running", Date.now())!;
+    const updateMessage = mock(async () => {
+      expect(claimCardEdit(record, "b", "idle", Date.now())).not.toBeNull();
+      throw new SlackApiError("chat.update", "is_inactive");
+    });
+    const delivery = new SlackChatActionDelivery({ updateMessage } as never);
+    await expect(delivery.executeChatAction(cardEdit(first))).rejects.toThrow("is_inactive");
+    expect(dueCardRetries(Date.now() + 300_000)).toContain(record.requestId);
+  });
+
+  it("keeps Slack's Retry-After for card edits across a runner restart", async () => {
+    const record = createSlackThreadLifecycle({
+      requestId: "slack-thread:card-429",
+      parentSessionKey: "parent",
+      parentSessionName: "parent",
+      accountId: "ravi-slack",
+      instanceId: "ravi-slack",
+      platformChatId: "C123",
+      initialPrompt: "Investigate this branch",
+    });
+    let now = Date.now();
+    const clock = spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      const limited = mock(async () => {
+        throw new SlackApiError("chat.update", "ratelimited", "HTTP 429", 300_000);
+      });
+      const first = claimCardEdit(record, "a", "a", now)!;
+      await expect(
+        new SlackChatActionDelivery({ updateMessage: limited } as never, { accountId: "ravi-slack" }).executeChatAction(
+          cardEdit(first),
+        ),
+      ).rejects.toThrow();
+      const deadline = now + 300_000;
+
+      // The runner restarts and a newer revision is due on the next sweep, before Slack's deadline.
+      now += 120_000;
+      const updateMessage = mock(async () => ({
+        channel: "C123",
+        ts: "1713000000.000100",
+        messageId: "1713000000.000100",
+        raw: { ok: true },
+      }));
+      const restarted = new SlackChatActionDelivery({ updateMessage } as never, { accountId: "ravi-slack" });
+      const newer = claimCardEdit(getSlackThreadLifecycle(record.requestId)!, "b", "b", now)!;
+      await expect(restarted.executeChatAction(cardEdit(newer))).rejects.toThrow();
+      expect(updateMessage).not.toHaveBeenCalled();
+      expect(dueCardRetries(deadline - 1)).toEqual([]);
+      expect(dueCardRetries(deadline)).toEqual([record.requestId]);
+
+      now = deadline;
+      await restarted.executeChatAction(cardEdit(newer));
+      expect(updateMessage).toHaveBeenCalledTimes(1);
+      expect(dueCardRetries(deadline + 3_600_000)).toEqual([]);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("renders chat-action Markdown as a card on post and a markdown block on update", async () => {
@@ -1436,9 +1540,10 @@ describe("Slack Socket Mode routing", () => {
 
     expect(postMessage).toHaveBeenCalledWith({
       channel: "C123",
-      text: "Look at this diff",
+      text: "Look at this diff — Aguardando início",
       blocks: buildSlackThreadCard("Look at **this** [diff](https://example.com/diff)", {
         status: "open",
+        activity: { kind: "starting" },
       }).blocks,
       clientMsgId: slackClientMessageId("thread-md"),
     });
@@ -1940,7 +2045,7 @@ describe("Slack Socket Mode routing", () => {
           channel: "C123",
           channel_type: "channel",
           user: "U123",
-          text: "durable?",
+          text: "!pause all",
           ts: "1713000000.000200",
         },
       },
@@ -1997,6 +2102,8 @@ describe("Slack Socket Mode routing", () => {
       failed: 0,
     });
     expect(published).toHaveLength(1);
+    // Replaying a group message after a failed publish must never authorize a work control.
+    expect(published[0]?._workControl).toBeUndefined();
     expect(getSlackInboundEnvelope("slack-instance-1", "env-durable-a")).toMatchObject({
       state: "processed",
     });
@@ -2494,6 +2601,63 @@ describe("Slack Socket Mode routing", () => {
       },
     ]);
     expect(JSON.stringify(interactions[0]?.payload)).not.toContain("hooks.slack.com");
+  });
+
+  it("acknowledges and drops a click on the private link button without publishing it", async () => {
+    const order: string[] = [];
+    const prompts: unknown[] = [];
+    const interactions: unknown[] = [];
+    const service = new SlackSocketModeService({
+      appToken: "xapp-test",
+      botToken: "xoxb-test",
+      accountId: "ravi-rbbt-slack",
+      routeAccountId: "ravi-rbbt-slack",
+      instanceId: "slack-instance-1",
+      getRouterConfig: () => ({
+        agents: {},
+        routes: [],
+        defaultAgent: "ravi-hil",
+        defaultDmScope: "per-peer",
+        accountAgents: {},
+        instanceToAccount: {},
+        instances: {},
+      }),
+      publishPrompt: async (_sessionName, payload) => {
+        prompts.push(payload);
+      },
+      publishInteraction: async (_topic, payload) => {
+        interactions.push(payload);
+      },
+      webClient: {} as never,
+    });
+    const click = (actionId: string) => ({
+      envelope_id: `env-link-${actionId}`,
+      payload: {
+        type: "block_actions",
+        team: { id: "T1" },
+        user: { id: "U0ISRAEL" },
+        channel: { id: "C0REUNIAO" },
+        container: { type: "message", channel_id: "C0REUNIAO", is_ephemeral: true },
+        response_url: "https://hooks.slack.com/actions/T1/B1/secret",
+        actions: [{ type: "button", action_id: actionId, action_ts: "1713000001.000200" }],
+      },
+    });
+
+    const result = await service.handleEnvelope(click(SLACK_LINK_OPEN_ACTION_ID), async () => {
+      order.push("ack");
+    });
+
+    expect(result).toBe("ignored");
+    expect(order).toEqual(["ack"]);
+    expect(prompts).toHaveLength(0);
+    expect(interactions).toHaveLength(0);
+
+    // Control: any other button on the same kind of card is still published.
+    const other = await service.handleEnvelope(click("ravi_blockkit_approve"), async () => {
+      order.push("ack");
+    });
+    expect(other).toBe("processed");
+    expect(interactions).toHaveLength(1);
   });
 
   it("publishes a message shortcut with its callback id, the message and the thread it is in", async () => {
@@ -4312,6 +4476,7 @@ describe("Slack Socket Mode foreign bot intake", () => {
     }>;
     routingPolicy?: Partial<SlackRoutingPolicy>;
     config?: RouterConfig;
+    getRouterConfig?: () => RouterConfig;
     now?: () => number;
     authTestFailureRetryMs?: number;
     authTestTimeoutMs?: number;
@@ -4323,7 +4488,7 @@ describe("Slack Socket Mode foreign bot intake", () => {
       routeAccountId: SLUG,
       instanceId: SLUG,
       routingPolicy: input.routingPolicy,
-      getRouterConfig: () => input.config ?? botRouterConfig(),
+      getRouterConfig: input.getRouterConfig ?? (() => input.config ?? botRouterConfig()),
       publishPrompt: async (sessionName, payload) => {
         input.published.push({ sessionName, payload });
       },
@@ -4946,6 +5111,106 @@ describe("Slack Socket Mode foreign bot intake", () => {
         ),
       ).toBe("ignored");
       expect(published).toHaveLength(0);
+    }
+  });
+
+  for (const failure of ["none", "config", "write"] as const)
+    it("acknowledges private edits after best-effort observation, failure: " + failure, async () => {
+      const published: Array<{ sessionName: string; payload: Record<string, unknown> }> = [];
+      const authTest = mock(async () => ({ ok: true }));
+      const order: string[] = [];
+      const service = makeBotService({
+        published,
+        authTest,
+        getRouterConfig: () => {
+          order.push("config");
+          if (failure === "config") throw new Error("configuration unavailable");
+          return botRouterConfig();
+        },
+      });
+      const observe = spyOn(presentations, "observeDecisionRefresh").mockImplementation(() => {
+        order.push("write");
+        if (failure === "write") throw new Error("storage unavailable");
+      });
+      const id = "11111111-2222-4333-8444-555555555555";
+      const ts = "1713000105.000100";
+      const marker = reserveDecisionEdit(SLUG, SLUG, { id, channel: "D123", ts })!.blockId;
+      try {
+        for (const [envelope_id, channel, block_id] of [
+          ["other", "C123", marker],
+          ["ordinary", "D123", "text"],
+          ["marked", "D123", marker],
+        ] as const) {
+          const event = {
+            type: "message",
+            subtype: "message_changed",
+            channel,
+            message: { ts, blocks: [{}, { block_id }] },
+          };
+          const status = await service.handleEnvelope(
+            { envelope_id, type: "events_api", payload: { event } },
+            (ack) => {
+              order.push(ack);
+            },
+          );
+          expect(status).toBe("ignored");
+        }
+        expect(order).toEqual(["other", "ordinary", "config", ...(failure === "config" ? [] : ["write"]), "marked"]);
+        if (failure !== "config")
+          expect(observe).toHaveBeenCalledWith(
+            { id, channel: "D123", ts },
+            expect.objectContaining({ accountId: SLUG, instanceAliases: expect.arrayContaining([SLUG]) }),
+          );
+        expect(authTest).not.toHaveBeenCalled();
+        expect(published).toHaveLength(0);
+      } finally {
+        observe.mockRestore();
+      }
+    });
+
+  it("excludes foreign authors from private edit retries without fetching identity on the ACK path", async () => {
+    const authTest = mock(async () => ({ ok: true, bot_id: "BLOCAL", user_id: "ULOCAL", team_id: "T1" }));
+    const getRouterConfig = mock(() => botRouterConfig());
+    const service = makeBotService({ published: [], authTest, getRouterConfig });
+    service.warmLocalBotIdentity();
+    await flushBackgroundWork();
+    const observe = spyOn(presentations, "observeDecisionRefresh").mockImplementation(() => {});
+    const marker = reserveDecisionEdit(SLUG, SLUG, {
+      id: "11111111-2222-4333-8444-555555555555",
+      channel: "D123",
+      ts: "1713000105.000100",
+    })!.blockId;
+    const acks: string[] = [];
+    try {
+      for (const [user, bot_id] of [
+        ["UOTHER", "BLOCAL"],
+        ["ULOCAL", "BOTHER"],
+        ["ULOCAL", "BLOCAL"],
+      ] as const) {
+        const event = {
+          type: "message",
+          subtype: "message_changed",
+          channel: "D123",
+          message: {
+            ts: "1713000105.000100",
+            user,
+            bot_id,
+            blocks: [{}, { block_id: marker }],
+          },
+        };
+        await service.handleEnvelope({ envelope_id: user + bot_id, type: "events_api", payload: { event } }, (id) => {
+          acks.push(id);
+        });
+        const expected = user === "ULOCAL" && bot_id === "BLOCAL" ? 1 : 0;
+        expect(getRouterConfig).toHaveBeenCalledTimes(expected);
+        expect(observe).toHaveBeenCalledTimes(expected);
+      }
+      expect(acks).toEqual(["UOTHERBLOCAL", "ULOCALBOTHER", "ULOCALBLOCAL"]);
+      expect(getRouterConfig).toHaveBeenCalledTimes(1);
+      expect(observe).toHaveBeenCalledTimes(1);
+      expect(authTest).toHaveBeenCalledTimes(1);
+    } finally {
+      observe.mockRestore();
     }
   });
 
@@ -6261,6 +6526,22 @@ describe("Slack inbound envelope write retry", () => {
 describe("Slack inbound content fidelity roundtrip", () => {
   const fullText = "<@ULOCAL1>, teste com 5, numerado.\n\n1. Alfa\n2. Beta\n3. Gama\n4. Delta\n5. Epsilon";
 
+  it("round-trips only the outbound destination for root and threaded receipt identity", async () => {
+    const message = await normalizeContentEnvelope(contentEnvelope("Receipt identity", [], false));
+    if (!message) throw new Error("Missing normalized destination fixture");
+    const threadTs = "1730000000.000099";
+    const thread = { inboundThreadTs: threadTs, routeThreadTs: threadTs };
+    const root = encodeSlackBackendConversationId({ ...message, thread });
+    const reply = encodeSlackBackendConversationId({ ...message, thread: { ...thread, outboundThreadTs: threadTs } });
+    expect(root).toBe("CTEST1");
+    expect(reply).toBe("CTEST1~1730000000.000099");
+    expect(decodeSlackBackendConversationId(root)).toEqual({ channelId: "CTEST1" });
+    expect(decodeSlackBackendConversationId(reply)).toEqual({ channelId: "CTEST1", threadTs });
+    for (const invalid of ["~1730000000.000099", "CTEST1~", reply + "~extra"]) {
+      expect(() => decodeSlackBackendConversationId(invalid)).toThrow("invalid_slack_backend_conversation");
+    }
+  });
+
   it("preserves a bot's full response through real Markdown egress and message normalization", async () => {
     const posts: Array<{ text: string; blocks?: readonly unknown[] }> = [];
     const unusedMethod = async (): Promise<never> => {
@@ -6521,6 +6802,7 @@ describe("Slack owner DM guard", () => {
       postMessage?: (input: Record<string, unknown>) => Promise<unknown>;
       authTest?: () => Promise<{ ok: boolean; bot_id?: string; user_id?: string; team_id?: string }>;
       consumeOwnerClaim?: NonNullable<SlackSocketModeServiceOptions["consumeOwnerClaim"]>;
+      conversationsInfo?: (input: { channel: string }) => Promise<unknown>;
     } = {},
   ): SlackSocketModeService {
     return new SlackSocketModeService({
@@ -6540,6 +6822,7 @@ describe("Slack owner DM guard", () => {
         usersInfo: mock(async () => ({ ok: true, user: { id: peerUser } })),
         ...(options.postMessage ? { postMessage: options.postMessage } : {}),
         ...(options.authTest ? { authTest: options.authTest } : {}),
+        ...(options.conversationsInfo ? { conversationsInfo: options.conversationsInfo } : {}),
       } as never,
     });
   }
@@ -7048,6 +7331,330 @@ describe("Slack owner DM guard", () => {
     expect(postMessage.mock.calls[0]?.[0]).toMatchObject({ channel: "D0PEER" });
     expect(listAccountPendingContacts(accountId)).toEqual([]);
   });
+  describe("an event without a recognized conversation type", () => {
+    function typed(
+      eventId: string,
+      channel: string,
+      user: string,
+      ts: string,
+      channelType?: string,
+    ): SlackSocketEnvelope {
+      return {
+        envelope_id: eventId,
+        type: "events_api",
+        payload: {
+          type: "event_callback",
+          team_id: "T123",
+          event_id: eventId,
+          event_time: 1_713_000_000,
+          event: {
+            type: "message",
+            channel,
+            user,
+            text: "oi",
+            ts,
+            ...(channelType === undefined ? {} : { channel_type: channelType }),
+          },
+        },
+      };
+    }
+    const untyped = (eventId: string, channel: string, user: string, ts: string) => typed(eventId, channel, user, ts);
+    const imInfo = (channel: string, user: string) => async () => ({
+      ok: true,
+      channel: { id: channel, is_im: true, user },
+    });
+
+    it("asks Slack and, when it is a DM, applies the owner guard: a colleague is held", async () => {
+      seedContacts({ tagOwner: true });
+      const published: Array<{ sessionName: string }> = [];
+      const conversationsInfo = mock(imInfo("D0PEER", peerUser));
+
+      await service(routerConfig(), published, { conversationsInfo }).handleEnvelope(
+        untyped("Ev-untyped-peer", "D0PEER", peerUser, "1713000000.000300"),
+      );
+
+      expect(conversationsInfo).toHaveBeenCalledTimes(1);
+      expect(published).toHaveLength(0);
+      expect(listAccountPendingContacts(accountId)).toMatchObject([{ accountId, phone: peerUser, chatId: "D0PEER" }]);
+    });
+
+    it("asks Slack and, when it is a DM, still delivers the owner's own message", async () => {
+      seedContacts({ tagOwner: true });
+      const published: Array<{ sessionName: string }> = [];
+      const conversationsInfo = mock(imInfo("D0OWNER", ownerUser));
+
+      await service(routerConfig(), published, { conversationsInfo }).handleEnvelope(
+        untyped("Ev-untyped-owner", "D0OWNER", ownerUser, "1713000000.000310"),
+      );
+
+      expect(published).toHaveLength(1);
+      expect(getSessionByName(published[0]!.sessionName)?.sessionKey).toBe("agent:main:main");
+    });
+
+    it("does not ask Slack what a DM is when the event names it, and does not let Slack's answer retype a group", async () => {
+      seedContacts({ tagOwner: true });
+      const dmInfo = mock(imInfo("D0OWNER", ownerUser));
+      await service(routerConfig(), [], { conversationsInfo: dmInfo }).handleEnvelope(
+        typed("Ev-typed-im", "D0OWNER", ownerUser, "1713000000.000320", "im"),
+      );
+      expect(dmInfo).not.toHaveBeenCalled();
+
+      // A named group type is routed as a group even when a lookup, if one were made, would say DM.
+      for (const [index, type] of ["mpim", "channel", "group"].entries()) {
+        const published: Array<{ sessionName: string }> = [];
+        await service(routerConfig(), published, {
+          conversationsInfo: mock(imInfo("C0ROOM", peerUser)),
+        }).handleEnvelope(typed(`Ev-typed-${type}`, "C0ROOM", peerUser, `1713000000.00032${index + 1}`, type));
+        expect(published, type).toHaveLength(1);
+        expect(getSessionByName(published[0]!.sessionName)?.sessionKey, type).toContain("C0ROOM");
+      }
+    });
+
+    it("treats a present type the adapter does not know like an absent one: Slack is asked, and a DM is guarded", async () => {
+      seedContacts({ tagOwner: true });
+      for (const [index, type] of ["app_home", "", "   ", "unknown", "IM", "dm"].entries()) {
+        const published: Array<{ sessionName: string }> = [];
+        const conversationsInfo = mock(imInfo("D0PEER", peerUser));
+        await service(routerConfig(), published, { conversationsInfo }).handleEnvelope(
+          typed(`Ev-odd-${index}`, "D0PEER", peerUser, `1713000000.00033${index}`, type),
+        );
+        expect(conversationsInfo, JSON.stringify(type)).toHaveBeenCalledTimes(1);
+        // The colleague's DM is held by the guard: it did not take the group path on a type nobody recognized.
+        expect(published, JSON.stringify(type)).toHaveLength(0);
+      }
+    });
+
+    it("holds an unrecognized type for every sender when Slack does not confirm it", async () => {
+      seedContacts({ tagOwner: true });
+      for (const [index, type] of ["app_home", "dm"].entries()) {
+        const published: Array<{ sessionName: string }> = [];
+        await service(routerConfig(), published, {
+          conversationsInfo: async () => Promise.reject(new Error("ratelimited")),
+        }).handleEnvelope(typed(`Ev-odd-held-${index}`, "D0OWNER", ownerUser, `1713000000.00034${index}`, type));
+        expect(published, type).toHaveLength(0);
+      }
+    });
+
+    it("holds the message, and routes nothing, when Slack cannot confirm the type", async () => {
+      seedContacts({ tagOwner: true });
+      const answers: Array<[string, (input: { channel: string }) => Promise<unknown>]> = [
+        ["conversations.info fails", async () => Promise.reject(new Error("ratelimited"))],
+        ["the answer names no kind", async () => ({ ok: true, channel: { id: "D0PEER" } })],
+        ["the answer is not a conversation", async () => ({ ok: true })],
+        [
+          "is_im is false but no group kind is named",
+          async () => ({ ok: true, channel: { id: "D0PEER", is_im: false } }),
+        ],
+        ["the answer is for another conversation", async () => ({ ok: true, channel: { id: "D0OTHER", is_im: true } })],
+        [
+          "the flags contradict each other",
+          async () => ({ ok: true, channel: { id: "D0PEER", is_im: true, is_channel: true } }),
+        ],
+      ];
+      let n = 0;
+      for (const [label, conversationsInfo] of answers) {
+        for (const [user, channel] of [
+          [peerUser, "D0PEER"],
+          [ownerUser, "D0PEER"],
+        ] as const) {
+          n += 1;
+          const published: Array<{ sessionName: string }> = [];
+          const events: Array<{ topic: string; payload: Record<string, unknown> }> = [];
+          const ts = `1713000000.0004${String(n).padStart(2, "0")}`;
+          const result = await service(routerConfig(), published, { conversationsInfo, events }).handleEnvelope(
+            untyped(`Ev-unknown-${n}`, channel, user, ts),
+          );
+          const name = `${label} (${user})`;
+          // Said plainly: nothing was delivered. It is not reported as processed.
+          expect(result, name).toBe("ignored");
+          // Not delivered, even for the owner; no contact review is opened (the sender did nothing to be reviewed).
+          expect(published, name).toHaveLength(0);
+          expect(listAccountPendingContacts(accountId), name).toHaveLength(0);
+          // No event, no approval: the hold is a warning in the log, and the sender sends the message again.
+          expect(events, name).toHaveLength(0);
+        }
+      }
+    });
+
+    it("a live envelope that was held is settled at the decision: the reconcile loop never delivers it", async () => {
+      seedContacts({ tagOwner: true });
+      const published: Array<{ sessionName: string }> = [];
+      let slackAnswers = false;
+      const conversationsInfo = mock(async () => {
+        if (!slackAnswers) throw new Error("down");
+        return { ok: true, channel: { id: "D0OWNER", is_im: true, user: ownerUser } };
+      });
+      const live = untyped("Ev-live-held", "D0OWNER", ownerUser, "1713000000.000820");
+      const first = service(routerConfig(), published, { conversationsInfo });
+
+      expect(await first.handleEnvelope(live)).toBe("ignored");
+      expect(getSlackInboundEnvelope(accountId, "Ev-live-held")?.state).toBe("processed");
+      // Another service on the same store, with Slack now answering, finds nothing to deliver.
+      slackAnswers = true;
+      const asked = conversationsInfo.mock.calls.length;
+      await service(routerConfig(), published, { conversationsInfo }).resumePendingInboundEnvelopes();
+      expect(conversationsInfo.mock.calls.length).toBe(asked);
+      expect(published).toHaveLength(0);
+      // The same Slack envelope again is a duplicate; the sender's new message is classified anew and delivered.
+      expect(await first.handleEnvelope(live)).toBe("duplicate");
+      expect(await first.handleEnvelope(untyped("Ev-live-resent", "D0OWNER", ownerUser, "1713000000.000821"))).toBe(
+        "processed",
+      );
+      expect(published).toHaveLength(1);
+    });
+
+    it("holds the message when the client has no conversations.info method", async () => {
+      seedContacts({ tagOwner: true });
+      const published: Array<{ sessionName: string }> = [];
+
+      await service(routerConfig(), published).handleEnvelope(
+        untyped("Ev-untyped-nomethod", "D0OWNER", ownerUser, "1713000000.000341"),
+      );
+
+      expect(published).toHaveLength(0);
+      expect(listAccountPendingContacts(accountId)).toHaveLength(0);
+    });
+
+    it("delivers a message from a channel Slack confirms, on the group path, in the channel's own session", async () => {
+      seedContacts({ tagOwner: true });
+      const published: Array<{ sessionName: string }> = [];
+      const kinds: Array<Record<string, unknown>> = [
+        { is_channel: true },
+        { is_group: true },
+        { is_mpim: true, is_group: true },
+      ];
+      for (const [index, kind] of kinds.entries()) {
+        const before = published.length;
+        await service(routerConfig(), published, {
+          conversationsInfo: mock(async () => ({ ok: true, channel: { id: "C0ROOM", ...kind } })),
+        }).handleEnvelope(untyped(`Ev-untyped-channel-${index}`, "C0ROOM", peerUser, `1713000000.00035${index}`));
+
+        expect(published, JSON.stringify(kind)).toHaveLength(before + 1);
+        expect(getSessionByName(published[before]!.sessionName)?.sessionKey).toContain("C0ROOM");
+      }
+      expect(listAccountPendingContacts(accountId)).toHaveLength(0);
+    });
+
+    it("remembers a positive answer for the conversation, shares a lookup in flight, and does not remember a failure", async () => {
+      seedContacts({ tagOwner: true });
+      const sharedService = (info: (input: { channel: string }) => Promise<unknown>) =>
+        service(routerConfig(), [], { conversationsInfo: info });
+
+      const positive = mock(imInfo("D0PEER", peerUser));
+      const withCache = sharedService(positive);
+      await withCache.handleEnvelope(untyped("Ev-cache-1", "D0PEER", peerUser, "1713000000.000360"));
+      await withCache.handleEnvelope(untyped("Ev-cache-2", "D0PEER", peerUser, "1713000000.000361"));
+      expect(positive).toHaveBeenCalledTimes(1);
+
+      const slow = mock(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        return { ok: true, channel: { id: "D0PEER", is_im: true, user: peerUser } };
+      });
+      const concurrent = sharedService(slow);
+      await Promise.all([
+        concurrent.handleEnvelope(untyped("Ev-flight-1", "D0PEER", peerUser, "1713000000.000362")),
+        concurrent.handleEnvelope(untyped("Ev-flight-2", "D0PEER", peerUser, "1713000000.000363")),
+      ]);
+      expect(slow).toHaveBeenCalledTimes(1);
+
+      const failing = mock(async () => Promise.reject(new Error("down")));
+      const afterFailure = sharedService(failing);
+      await afterFailure.handleEnvelope(untyped("Ev-fail-1", "D0PEER", peerUser, "1713000000.000364"));
+      await afterFailure.handleEnvelope(untyped("Ev-fail-2", "D0PEER", peerUser, "1713000000.000365"));
+      expect(failing).toHaveBeenCalledTimes(2);
+    });
+
+    it("logs only a fixed label for a failed lookup, on the stream the logger writes to", async () => {
+      seedContacts({ tagOwner: true });
+      const written: string[] = [];
+      const originalErr = process.stderr.write.bind(process.stderr);
+      const originalOut = process.stdout.write.bind(process.stdout);
+      const capture = ((chunk: unknown) => {
+        written.push(String(chunk));
+        return true;
+      }) as typeof process.stderr.write;
+      process.stderr.write = capture;
+      process.stdout.write = capture;
+      try {
+        const failures: Array<[string, unknown]> = [
+          ["plain error text", new Error("provider-leak-text")],
+          ["error name", Object.assign(new Error("x"), { name: "provider-leak-name" })],
+          ["unknown slack code", new SlackApiError("conversations.info", "provider_leak_code")],
+          ["known slack code", new SlackApiError("conversations.info", "ratelimited")],
+        ];
+        for (const [index, [, error]] of failures.entries()) {
+          await service(routerConfig(), [], {
+            conversationsInfo: async () => Promise.reject(error),
+          }).handleEnvelope(untyped(`Ev-secret-${index}`, "D0PEER", peerUser, `1713000000.00037${index}`));
+        }
+      } finally {
+        process.stderr.write = originalErr;
+        process.stdout.write = originalOut;
+      }
+      const output = written.join("");
+      expect(output).toContain("conversation type could not be confirmed");
+      expect(output).not.toContain("provider-leak");
+      expect(output).not.toContain("provider_leak");
+      expect(output).toContain("ratelimited");
+    });
+
+    it("recognizes only the four exact literals: each one padded with spaces is asked about", async () => {
+      seedContacts({ tagOwner: true });
+      for (const [index, type] of ["im", "mpim", "channel", "group"].entries()) {
+        for (const [pad, raw] of [
+          ["left", ` ${type}`],
+          ["right", `${type} `],
+          ["both", ` ${type} `],
+        ] as const) {
+          const conversationsInfo = mock(imInfo("D0PEER", peerUser));
+          const published: Array<{ sessionName: string }> = [];
+          await service(routerConfig(), published, { conversationsInfo }).handleEnvelope(
+            typed(`Ev-pad-${type}-${pad}`, "D0PEER", peerUser, `1713000000.0009${index}${pad.length}`, raw),
+          );
+          expect(conversationsInfo, `${type}/${pad}`).toHaveBeenCalledTimes(1);
+        }
+      }
+    });
+
+    it("writes the terminal receipt before any log makes the hold observable: nothing is left for a later reconcile", async () => {
+      seedContacts({ tagOwner: true });
+      const published: Array<{ sessionName: string }> = [];
+      let slackAnswers = false;
+      const conversationsInfo = mock(async () => {
+        if (!slackAnswers) throw new Error("down");
+        return { ok: true, channel: { id: "D0OWNER", is_im: true, user: ownerUser } };
+      });
+      // At the very first line written about the hold, read the persisted receipt from a second service.
+      const seenStates: Array<string | undefined> = [];
+      let reconciled = false;
+      const adapterB = service(routerConfig(), published, { conversationsInfo });
+      const originalErr = process.stderr.write.bind(process.stderr);
+      const originalOut = process.stdout.write.bind(process.stdout);
+      const spy = ((chunk: unknown) => {
+        if (!reconciled && String(chunk).includes("conversation type could not be confirmed")) {
+          reconciled = true;
+          seenStates.push(getSlackInboundEnvelope(accountId, "Ev-first-line")?.state);
+        }
+        return true;
+      }) as typeof process.stderr.write;
+      process.stderr.write = spy;
+      process.stdout.write = spy;
+      try {
+        await service(routerConfig(), published, { conversationsInfo }).handleEnvelope(
+          untyped("Ev-first-line", "D0OWNER", ownerUser, "1713000000.000860"),
+        );
+      } finally {
+        process.stderr.write = originalErr;
+        process.stdout.write = originalOut;
+      }
+      expect(seenStates).toEqual(["processed"]);
+      // Slack answers, the claim lease is long past: the second service finds nothing and delivers nothing.
+      slackAnswers = true;
+      const result = await adapterB.resumePendingInboundEnvelopes();
+      expect(result.scanned).toBe(0);
+      expect(published).toHaveLength(0);
+    });
+  });
 });
 
 describe("Slack App Home", () => {
@@ -7057,6 +7664,7 @@ describe("Slack App Home", () => {
   });
 
   afterEach(async () => {
+    setApprovalGrantorRouterConfigForTest();
     await cleanupIsolatedRaviState(stateDir);
     stateDir = null;
   });
@@ -7126,6 +7734,7 @@ describe("Slack App Home", () => {
     config: RouterConfig,
     viewsPublish: (input: PublishedHome) => Promise<unknown>,
     options: { appHomePublishTimeoutMs?: number } = {},
+    viewsOpen?: (input: { triggerId: string; view: Record<string, unknown> }) => Promise<unknown>,
   ) {
     return new SlackSocketModeService({
       appToken: "xapp-test",
@@ -7139,6 +7748,7 @@ describe("Slack App Home", () => {
       },
       webClient: {
         viewsPublish,
+        ...(viewsOpen ? { viewsOpen } : {}),
         authTest: async () => ({ ok: true, bot_id: "B0BOT", user_id: "U0BOT", team_id: "T123" }),
       } as never,
     });
@@ -7171,6 +7781,1070 @@ describe("Slack App Home", () => {
     expect(rendered).toContain("Este agente ainda não tem descrição");
     expect(rendered).toContain("<@U0BOT>");
     expect(rendered).toContain("Nada por aqui ainda");
+  });
+
+  function seedHomeOwner(options: { tagOwner: boolean; status?: "allowed" | "blocked" }): string {
+    const contact = createContact({ phone: "5511900000099", name: "Dono", status: options.status ?? "allowed" });
+    if (options.tagOwner) addContactTag(contact.phone, "permission-owner");
+    linkContactIdentity(contact.id, { channel: "slack", platformUserId: "U123", instanceId: "slack-main" });
+    return contact.id;
+  }
+
+  function opsRefreshEnvelope(input: { envelopeId: string; userId?: string; viewType?: string }): SlackSocketEnvelope {
+    return {
+      envelope_id: input.envelopeId,
+      type: "interactive",
+      payload: {
+        type: "block_actions",
+        user: { id: input.userId ?? "U123" },
+        view: { id: "V123", type: input.viewType ?? "home" },
+        actions: [{ action_id: "ravi_home_refresh", value: "refresh" }],
+      },
+    } as SlackSocketEnvelope;
+  }
+
+  it("publishes the operations panel to the installation owner, with machine, queue, threads and credentials", async () => {
+    seedHomeOwner({ tagOwner: true });
+    const published: PublishedHome[] = [];
+    const service = homeService(
+      homeRouterConfig({ agents: { hana: { id: "hana", name: "Hana", cwd: "/tmp/hana" } }, instanceAgent: "hana" }),
+      async (input) => {
+        published.push(input);
+        return { ok: true };
+      },
+    );
+
+    await expect(service.handleEnvelope(homeOpenedEnvelope({ envelopeId: "Ev-ops-1" }), async () => {})).resolves.toBe(
+      "processed",
+    );
+
+    expect(published).toHaveLength(1);
+    const view = published[0]!.view;
+    expect(view.private_metadata.startsWith("ravi.home.ops.v1:")).toBe(true);
+    expect(view.blocks.length).toBeLessThanOrEqual(100);
+    const rendered = JSON.stringify(view.blocks);
+    // Opens on Visão geral: the four cards and the tabs that lead to the rest.
+    expect(rendered).toContain("Decisões esperando você");
+    expect(rendered).toContain("Threads que precisam de atenção");
+    expect(rendered).toContain("ravi_home_tab_machine");
+    expect(rendered).toContain("ravi_home_tab_credentials");
+    expect(rendered).toContain("ravi_home_refresh");
+    expect(rendered).not.toContain("Nada por aqui ainda");
+  });
+
+  function homeTabEnvelope(input: { envelopeId: string; tab: string; userId?: string; teamId?: string }) {
+    return {
+      envelope_id: input.envelopeId,
+      type: "interactive",
+      payload: {
+        type: "block_actions",
+        user: { id: input.userId ?? "U123" },
+        ...(input.teamId ? { team: { id: input.teamId } } : {}),
+        view: { id: "V123", type: "home" },
+        actions: [{ action_id: `ravi_home_tab_${input.tab}`, value: input.tab }],
+      },
+    } as SlackSocketEnvelope;
+  }
+
+  it("switches the owner's panel to the clicked tab, keeps it on the next refresh, and never starts a turn", async () => {
+    seedHomeOwner({ tagOwner: true });
+    const published: PublishedHome[] = [];
+    const service = homeService(
+      homeRouterConfig({ agents: { hana: { id: "hana", name: "Hana", cwd: "/tmp/hana" } }, instanceAgent: "hana" }),
+      async (input) => {
+        published.push(input);
+        return { ok: true };
+      },
+    );
+
+    await expect(
+      service.handleEnvelope(homeTabEnvelope({ envelopeId: "Ev-tab-1", tab: "machine" }), async () => {}),
+    ).resolves.toBe("processed");
+    const primary = (view: PublishedHome["view"]) =>
+      view.blocks
+        .find((block) => block.block_id === "ravi_ops_nav")
+        .elements.filter((button: { style?: string }) => button.style === "primary")
+        .map((button: { value: string }) => button.value);
+    expect(published).toHaveLength(1);
+    expect(primary(published[0]!.view)).toEqual(["machine"]);
+    expect(JSON.stringify(published[0]!.view.blocks)).toContain("Fila de vagas");
+
+    await service.refreshOwnerOpsHomes();
+    expect(primary(published.at(-1)!.view)).toEqual(["machine"]);
+  });
+
+  it("saves no tab for anyone but the owner and gives them the default Home", async () => {
+    seedHomeOwner({ tagOwner: true });
+    const published: PublishedHome[] = [];
+    const service = homeService(
+      homeRouterConfig({ agents: { hana: { id: "hana", name: "Hana", cwd: "/tmp/hana" } }, instanceAgent: "hana" }),
+      async (input) => {
+        published.push(input);
+        return { ok: true };
+      },
+    );
+
+    await service.handleEnvelope(
+      homeTabEnvelope({ envelopeId: "Ev-tab-2", tab: "credentials", userId: "U0STRANGER" }),
+      async () => {},
+    );
+    await service.handleEnvelope(
+      homeTabEnvelope({ envelopeId: "Ev-tab-3", tab: "credentials", teamId: "T999OTHER" }),
+      async () => {},
+    );
+
+    expect(published.map((entry) => entry.view.private_metadata.startsWith("ravi.home.default.v1:"))).toEqual([
+      true,
+      true,
+    ]);
+    expect(readOwnerHomeTab("slack-main", "U0STRANGER")).toBe("overview");
+    expect(readOwnerHomeTab("slack-main", "U123")).toBe("overview");
+  });
+
+  it("answers a decision click on the Home with the card's form check, never a turn: a stranger gets the notice", async () => {
+    seedHomeOwner({ tagOwner: true });
+    const opened: Array<{ triggerId: string; view: Record<string, unknown> }> = [];
+    const service = homeService(
+      homeRouterConfig({ agents: { hana: { id: "hana", name: "Hana", cwd: "/tmp/hana" } }, instanceAgent: "hana" }),
+      async () => ({ ok: true }),
+      {},
+      async (input) => {
+        opened.push(input);
+        return { ok: true, view: { id: "V-form" } };
+      },
+    );
+    const ack = mock(async () => {});
+
+    await expect(
+      service.handleEnvelope(
+        {
+          envelope_id: "Ev-home-dec",
+          type: "interactive",
+          payload: {
+            type: "block_actions",
+            trigger_id: "trig-home",
+            user: { id: "U0STRANGER" },
+            view: { id: "V123", type: "home" },
+            actions: [{ action_id: "ravi_home_decision_0", value: "dec_missing:1:sonnet" }],
+          },
+        } as SlackSocketEnvelope,
+        ack,
+      ),
+    ).resolves.toBe("processed");
+
+    expect(ack).toHaveBeenCalledWith("Ev-home-dec");
+    expect(opened).toHaveLength(1);
+    expect(opened[0]!.triggerId).toBe("trig-home");
+    expect(opened[0]!.view.callback_id).toBeUndefined();
+    expect(opened[0]!.view.submit).toBeUndefined();
+  });
+
+  it("keeps the public default Home for anyone who is not the owner, even an allowed contact", async () => {
+    seedHomeOwner({ tagOwner: false });
+    const published: PublishedHome[] = [];
+    const service = homeService(
+      homeRouterConfig({ agents: { hana: { id: "hana", name: "Hana", cwd: "/tmp/hana" } }, instanceAgent: "hana" }),
+      async (input) => {
+        published.push(input);
+        return { ok: true };
+      },
+    );
+
+    await service.handleEnvelope(homeOpenedEnvelope({ envelopeId: "Ev-ops-2" }), async () => {});
+
+    expect(published).toHaveLength(1);
+    const rendered = JSON.stringify(published[0]!.view.blocks);
+    expect(published[0]!.view.private_metadata.startsWith("ravi.home.default.v1:")).toBe(true);
+    expect(rendered).not.toContain("Máquina");
+    expect(rendered).not.toContain("Credenciais");
+  });
+
+  it("does not show the panel to an owner-tagged contact that is blocked", async () => {
+    seedHomeOwner({ tagOwner: true, status: "blocked" });
+    const published: PublishedHome[] = [];
+    const service = homeService(
+      homeRouterConfig({ agents: { hana: { id: "hana", name: "Hana", cwd: "/tmp/hana" } }, instanceAgent: "hana" }),
+      async (input) => {
+        published.push(input);
+        return { ok: true };
+      },
+    );
+
+    await service.handleEnvelope(homeOpenedEnvelope({ envelopeId: "Ev-ops-3" }), async () => {});
+
+    expect(published[0]!.view.private_metadata.startsWith("ravi.home.default.v1:")).toBe(true);
+  });
+
+  it("measures and republishes on the owner's refresh tap, and never starts a turn", async () => {
+    seedHomeOwner({ tagOwner: true });
+    const published: PublishedHome[] = [];
+    const service = homeService(
+      homeRouterConfig({ agents: { hana: { id: "hana", name: "Hana", cwd: "/tmp/hana" } }, instanceAgent: "hana" }),
+      async (input) => {
+        published.push(input);
+        return { ok: true };
+      },
+    );
+
+    await expect(service.handleEnvelope(opsRefreshEnvelope({ envelopeId: "Ev-ops-4" }), async () => {})).resolves.toBe(
+      "processed",
+    );
+
+    expect(published).toHaveLength(1);
+    expect(published[0]!.userId).toBe("U123");
+    expect(published[0]!.view.private_metadata.startsWith("ravi.home.ops.v1:")).toBe(true);
+  });
+
+  it("republishes the owner's panel on the refresh timer without any Slack event, and nobody else's", async () => {
+    seedHomeOwner({ tagOwner: true });
+    const colleague = createContact({ phone: "5511900000098", name: "Colega", status: "allowed" });
+    linkContactIdentity(colleague.id, { channel: "slack", platformUserId: "U0COLLEAGUE", instanceId: "slack-main" });
+    const published: PublishedHome[] = [];
+    const service = homeService(
+      homeRouterConfig({ agents: { hana: { id: "hana", name: "Hana", cwd: "/tmp/hana" } }, instanceAgent: "hana" }),
+      async (input) => {
+        published.push(input);
+        return { ok: true };
+      },
+    );
+
+    await expect(service.refreshOwnerOpsHomes()).resolves.toBe(1);
+
+    expect(published.map((entry) => entry.userId)).toEqual(["U123"]);
+    expect(published[0]!.view.private_metadata.startsWith("ravi.home.ops.v1:")).toBe(true);
+  });
+
+  it("gives the default Home to an owner tap that names another workspace", async () => {
+    seedHomeOwner({ tagOwner: true });
+    const published: PublishedHome[] = [];
+    const service = homeService(
+      homeRouterConfig({ agents: { hana: { id: "hana", name: "Hana", cwd: "/tmp/hana" } }, instanceAgent: "hana" }),
+      async (input) => {
+        published.push(input);
+        return { ok: true };
+      },
+    );
+    const envelope = homeOpenedEnvelope({ envelopeId: "Ev-ops-team" });
+    (envelope.payload as Record<string, unknown>).team_id = "T999OTHER";
+
+    await service.handleEnvelope(envelope, async () => {});
+
+    expect(published[0]!.view.private_metadata.startsWith("ravi.home.default.v1:")).toBe(true);
+  });
+
+  it("does not count a legacy identity with no instance as the owner of this workspace", async () => {
+    const contact = createContact({ phone: "5511900000097", name: "Dono legado", status: "allowed" });
+    addContactTag(contact.phone, "permission-owner");
+    linkContactIdentity(contact.id, { channel: "slack", platformUserId: "U123", instanceId: "" });
+    const published: PublishedHome[] = [];
+    const service = homeService(
+      homeRouterConfig({ agents: { hana: { id: "hana", name: "Hana", cwd: "/tmp/hana" } }, instanceAgent: "hana" }),
+      async (input) => {
+        published.push(input);
+        return { ok: true };
+      },
+    );
+
+    await service.handleEnvelope(homeOpenedEnvelope({ envelopeId: "Ev-ops-legacy" }), async () => {});
+
+    expect(published[0]!.view.private_metadata.startsWith("ravi.home.default.v1:")).toBe(true);
+  });
+
+  it("takes the panel back on the next tick from a user who is no longer the owner", async () => {
+    seedHomeOwner({ tagOwner: true });
+    const published: PublishedHome[] = [];
+    const service = homeService(
+      homeRouterConfig({ agents: { hana: { id: "hana", name: "Hana", cwd: "/tmp/hana" } }, instanceAgent: "hana" }),
+      async (input) => {
+        published.push(input);
+        return { ok: true };
+      },
+    );
+    await service.refreshOwnerOpsHomes();
+    expect(published.at(-1)!.view.private_metadata.startsWith("ravi.home.ops.v1:")).toBe(true);
+
+    removeContactTag("5511900000099", "permission-owner");
+    await expect(service.refreshOwnerOpsHomes()).resolves.toBe(0);
+
+    expect(published).toHaveLength(2);
+    expect(published[1]!.userId).toBe("U123");
+    expect(published[1]!.view.private_metadata.startsWith("ravi.home.default.v1:")).toBe(true);
+    await service.refreshOwnerOpsHomes();
+    expect(published).toHaveLength(2);
+  });
+
+  it("collapses a burst of opens and taps from one user to at most two publishes", async () => {
+    seedHomeOwner({ tagOwner: true });
+    const published: PublishedHome[] = [];
+    const service = homeService(
+      homeRouterConfig({ agents: { hana: { id: "hana", name: "Hana", cwd: "/tmp/hana" } }, instanceAgent: "hana" }),
+      async (input) => {
+        published.push(input);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        return { ok: true };
+      },
+    );
+
+    await Promise.all(
+      Array.from({ length: 20 }, (_, index) =>
+        service.handleEnvelope(opsRefreshEnvelope({ envelopeId: `Ev-burst-${index}` }), async () => {}),
+      ),
+    );
+
+    expect(published.length).toBeGreaterThanOrEqual(1);
+    expect(published.length).toBeLessThanOrEqual(2);
+  });
+
+  it("lists the owner's open threads of this app only, by the title of their request", async () => {
+    seedHomeOwner({ tagOwner: true });
+    writeOwnerHomeTab("slack-main", "U123", "threads");
+    const config = homeRouterConfig({
+      agents: { hana: { id: "hana", name: "Hana", cwd: "/tmp/hana" } },
+      instanceAgent: "hana",
+    });
+    const sessionKey = matchRoute(config, {
+      phone: "U123",
+      channel: "slack",
+      accountId: "slack-main",
+      isGroup: false,
+      peerKind: "dm",
+    })!.sessionKey;
+    const session = getOrCreateSession(sessionKey, "hana", "/tmp/hana");
+    const local = createSlackThreadLifecycle({
+      parentSessionKey: session.sessionKey,
+      parentSessionName: session.name ?? session.sessionKey,
+      accountId: "slack-main",
+      instanceId: "slack-main",
+      platformChatId: "D123",
+      initialPrompt: "Corrigir o indicador do Slack",
+    });
+    markSlackThreadRootDelivered({ requestId: local.requestId, providerThreadId: "1713000000.000200" });
+    const claim = claimSlackThreadCreation({ requestId: local.requestId })!;
+    completeSlackThreadCreation({
+      requestId: local.requestId,
+      claimId: claim.creationClaimId!,
+      childSessionKey: "agent:hana:slack:thread:panel-1",
+      childSessionName: "hana-t-panel-1",
+      threadCanonicalChatId: "slack:thread:panel-1",
+    });
+    createSlackThreadLifecycle({
+      parentSessionKey: session.sessionKey,
+      parentSessionName: session.name ?? session.sessionKey,
+      accountId: "other-account",
+      instanceId: "other-instance",
+      platformChatId: "D999",
+      initialPrompt: "Texto de outra conversa",
+    });
+    const published: PublishedHome[] = [];
+    const service = homeService(config, async (input) => {
+      published.push(input);
+      return { ok: true };
+    });
+
+    await service.handleEnvelope(homeOpenedEnvelope({ envelopeId: "Ev-ops-threads" }), async () => {});
+
+    const rendered = JSON.stringify(published[0]!.view.blocks);
+    // Only the owner sees the panel: the thread is named by its request, the other account's thread is left out.
+    expect(rendered).toContain("Corrigir o indicador do Slack");
+    expect(rendered).not.toContain("Texto de outra conversa");
+    expect(rendered).toContain("Threads (1)");
+  });
+
+  function homeAliasRouterConfig(): RouterConfig {
+    // This runner goes by its slug ("slack-main"); its threads may be recorded under the canonical id.
+    const config = homeRouterConfig({
+      agents: { hana: { id: "hana", name: "Hana", cwd: "/tmp/hana" } },
+      instanceAgent: "hana",
+    });
+    return {
+      ...config,
+      instanceToAccount: { [HOME_UUID]: "slack-main" },
+      instances: { "slack-main": { ...config.instances!["slack-main"]!, instanceId: HOME_UUID } },
+    };
+  }
+  const HOME_UUID = "0b4f6c1e-1d2a-4c3b-9e8f-7a6b5c4d3e2f";
+
+  function homeThread(
+    session: { sessionKey: string; name?: string | null },
+    input: { accountId: string; instanceId: string; prompt: string; ts: string; createdAt?: number },
+  ) {
+    const record = createSlackThreadLifecycle({
+      parentSessionKey: session.sessionKey,
+      parentSessionName: session.name ?? session.sessionKey,
+      accountId: input.accountId,
+      instanceId: input.instanceId,
+      platformChatId: "D123",
+      initialPrompt: input.prompt,
+      ...(input.createdAt !== undefined ? { createdAt: input.createdAt } : {}),
+    });
+    markSlackThreadRootDelivered({ requestId: record.requestId, providerThreadId: input.ts });
+    return record;
+  }
+
+  it("fails the whole decisions Home if policy reads fail and recovers without releasing guarded history", async () => {
+    const ownerId = seedHomeOwner({ tagOwner: true });
+    writeOwnerHomeTab("slack-main", "U123", "decisions");
+    const config = homeAliasRouterConfig();
+    const session = getOrCreateSession(
+      matchRoute(config, { phone: "U123", channel: "slack", accountId: "slack-main", isGroup: false, peerKind: "dm" })!
+        .sessionKey,
+      "hana",
+      "/tmp/hana",
+    );
+    const root = homeThread(session, {
+      accountId: "slack-main",
+      instanceId: "slack-main",
+      prompt: "Revisão",
+      ts: "1713000000.000372",
+    });
+    for (const status of ["open", "answered", "superseded"]) {
+      const row = askDecisionRecord(
+        {
+          type: "thread",
+          id: root.requestId,
+          chatId: "slack:D123",
+          sessionKey: "agent:hana:slack:thread:" + root.requestId,
+        },
+        { ownerType: "human", ownerId, key: status, ask: "PROTECTED-" + status + " https://acme.ravi.page/fixture" },
+      ).decision;
+      if (status === "answered")
+        runThreadMutation(
+          getDb(),
+          "UPDATE decisions SET status='answered',answer='PRIVATE RESPONSE',answered_at=1,source_message_id='m-owner' WHERE id=?",
+          row.id,
+        );
+      if (status === "superseded")
+        runThreadMutation(getDb(), "UPDATE decisions SET status='superseded' WHERE id=?", row.id);
+    }
+    const published: PublishedHome[] = [];
+    const service = homeService(config, async (input) => {
+      published.push(input);
+      return { ok: true };
+    });
+    const publish = async (id: string) => {
+      await service.handleEnvelope(homeOpenedEnvelope({ envelopeId: id }), async () => {});
+      return JSON.stringify(published.at(-1)!.view);
+    };
+    const db = (await import("../../knowledge/store/db.js")).getKnowledgeDb();
+    const healthy = await publish("Ev-policy-clear");
+    for (const status of ["open", "answered", "superseded"]) expect(healthy).toContain("PROTECTED-" + status);
+    expect(healthy).toContain("PRIVATE RESPONSE");
+    db.query(
+      "INSERT INTO knowledge_guarded_sessions(session_name,agent_id,instance_id,channel,chat_id,normalized_chat_id,contact_id,guarded_until) VALUES(?,?,?,?,?,?,?,?)",
+    ).run("fixture-policy", "hana", "slack-main", "slack", "D123", "D123", ownerId, Date.now() + 60000);
+    db.exec("ALTER TABLE knowledge_guarded_sessions RENAME TO unavailable_guards");
+    try {
+      const failed = await publish("Ev-policy-error");
+      expect(failed).toContain("Não li as decisões agora");
+      expect(failed).not.toContain("PROTECTED-");
+      expect(failed).not.toContain("PRIVATE RESPONSE");
+      expect(failed).not.toContain("acme.ravi.page");
+      expect(failed).not.toContain("ravi_home_decision_");
+    } finally {
+      db.exec("ALTER TABLE unavailable_guards RENAME TO knowledge_guarded_sessions");
+    }
+    const guarded = await publish("Ev-policy-recovered");
+    expect(guarded).toContain("Pergunta indisponível");
+    expect(guarded).not.toContain("PROTECTED-");
+    expect(guarded).not.toContain("PRIVATE RESPONSE");
+    expect(published).toHaveLength(3);
+  });
+
+  it("fails the decisions Home when the ninth origin disappears after the scoped query", async () => {
+    const ownerId = seedHomeOwner({ tagOwner: true });
+    writeOwnerHomeTab("slack-main", "U123", "decisions");
+    const config = homeAliasRouterConfig();
+    const session = getOrCreateSession(
+      matchRoute(config, { phone: "U123", channel: "slack", accountId: "slack-main", isGroup: false, peerKind: "dm" })!
+        .sessionKey,
+      "hana",
+      "/tmp/hana",
+    );
+    let last = "";
+    for (let i = 1; i <= 9; i++) {
+      const root = homeThread(session, {
+        accountId: "slack-main",
+        instanceId: "slack-main",
+        prompt: "Conversa " + i,
+        ts: "1713000000.00038" + i,
+      });
+      last = root.requestId;
+      const row = askDecisionRecord(
+        { type: "thread", id: last, chatId: "slack:D123", sessionKey: "agent:hana:slack:thread:" + last },
+        { ownerType: "human", ownerId, key: "waiting" + i, ask: "Waiting " + i },
+      ).decision;
+      runThreadMutation(getDb(), "UPDATE decisions SET asked_at=? WHERE id=?", i, row.id);
+    }
+    const published: PublishedHome[] = [];
+    const service = homeService(config, async (input) => {
+      published.push(input);
+      return { ok: true };
+    });
+    const store = await import("./thread-lifecycle-store.js");
+    const lookup = store.getSlackThreadLifecycle;
+    const missing = spyOn(store, "getSlackThreadLifecycle").mockImplementation((id) =>
+      id === last ? null : lookup(id),
+    );
+    try {
+      await service.handleEnvelope(homeOpenedEnvelope({ envelopeId: "Ev-lost-ninth" }), async () => {});
+      expect(missing).toHaveBeenCalledWith(last);
+      const view = JSON.stringify(published.at(-1)!.view);
+      expect(view).toContain("Não li as decisões agora");
+      expect(view).not.toContain("Waiting ");
+      expect(view).not.toContain("fora desta lista");
+    } finally {
+      missing.mockRestore();
+    }
+  });
+
+  it("omits unscoped thread questions and history from the whole Home but keeps tasks", async () => {
+    const ownerId = seedHomeOwner({ tagOwner: true });
+    writeOwnerHomeTab("slack-main", "U123", "decisions");
+    const mine = { ownerType: "human" as const, ownerId };
+    const task = askDecisionRecord(
+      { type: "task", id: "task-local", chatId: null, sessionKey: null },
+      { ...mine, key: "task", ask: "Priorizar a tarefa?" },
+    ).decision;
+    for (const status of ["open", "answered", "superseded"]) {
+      const row = askDecisionRecord(
+        {
+          type: "thread",
+          id: "missing-" + status,
+          chatId: "slack:D123",
+          sessionKey: "agent:hana:slack:thread:" + status,
+        },
+        { ...mine, key: status, ask: "ORPHAN-" + status + " https://acme.ravi.page/fixture" },
+      ).decision;
+      if (status === "answered")
+        runThreadMutation(
+          getDb(),
+          "UPDATE decisions SET status='answered',answer='HIDDEN ANSWER',answered_at=1,source_message_id='m-owner' WHERE id=?",
+          row.id,
+        );
+      if (status === "superseded")
+        runThreadMutation(getDb(), "UPDATE decisions SET status='superseded' WHERE id=?", row.id);
+    }
+    const published: PublishedHome[] = [];
+    const service = homeService(homeAliasRouterConfig(), async (input) => {
+      published.push(input);
+      return { ok: true };
+    });
+    await service.handleEnvelope(homeOpenedEnvelope({ envelopeId: "Ev-home-no-record" }), async () => {});
+    expect(published).toHaveLength(1);
+    const view = published[0]!.view;
+    const rendered = JSON.stringify(view);
+    expect(rendered).not.toContain("ORPHAN");
+    expect(rendered).not.toContain("HIDDEN ANSWER");
+    expect(rendered).not.toContain("acme.ravi.page");
+    expect(rendered).not.toContain("ravi_home_decision_");
+    expect(rendered).toContain("Decisões (1)");
+    expect(rendered).toContain("Priorizar a tarefa?");
+    expect(rendered).toContain("ravi decisions answer " + task.id);
+  });
+
+  it("lists the owner's decisions of this app with their buttons under either name of the instance, only counts another workspace's, and opens the card's form", async () => {
+    const ownerId = seedHomeOwner({ tagOwner: true });
+    writeOwnerHomeTab("slack-main", "U123", "decisions");
+    const config = homeAliasRouterConfig();
+    // The daemon's sender lookup reads the same router config (slug ↔ canonical id) as the runner.
+    setApprovalGrantorRouterConfigForTest(() => config as never);
+    const session = getOrCreateSession(
+      matchRoute(config, { phone: "U123", channel: "slack", accountId: "slack-main", isGroup: false, peerKind: "dm" })!
+        .sessionKey,
+      "hana",
+      "/tmp/hana",
+    );
+    const mine = { ownerType: "human" as const, ownerId };
+    const choice = parseDecisionChoice(
+      JSON.stringify({
+        question: "Qual modelo?",
+        options: [
+          { id: "o1", label: "Sonnet", fullText: "Sonnet", risk: "unknown" },
+          { id: "o2", label: "Opus", fullText: "Opus", risk: "unknown" },
+        ],
+        recommendation: { text: "Opus", optionId: "o2" },
+      }),
+    );
+    const here = homeThread(session, {
+      accountId: "slack-main",
+      instanceId: HOME_UUID,
+      prompt: "Aqui",
+      ts: "1713000000.000301",
+    });
+    const typed = homeThread(session, {
+      accountId: "slack-main",
+      instanceId: "slack-main",
+      prompt: "Thread de pessoa",
+      ts: "1713000000.000302",
+    });
+    runThreadMutation(
+      getDb(),
+      "UPDATE slack_thread_lifecycle SET source='inbound' WHERE request_id=?",
+      typed.requestId,
+    );
+    const otherAccount = homeThread(session, {
+      accountId: "other-account",
+      instanceId: "other-instance",
+      prompt: "SEGREDO de outro workspace",
+      ts: "1713000000.000303",
+    });
+    const otherInstance = homeThread(session, {
+      accountId: "slack-main",
+      instanceId: "other-instance",
+      prompt: "SEGREDO de outra instância",
+      ts: "1713000000.000304",
+    });
+    const chatIds = new Map<string, string>();
+    for (const [row, ts] of [
+      [here, "1713000000.000301"],
+      [typed, "1713000000.000302"],
+    ] as const) {
+      const chat = dbUpsertChat({
+        channel: "slack",
+        instanceId: row.instanceId,
+        platformChatId: "D123#" + ts,
+        chatType: "thread",
+      });
+      const child = getOrCreateSession("agent:hana:slack:thread:" + row.requestId, "hana", "/tmp/hana", {
+        channel: "slack",
+        accountId: row.instanceId,
+      });
+      attachChatToSession({ sessionKey: child.sessionKey, chatId: chat.id, role: "primary", attachedByType: "system" });
+      chatIds.set(row.requestId, chat.id);
+      runThreadMutation(
+        getDb(),
+        "UPDATE slack_thread_lifecycle SET thread_canonical_chat_id=?, child_session_key=? WHERE request_id=?",
+        chat.id,
+        child.sessionKey,
+        row.requestId,
+      );
+    }
+    const ask = (requestId: string, key: string, text: string, withChoice = false) =>
+      askDecisionRecord(
+        {
+          type: "thread",
+          id: requestId,
+          chatId: chatIds.get(requestId) ?? "slack:D123",
+          sessionKey: `agent:hana:slack:thread:${requestId}`,
+        },
+        {
+          key,
+          ask: withChoice ? formatDecisionChoice(choice) : text,
+          ...mine,
+          ...(withChoice ? { choice } : {}),
+        } as never,
+      ).decision;
+    const decision = ask(here.requestId, "k1", "Qual modelo?", true);
+    const typedDecision = ask(typed.requestId, "k2", "Pergunta na thread de pessoa? https://acme.ravi.page/fixture");
+    ask(otherAccount.requestId, "k3", "SEGREDO pergunta de outra conta?");
+    ask(otherInstance.requestId, "k4", "SEGREDO pergunta de outra instância?");
+    const published: PublishedHome[] = [];
+    const opened: Array<{ triggerId: string; view: Record<string, unknown> }> = [];
+    const service = homeService(
+      config,
+      async (input) => {
+        published.push(input);
+        return { ok: true };
+      },
+      {},
+      async (input) => {
+        opened.push(input);
+        return { ok: true, view: { id: "V-home-form" } };
+      },
+    );
+
+    await service.handleEnvelope(homeOpenedEnvelope({ envelopeId: "Ev-home-decisions" }), async () => {});
+
+    const blocks = published[0]!.view.blocks;
+    const rendered = JSON.stringify(blocks);
+    expect(rendered).toContain("Decisões (2)");
+    expect(rendered).not.toContain("SEGREDO");
+    expect(rendered).toContain("Mais 2 esperando você em outro workspace do Slack");
+    const buttons = blocks
+      .filter((block) => block.type === "actions" && String(block.block_id).startsWith("ravi_ops_decision_"))
+      .flatMap((block) => block.elements as Array<{ value: string; action_id: string }>);
+    const humanRoot = buttons.find((b) => b.value === typedDecision.id + ":" + typedDecision.revision);
+    expect(humanRoot).toBeDefined();
+    expect(buttons.map((b) => b.value).sort()).toEqual(
+      [decision.id + ":1:o1", decision.id + ":1:o2", decision.id + ":1", typedDecision.id + ":1"].sort(),
+    );
+    expect(rendered).not.toContain("Responda no cartão da thread onde ela foi feita");
+
+    await expect(
+      service.handleEnvelope(
+        {
+          envelope_id: "Ev-home-dec-owner",
+          type: "interactive",
+          payload: {
+            type: "block_actions",
+            trigger_id: "trig-owner",
+            user: { id: "U123" },
+            view: { id: "V123", type: "home" },
+            actions: [{ action_id: humanRoot!.action_id, value: humanRoot!.value }],
+          },
+        } as SlackSocketEnvelope,
+        async () => {},
+      ),
+    ).resolves.toBe("processed");
+    expect(opened).toHaveLength(1);
+    expect(opened[0]!.view.callback_id).toBe("ravi_decision_answer_submit");
+    expect(JSON.parse(String(opened[0]!.view.private_metadata))).toEqual({
+      d: typedDecision.id,
+      r: typedDecision.revision,
+      c: "D123",
+      t: "1713000000.000302",
+    });
+    const { getKnowledgeDb } = await import("../../knowledge/store/db.js");
+    getKnowledgeDb()
+      .query(
+        "INSERT INTO knowledge_guarded_sessions(session_name,agent_id,instance_id,channel,chat_id,normalized_chat_id,contact_id,guarded_until) VALUES(?,?,?,?,?,?,?,?)",
+      )
+      .run("fixture-home", "hana", "slack-main", "slack", "D123", "D123", ownerId, Date.now() + 60000);
+    try {
+      await service.handleEnvelope(homeOpenedEnvelope({ envelopeId: "Ev-home-guarded" }), async () => {});
+      const protectedHome = JSON.stringify(published.at(-1)!.view.blocks);
+      expect(protectedHome).not.toContain("acme.ravi.page");
+      expect(protectedHome).not.toContain(typedDecision.id);
+      expect(protectedHome).toContain("Pergunta indisponível");
+      expect(protectedHome).toContain(decision.id + ":1:o1");
+    } finally {
+      getKnowledgeDb().query("DELETE FROM knowledge_guarded_sessions WHERE session_name=?").run("fixture-home");
+    }
+    for (const { origin } of [typedDecision, decision]) {
+      expect(detachChatFromSession(origin.sessionKey!, origin.chatId!).detached).toBe(true);
+    }
+    await service.handleEnvelope(homeOpenedEnvelope({ envelopeId: "Ev-home-detached" }), async () => {});
+    const stale = JSON.stringify(published.at(-1)!.view.blocks);
+    expect(stale).toContain("Resposta indisponível nesta thread.");
+    expect(stale).not.toContain("ravi_home_decision_");
+    expect(stale).not.toContain("Responda no cartão");
+  });
+
+  it.each([
+    [0, 5],
+    [5, 9],
+  ])(
+    "titles each thread by its first line in both tabs, whatever separator ends it (separators %i–%i)",
+    async (from, to) => {
+      const ownerId = seedHomeOwner({ tagOwner: true });
+      const config = homeRouterConfig({
+        agents: { hana: { id: "hana", name: "Hana", cwd: "/tmp/hana" } },
+        instanceAgent: "hana",
+      });
+      const session = getOrCreateSession(
+        matchRoute(config, {
+          phone: "U123",
+          channel: "slack",
+          accountId: "slack-main",
+          isGroup: false,
+          peerKind: "dm",
+        })!.sessionKey,
+        "hana",
+        "/tmp/hana",
+      );
+      // Written here, not read from the implementation: a separator removed there leaks a second line here.
+      const separators = ["\r\n", "\n", "\r", "\v", "\f", "\u0085", "\u2028", "\u2029", "\u200b"].slice(from, to);
+      separators.forEach((separator, index) => {
+        const record = homeThread(session, {
+          accountId: "slack-main",
+          instanceId: "slack-main",
+          prompt: `Titulo${from + index}${separator}SEGREDO${from + index}`,
+          ts: `1713000000.00050${index}`,
+        });
+        askDecisionRecord(
+          {
+            type: "thread",
+            id: record.requestId,
+            chatId: "slack:D123",
+            sessionKey: `agent:hana:slack:thread:${record.requestId}`,
+          },
+          { key: `k${index}`, ask: `Pergunta ${from + index}?`, ownerType: "human", ownerId } as never,
+        );
+      });
+      const published: PublishedHome[] = [];
+      const service = homeService(config, async (input) => {
+        published.push(input);
+        return { ok: true };
+      });
+
+      for (const tab of ["threads", "decisions"] as const) {
+        writeOwnerHomeTab("slack-main", "U123", tab);
+        await service.handleEnvelope(homeOpenedEnvelope({ envelopeId: `Ev-sep-${from}-${tab}` }), async () => {});
+        const rendered = JSON.stringify(published.at(-1)!.view.blocks);
+        for (let index = from; index < to; index++) expect(rendered).toContain(`Titulo${index}`);
+        expect(rendered).not.toContain("SEGREDO");
+      }
+    },
+  );
+
+  it("reads this app's threads before the page limit: a page full of another account's threads is not 'none'", async () => {
+    seedHomeOwner({ tagOwner: true });
+    writeOwnerHomeTab("slack-main", "U123", "threads");
+    const config = homeRouterConfig({
+      agents: { hana: { id: "hana", name: "Hana", cwd: "/tmp/hana" } },
+      instanceAgent: "hana",
+    });
+    const session = getOrCreateSession(
+      matchRoute(config, { phone: "U123", channel: "slack", accountId: "slack-main", isGroup: false, peerKind: "dm" })!
+        .sessionKey,
+      "hana",
+      "/tmp/hana",
+    );
+    homeThread(session, {
+      accountId: "slack-main",
+      instanceId: "slack-main",
+      prompt: "A minha thread",
+      ts: "1713000000.000400",
+      createdAt: 1,
+    });
+    for (let index = 0; index < 500; index++)
+      createSlackThreadLifecycle({
+        parentSessionKey: session.sessionKey,
+        parentSessionName: session.name ?? session.sessionKey,
+        accountId: "other-account",
+        instanceId: "other-instance",
+        platformChatId: "D999",
+        initialPrompt: `Outra ${index}`,
+        createdAt: 1000 + index,
+      });
+    const published: PublishedHome[] = [];
+    const service = homeService(config, async (input) => {
+      published.push(input);
+      return { ok: true };
+    });
+
+    await service.handleEnvelope(homeOpenedEnvelope({ envelopeId: "Ev-home-page" }), async () => {});
+
+    const rendered = JSON.stringify(published[0]!.view.blocks);
+    expect(rendered).toContain("Threads (1)");
+    expect(rendered).toContain("A minha thread");
+    expect(rendered).not.toContain("Nenhuma thread aberta");
+    expect(rendered).not.toContain("Outra ");
+  }, 60_000);
+
+  it("says the DM session does not exist yet instead of 'no threads'", async () => {
+    seedHomeOwner({ tagOwner: true });
+    writeOwnerHomeTab("slack-main", "U123", "threads");
+    const published: PublishedHome[] = [];
+    const service = homeService(
+      homeRouterConfig({ agents: { hana: { id: "hana", name: "Hana", cwd: "/tmp/hana" } }, instanceAgent: "hana" }),
+      async (input) => {
+        published.push(input);
+        return { ok: true };
+      },
+    );
+
+    await service.handleEnvelope(homeOpenedEnvelope({ envelopeId: "Ev-ops-nosession" }), async () => {});
+
+    const rendered = JSON.stringify(published[0]!.view.blocks);
+    expect(rendered).toContain("a sessão da sua DM ainda não existe");
+    expect(rendered).not.toContain("Nenhuma thread aberta");
+  });
+
+  it("arms the owner Home refresh on the Hub gateway transport, without any Slack event, and disarms it on stop", async () => {
+    const originalFetch = globalThis.fetch;
+    const claims: string[] = [];
+    globalThis.fetch = (async (url: string | URL | Request) => {
+      if (String(url).endsWith("/events/claim")) claims.push(String(url));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return Response.json(String(url).endsWith("/events/claim") ? { event: null } : { ok: true });
+    }) as unknown as typeof fetch;
+    try {
+      const runtimes = await createSlackNativeRuntimesFromEnv(
+        {
+          RAVI_SLACK_GATEWAY_URL: "https://hub.test",
+          RAVI_RUNTIME_ID: "11111111-1111-4111-8111-111111111111",
+          RAVI_RUNTIME_CREDENTIAL: "a".repeat(48),
+        } as NodeJS.ProcessEnv,
+        {
+          channels: {
+            "slack-main": slackChannel({ name: "slack-main", defaults: { transport: "hub_gateway_v1" } }),
+          },
+        },
+      );
+      const transport = runtimes[0]!.socketMode;
+      expect(transport).toBeInstanceOf(SlackGatewayModeService);
+      const processor = (transport as unknown as { options: { processor: SlackSocketModeService } }).options.processor;
+      let ticks = 0;
+      processor.refreshOwnerOpsHomes = async () => {
+        ticks += 1;
+        return 0;
+      };
+      expect(processor.opsHomeRefreshActive).toBe(false);
+
+      transport.start();
+
+      // The first tick runs at start, before any event is claimed: no `app_home_opened` is needed.
+      expect(processor.opsHomeRefreshActive).toBe(true);
+      expect(ticks).toBe(1);
+      await transport.stop();
+      expect(processor.opsHomeRefreshActive).toBe(false);
+      expect(claims.length).toBeLessThanOrEqual(1);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("keeps publishing the Home and polling when the gateway refuses views.publish, warning once per run", async () => {
+    const originalFetch = globalThis.fetch;
+    const originalWrite = process.stderr.write.bind(process.stderr);
+    let warnings = 0;
+    process.stderr.write = ((chunk: unknown, ...rest: unknown[]) => {
+      if (String(chunk).includes("este gateway não aceita views.publish")) warnings += 1;
+      return (originalWrite as (...args: unknown[]) => boolean)(chunk, ...rest);
+    }) as typeof process.stderr.write;
+    let publishes = 0;
+    let claims = 0;
+    globalThis.fetch = (async (url: string | URL | Request) => {
+      const target = String(url);
+      if (target.endsWith("/views.publish")) {
+        publishes += 1;
+        return Response.json({ error: "Unsupported Slack method" }, { status: 404 });
+      }
+      if (target.endsWith("/events/claim")) claims += 1;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return Response.json(target.endsWith("/events/claim") ? { event: null } : { ok: true });
+    }) as unknown as typeof fetch;
+    try {
+      // U123 held the panel before: the tick reconciles it, so it publishes with no owner and no Slack event.
+      addOpsHomeRecipient("slack-main", "U123");
+      const runtimes = await createSlackNativeRuntimesFromEnv(
+        {
+          RAVI_SLACK_GATEWAY_URL: "https://hub.test",
+          RAVI_RUNTIME_ID: "11111111-1111-4111-8111-111111111111",
+          RAVI_RUNTIME_CREDENTIAL: "a".repeat(48),
+        } as NodeJS.ProcessEnv,
+        {
+          channels: {
+            "slack-main": slackChannel({ name: "slack-main", defaults: { transport: "hub_gateway_v1" } }),
+          },
+        },
+      );
+      const transport = runtimes[0]!.socketMode as SlackGatewayModeService;
+      const processor = (transport as unknown as { options: { processor: SlackSocketModeService } }).options.processor;
+
+      transport.start();
+      for (let wait = 0; wait < 200 && warnings < 1; wait += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(publishes).toBe(1);
+      expect(warnings).toBe(1);
+      // Nothing is switched off: the timer stays armed, the next interval and a manual open still try.
+      expect(processor.opsHomeRefreshActive).toBe(true);
+      await processor.refreshOwnerOpsHomes();
+      await processor.handleEnvelope(homeOpenedEnvelope({ envelopeId: "Ev-unsupported" }), async () => {});
+      expect(publishes).toBe(3);
+      expect(warnings).toBe(1);
+
+      // The event polling keeps going.
+      const claimsBefore = claims;
+      for (let wait = 0; wait < 200 && claims === claimsBefore; wait += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(claims).toBeGreaterThan(claimsBefore);
+      expect(transport.status().state).toBe("connected");
+
+      // A new run may warn once more.
+      await transport.stop();
+      transport.start();
+      for (let wait = 0; wait < 200 && warnings < 2; wait += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(warnings).toBe(2);
+      expect(processor.opsHomeRefreshActive).toBe(true);
+      await transport.stop();
+    } finally {
+      globalThis.fetch = originalFetch;
+      process.stderr.write = originalWrite;
+    }
+  });
+
+  it("a views.publish refusal answered after a restart leaves the next run publishing", async () => {
+    const originalFetch = globalThis.fetch;
+    let publishes = 0;
+    let answerFirst!: (response: Response) => void;
+    const firstAnswer = new Promise<Response>((resolve) => {
+      answerFirst = resolve;
+    });
+    globalThis.fetch = (async (url: string | URL | Request) => {
+      const target = String(url);
+      if (target.endsWith("/views.publish")) {
+        publishes += 1;
+        if (publishes === 1) return firstAnswer;
+        return Response.json({ ok: true });
+      }
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return Response.json(target.endsWith("/events/claim") ? { event: null } : { ok: true });
+    }) as unknown as typeof fetch;
+    try {
+      addOpsHomeRecipient("slack-main", "U123");
+      const runtimes = await createSlackNativeRuntimesFromEnv(
+        {
+          RAVI_SLACK_GATEWAY_URL: "https://hub.test",
+          RAVI_RUNTIME_ID: "11111111-1111-4111-8111-111111111111",
+          RAVI_RUNTIME_CREDENTIAL: "a".repeat(48),
+        } as NodeJS.ProcessEnv,
+        {
+          channels: {
+            "slack-main": slackChannel({ name: "slack-main", defaults: { transport: "hub_gateway_v1" } }),
+          },
+        },
+      );
+      const transport = runtimes[0]!.socketMode as SlackGatewayModeService;
+      const processor = (transport as unknown as { options: { processor: SlackSocketModeService } }).options.processor;
+
+      // Run 1: its publish stays in flight across stop and the next start.
+      transport.start();
+      for (let wait = 0; wait < 200 && publishes < 1; wait += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(publishes).toBe(1);
+      await transport.stop();
+      transport.start();
+
+      // The late refusal of run 1 lands while run 2 is live.
+      answerFirst(Response.json({ error: "Unsupported Slack method" }, { status: 404 }));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(processor.opsHomeRefreshActive).toBe(true);
+
+      // Run 2 still publishes.
+      await processor.handleEnvelope(homeOpenedEnvelope({ envelopeId: "Ev-late-refusal" }), async () => {});
+      expect(publishes).toBeGreaterThanOrEqual(2);
+      await transport.stop();
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("stops the refresh timer when the runner drains", async () => {
+    const service = homeService(
+      homeRouterConfig({ agents: { hana: { id: "hana", name: "Hana", cwd: "/tmp/hana" } }, instanceAgent: "hana" }),
+      async () => ({ ok: true }),
+    );
+    (service as unknown as { running: boolean }).running = true;
+    (service as unknown as { opsHomeRefresher: { start(): boolean } }).opsHomeRefresher.start();
+    expect(service.opsHomeRefreshActive).toBe(true);
+
+    await service.requestDrain(50);
+
+    expect(service.opsHomeRefreshActive).toBe(false);
+  });
+
+  it("answers a refresh tap from a non-owner with the default Home, not the panel", async () => {
+    seedHomeOwner({ tagOwner: false });
+    const published: PublishedHome[] = [];
+    const service = homeService(
+      homeRouterConfig({ agents: { hana: { id: "hana", name: "Hana", cwd: "/tmp/hana" } }, instanceAgent: "hana" }),
+      async (input) => {
+        published.push(input);
+        return { ok: true };
+      },
+    );
+
+    await service.handleEnvelope(opsRefreshEnvelope({ envelopeId: "Ev-ops-5" }), async () => {});
+
+    expect(published).toHaveLength(1);
+    expect(published[0]!.view.private_metadata.startsWith("ravi.home.default.v1:")).toBe(true);
   });
 
   it("shows the agent that answers this user's DMs, with its directory description", async () => {
@@ -7284,6 +8958,31 @@ describe("Slack App Home", () => {
 
     expect(calls).toBe(2);
     expect(service.drainStatus().pending).toBe(0);
+  });
+
+  it("runs the queued Home of a user after their in-flight publish rejected, and hands the rejection to its caller", async () => {
+    const service = homeService(
+      homeRouterConfig({ agents: { hana: { id: "hana", name: "Hana", cwd: "/tmp/hana" } }, instanceAgent: "hana" }),
+      async () => ({ ok: true }),
+    );
+    const runs: string[] = [];
+    const internals = service as unknown as {
+      publishDefaultAppHome(opened: { userId: string; tab: string; source?: string }): Promise<void>;
+      queueAppHomePublish(opened: { userId: string; tab: string; source?: string }): Promise<void>;
+    };
+    internals.publishDefaultAppHome = async (opened) => {
+      runs.push(opened.source ?? "event");
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      if (runs.length === 1) throw new Error("home build failed");
+    };
+
+    const first = internals.queueAppHomePublish({ userId: "U123", tab: "home" });
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    const second = internals.queueAppHomePublish({ userId: "U123", tab: "home", source: "timer" });
+
+    await expect(first).rejects.toThrow("home build failed");
+    await expect(second).resolves.toBeUndefined();
+    expect(runs).toEqual(["event", "timer"]);
   });
 
   it("publishes the unbound Home when the app has no agent", async () => {
@@ -7453,13 +9152,14 @@ describe("Slack slash commands (/ravi)", () => {
     expect(published[0]?.payload).toMatchObject({ ackedWithHelp: true, text: "" });
   });
 
-  it("names a word it does not know and the command as it was typed", async () => {
+  it("names a word that is neither a control nor a possible command name, and the command as it was typed", async () => {
     const { service } = commandService();
     const { calls, ack } = acks();
 
-    await service.handleEnvelope(commandEnvelope("env-cmd-unknown", { command: "/hana", text: "dance" }), ack);
+    // `dance` could be a command of the agent: that is asked of the route's agent, not answered here.
+    await service.handleEnvelope(commandEnvelope("env-cmd-unknown", { command: "/hana", text: "dance_now" }), ack);
 
-    expect(String(calls[0]?.payload?.text)).toContain("I don't know `dance`");
+    expect(String(calls[0]?.payload?.text)).toContain("I don't know `dance_now`");
     expect(String(calls[0]?.payload?.text)).toContain("/hana status");
   });
 
@@ -7657,6 +9357,34 @@ describe("Responder on a decision card", () => {
     });
   }
 
+  it("acknowledges a private decision action without a matching receipt and never starts a turn", async () => {
+    const opened: unknown[] = [];
+    const published: unknown[] = [];
+    const acks: string[] = [];
+    const result = await decisionService(opened, published).handleEnvelope(
+      {
+        type: "interactive",
+        envelope_id: "env-private-decision",
+        payload: {
+          type: "block_actions",
+          trigger_id: "trigger-private",
+          user: { id: "UOWNER" },
+          container: { type: "message", channel_id: "C123", message_ts: "1713000000.000102" },
+          actions: [
+            { type: "button", action_id: "ravi_private_decision_1", value: "12345678-1234-1234-1234-123456789012:one" },
+          ],
+        },
+      },
+      (id) => {
+        acks.push(id);
+      },
+    );
+    expect(result).toBe("processed");
+    expect(acks).toEqual(["env-private-decision"]);
+    expect(opened).toEqual([]);
+    expect(published).toEqual([]);
+  });
+
   it("handles Responder in the runner and publishes nothing; a card that is not a real decision opens no form", async () => {
     const opened: unknown[] = [];
     const published: unknown[] = [];
@@ -7687,6 +9415,44 @@ describe("Responder on a decision card", () => {
     // No such decision here: an explanation, never the answer form.
     expect(view.callback_id).toBeUndefined();
     expect(view.submit).toBeUndefined();
+  });
+
+  it("handles an option button in the runner: a card that is not a real decision opens no form and publishes nothing raw", async () => {
+    const opened: unknown[] = [];
+    const published: unknown[] = [];
+    const acks: string[] = [];
+    const result = await decisionService(opened, published).handleEnvelope(
+      {
+        type: "interactive",
+        envelope_id: "env-decision-option",
+        payload: {
+          type: "block_actions",
+          trigger_id: "trigger-option",
+          user: { id: "UOWNER" },
+          channel: { id: "C123" },
+          container: { type: "message", channel_id: "C123", message_ts: "1713000000.000100" },
+          message: { ts: "1713000000.000100" },
+          actions: [
+            {
+              type: "button",
+              action_id: "ravi_decision_option_1_1",
+              value: "dec_abc123:2:sonnet",
+              action_ts: "1713000100.123456",
+            },
+          ],
+        },
+      },
+      (id) => {
+        acks.push(id);
+      },
+    );
+    expect(result).toBe("processed");
+    expect(acks).toEqual(["env-decision-option"]);
+    // Not routed as a generic interaction, and no click recorded or published for a decision that does not exist.
+    expect(published).toEqual([]);
+    const view = (opened[0] as { triggerId: string; view: Record<string, unknown> }).view;
+    expect((opened[0] as { triggerId: string }).triggerId).toBe("trigger-option");
+    expect(view.callback_id).toBeUndefined();
   });
 
   it("keeps an empty answer's form open with an error and publishes nothing", async () => {
@@ -7777,4 +9543,11 @@ describe("Responder on a decision card", () => {
       }),
     ]);
   });
+});
+
+it("never turns a caption into a work control when no file could be processed", async () => {
+  const { slackWorkControl } = await import("./socket-mode.js");
+  const message = { text: "!pause", senderKind: "user" as const, files: [{ id: "unavailable" }] };
+  expect(slackWorkControl(message, false, false)).toEqual({});
+  expect(slackWorkControl({ ...message, files: [] }, false, false)).toEqual({ _workControl: "!pause" });
 });

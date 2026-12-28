@@ -787,21 +787,7 @@
       "count": 3
     },
     {
-      "id": "src/cli/commands/daemon.ts:5c67dde5c37f215d912cdf0d",
-      "file": "src/cli/commands/daemon.ts",
-      "boundary": "cli",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
       "id": "src/cli/commands/daemon.ts:618944c2ca2f9fbc08441979",
-      "file": "src/cli/commands/daemon.ts",
-      "boundary": "cli",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
-      "id": "src/cli/commands/daemon.ts:83e88e29b98541a715ba95c9",
       "file": "src/cli/commands/daemon.ts",
       "boundary": "cli",
       "rule": "catch-without-binding",
@@ -1417,13 +1403,6 @@
       "count": 1
     },
     {
-      "id": "src/cli/commands/update.ts:35bb94b5f65dda0c3dc10610",
-      "file": "src/cli/commands/update.ts",
-      "boundary": "cli",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
       "id": "src/cli/commands/update.ts:4182d0cbe2f493f2d9b69f88",
       "file": "src/cli/commands/update.ts",
       "boundary": "cli",
@@ -1886,13 +1865,6 @@
       "count": 1
     },
     {
-      "id": "src/cloud-auth/client.ts:4e745b0916c31cab654c5a3f",
-      "file": "src/cloud-auth/client.ts",
-      "boundary": "cloud-auth",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
       "id": "src/cloud-auth/client.ts:b136e7e09d10a9cc2a89680f",
       "file": "src/cloud-auth/client.ts",
       "boundary": "cloud-auth",
@@ -2194,13 +2166,6 @@
       "count": 1
     },
     {
-      "id": "src/gateway.ts:fef810b49e7e230ff287054f",
-      "file": "src/gateway.ts",
-      "boundary": "gateway.ts",
-      "rule": "surface-bypasses-constructor",
-      "count": 1
-    },
-    {
       "id": "src/hooks-runtime/db.ts:3c08a152288c09ea27823b56",
       "file": "src/hooks-runtime/db.ts",
       "boundary": "hooks-runtime",
@@ -2208,21 +2173,7 @@
       "count": 1
     },
     {
-      "id": "src/hooks/gh-follow-pending.ts:07c422a62374ce2f7d8b3b03",
-      "file": "src/hooks/gh-follow-pending.ts",
-      "boundary": "hooks",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
       "id": "src/hooks/gh-follow-sweep.ts:6136337e8208a653f431fa70",
-      "file": "src/hooks/gh-follow-sweep.ts",
-      "boundary": "hooks",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
-      "id": "src/hooks/gh-follow-sweep.ts:8c3f1ef822281326b679b66b",
       "file": "src/hooks/gh-follow-sweep.ts",
       "boundary": "hooks",
       "rule": "catch-without-binding",
@@ -2292,13 +2243,6 @@
       "count": 1
     },
     {
-      "id": "src/identity-link/link-dm.ts:5aeea13971ce6c0df5292cf0",
-      "file": "src/identity-link/link-dm.ts",
-      "boundary": "identity-link",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
       "id": "src/identity-link/link-service.ts:360b81d7ad2465229ea76503",
       "file": "src/identity-link/link-service.ts",
       "boundary": "identity-link",
@@ -2318,13 +2262,6 @@
       "boundary": "identity-link",
       "rule": "rejection-without-binding",
       "count": 2
-    },
-    {
-      "id": "src/identity-link/link-service.ts:c77befee309f8b1e4af72cc7",
-      "file": "src/identity-link/link-service.ts",
-      "boundary": "identity-link",
-      "rule": "cause-not-forwarded-at-surface",
-      "count": 1
     },
     {
       "id": "src/identity-link/link-service.ts:f3261ede542493ea84ffa76a",
@@ -2581,13 +2518,6 @@
     {
       "id": "src/knowledge/items/remember.ts:f7e37bba5c275290fe31cbf2",
       "file": "src/knowledge/items/remember.ts",
-      "boundary": "knowledge",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
-      "id": "src/knowledge/mirror/store.ts:a3578c7b6affe3a28db9df0f",
-      "file": "src/knowledge/mirror/store.ts",
       "boundary": "knowledge",
       "rule": "catch-without-binding",
       "count": 1
@@ -2863,20 +2793,6 @@
       "file": "src/leader/index.ts",
       "boundary": "leader",
       "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
-      "id": "src/leader/index.ts:8e6f1274fd8623d829ddf76d",
-      "file": "src/leader/index.ts",
-      "boundary": "leader",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
-      "id": "src/leader/index.ts:a7a763348b4e9a4d4fda2829",
-      "file": "src/leader/index.ts",
-      "boundary": "leader",
-      "rule": "rejection-without-binding",
       "count": 1
     },
     {
@@ -4259,13 +4175,6 @@
       "count": 1
     },
     {
-      "id": "src/runtime/crash-recovery.ts:0cdbea7d20f5ceb69f0c15d6",
-      "file": "src/runtime/crash-recovery.ts",
-      "boundary": "runtime-chat",
-      "rule": "catch-without-binding",
-      "count": 2
-    },
-    {
       "id": "src/runtime/crash-recovery.ts:6cb526e3bb7ca9dfa6132dc2",
       "file": "src/runtime/crash-recovery.ts",
       "boundary": "runtime-chat",
@@ -5470,27 +5379,6 @@
       "count": 1
     },
     {
-      "id": "src/watch/local-runner.ts:b427d06483f0405ff7fa3340",
-      "file": "src/watch/local-runner.ts",
-      "boundary": "watch",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
-      "id": "src/watch/local-runner.ts:f8defe4eb7a5d300bc1c944e",
-      "file": "src/watch/local-runner.ts",
-      "boundary": "watch",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
-      "id": "src/watch/local-state.ts:e486db63f0b7728d2d99eecc",
-      "file": "src/watch/local-state.ts",
-      "boundary": "watch",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
       "id": "src/watch/watch-db.ts:299bfdf9084d0f889300e91f",
       "file": "src/watch/watch-db.ts",
       "boundary": "watch",
@@ -5639,7 +5527,7 @@
     }
   ],
   "totals": {
-    "violations": 843,
+    "violations": 826,
     "byDirectory": {
       "src/access": 2,
       "src/adapters": 2,
@@ -5658,11 +5546,11 @@
       "src/channels/slack": 14,
       "src/ci": 1,
       "src/cli": 32,
-      "src/cli/commands": 139,
+      "src/cli/commands": 136,
       "src/cloud-agents": 30,
-      "src/cloud-auth": 11,
+      "src/cloud-auth": 10,
       "src/console-scope": 5,
-      "src": 37,
+      "src": 36,
       "src/costs": 2,
       "src/crm": 1,
       "src/cron": 4,
@@ -5673,8 +5561,8 @@
       "src/eval": 3,
       "src/events": 1,
       "src/hooks-runtime": 1,
-      "src/hooks": 11,
-      "src/identity-link": 9,
+      "src/hooks": 9,
+      "src/identity-link": 7,
       "src/identity": 2,
       "src/image": 1,
       "src/inbox": 3,
@@ -5684,12 +5572,12 @@
       "src/knowledge/curator": 13,
       "src/knowledge/egress": 2,
       "src/knowledge/items": 3,
-      "src/knowledge/mirror": 3,
+      "src/knowledge/mirror": 2,
       "src/knowledge/packet": 3,
       "src/knowledge/safety": 12,
       "src/knowledge/store": 6,
       "src/knowledge/turn": 5,
-      "src/leader": 4,
+      "src/leader": 2,
       "src/library": 49,
       "src/link": 20,
       "src/mailbox": 2,
@@ -5704,7 +5592,7 @@
       "src/prox/calls": 5,
       "src/reference": 1,
       "src/router": 24,
-      "src/runtime": 96,
+      "src/runtime": 94,
       "src/sandbox": 3,
       "src/sdk/gateway": 9,
       "src/sdk/gateway/streaming": 6,
@@ -5727,7 +5615,7 @@
       "src/tui/hooks": 5,
       "src/tui/lib": 2,
       "src/utils": 2,
-      "src/watch": 7,
+      "src/watch": 4,
       "src/webhooks": 9,
       "src/whatsapp-overlay": 7,
       "src/work-objects/adapters": 1,

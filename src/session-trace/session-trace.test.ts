@@ -7,11 +7,14 @@ import { querySessionTrace } from "./query.js";
 import {
   recordAdapterRequestTrace,
   recordRuntimeMcpNameOverlap,
+  recordRuntimeTraceEvent,
+  recordRuntimeTraceEventOrThrow,
   recordTerminalTurnTrace,
   summarizeRuntimeCapabilities,
 } from "./runtime-trace.js";
 import {
   getLatestSessionTurn,
+  getReviewEndEvent,
   listLatestSessionTurns,
   listRecentSessionNames,
   getSessionTraceBlob,
@@ -22,6 +25,9 @@ import {
   upsertSessionTurn,
 } from "./session-trace-db.js";
 import { listSessionEventsForTest } from "../test/session-trace-events.js";
+import { ConsoleRequestInterruptedError } from "../cloud-auth/errors.js";
+import { inspectSyncRecord, enqueueSyncEvent } from "../sync/db.js";
+import { pushTraceExportBatch } from "./cloud-trace-export.js";
 
 let stateDir: string | null = null;
 
@@ -45,6 +51,79 @@ describe("session trace query", () => {
   afterEach(async () => {
     await cleanupIsolatedRaviState(stateDir);
     stateDir = null;
+  });
+
+  it("reads terminal review evidence for the bound request and lifetime only", () => {
+    const sessionKey = "agent:main:review-end";
+    for (const requestId of ["held", "sibling"]) {
+      recordSessionEvent({
+        sessionKey,
+        eventType: "review.start.ended",
+        eventGroup: "runtime",
+        timestamp: 101,
+        status: requestId === "held" ? "expired" : "obsolete",
+        payloadJson: { requestId },
+      });
+    }
+    expect(getReviewEndEvent(sessionKey, "held", 101)?.status).toBe("expired");
+    expect(getReviewEndEvent(sessionKey, "sibling", 100)?.status).toBe("obsolete");
+    expect(getReviewEndEvent(sessionKey, "held", 102)).toBeUndefined();
+    expect(getReviewEndEvent("another-child", "held", 100)).toBeUndefined();
+    expect(getReviewEndEvent(sessionKey, "missing", 100)).toBeUndefined();
+  });
+
+  it("retains the typed hold and category on a failed start without copying the raw pool response", () => {
+    const sessionKey = "agent:main:credential-hold";
+    for (const credentialHold of [true, false]) {
+      recordSessionEvent({
+        sessionKey,
+        eventType: "runtime.start",
+        eventGroup: "runtime",
+        status: "failed",
+        error: "no eligible credential",
+        payloadJson: {
+          credentialHold,
+          credentialFailureKind: "unavailable",
+          credentialAgentRestricted: true,
+          credentialQuotaExhausted: true,
+          credentialOutage: { pool: "private-pool-detail" },
+        },
+      });
+      const payload = listRecentSessionEventsByType(sessionKey, "runtime.start", { limit: 1 })[0]?.payloadJson;
+      expect(payload).toMatchObject({
+        credentialHold,
+        credentialFailureKind: "unavailable",
+        credentialAgentRestricted: true,
+        credentialQuotaExhausted: true,
+      });
+      expect(JSON.stringify(payload)).not.toContain("private-pool-detail");
+    }
+  });
+
+  it("lets a trace that is part of an acceptance say it failed, while the best-effort one stays silent", () => {
+    const input = {
+      sessionKey: "agent:main:trace-throw",
+      sessionName: "trace-throw",
+      agentId: "main",
+      eventType: "command.invoked",
+      eventGroup: "command",
+      status: "expanded",
+      messageId: "m-1",
+    };
+    getDb().exec(
+      "CREATE TRIGGER refuse_trace BEFORE INSERT ON session_events BEGIN SELECT RAISE(ABORT, 'injected failure'); END",
+    );
+    try {
+      // The best-effort writer swallows the failure (a trace never breaks what it describes).
+      expect(() => recordRuntimeTraceEvent(input)).not.toThrow();
+      // The one an acceptance depends on does not.
+      expect(() => recordRuntimeTraceEventOrThrow(input)).toThrow();
+      expect(listSessionEventsForTest(input.sessionKey)).toEqual([]);
+    } finally {
+      getDb().exec("DROP TRIGGER refuse_trace");
+    }
+    recordRuntimeTraceEventOrThrow(input);
+    expect(listSessionEventsForTest(input.sessionKey)).toHaveLength(1);
   });
 
   it("records a DM held by the owner guard as a route rejection keyed by the candidate session", () => {
@@ -488,6 +567,33 @@ describe("session trace query", () => {
     });
   });
 
+  it("keeps only a digest of a single journal input, distinct from the transformed prompt", () => {
+    const base = {
+      sessionKey: "agent:main:journal",
+      prompt: "transformed",
+      systemPrompt: "instructions",
+      cwd: "/tmp",
+      resume: false,
+      fork: false,
+      hasHooks: false,
+      pluginNames: [],
+      mcpServerNames: [],
+      hasRemoteSpawn: false,
+    };
+    for (const [index, journalText] of ["original", "batch", "Bearer secret123456789", "password=hidden"].entries()) {
+      const trace = recordAdapterRequestTrace({
+        ...base,
+        turnId: "journal-" + index,
+        journalText,
+        queuedMessageCount: index === 1 ? 2 : 1,
+      });
+      const request = getSessionTraceBlob(trace!.requestBlobSha256)?.contentJson;
+      expect(JSON.stringify(request)).not.toContain(journalText);
+      if (!index) expect(request).toMatchObject({ journal_sha256: expect.stringMatching(/^[a-f0-9]{64}$/) });
+      else expect(request).not.toHaveProperty("journal_sha256");
+    }
+  });
+
   it("records who a relayed turn acts for, which its empty channel source cannot show", () => {
     const actingFor = {
       principal: "contact:c1",
@@ -796,5 +902,55 @@ describe("runtime capability summary", () => {
       operations: ["thread.read", "turn.interrupt"],
       disabledOperations: ["turn.steer", "turn.follow_up"],
     });
+  });
+});
+
+describe("trace export upload that stopped waiting", () => {
+  beforeEach(async () => {
+    stateDir = await createIsolatedRaviState("ravi-trace-export-timeout-test-");
+  });
+
+  afterEach(async () => {
+    await cleanupIsolatedRaviState(stateDir);
+    stateDir = null;
+  });
+
+  function queueBatch(key: string) {
+    return enqueueSyncEvent({
+      domain: "runtime_trace",
+      eventType: "runtime.trace.export",
+      entityType: "trace_batch",
+      entityId: key,
+      idempotencyKey: key,
+      payload: { eventId: key, events: [{ n: 1 }] },
+    })!;
+  }
+
+  function bridgeFailingWith(error: unknown) {
+    return {
+      isLinked: () => true,
+      uploadRuntimeTraceEvents: async () => {
+        throw error;
+      },
+    } as never;
+  }
+
+  it("keeps the batch failed, with its id, when the upload was declared repeatable", async () => {
+    const row = queueBatch("batch-repeatable");
+    const timeout = new ConsoleRequestInterruptedError("timeout", { method: "POST", timeoutMs: 100, repeatable: true });
+
+    const result = await pushTraceExportBatch({ bridge: bridgeFailingWith(timeout), limit: 1 });
+
+    expect(result).toMatchObject({ status: "failed", attempted: 1, failed: 1 });
+    expect(inspectSyncRecord(row.id)?.record.status).toBe("failed");
+  });
+
+  it("sends the batch to the dead letters when the interrupted request was not repeatable", async () => {
+    const row = queueBatch("batch-plain");
+    const timeout = new ConsoleRequestInterruptedError("timeout", { method: "POST", timeoutMs: 100 });
+
+    await pushTraceExportBatch({ bridge: bridgeFailingWith(timeout), limit: 1 });
+
+    expect(inspectSyncRecord(row.id)?.record.status).toBe("dead");
   });
 });

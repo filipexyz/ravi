@@ -54,6 +54,32 @@
   phase, the object and GitHub's message; a 5xx stays retryable and uncertain.
 - `bun test src/hooks/gh-pr-publish.test.ts src/hooks/gh-watch.test.ts`
   verifies PR reuse/ready, conflicts and existing follow reconciliation.
+- `bun test src/hooks/gh-pr-publish.test.ts` (block "PR head.sha trailing the
+  published ref") verifies, with a simulated GitHub whose PR trails the ref and
+  an injected sleep: convergence in the `pr` phase and in the final read with
+  exactly the bounded re-reads and delays and no write; exhaustion as a
+  retryable `PR_PUBLICATION_INCOMPLETE` in phase `pr` before any follow, and in
+  phase `verify` with the follow already reconciled and no second one on rerun;
+  a thread closed between two re-reads (`PUBLICATION_SESSION_REQUIRED`, no new
+  follow); the `stale` notice in the terminal line and in the agent-turn text; a rerun that creates
+  one watch and one trigger and a third that changes nothing; a ref that moves
+  before a re-read or after the PR converged (`REMOTE_REF_CHANGED`); a PR that
+  changes number or node id; another field differing on first read or on a
+  re-read (named, no waiting); a person's edit of the description left alone;
+  and `pr.bodyHead` as `current`, `stale` or `unmarked` on a reused PR. The
+  same block proves, each failing against the previous implementation: a ready
+  PR put back to draft during the wait is not promoted (with and without the head
+  trailing) while an initial draft is promoted exactly once; a PR that was ready
+  and reads as a draft in the final verification (first read, with or without
+  the head trailing, or on a re-read) is refused as not retryable with the next
+  step "ask the person", while a draft this publication promoted and the final
+  read still shows is the retryable "still draft"; a ref that moves during the last read, is removed,
+  has another name or is not a commit is never reported as a lag; the final read
+  is anchored to the followed PR (number and node id), with and without lag.
+  `bun test src/pr/service.test.ts` proves the journal rows of a `verify`
+  exhaustion (follow rows present, failure booked in `verify`) and that a PR the
+  publication just created is named in the partial result when its head never
+  converges.
 - `bun test --preload ./src/test/isolated-runtime-preload.ts src/hooks/gh-pr-publish.test.ts src/triggers/triggers.test.ts`
   verifies publication and reconciliation from a channel context carrying
   `instanceId`/`canonicalChatId` against actual trigger persistence. Only the
@@ -75,3 +101,10 @@
   broker on an ephemeral loopback port and verifies actual delivery of PR,
   CI and comment subjects. It skips explicitly when `nats-server` is absent;
   topic reconciliation remains covered by the always-on helper tests.
+- Run `bun test src/hooks/gh-pr-publish.test.ts` and `bun test src/pr/service.test.ts`
+  separately. Prove rejection before and after the diagnosis, after the
+  live probe and during final check reads. Assert no completion in the journal
+  until retry succeeds with the same watch and trigger. Use temporary SQLite,
+  simulated GitHub requests and an injected runtime probe.
+- In `src/cli/remote-gateway.test.ts`, verify the pause headline, phase, PR
+  number and packaged guide. Reject string flags and private remote text.

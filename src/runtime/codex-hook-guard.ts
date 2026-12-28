@@ -76,23 +76,20 @@ export async function ensureCodexHookGuard(
     // The gate is identified by its exact generated command; other hooks in the
     // same file are the person's and are not checked here.
     const candidates = hooks.filter((hook) => hook.command === command);
-    if (candidates.length === 0) throw fail("gate not loaded");
+    if (candidates.length === 0) throw fail(hooks.length ? "no matching gate command" : "gate not loaded");
     if (candidates.length !== 1) throw fail("ambiguous gate");
     const hook = candidates[0]!;
-    if (
-      hook.handlerType !== "command" ||
-      hook.command !== command ||
-      hook.matcher !== matcher ||
-      hook.eventName !== "preToolUse" ||
-      !hook.enabled ||
-      hook.async === true ||
-      typeof hook.sourcePath !== "string" ||
-      expectedPath === null ||
-      safeRealpath(hook.sourcePath) !== expectedPath ||
-      typeof hook.key !== "string" ||
-      typeof hook.currentHash !== "string"
-    )
-      throw fail("invalid gate");
+    if (hook.handlerType !== "command") throw fail("gate handler type mismatch");
+    if (hook.command !== command) throw fail("gate command mismatch");
+    if (hook.matcher !== matcher) throw fail("gate matcher mismatch");
+    if (hook.eventName !== "preToolUse") throw fail("gate event mismatch");
+    if (!hook.enabled) throw fail("gate disabled");
+    if (hook.async === true) throw fail("gate is async");
+    if (typeof hook.sourcePath !== "string") throw fail("gate source missing");
+    if (expectedPath === null) throw fail("expected gate source unresolved");
+    if (safeRealpath(hook.sourcePath) !== expectedPath) throw fail("gate source mismatch");
+    if (typeof hook.key !== "string") throw fail("gate key missing");
+    if (typeof hook.currentHash !== "string") throw fail("gate hash missing");
     return hook;
   };
 

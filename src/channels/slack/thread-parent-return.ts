@@ -2,7 +2,7 @@ import { executeWrite } from "../../db/write-retry.js";
 import { listDecisions } from "../../decisions/store.js";
 import { listHandoffs } from "../../handoffs/store.js";
 import { getDb } from "../../router/router-db.js";
-import type { TurnOrigin } from "../../runtime/turn-provenance.js";
+import { CLOUD_RESULT_PROVENANCE_REASON, type TurnOrigin } from "../../runtime/turn-provenance.js";
 import type { SessionTurnRecord } from "../../session-trace/types.js";
 import { isGhFollowTriggerName } from "../../triggers/follow-trigger-names.js";
 import { dbGetTrigger } from "../../triggers/triggers-db.js";
@@ -292,16 +292,23 @@ export function reopenThreadReturnWatch(requestId: string, turnId: string, now: 
   );
 }
 
-/** `turn_provenance.origin` recorded by the runtime for every provider's adapter request. */
+/**
+ * `turn_provenance.origin` recorded by the runtime for every provider's adapter request.
+ * A cloud result turn reads as `unknown`: nobody in the parent ordered it, so neither the return rule
+ * nor the auto-close rule treats it as delegated work (the parent is never told about it).
+ */
 export function readThreadTurnOrigin(turnId: string): TurnOrigin | null {
   const row = getDb()
     .prepare(`
-    SELECT json_extract(payload_json, '$.turn_provenance.origin') AS origin
+    SELECT json_extract(payload_json, '$.turn_provenance.origin') AS origin,
+           json_extract(payload_json, '$.turn_provenance.reason') AS reason
     FROM session_events WHERE turn_id = ? AND event_type = 'adapter.request'
     ORDER BY seq ASC, id ASC LIMIT 1
   `)
-    .get(turnId) as { origin: unknown } | undefined;
-  return typeof row?.origin === "string" ? (row.origin as TurnOrigin) : null;
+    .get(turnId) as { origin: unknown; reason: unknown } | undefined;
+  if (typeof row?.origin !== "string") return null;
+  if (row.origin === "system" && row.reason === CLOUD_RESULT_PROVENANCE_REASON) return "unknown";
+  return row.origin as TurnOrigin;
 }
 
 /**

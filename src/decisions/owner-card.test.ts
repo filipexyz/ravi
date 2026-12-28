@@ -248,3 +248,111 @@ describe("owner answers a decision on its card", () => {
     expect(shown.snapshot).not.toContain("UOWNER");
   });
 });
+
+describe("owner chooses an option on the card", () => {
+  const CHOICE = {
+    kind: "single" as const,
+    question: "Qual modelo?",
+    options: [
+      { id: "sonnet", label: "Sonnet", fullText: "Sonnet 5.5 para a thread", risk: "none" as const },
+      {
+        id: "apagar",
+        label: "Apagar",
+        fullText: "Apagar as sessões antigas (não volta)",
+        risk: "irreversible" as const,
+      },
+    ],
+    recommendation: { text: "Sonnet", optionId: "sonnet" },
+  };
+  async function askChoice(origin: DecisionOrigin): Promise<Decision> {
+    const { formatDecisionChoice } = await import("./question.js");
+    const { decision } = await runWithContext(caller(PARENT), () =>
+      askDecision(origin, {
+        key: "choice",
+        ask: formatDecisionChoice(CHOICE),
+        choice: CHOICE,
+        ownerType: "human",
+        ownerId: OWNER,
+        blocks: true,
+      }),
+    );
+    return decision;
+  }
+
+  it("records the chosen option's full text and id, with the click as its source", async () => {
+    const decision = await askChoice(await thread());
+    const outcome = await click({ decision, answer: "", chosen: "sonnet" }, PEOPLE());
+    expect(outcome.kind).toBe("answered");
+    const stored = getDecision(decision.id)!;
+    expect(stored.answer).toBe("Sonnet 5.5 para a thread");
+    expect(stored.answerChoiceId).toBe("sonnet");
+    expect(stored.sourceMessageId).toBe("slack:view:V1");
+  });
+
+  it("an irreversible option without the confirmation is refused and nothing is recorded", async () => {
+    const decision = await askChoice(await thread());
+    expect(await click({ decision, answer: "", chosen: "apagar" }, PEOPLE())).toEqual({
+      kind: "refused",
+      reason: "risk_not_confirmed",
+    });
+    expect(getDecision(decision.id)!.status).toBe("open");
+    expect((await click({ decision, answer: "", chosen: "apagar", riskConfirmed: true }, PEOPLE())).kind).toBe(
+      "answered",
+    );
+  });
+
+  it("one or the other: an option and a text together, or neither, is refused", async () => {
+    const decision = await askChoice(await thread());
+    expect(await click({ decision, answer: "outra", chosen: "sonnet" }, PEOPLE())).toEqual({
+      kind: "refused",
+      reason: "invalid_answer",
+    });
+    expect(await click({ decision, answer: "  " }, PEOPLE())).toEqual({ kind: "refused", reason: "invalid_answer" });
+    expect(await click({ decision, answer: "", chosen: "nada" }, PEOPLE())).toEqual({
+      kind: "refused",
+      reason: "invalid_answer",
+    });
+    expect(getDecision(decision.id)!.status).toBe("open");
+  });
+
+  it("an option and a text together never reach the core: the adapter refuses before resolving anyone", async () => {
+    const calls: string[] = [];
+    const outcome = await answerDecisionFromOwnerCard(
+      {
+        decisionId: "dec_abc",
+        revision: 1,
+        answer: "outra",
+        chosen: "sonnet",
+        scope: "origin",
+        actor: { channel: "slack", senderId: "UOWNER" },
+        interactionRef: "slack:view:V1",
+      },
+      {
+        resolveSender: () => {
+          calls.push("resolve");
+          return { ownerType: "contact", ownerId: OWNER };
+        },
+        answer: (async () => {
+          calls.push("answer");
+          throw new Error("unexpected");
+        }) as never,
+      },
+    );
+    expect(outcome).toEqual({ kind: "refused", reason: "invalid_answer" });
+    expect(calls).toEqual([]);
+  });
+
+  it("someone who is not the owner cannot choose either", async () => {
+    const decision = await askChoice(await thread());
+    const outcome = await click(
+      {
+        decision,
+        answer: "",
+        chosen: "sonnet",
+        actor: { channel: "slack", senderId: "USTRANGER", accountId: "fixture-slack", instanceId: "fixture-slack" },
+      },
+      PEOPLE(),
+    );
+    expect(outcome).toEqual({ kind: "refused", reason: "not_owner" });
+  });
+});

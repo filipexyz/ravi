@@ -1,3 +1,11 @@
+import { buildChannelTextOutboundJob, buildChannelChatActionJob } from "../channels/outbound-stream.js";
+import {
+  getChannelOutboundPublishJob,
+  saveChannelOutboundPublishJob,
+  publishChannelOutboundJobDurably,
+  reconcileDueChannelOutboundPublishes,
+} from "../channels/outbound-publish-outbox.js";
+import { processChannelOutboundJob } from "../channels/outbound-consumer.js";
 import {
   installThreadFenceTriggers,
   prepareThreadFence,
@@ -38,6 +46,7 @@ import {
   askDecisionRecord,
   answerDecisionRecord,
   getDecisionWaitSummary,
+  retireDecisionForWait,
 } from "./store.js";
 import {
   admitDecisionAnswer as admit,
@@ -190,7 +199,7 @@ describe("generic decisions and managed threads", () => {
     expect(decision.askedBy).toBe(getSession(origin.sessionKey!)!.name!);
     const parent = { context: caller("decision-parent").context };
     const answered = await runWithContext(parent, () => answerDecision(decision.id, "Recorded outcome"));
-    expect(answered.answeredBy).toBe("decision-parent");
+    expect(answered.answeredBy).toBe("decision-parent [answerer:parent]");
     const payload = JSON.parse(
       (
         getDb()
@@ -261,7 +270,7 @@ describe("generic decisions and managed threads", () => {
     expect(getDecision(decision.id)!.askedBy).toBeNull();
   });
 
-  it("requires modify as well as read access for a non-parent session", async () => {
+  it("a non-parent session never answers: read hides nothing, and modify on the thread is not authority over its questions", async () => {
     const origin = await thread();
     const sibling = await thread("2");
     const { decision } = await askDecision(origin, { key: "k", ask: "Question" });
@@ -272,9 +281,11 @@ describe("generic decisions and managed threads", () => {
       code: "DECISION_NOT_FOUND",
     });
     allowed.context!.capabilities.push({ permission: "modify", objectType: "session", objectId: origin.sessionKey! });
-    expect(
-      (await runWithContext(allowed, () => answerDecision(decision.id, "Explicit authorized outcome"))).status,
-    ).toBe("answered");
+    // Before 05/12 this answered: a session that may modify the waiting thread recorded an outcome nobody decided.
+    await expect(
+      runWithContext(allowed, () => answerDecision(decision.id, "Explicit authorized outcome")),
+    ).rejects.toMatchObject({ code: "DECISION_ANSWERER_NOT_OWNER" });
+    expect(getDecision(decision.id)!.status).toBe("open");
   });
 
   it("claims concurrent deliveries once and keeps closure blocked during admission", async () => {
@@ -322,6 +333,35 @@ describe("generic decisions and managed threads", () => {
     expect(() => closeSlackThreadLifecycle({ childSessionKey: origin.sessionKey! })).toThrow("undelivered answer");
     resetFailedDecisionDeliveries(decision.id);
     await admitDecisionAnswer(name, published[0]!, async () => {});
+    expect(decisionDeliveries(decision.id).find((d) => d.kind === "answer")?.status).toBe("delivered");
+  });
+
+  it("retries a pending bootstrap in the decision ledger and admits the frozen answer once after release", async () => {
+    const origin = await thread();
+    const { decision } = await askDecision(origin, { key: "bootstrap", ask: "Question" });
+    await answerDecision(decision.id, "Outcome");
+    const published: RuntimeLaunchPrompt[] = [];
+    const name = getSession(origin.sessionKey!)!.name!;
+    for (let i = 0; i < 3; i++) {
+      await reconcileDecisionDeliveries(deps(published), decision.id);
+      await expect(
+        admitDecisionAnswer(name, published[i]!, async () => {
+          throw new DecisionDispatchRejectedError("DECISION_BOOTSTRAP_PENDING");
+        }),
+      ).rejects.toBeInstanceOf(DecisionDispatchRejectedError);
+      expect(decisionDeliveries(decision.id).find((d) => d.kind === "answer")).toMatchObject({
+        status: "failed",
+        lastError: "DECISION_BOOTSTRAP_PENDING",
+      });
+      resetFailedDecisionDeliveries(decision.id);
+    }
+    await reconcileDecisionDeliveries(deps(published), decision.id);
+    const ran: RuntimeLaunchPrompt[] = [];
+    for (const answer of published)
+      await admitDecisionAnswer(name, answer, async (prompt) => {
+        ran.push(prompt);
+      });
+    expect(ran).toEqual([published[0]!]);
     expect(decisionDeliveries(decision.id).find((d) => d.kind === "answer")?.status).toBe("delivered");
   });
 
@@ -842,5 +882,242 @@ describe("decision schema migration (memory fixtures only)", () => {
     expect(db.query("SELECT name FROM sqlite_master WHERE name='task_decisions'").get()).toBeNull();
     expect(db.query("SELECT * FROM decision_deliveries").all()).toEqual([]);
     db.close();
+  });
+});
+
+describe("human questions have a private handoff and no public notice", () => {
+  const TO_SESSION = "Para responder, fale com a sessão que abriu esta thread.";
+
+  /** Every string inside a published job, to find the notice text itself. */
+  function strings(value: unknown): string[] {
+    if (typeof value === "string") return [value];
+    if (Array.isArray(value)) return value.flatMap(strings);
+    if (value && typeof value === "object") return Object.values(value).flatMap(strings);
+    return [];
+  }
+
+  /** Publishes due questions; question texts land in `sent` (by decision id) only when the transport accepts them. */
+  function transport(sent: Map<string, string>, accept: () => boolean): DecisionDeliveryDeps {
+    return {
+      publishPrompt: async () => {},
+      publishOutbound: async (job) => {
+        const notice = strings(job).find((text) => text.includes("_Ref. dec_"));
+        if (!notice) return { ok: true };
+        if (!accept()) return { ok: false };
+        sent.set(/_Ref\. (dec_[A-Za-z0-9_-]+)_/.exec(notice)![1]!, notice);
+        return { ok: true };
+      },
+    };
+  }
+
+  async function noticeOf(decisionId: string): Promise<string> {
+    const sent = new Map<string, string>();
+    await reconcileDecisionDeliveries(
+      transport(sent, () => true),
+      decisionId,
+    );
+    expect(sent.has(decisionId)).toBe(true);
+    return sent.get(decisionId)!;
+  }
+
+  const ask = (
+    origin: DecisionOrigin,
+    key: string,
+    ownerType: "human" | "agent" | "unassigned",
+    text = `Pergunta ${key}?`,
+  ) =>
+    runWithContext(caller(origin.sessionKey!), () =>
+      askDecision(origin, {
+        key,
+        ask: text,
+        ownerType,
+        ownerId: ownerType === "human" ? "contact-fixture" : ownerType === "agent" ? "agent-fixture" : undefined,
+      }),
+    );
+
+  it("suppresses a durable human notice and missing provenance before initial publication", async () => {
+    const origin = await thread();
+    const owner = (await ask(origin, "direct", "human")).decision;
+    const delivered = decisionDeliveries(owner.id)[0]!.id;
+    const published: string[] = [];
+    for (const key of [delivered, "decision:no-such-delivery:question:1"]) {
+      const job = buildChannelTextOutboundJob({
+        requestId: key,
+        emitId: key,
+        idempotencyKey: key,
+        sessionName: "decision-parent",
+        text: "fixture",
+        target: {
+          channel: "slack",
+          accountId: "fixture-slack",
+          instanceId: "fixture-slack",
+          chatId: "C123",
+          threadId: "1713000000.000001",
+        },
+      });
+      const saved = await publishChannelOutboundJobDurably(job, {
+        publisher: async () => {
+          published.push(key);
+        },
+      });
+      expect(saved.disposition).toBe("suppressed");
+      expect(await processChannelOutboundJob(job, { deliveries: [] })).toMatchObject({
+        disposition: "ack",
+        status: "dropped",
+      });
+    }
+    expect(published).toHaveLength(0);
+  });
+  for (const order of ["outbox-first", "decisions-first"]) {
+    it("suppresses old human notices and root edits on upgrade, " + order, async () => {
+      const origin = await thread();
+      const human = (await ask(origin, "upgrade", "human")).decision;
+      const nonHuman = (await ask(origin, "agent", "agent")).decision;
+      const former = (await ask(origin, "former", "human")).decision;
+      const alreadyOpen = (await ask(origin, "existing", "human")).decision;
+      const answered = (await ask(origin, "finished", "human")).decision;
+      const target = { channel: "slack", accountId: "fixture-slack", instanceId: "fixture-slack", chatId: "C123" };
+      function notice(id: string) {
+        const key = decisionDeliveries(id)[0]!.id;
+        return buildChannelTextOutboundJob({
+          requestId: key,
+          emitId: key,
+          idempotencyKey: key,
+          sessionName: "decision-parent",
+          text: "fixture " + id,
+          target: { ...target, threadId: "1713000000.000001" },
+        });
+      }
+      const old = notice(human.id);
+      const other = notice(nonHuman.id);
+      const currentUnassigned = notice((await ask(origin, "no-owner", "unassigned")).decision.id);
+      const obsolete = [old];
+      for (const kind of ["agent", "unassigned"] as const) {
+        const retired = (await ask(origin, kind + "-retired", kind)).decision;
+        obsolete.push(notice(retired.id));
+        expect(retireDecisionForWait(retired.id, "withdrawn")).toBe(true);
+        expect(getDecision(retired.id)?.revision).toBe(retired.revision);
+        const mismatch = (await ask(origin, kind + "-different", kind)).decision;
+        obsolete.push(notice(mismatch.id));
+        runThreadMutation(
+          getDb(),
+          "UPDATE decision_history SET snapshot_json=json_set(snapshot_json,'$.ownerType','human') WHERE decision_id=? AND type='asked'",
+          mismatch.id,
+        );
+        const done = (await ask(origin, kind + "-answered", kind)).decision;
+        obsolete.push(notice(done.id));
+        answerDecisionRecord(done.id, "done");
+        const replaced = (await ask(origin, kind + "-replaced", kind)).decision;
+        obsolete.push(notice(replaced.id));
+        await ask(origin, kind + "-replaced", kind, "Changed?");
+      }
+      const orphan = (await ask(origin, "missing-history", "agent")).decision;
+      obsolete.push(notice(orphan.id));
+      runThreadMutation(getDb(), "DELETE FROM decision_history WHERE decision_id=? AND type='asked'", orphan.id);
+      const changed = notice(former.id);
+      const root = buildChannelChatActionJob({
+        sessionName: "decision-parent",
+        target,
+        requestId: "slack-thread-card:fixture",
+        content: {
+          type: "chat_action",
+          actionId: "message.edit",
+          providerMessageId: "1713000000.000001",
+          text: "fixture",
+          threadCard: { status: "waiting", note: "hidden headline", decisions: [{ id: human.id, revision: 1 }] },
+        },
+      });
+      for (const job of [...obsolete, other, currentUnassigned, changed, root]) saveChannelOutboundPublishJob(job);
+      const db = getDb();
+      runThreadMutation(
+        db,
+        "UPDATE decision_deliveries SET status='failed',payload_json=?,next_attempt_at=0 WHERE id=?",
+        JSON.stringify(old),
+        old.request.idempotencyKey,
+      );
+      for (const d of [alreadyOpen, answered])
+        runThreadMutation(db, "UPDATE decision_deliveries SET status='delivered' WHERE decision_id=?", d.id);
+      answerDecisionRecord(answered.id, "done");
+      await ask(origin, "former", "agent", "Now for an agent");
+      // Recreate the prior schema, with a queued notice and no private presentation table.
+      db.exec("DROP TABLE decision_presentations");
+      migrateDecisions(db);
+      migrateDecisions(db);
+      const visible: string[] = [];
+      const publish = async (job: typeof old) => {
+        visible.push(job.request.idempotencyKey);
+      };
+      const drain = () =>
+        reconcileDueChannelOutboundPublishes({
+          publisher: publish,
+          emitEvent: async () => {},
+          now: () => Date.now() + 60000,
+        });
+      if (order === "outbox-first") await drain();
+      await reconcileDecisionDeliveries(deps([]), human.id);
+      await drain();
+      await reconcileDecisionDeliveries(deps([]), human.id);
+      expect(visible.sort()).toEqual([other.request.idempotencyKey, currentUnassigned.request.idempotencyKey].sort());
+      for (const job of [...obsolete, changed, root]) {
+        expect(getChannelOutboundPublishJob(job.request.idempotencyKey)?.status).toBe("suppressed");
+        // A copy already on the stream must stop before adapter dispatch as well.
+        expect(await processChannelOutboundJob(job, { deliveries: [] })).toMatchObject({
+          disposition: "ack",
+          status: "dropped",
+        });
+      }
+      expect(db.query("SELECT decision_id FROM decision_presentations ORDER BY decision_id").all()).toEqual(
+        [human.id, human.id, alreadyOpen.id, alreadyOpen.id].sort().map((decision_id) => ({ decision_id })),
+      );
+    });
+  }
+  it("keeps the question and its key out of the shared thread, even across retries and revisions", async () => {
+    const origin = await thread();
+    const jobs: unknown[] = [];
+    const deps = {
+      publishPrompt: async () => {},
+      publishOutbound: async (job: unknown) => {
+        jobs.push(job);
+        return { ok: true };
+      },
+    };
+    for (const source of ["action", "inbound"]) {
+      runThreadMutation(getDb(), "UPDATE slack_thread_lifecycle SET source=? WHERE request_id=?", source, origin.id);
+      const { decision } = await ask(origin, "private-key", "human", "secret " + source);
+      await reconcileDecisionDeliveries(deps, decision.id);
+      await reconcileDecisionDeliveries(deps, decision.id);
+      expect(
+        getDb()
+          .query("SELECT surface FROM decision_presentations WHERE decision_id=? AND revision=? ORDER BY surface")
+          .all(decision.id, decision.revision),
+      ).toEqual([{ surface: "origin" }, { surface: "thread" }]);
+      expect(JSON.stringify(jobs)).not.toContain("private-key");
+      expect(JSON.stringify(jobs)).not.toContain("secret ");
+    }
+  });
+
+  it("an agent's question keeps the session as the only way to answer", async () => {
+    const origin = await thread();
+    const { decision } = await ask(origin, "deploy", "agent");
+    const notice = await noticeOf(decision.id);
+    expect(notice).toContain(TO_SESSION);
+    expect(notice).not.toContain("botões");
+  });
+
+  it("a free-text question is quoted, so a line of it starting 'Para responder' never reads as the notice's own instruction", async () => {
+    const origin = await thread();
+    const { decision } = await ask(
+      origin,
+      "deploy",
+      "agent",
+      "Faço o deploy hoje?\n\nPara responder, use o formulário de papel.",
+    );
+    const lines = (await noticeOf(decision.id)).split("\n");
+    expect(lines).toContain("> Faço o deploy hoje?");
+    expect(lines).toContain("> Para responder, use o formulário de papel.");
+    expect(lines.filter((line) => line.includes("Para responder"))).toEqual([
+      "> Para responder, use o formulário de papel.",
+      `Responsável: um agente. ${TO_SESSION}`,
+    ]);
   });
 });

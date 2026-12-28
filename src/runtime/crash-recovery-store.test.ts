@@ -32,6 +32,7 @@ import {
   markRuntimeBootEpochGracefulStopped,
   markRuntimeTurnAttemptSafety,
   recordRuntimeRecoveryCandidate,
+  scheduledTurnDeferredByRestart,
   terminalizeRuntimeTurnAttempt,
 } from "./crash-recovery-store.js";
 
@@ -1409,5 +1410,115 @@ describe("crash recovery ledger", () => {
       .run("{bad", "queue-corrupt");
     expect(() => getRuntimePromptQueueItem("queue-corrupt")).toThrow(CrashRecoveryLedgerCorruptionError);
     expect(getRuntimeBootEpoch("boot-a")?.status).toBe("active");
+  });
+});
+
+describe("scheduledTurnDeferredByRestart", () => {
+  const SESSION = "agent:dev:cron:job:run:1";
+
+  /** Record a recovery verdict on an attempt the way an apply run does: candidate, claim, completion. */
+  function recordVerdict(input: { attemptId: string; decision?: "defer_next_schedule" | "ignore_stale" }) {
+    const at = 5_000;
+    const recoveryRunId = `recovery-${input.attemptId}`;
+    createRuntimeRecoveryRun({ recoveryRunId, mode: "apply", bootEpoch: "boot-b", startedAt: at });
+    const candidate = recordRuntimeRecoveryCandidate({
+      recoveryRunId,
+      candidateType: "turn_attempt",
+      sessionKey: SESSION,
+      attemptId: input.attemptId,
+      decision: input.decision ?? "defer_next_schedule",
+      reasonCode: "origin_scheduled",
+      action: "none",
+      recordedAt: at + 1,
+    });
+    acquireRuntimeRecoveryClaim({
+      recoveryRunId,
+      candidateKey: candidate.candidateKey,
+      claimedByBootEpoch: "boot-b",
+      claimId: `claim-${input.attemptId}`,
+      claimedAt: at + 2,
+    });
+    completeRuntimeRecoveryClaim({
+      claimId: `claim-${input.attemptId}`,
+      status: "applied",
+      result: { action: "none" },
+      completedAt: at + 3,
+    });
+  }
+
+  beforeEach(() => {
+    createBoot("boot-a", 100);
+    createBoot("boot-b", 4_000);
+  });
+
+  it("is true for an applied defer verdict on the session's latest attempt started since", () => {
+    createAttempt({ attemptId: "attempt-run", sessionKey: SESSION, startedAt: 300 });
+    expect(scheduledTurnDeferredByRestart(SESSION, 250)).toBe(false);
+    recordVerdict({ attemptId: "attempt-run" });
+    expect(scheduledTurnDeferredByRestart(SESSION, 250)).toBe(true);
+    expect(scheduledTurnDeferredByRestart(SESSION, 300)).toBe(true);
+  });
+
+  it("ignores an attempt that started before the run opened", () => {
+    createAttempt({ attemptId: "attempt-old", sessionKey: SESSION, startedAt: 200 });
+    recordVerdict({ attemptId: "attempt-old" });
+    expect(scheduledTurnDeferredByRestart(SESSION, 201)).toBe(false);
+  });
+
+  it("is false once a later attempt ran in the session", () => {
+    createAttempt({ attemptId: "attempt-run", sessionKey: SESSION, startedAt: 300 });
+    recordVerdict({ attemptId: "attempt-run" });
+    createAttempt({ attemptId: "attempt-later", sessionKey: SESSION, bootEpoch: "boot-b", startedAt: 4_100 });
+    expect(scheduledTurnDeferredByRestart(SESSION, 250)).toBe(false);
+  });
+
+  it("is false for an applied verdict that is not defer_next_schedule", () => {
+    createAttempt({ attemptId: "attempt-stale", sessionKey: SESSION, startedAt: 300 });
+    recordVerdict({ attemptId: "attempt-stale", decision: "ignore_stale" });
+    expect(scheduledTurnDeferredByRestart(SESSION, 250)).toBe(false);
+  });
+
+  it("is false for a dry-run verdict, a claim still held and a failed claim", () => {
+    for (const [index, variant] of (
+      [{ mode: "dry-run" }, { status: "claimed" }, { status: "failed" }] as const
+    ).entries()) {
+      const session = `agent:dev:cron:job:run:v${index}`;
+      createAttempt({ attemptId: `attempt-v${index}`, sessionKey: session, startedAt: 300 });
+      const at = 5_000 + index * 100;
+      const recoveryRunId = `recovery-v${index}`;
+      createRuntimeRecoveryRun({
+        recoveryRunId,
+        mode: "mode" in variant ? variant.mode : "apply",
+        bootEpoch: "boot-b",
+        startedAt: at,
+      });
+      const candidate = recordRuntimeRecoveryCandidate({
+        recoveryRunId,
+        candidateType: "turn_attempt",
+        sessionKey: session,
+        attemptId: `attempt-v${index}`,
+        decision: "defer_next_schedule",
+        reasonCode: "origin_scheduled",
+        action: "none",
+        recordedAt: at + 1,
+      });
+      if ("status" in variant) {
+        acquireRuntimeRecoveryClaim({
+          recoveryRunId,
+          candidateKey: candidate.candidateKey,
+          claimedByBootEpoch: "boot-b",
+          claimId: `claim-v${index}`,
+          claimedAt: at + 2,
+        });
+        if (variant.status === "failed")
+          completeRuntimeRecoveryClaim({
+            claimId: `claim-v${index}`,
+            status: "failed",
+            result: {},
+            completedAt: at + 3,
+          });
+      }
+      expect(scheduledTurnDeferredByRestart(session, 250)).toBe(false);
+    }
   });
 });

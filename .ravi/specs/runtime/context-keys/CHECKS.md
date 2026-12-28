@@ -38,6 +38,9 @@
   zero, expired, exactly-current and future expiry/revocation timestamps, all
   agent/session/kind filter combinations, descending creation order and
   `includeInactive`, while preserving full context records and historical rows.
+- Explain the actual active session query in `src/router/router-db.contexts.test.ts`.
+  Check that absent, zero and future expiry each use a session and expiry
+  index search. Compare all returned fields at the exact validity boundaries.
 - The synthetic context-list benchmark MUST materialize and compare every
   returned record, alternate current and legacy query runs, report failures and
   query plans, and use an isolated state directory without production data.

@@ -20,7 +20,7 @@ Fonte única. As skills bases, pages, cron, triggers, tasks, sessions e apps apo
 
 - A thread herda o pedido humano verificado mais antigo dela. Ela não herda por turno que a sessão pai fez a pedido de outra sessão, de trigger ou de automação. Herda só pelo pedido original e pelos turnos que a própria thread causou (`report`, retorno).
 - Exceção: um handoff feito por um turno de cron age pelo dono do cron, nunca pelo requisitante anterior da thread.
-- O prazo é de 72 h contados do turno humano. Passou disso, abra uma thread nova a partir de um pedido novo; pedir de novo na mesma thread não reabre o prazo.
+- A herança da thread vale 72 h contadas do turno humano e não reabre: passado o prazo, os retornos automáticos da thread (`report`, retorno) não agem mais pela pessoa. Um pedido novo da própria pessoa age, inclusive nesta mesma thread: ela pede direto aqui, ou a sessão pai encaminha a partir de um turno dela. Abrir uma thread nova a partir do pedido novo é opcional, para que os retornos automáticos voltem a herdar.
 - Uma parada explícita (stop/interrupt do runtime, pela API) revoga o que já foi repassado. Mensagem nova por cima não revoga, e um "pare" digitado no chat também é mensagem nova.
 - Herdar é só atribuição: conectores pessoais e Knowledge continuam só no turno do operador.
 

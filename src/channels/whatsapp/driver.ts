@@ -243,6 +243,8 @@ export function createWhatsAppNativeChannelDriver(
         provider: WHATSAPP_NATIVE_PROVIDER,
         connectionId: opaqueBackendId(instance),
         accountId: instance,
+        // The consumer returns this exact target as its delivery receipt.
+        instanceId: instance,
         decodeDestination: (conversationId) => {
           const chatJid = decodeOpaqueBackendId(conversationId);
           // Refused before anything is queued: an id that is not a WhatsApp chat never becomes a job.

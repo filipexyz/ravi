@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeRouterDb } from "../router/router-db.js";
-import { readLocalWatchSnapshot, writeLocalWatchSnapshot } from "./local-state.js";
+import { openLocalWatchState } from "./local-state.js";
 import { deleteWatch, getWatch, listWatches, markWatchEventDelivered, upsertWatch } from "./watch-db.js";
 
 /**
@@ -92,24 +92,25 @@ describe("watch db upsert over soft-deleted rows", () => {
     expect(revived.disabledAt).not.toBeNull();
   });
 
-  it("starts a fresh lifecycle: stale metrics and local snapshot are dropped", () => {
-    upsertWatch(localWatch());
-    markWatchEventDelivered(DETERMINISTIC_ID);
-    writeLocalWatchSnapshot(DETERMINISTIC_ID, { version: 1, pullRequests: {}, workflowRuns: {} }, stateDir);
-    expect(readLocalWatchSnapshot(DETERMINISTIC_ID, stateDir)).not.toBeNull();
+  it("starts a fresh lifecycle: previous metrics and snapshot stay out of the revived watch", () => {
+    const original = upsertWatch(localWatch());
+    expect(markWatchEventDelivered(original)).toBe(true);
+    openLocalWatchState(original, stateDir).advance({ version: 1, pullRequests: {}, workflowRuns: {} });
     deleteWatch(DETERMINISTIC_ID);
-
     const revived = upsertWatch(localWatch());
     expect(revived.lastEventAt).toBeNull();
-    expect(readLocalWatchSnapshot(DETERMINISTIC_ID, stateDir)).toBeNull();
+    expect(openLocalWatchState(revived, stateDir).previous).toBeNull();
+    expect(openLocalWatchState(original, stateDir).previous).not.toBeNull();
+    expect(markWatchEventDelivered({ ...original, updatedAt: revived.updatedAt })).toBe(false);
   });
 
   it("keeps normal updates untouched when the row is not deleted", () => {
-    upsertWatch(localWatch());
-    markWatchEventDelivered(DETERMINISTIC_ID);
+    const original = upsertWatch(localWatch());
+    expect(markWatchEventDelivered(original)).toBe(true);
     const createdAt = getWatch(DETERMINISTIC_ID)!.createdAt;
 
     const updated = upsertWatch(localWatch({ name: "renamed" }));
+    expect(markWatchEventDelivered(original)).toBe(false);
     expect(updated.name).toBe("renamed");
     expect(updated.createdAt).toBe(createdAt);
     expect(updated.lastEventAt).not.toBeNull();

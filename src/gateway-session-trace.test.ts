@@ -25,6 +25,7 @@ const emitMock = mock(async (topic: string, payload: Record<string, unknown>) =>
 });
 
 type RuntimePresenceEventData = {
+  noticeReceiptId?: string;
   _replyTarget?: ResponseMessage["target"];
   type?: string;
   status?: string;
@@ -1421,6 +1422,70 @@ describe("Gateway session trace instrumentation", () => {
       ).toBe(false);
     });
 
+    for (const order of ["person first", "notice first", "queued person"]) {
+      it.each(["same", "different", "missing", "no source"])(
+        `keeps the person's indicator when a cron start is rejected, ${order}, id=%s`,
+        async (id) => {
+          const { sessionName, personA, gateway } = setup();
+          const source =
+            id === "no source"
+              ? undefined
+              : {
+                  ...personA,
+                  suppressPresence: true,
+                  sourceMessageId: id === "same" ? personA.sourceMessageId : id === "different" ? "100.002" : undefined,
+                };
+          const notice = (type: string) =>
+            handleRuntimePresence(gateway, sessionName, { type, _source: source, noticeReceiptId: "cron-1" });
+          const person = (type: string) => handleRuntimePresence(gateway, sessionName, { type, _source: personA });
+          if (order === "notice first") await notice("prompt.received");
+          await person(order === "queued person" ? "prompt.published" : "prompt.received");
+          if (order !== "notice first") await notice("prompt.received");
+          await notice("dispatch.start_rejected");
+          const state = gateway as unknown as {
+            activeRuntimeSessions: Set<string>;
+            runningTurnSilenceStops: Map<string, unknown>;
+            queuedPromptStops: Map<string, unknown>;
+          };
+          expect(state.activeRuntimeSessions.has(sessionName)).toBeTrue();
+          const deadlines = order === "queued person" ? state.queuedPromptStops : state.runningTurnSilenceStops;
+          expect(deadlines.has(sessionName)).toBeTrue();
+          expect(calls("DA", true)).toBeGreaterThan(0);
+          expect(calls("DA", false)).toBe(0);
+          if (order === "queued person") await person("prompt.received");
+          // A rejected notice cannot make an earlier background terminal look like a batch.
+          await handleRuntimePresence(gateway, sessionName, {
+            type: "turn.complete",
+            _source: { ...personA, suppressPresence: true },
+          });
+          expect(calls("DA", false)).toBe(0);
+          await person("turn.complete");
+          expect(calls("DA", false)).toBe(1);
+        },
+      );
+    }
+
+    it("keeps a real batch end eligible when another notice is rejected under the same ID", async () => {
+      const { sessionName, personA, gateway } = setup();
+      const source = { ...personA, suppressPresence: true };
+      await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: personA });
+      for (const noticeReceiptId of ["batch", "refused"]) {
+        await handleRuntimePresence(gateway, sessionName, {
+          type: "prompt.received",
+          _source: source,
+          noticeReceiptId,
+        });
+      }
+      await handleRuntimePresence(gateway, sessionName, {
+        type: "dispatch.start_rejected",
+        _source: source,
+        noticeReceiptId: "refused",
+      });
+      expect(calls("DA", false)).toBe(0);
+      await handleRuntimePresence(gateway, sessionName, { type: "turn.complete", _source: source });
+      expect(calls("DA", false)).toBe(1);
+    });
+
     it("ends the person's indicator when a notice taken in behind the person ends their batch", async () => {
       // Security N2: a batch [person, notice] ends with the last message's source (the notice).
       const { sessionName, noticeTarget, personA, gateway } = setup();
@@ -2595,6 +2660,76 @@ describe("Gateway session trace instrumentation", () => {
     expect(renewActiveTarget).toHaveBeenCalledTimes(1);
     expect(sendTyping).not.toHaveBeenCalledWith(expect.any(String), expect.any(String), true);
   });
+
+  it.each(["turn-first", "delivery-first"])(
+    "records missing_instance against the exact completed cron (%s)",
+    async (order) => {
+      const { dbCreateCronJob, dbGetCronJob, dbListCronJobs } = await import("./cron/cron-db.js");
+      const { admitCronRun, expectCronDelivery, getCronRun } = await import("./cron/run-db.js");
+      const { CronRunner } = await import("./cron/runner.js");
+      const { buildCronShowOutput } = await import("./cli/cron-show-output.js");
+      const { sessionKey, sessionName } = seedSession();
+      const send = mock(async () => ({ messageId: "unused" }));
+      const job = dbCreateCronJob({
+        name: "fixture",
+        message: "check",
+        schedule: { type: "at", at: Date.now() + 60_000 },
+        ownerPrincipal: "unknown",
+      });
+      const ref = { runId: "admission", jobId: job.id };
+      admitCronRun(ref.runId, job, sessionName, Date.now());
+      expect(expectCronDelivery(ref, sessionName, "reply")).toBe(true);
+      const complete = () =>
+        new CronRunner().handleRuntimeEvent({
+          topic: `ravi.session.${sessionName}.runtime`,
+          data: {
+            type: "turn.complete",
+            _turnProvenance: { origin: "cron", automationId: `cron:${job.id}`, cronRunId: ref.runId },
+          },
+        });
+      if (order === "turn-first") {
+        await complete();
+        expect(dbGetCronJob(job.id)).toMatchObject({ lastTurnStatus: "ok", lastDeliveryStatus: "pending" });
+        expect(dbGetCronJob(job.id)?.lastStatus).toBeUndefined();
+      }
+      await handleResponse(
+        makeGateway(send),
+        sessionName,
+        makeResponse({
+          _emitId: "reply",
+          _cronDelivery: ref,
+          target: { channel: "fixture", accountId: "", chatId: "destination" },
+        }),
+      );
+      expect(listSessionEventsForTest(sessionKey).map((row) => row.eventType)).toContain("delivery.dropped");
+      if (order === "delivery-first") {
+        expect(getCronRun(ref.runId)?.status).toBe("pending");
+        await complete();
+      }
+      await complete();
+      expect(send).not.toHaveBeenCalled();
+      expect(getCronRun(ref.runId)).toMatchObject({
+        turn_status: "ok",
+        delivery_status: "dropped",
+        delivery_reason: "missing_instance",
+        status: "error",
+        reported: 1,
+      });
+      const snapshot = dbGetCronJob(job.id)!;
+      expect(snapshot).toMatchObject({
+        lastTurnStatus: "ok",
+        lastStatus: "error",
+        lastDeliveryStatus: "dropped",
+        lastDeliveryReason: "missing_instance",
+      });
+      expect(dbListCronJobs()).toContainEqual(snapshot);
+      const detail = buildCronShowOutput(snapshot, "once", "main", { kind: "none" }).join("\n");
+      expect(detail).toMatch(/Last status:\s+error/);
+      expect(detail).toMatch(/Turn:\s+ok/);
+      expect(detail).toMatch(/Delivery:\s+dropped/);
+      expect(detail).toContain("missing_instance");
+    },
+  );
 
   it("records delivery.dropped when a response has no target", async () => {
     const { sessionKey, sessionName } = seedSession();

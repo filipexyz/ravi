@@ -28,7 +28,7 @@ import { spawnedAutomationEnv } from "../runtime/turn-origin.js";
 import { RAVI_CONTEXT_KEY_ENV } from "../runtime/context-registry.js";
 import { cronOwnerActsAsOperator } from "../link/connector-turn.js";
 import { CRON_RUN_AUTHORITY_ENV, type CronRunAuthority } from "./authority.js";
-import { cronOwnershipError } from "./ownership.js";
+import { cronOwnershipCheck, type CronOwnershipCheck } from "./ownership.js";
 import {
   dbGetDueJobs,
   dbGetNextDueJob,
@@ -36,6 +36,7 @@ import {
   dbDeleteCronJob,
   dbGetCronJob,
   dbListCronJobs,
+  dbDeferShellJobForOwner,
   dbDisableShellJobForOwner,
   dbSetJobNextRun,
 } from "./cron-db.js";
@@ -54,7 +55,9 @@ import type { CronJob, JobOutcomeUpdate } from "./types.js";
 import type { SessionEntry } from "../router/types.js";
 import {
   type AutomationChildRun,
+  CHILD_RUN_RESTART_INTERRUPTED_TEXT,
   CHILD_RUN_STALE_MS,
+  childRunInterruptedByRestart,
   childRunParentRefusal,
   childRunSurfaceFor,
   childRunSurfaceRef,
@@ -68,6 +71,7 @@ import {
   reconcileChildRuns,
   releaseChildRunRuntime,
 } from "../automation/child-runs.js";
+import { reportCronOutcome } from "./delivery.js";
 import { notifyAutomationOff } from "./automation-notice.js";
 import {
   deliverCronFailureReports,
@@ -76,7 +80,6 @@ import {
   notifyUndeliveredRunReturn,
   prepareCronFailureReport,
   recordUnreadableCronFailure,
-  resolveCronFailureAlerts,
   type CronFailureJob,
   type CronFailureReport,
 } from "./failure-notification.js";
@@ -86,6 +89,9 @@ import {
   settleCronRun,
   cronRunNotification,
   pendingCronFailureReports,
+  pendingCronTerminals,
+  pendingCronDeliveries,
+  reconcileCronDelivery,
   markCronRunReported,
   rebindCronRunSession,
   isCronFailureReportPending,
@@ -93,6 +99,11 @@ import {
 } from "./run-db.js";
 
 const log = logger.child("cron:runner");
+
+/** A shell job whose owner could not be checked is asked again after this long. */
+const UNPROVEN_OWNER_RETRY_MS = 5 * 60_000;
+/** The cause of a held job is logged at most this often per job. */
+const UNPROVEN_OWNER_LOG_INTERVAL_MS = 60 * 60_000;
 const MAX_NOTIFY_OUTPUT_CHARS = 4000;
 /**
  * How long `stop()` waits for the failure report in flight. The daemon stops its
@@ -124,6 +135,7 @@ export class CronRunner {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private running = false;
   private processing = false;
+  private readonly unprovenOwnerLoggedAt = new Map<string, number>();
   private runtimeEventStream: ReturnType<typeof nats.subscribe> | null = null;
   private runtimeEventAbort: AbortController | null = null;
   private runtimeEventLoop: Promise<void> | null = null;
@@ -178,30 +190,34 @@ export class CronRunner {
 
   private scheduleChildRunReconcile(): void {
     if (!this.running || this.childRunReconcile) return;
-    this.childRunReconcile = reconcileChildRuns({
-      isRunning: () => this.running,
-      releaseSource: "cron-runner",
-      onAbandoned: async (run) => {
-        // Cron: the run's admitted owner, even after the job changed hands or a one-shot was deleted.
-        // Trigger: its stored owner (a deleted trigger owes nobody a message; the inbox keeps the record).
-        const admitted = run.originKind === "cron" ? getCronRun(run.id) : null;
-        const ownerPrincipal = admitted
-          ? cronRunNotification(admitted).ownerPrincipal
-          : // A trigger with no owner, or deleted since, owes nobody a message (an absent owner would
-            // read as the operator).
-            (dbGetTrigger(run.originId)?.ownerPrincipal ?? "unknown");
-        await notifyUndeliveredRunReturn({
-          originKind: run.originKind,
-          originId: run.originId,
-          originName: run.originName,
-          agentId: run.agentId,
-          ownerPrincipal,
-          runId: run.id,
-          runSessionName: run.childSessionName,
-          parentSessionName: run.parentSessionName,
-        });
-      },
-    })
+    this.childRunReconcile = this.reconcileTurnOutcomes()
+      .catch((error) => log.error("Cron terminal reconciliation failed", { error }))
+      .then(() =>
+        reconcileChildRuns({
+          isRunning: () => this.running,
+          releaseSource: "cron-runner",
+          onAbandoned: async (run) => {
+            // Cron: the run's admitted owner, even after the job changed hands or a one-shot was deleted.
+            // Trigger: its stored owner (a deleted trigger owes nobody a message; the inbox keeps the record).
+            const admitted = run.originKind === "cron" ? getCronRun(run.id) : null;
+            const ownerPrincipal = admitted
+              ? cronRunNotification(admitted).ownerPrincipal
+              : // A trigger with no owner, or deleted since, owes nobody a message (an absent owner would
+                // read as the operator).
+                (dbGetTrigger(run.originId)?.ownerPrincipal ?? "unknown");
+            await notifyUndeliveredRunReturn({
+              originKind: run.originKind,
+              originId: run.originId,
+              originName: run.originName,
+              agentId: run.agentId,
+              ownerPrincipal,
+              runId: run.id,
+              runSessionName: run.childSessionName,
+              parentSessionName: run.parentSessionName,
+            });
+          },
+        }),
+      )
       .then(async (result) => {
         if (result.redelivered || result.abandoned.length || result.staleClosed.length || result.surfacesClosed)
           log.info("Reconciled automation runs", {
@@ -461,9 +477,13 @@ export class CronRunner {
       return;
     }
 
+    const oneShot = job.deleteAfterRun || job.schedule.type === "at";
+    if (scheduled && oneShot && (current.nextRunAt === undefined || current.nextRunAt > startTime)) return;
     if (scheduled && job.sessionTarget === "thread" && (await this.threadRunStillOpen(job, startTime))) {
       // One run at a time: a slow run never piles up open children. A manual run still goes.
-      dbSetJobNextRun(job.id, this.calculateFollowupRun(job, startTime));
+      // A new one-shot scheduled during the open run has not been admitted. Defer it without
+      // spinning on an overdue timer or restoring a slot consumed concurrently by a manual run.
+      dbSetJobNextRun(job.id, job.nextRunAt, oneShot ? startTime + 60_000 : this.calculateFollowupRun(job, startTime));
       log.info("Thread run skipped; the previous run is still open", { jobId: job.id, jobName: job.name });
       return;
     }
@@ -472,11 +492,12 @@ export class CronRunner {
     try {
       const sessionName =
         job.sessionTarget === "thread"
-          ? await this.executeThreadJob(job, startTime, authority, runId)
+          ? await this.executeThreadJob(job, startTime, authority, runId, scheduled)
           : job.sessionTarget === "main"
-            ? await this.executeMainJob(job, startTime, authority, runId)
-            : await this.executeIsolatedJob(job, startTime, authority, runId);
+            ? await this.executeMainJob(job, startTime, authority, runId, scheduled)
+            : await this.executeIsolatedJob(job, startTime, authority, runId, scheduled);
 
+      if (!sessionName) return;
       log.info("Job dispatched", { jobId: job.id, jobName: job.name, sessionName });
 
       // One-shots stay inspectable until their turn actually succeeds.
@@ -517,7 +538,29 @@ export class CronRunner {
     if (outcome?.provenance === "cron" && outcome.jobId && outcome.runId) await this.recordTurnOutcome(outcome);
   }
 
-  private async recordTurnOutcome(outcome: CronTurnOutcome): Promise<void> {
+  private async reconcileTurnOutcomes(): Promise<void> {
+    const before = Date.now() - 2 * 60 * 60_000;
+    for (const runId of pendingCronDeliveries()) {
+      if (!this.running) return;
+      try {
+        await reportCronOutcome(reconcileCronDelivery(runId, before));
+      } catch (error) {
+        log.error("Failed to reconcile missing cron delivery", { runId, error });
+      }
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    for (const { finishedAt, ...outcome } of pendingCronTerminals()) {
+      if (!this.running) return;
+      try {
+        await this.recordTurnOutcome({ ...outcome, provenance: "cron" }, finishedAt);
+      } catch (error) {
+        // Keep processing before the stale sweep can time out later, already completed runs.
+        log.error("Failed to reconcile cron terminal", { runId: outcome.runId, jobId: outcome.jobId, error });
+      }
+    }
+  }
+
+  private async recordTurnOutcome(outcome: CronTurnOutcome, finishedAt = Date.now()): Promise<void> {
     if (!outcome.runId) return;
     const pending = getCronRun(outcome.runId);
     if (!pending || pending.job_id !== outcome.jobId) return;
@@ -526,32 +569,31 @@ export class CronRunner {
       // bound (on whichever daemon made the thread). Anything else is not this run's turn.
       if (pending.session_name !== pendingChildRunSession(pending.id)) return;
       if (getChildRun(pending.id)?.childSessionName !== outcome.sessionName) return;
-      if (!rebindCronRunSession(pending.id, pending.session_name, outcome.sessionName)) return;
+      if (
+        !rebindCronRunSession(pending.id, pending.session_name, outcome.sessionName) &&
+        getCronRun(pending.id)?.session_name !== outcome.sessionName
+      )
+        return;
     }
-    const state = buildCronTurnOutcomeState(outcome, { dispatchedAt: pending.admitted_at });
-    const settled = settleCronRun(pending.id, outcome.sessionName, state);
+    const state = buildCronTurnOutcomeState(outcome, { dispatchedAt: pending.admitted_at, now: finishedAt });
+    const settled = settleCronRun(pending.id, outcome.sessionName, state, finishedAt, outcome.deliveryIssue);
     if (!settled) return;
-    if (state.lastStatus === "error") {
-      if (await notifyCronFailure(cronRunNotification(settled), state.lastError ?? "Agent turn failed"))
-        markCronRunReported(settled.id);
-    } else if (state.lastStatus === "ok") {
-      resolveCronFailureAlerts(settled.job_id, settled.admitted_at);
-    }
-    // After the owner's notice: a parent that cannot be reached never delays it.
-    try {
-      await this.finishThreadRun(settled.id, state);
-    } catch (error) {
+    // Closing claims the slot synchronously. Neither delivery should hold up the other.
+    const closing = this.finishThreadRun(settled.id, state).catch((error) => {
       log.warn("Failed to close a thread run after its turn", {
         runId: settled.id,
         error: error instanceof Error ? error.message : String(error),
       });
-    }
-    log[state.lastStatus === "ok" ? "info" : "warn"]("Job turn finished", {
+    });
+    await reportCronOutcome(settled);
+    await closing;
+    log[settled.status === "error" ? "warn" : "info"]("Job turn finished", {
       jobId: settled.job_id,
       runId: settled.id,
       sessionName: outcome.sessionName,
       outcome: outcome.kind,
-      status: state.lastStatus,
+      status: settled.status,
+      delivery: settled.delivery_status,
       durationMs: state.lastDurationMs,
     });
   }
@@ -750,10 +792,40 @@ export class CronRunner {
     }
   }
 
+  /**
+   * The owner could not be checked (login or binding unreadable): the job does
+   * not run, but it is not turned off either, since nothing showed that its
+   * owner is not the operator. A due job is pushed back so the timer does not
+   * spin on it, and the cause is logged at most once per interval.
+   */
+  private holdUnprovenOwner(job: CronJob, check: Extract<CronOwnershipCheck, { state: "unproven" }>): void {
+    if (!job.enabled) return;
+    const now = Date.now();
+    if (job.nextRunAt !== undefined && job.nextRunAt !== null && job.nextRunAt <= now) {
+      dbDeferShellJobForOwner(job, now + UNPROVEN_OWNER_RETRY_MS);
+    }
+    const last = this.unprovenOwnerLoggedAt.get(job.id) ?? 0;
+    if (now - last < UNPROVEN_OWNER_LOG_INTERVAL_MS) return;
+    this.unprovenOwnerLoggedAt.set(job.id, now);
+    log.warn("Shell cron held: owner could not be checked, job left enabled and not run", {
+      jobId: job.id,
+      jobName: job.name,
+      code: check.code,
+      reason: check.reason,
+      ...(check.cause ? { cause: check.cause } : {}),
+      retryInMs: UNPROVEN_OWNER_RETRY_MS,
+    });
+  }
+
   /** Invalid ownership is configuration state, not a failed execution. */
   private reconcileOwnership(job: CronJob): boolean {
-    const code = cronOwnershipError(job);
-    if (!code) return true;
+    const check = cronOwnershipCheck(job);
+    if (check.state === "ok") return true;
+    if (check.state === "unproven") {
+      this.holdUnprovenOwner(job, check);
+      return false;
+    }
+    const code = check.code;
     if (dbDisableShellJobForOwner(job)) {
       // The persisted transition is the notice claim, including across reloads
       // and competing runners. Never include the command, env or output here.
@@ -854,10 +926,12 @@ export class CronRunner {
     startTime: number,
     authority: CronRunAuthority,
     runId: string,
-  ): Promise<string> {
+    scheduled: boolean,
+  ): Promise<string | undefined> {
     const agentId = job.agentId ?? getDefaultAgentId();
 
     let sessionName: string;
+    let missingReply = false;
     let source: CronPromptSource | undefined;
 
     if (job.replySession) {
@@ -875,6 +949,7 @@ export class CronRunner {
       } else {
         // Fallback: derive source from old-style key and use main session
         source = deriveSourceFromSessionKey(job.replySession) ?? undefined;
+        missingReply = !source;
         sessionName = this.resolveMainSessionName(agentId);
       }
     } else {
@@ -888,7 +963,7 @@ export class CronRunner {
 
     const prompt = `[Cron: ${job.name} ${this.formatNow()}]\n${job.message}`;
 
-    this.trackAgentDispatch(job, sessionName, startTime, runId);
+    if (!this.trackAgentDispatch(job, sessionName, startTime, runId, scheduled)) return;
     await publishSessionPrompt(sessionName, {
       prompt,
       source: markCronSourceAsBackground(source),
@@ -898,6 +973,8 @@ export class CronRunner {
       _jobId: job.id,
       _cronAuthority: authority,
       _cronRunId: runId,
+      ...(job.replySession ? { _cronReplyExpected: true } : {}),
+      ...(missingReply ? { _cronReplyMissing: true } : {}),
     });
     return sessionName;
   }
@@ -911,7 +988,8 @@ export class CronRunner {
     startTime: number,
     authority: CronRunAuthority,
     runId: string,
-  ): Promise<string> {
+    scheduled: boolean,
+  ): Promise<string | undefined> {
     const agentId = job.agentId ?? getDefaultAgentId();
     const agent = getAgent(agentId);
     const agentCwd = agent ? expandHome(agent.cwd) : `/tmp/ravi-${agentId}`;
@@ -943,6 +1021,7 @@ export class CronRunner {
           channel: replyResolved.lastChannel,
           accountId: job.accountId ?? replyResolved.lastAccountId ?? "",
           chatId: replyResolved.lastTo,
+          ...(replyResolved.lastThreadId ? { threadId: replyResolved.lastThreadId } : {}),
         };
       } else {
         source = deriveSourceFromSessionKey(job.replySession) ?? undefined;
@@ -954,7 +1033,7 @@ export class CronRunner {
       source.accountId = job.accountId;
     }
 
-    this.trackAgentDispatch(job, sessionName, startTime, runId);
+    if (!this.trackAgentDispatch(job, sessionName, startTime, runId, scheduled)) return;
     await publishSessionPrompt(sessionName, {
       prompt,
       source: markCronSourceAsBackground(source),
@@ -964,6 +1043,8 @@ export class CronRunner {
       _jobId: job.id,
       _cronAuthority: authority,
       _cronRunId: runId,
+      ...(job.replySession ? { _cronReplyExpected: true } : {}),
+      ...(job.replySession && !source ? { _cronReplyMissing: true } : {}),
     });
     return sessionName;
   }
@@ -980,13 +1061,15 @@ export class CronRunner {
     startTime: number,
     authority: CronRunAuthority,
     runId: string,
-  ): Promise<string> {
+    scheduled: boolean,
+  ): Promise<string | undefined> {
     const agentId = job.agentId ?? getDefaultAgentId();
     const parent = this.resolveThreadParent(job, agentId);
     const parentName = parent.name ?? parent.sessionKey;
     // Shown only when asked (`--visible`): a run seen in a chat answers to that chat's audience.
     const surface = job.threadVisible ? childRunSurfaceFor(parent) : null;
     const launch = {
+      _automationChildRunId: runId,
       prompt: this.buildThreadRunPrompt(job, parentName, surface !== null),
       deliveryBarrier: "after_response",
       deliveryBarrierSource: "default",
@@ -994,12 +1077,13 @@ export class CronRunner {
       _jobId: job.id,
       _cronAuthority: authority,
       _cronRunId: runId,
+      ...(surface ? { _cronReplyExpected: true } : {}),
     };
     if (surface) {
       // A visible run (a Slack thread under the parent's chat): its session is made when the thread
       // lands, and the launch above is published there then. Until bound, it goes by a placeholder.
       const pending = pendingChildRunSession(runId);
-      this.trackAgentDispatch(job, pending, startTime, runId);
+      if (!this.trackAgentDispatch(job, pending, startTime, runId, scheduled)) return;
       const run = openChildRun({
         id: runId,
         originKind: "cron",
@@ -1024,10 +1108,9 @@ export class CronRunner {
     // Named after the whole run id, never truncated: a run never takes the name, and so the
     // history, of an earlier run whose session was pruned.
     const childName = ensureUniqueName(`${slugify(agentId).slice(0, 24)}-run-${runId}`);
+    if (!this.trackAgentDispatch(job, childName, startTime, runId, scheduled)) return;
     const session = getOrCreateSession(childKey, agentId, agentCwd, { name: childName });
     if (!session.name) updateSessionName(session.sessionKey, childName);
-    // Admitted first: a failure from here on settles the run, which closes its child.
-    this.trackAgentDispatch(job, childName, startTime, runId);
     openChildRun({
       id: runId,
       originKind: "cron",
@@ -1054,11 +1137,16 @@ export class CronRunner {
   private async threadRunStillOpen(job: CronJob, now: number): Promise<boolean> {
     let stillOpen = false;
     for (const run of listOpenChildRuns("cron", job.id)) {
-      if (now - run.createdAt < THREAD_RUN_STALE_MS) {
+      const stale = now - run.createdAt >= THREAD_RUN_STALE_MS;
+      // A run whose turn a daemon restart dropped never ends either: it does not hold the slot.
+      const interrupted = !stale && childRunInterruptedByRestart(run);
+      if (!stale && !interrupted) {
         stillOpen = true;
         continue;
       }
-      const reason = `The run did not end within ${THREAD_RUN_STALE_MS / 60_000} min; it was closed so the job can run again.`;
+      const reason = interrupted
+        ? CHILD_RUN_RESTART_INTERRUPTED_TEXT
+        : `The run did not end within ${THREAD_RUN_STALE_MS / 60_000} min; it was closed so the job can run again.`;
       try {
         await closeChildRun(run, { kind: "error", text: reason });
       } catch (error) {
@@ -1153,9 +1241,15 @@ export class CronRunner {
     );
   }
 
-  private trackAgentDispatch(job: CronJob, sessionName: string, startTime: number, runId: string): void {
+  private trackAgentDispatch(
+    job: CronJob,
+    sessionName: string,
+    startTime: number,
+    runId: string,
+    scheduled: boolean,
+  ): boolean {
     // Register before publish: a launch failure may arrive before its ack.
-    admitCronRun(runId, job, sessionName, startTime, this.calculateFollowupRun(job, startTime));
+    return admitCronRun(runId, job, sessionName, startTime, this.calculateFollowupRun(job, startTime), scheduled);
   }
 
   /**

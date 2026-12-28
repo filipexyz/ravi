@@ -131,7 +131,27 @@ Distinguish the publication paths before checking completion:
   Ensure/register the PR's follow with a durable parent reply session, then
   verify ready state and inspect `ravi triggers list --json` for its
   `gh-follow:<repo>#<number>`. `gh pr create`, `gh pr ready` and `gh pr edit`
-  express follow intent; a read-only `gh pr view` does not.
+  express follow intent. A read-only `gh pr view` does not.
+- **Creating from the shell.** Run `gh pr create` directly as the last
+  command on one line. It may follow `cd`, `git switch`, `git checkout` or
+  `git push` joined by `&&`. Leave the returned PR URL visible. The host
+  needs the same tool ID in the authorization and successful shell result.
+  A push suggestion ending in `/pull/new/<branch>` can precede the single
+  numbered PR URL. The sweep verifies that number. A retry with identical
+  text needs its own observation and result. Two authorization passes on the
+  same execution share one receipt. When diagnosing a missing follow, compare
+  the execution item or tool call ID with the stored ID. The approval dialog
+  ID identifies a separate message. Pi starts the original command before
+  asking for permission. For an app edit, verify the approved command before
+  wrapping and the revision recorded at approval. An edit without a matching
+  start and live revision leaves the receipt unconfirmed.
+  Never fill in a missing ID by hand.
+  Wrappers, pipes, redirected or ambiguous output, a missing session key or tool ID
+  or lost completion can leave the intent unconfirmed until its 15-minute
+  expiry. Older entries without an operation also expire without guessing.
+  Only one intent is kept per repo and checkout. Verify the trigger before
+  creating another PR there. If missing, use the confirmed repo and number
+  to register the follow explicitly.
 
 Before closing, verify `enabled`, `runtimeState` and `replySession` on the
 selected trigger and inspect `fireCount`; zero is legitimate before the first

@@ -5,7 +5,7 @@
  * Returns generated audio saved as local files.
  */
 
-import { ElevenLabsClient } from "@elevenlabs/elevenlabs-js";
+import type { ElevenLabsClient } from "@elevenlabs/elevenlabs-js";
 import { writeFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -17,11 +17,13 @@ const log = logger.child("audio");
 const DEFAULT_VOICE = "JBFqnCBsd6RMkjVDRZzb";
 const DEFAULT_MODEL = "eleven_multilingual_v2";
 
-function getClient(): ElevenLabsClient {
+async function getClient(): Promise<ElevenLabsClient> {
   const key = process.env.ELEVENLABS_API_KEY;
   if (!key) {
     throw new Error("ELEVENLABS_API_KEY not configured. Add it to ~/.ravi/.env");
   }
+  // Loaded here, not at module scope: the SDK is thousands of small files and every CLI start paid for reading them.
+  const { ElevenLabsClient } = await import("@elevenlabs/elevenlabs-js");
   return new ElevenLabsClient({ apiKey: key });
 }
 
@@ -123,7 +125,7 @@ export async function listElevenLabsVoices(opts: ListElevenLabsVoicesOptions = {
   totalCount?: number;
   nextPageToken?: string;
 }> {
-  const client = getClient();
+  const client = await getClient();
   const pageSize = Math.max(1, Math.min(Math.floor(opts.limit ?? 40), 100));
   const result = await client.voices.search({
     pageSize,
@@ -239,7 +241,7 @@ function readString(value: unknown): string | undefined {
 }
 
 export async function generateAudio(text: string, opts: GenerateAudioOptions = {}): Promise<GeneratedAudio> {
-  const client = getClient();
+  const client = await getClient();
   const voiceId = opts.voiceId ?? opts.voice ?? process.env.ELEVENLABS_VOICE_ID ?? DEFAULT_VOICE;
   const modelId = opts.modelId ?? opts.model ?? DEFAULT_MODEL;
   const outputFormat = opts.outputFormat ?? opts.format ?? "mp3_44100_128";

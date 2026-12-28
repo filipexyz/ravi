@@ -7,15 +7,16 @@ import "../permissions/source/owner-check.js";
  * context builder and the Bases actor decision (`accessActorFromTurn`).
  */
 
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 
 import { accessActorFromTurn } from "../access/actor.js";
+import { turnRefusalCopy } from "../cloud-auth/turn-refusal.js";
 import { closeSlackThreadLifecycle, registerInboundSlackThread } from "../channels/slack/thread-lifecycle-store.js";
 import { runWithContext } from "../cli/context.js";
 import { blockContact, createContact } from "../contacts.js";
 import { resolveConnectorTurn, resolveCronOwnerPrincipalForCurrentTurn } from "../link/connector-turn.js";
 import { resolvePageReader } from "../pages/read.js";
-import { dbCreateAgent, dbGetContext, getDb, type ContextRecord } from "../router/router-db.js";
+import { dbCreateAgent, dbGetContext, dbPruneContexts, getDb, type ContextRecord } from "../router/router-db.js";
 import { getOrCreateSession } from "../router/sessions.js";
 import { prepareTaskDispatch } from "../tasks/dispatch-admission.js";
 import { createTask } from "../tasks/service.js";
@@ -650,5 +651,126 @@ describe("resolveRequesterContext", () => {
     expect(resolveRequesterContextIdFor(null)).toBeNull();
     const orphan = createRuntimeContext({ kind: "cli-runtime", agentId: "main", metadata: {} });
     expect(resolveRequesterContextIdFor(dbGetContext(orphan.contextId))).toBeNull();
+  });
+});
+
+describe("a refused agent relay names only the evidence it verified was missing (copy only)", () => {
+  function handoffOf(turn: Turn) {
+    const decision = accessFor(turn);
+    expect(decision.kind).toBe("refused");
+    return decision.kind === "refused" && decision.reason?.kind === "agent_relay" ? decision.reason.handoff : "none";
+  }
+
+  function copyOf(turn: Turn) {
+    const decision = accessFor(turn);
+    if (decision.kind !== "refused" || !decision.reason) throw new Error("expected a refusal with a reason");
+    return turnRefusalCopy(decision.reason, "bases");
+  }
+
+  it.each(["session.return", "inform", "answer"] as const)(
+    "a parent turn set off by another thread's %s of the same parent is a sibling handoff",
+    (cause) => {
+      askedThread();
+      registerThread("sibling-thread");
+      const sibling = handToThread(humanTurn("5511900077009").turn, "session.bootstrap", "sibling-thread");
+      expect(handoffOf(handToThread(turnCausedBy(sibling, cause), "execute"))).toBe("sibling_thread");
+    },
+  );
+
+  it("a parent turn set off by the parent's own Inform has no proof it carries a person", () => {
+    const { turn } = askedThread();
+    expect(handoffOf(handToThread(turnCausedBy(turn, "inform"), "execute"))).toBe("handoff_unproven");
+  });
+
+  it("a handoff from another parent session has no proof it carries a person", () => {
+    const { first } = askedThread();
+    const elsewhere = turnCausedBy(first, "inform", "other-parent");
+    expect(handoffOf(handToThread(elsewhere, "execute"))).toBe("handoff_unproven");
+  });
+
+  it("a thread holding no verified person's request has nothing to inherit", () => {
+    registerThread();
+    const { turn } = humanTurn();
+    const robot = handToThread(turnCausedBy(turn, "inform"), "session.bootstrap");
+    expect(handoffOf(handToThread(turnCausedBy(robot, "inform"), "execute"))).toBe("no_inheritable_request");
+  });
+
+  it("a session with no thread record cannot confirm the origin (any channel)", () => {
+    const { turn } = humanTurn();
+    const first = handToThread(turn, "session.bootstrap", "not-a-thread");
+    expect(handoffOf(handToThread(turnCausedBy(first, "inform"), "execute", "not-a-thread"))).toBe(
+      "origin_unconfirmed",
+    );
+  });
+
+  it("a request with a known age over 72 hours expired", () => {
+    const { turn, first } = askedThread();
+    ageContext(turn.contextId, DELEGATED_REQUESTER_MAX_AGE_MS + 60_000);
+    expect(handoffOf(handToThread(turnCausedBy(first, "inform"), "execute"))).toBe("requester_expired");
+  });
+
+  it("after it expired, the automatic return is refused and the parent forwarding the person's new request acts in the same thread", () => {
+    const { turn, contact, first } = askedThread();
+    ageContext(turn.contextId, DELEGATED_REQUESTER_MAX_AGE_MS + 60_000);
+    const automaticReturn = handToThread(turnCausedBy(first, "inform"), "execute");
+    expect(handoffOf(automaticReturn)).toBe("requester_expired");
+    const copy = copyOf(automaticReturn);
+    expect(copy.message).toContain("este retorno automático já não pode herdá-lo");
+    expect(copy.message).not.toContain("encaminha");
+    const again = turnIn(promptFrom(contact.id, "do it now"), mainAgent, PARENT_NAME);
+    expect(accessFor(handToThread(again, "execute"))).toMatchObject({ kind: "contact", contactId: contact.id });
+  });
+
+  it("a blocked requester no longer resolves", () => {
+    const { first } = askedThread("5511900077001");
+    blockContact("5511900077001");
+    expect(handoffOf(handToThread(turnCausedBy(first, "inform"), "execute"))).toBe("requester_invalid");
+  });
+
+  it("a request whose origin row was pruned cannot be confirmed, and says only that", () => {
+    const { turn, contact, first } = askedThread();
+    getDb()
+      .prepare("UPDATE contexts SET expires_at = ? WHERE context_id = ?")
+      .run(Date.now() - 1, turn.contextId);
+    expect(dbPruneContexts({ apply: true }).pruned).toBeGreaterThanOrEqual(1);
+    expect(dbGetContext(turn.contextId)).toBeNull();
+    const later = handToThread(turnCausedBy(first, "inform"), "execute");
+    expect(handoffOf(later)).toBe("requester_invalid");
+    const copy = copyOf(later);
+    expect(copy.message).toContain("O Ravi não conseguiu confirmar o pedido de pessoa que este repasse herdaria");
+    expect(copy.message).not.toContain("retirado");
+    expect(copy.suggestedAction).toContain("se ela puder ser representada");
+    const again = turnIn(promptFrom(contact.id, "do it now"), mainAgent, PARENT_NAME);
+    expect(accessFor(handToThread(again, "execute"))).toMatchObject({ kind: "contact", contactId: contact.id });
+  });
+
+  it("a task dispatch turn with no requester keeps its own refusal, without a relay diagnosis", () => {
+    const { turn } = dispatchedTaskTurn(null);
+    expect(accessFor(turn)).toMatchObject({ kind: "refused", reason: { kind: "unknown" } });
+  });
+
+  it("a failing diagnostic read keeps the plain relay refusal and never throws", () => {
+    askedThread();
+    registerThread("sibling-thread");
+    const sibling = handToThread(humanTurn("5511900077009").turn, "session.bootstrap", "sibling-thread");
+    const later = handToThread(turnCausedBy(sibling, "session.return"), "execute");
+    const db = getDb();
+    const prepare = db.prepare.bind(db);
+    const spy = spyOn(db, "prepare").mockImplementation(((sql: string) => {
+      if (sql.includes("parent_session_key = ? LIMIT 1")) throw new Error("diagnostic read down");
+      return prepare(sql);
+    }) as typeof db.prepare);
+    try {
+      expect(accessFor(later)).toMatchObject({ kind: "refused", reason: { kind: "agent_relay" } });
+      expect(handoffOf(later)).toBeUndefined();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("the diagnosis never changes who acts: the thread's own return still acts for the requester", () => {
+    const { contact, first } = askedThread();
+    const later = handToThread(turnCausedBy(first, "inform"), "execute");
+    expect(accessFor(later)).toEqual(expect.objectContaining({ kind: "contact", contactId: contact.id }));
   });
 });

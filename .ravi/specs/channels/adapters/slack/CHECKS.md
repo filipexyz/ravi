@@ -3,6 +3,7 @@
 - [ ] Inbound channel message MUST persist chat, message and participant records.
 - [ ] Thread reply MUST include the Slack thread target.
 - [ ] Outbound response MUST use Slack native delivery.
+- [ ] With a named account mapped to a UUID, verify that the native receipt closes only the original instance's incident for root, thread and DM replies (`src/channels/slack/automatic-output.integration.test.ts`).
 - [ ] Human message admission MUST remain unchanged.
 - [ ] An admitted human or foreign bot message mentioning `<@local_bot_user_id>` (with or without a label) MUST carry `@mention` in the prompt header and `botTag` in group context; a mention of another user MUST NOT add the marker.
 - [ ] The group system prompt MUST explain the `@mention` marker whenever `botTag` is set, also for groups with fewer than three known members.
@@ -74,3 +75,4 @@
 - Atomic terminal acceptance: `src/runtime/slack-automatic-terminal.test.ts` covers text with media, media-only completion, safe error and cancellation using an independent SQLite writer at the terminal sink and real manifest-insert refusal. The terminal, canonical assistant, sequence and manifest MUST be jointly visible; refusal MUST preserve pre-terminal state and pending members with no notification or output.
 - `src/channels/runtime-events.test.ts` MUST cover deterministic preparation, transient contention within existing write retries, identity/owner/transition refusal and accepted-once cleanup. These checks MUST preserve interrupted replay, human output, unavailable-file and failed-sink controls, and MUST NOT be described as remote Slack delivery or automatic crash replay.
 - `src/gateway-session-trace.test.ts` MUST prove: an earlier turn's end (its own message) does not stop the indicator of a newer message the runtime already took; the newer turn's activity renews it and its own end stops it; an end naming a message never taken, or no message, stops it; a kept indicator stops after the silence deadline and stays on while the running turn is active; a background notice pushed behind the person does not keep the person's indicator after the person's end. Removing any of these guards MUST fail the test.
+- Run `bun test src/channels/queue-load.test.ts`. Verify lease expiry, stable ordering and indexed plans with 29,000 processed envelopes, both with and without optional local indexes.

@@ -1,9 +1,10 @@
 import { configStore } from "../../config-store.js";
 import type { CredentialBrokerAuthority } from "../../credentials/broker.js";
+import { CredentialBrokerError } from "../../credentials/errors.js";
 import type { ChannelConfig } from "../../router/router-db.js";
 import { findNativeChannelAccount } from "../account-resolution.js";
 import type { SlackBlockKitBlock } from "./block-kit.js";
-import { SlackWebApiClient } from "./client.js";
+import { SlackApiError, SlackWebApiClient } from "./client.js";
 import { resolveSlackCredentialConfigFromEnv, type SlackCredentialResolver } from "./credentials.js";
 import { postSlackMarkdown, updateSlackMarkdown } from "./markdown-delivery.js";
 import { markdownToSlackMrkdwn } from "./mrkdwn.js";
@@ -142,15 +143,31 @@ export interface SlackPrivateCardDelivery {
   readonly messageId: string;
 }
 
+export interface SlackPrivateCardFailure {
+  readonly userId: string;
+  readonly error: string;
+  /**
+   * Sanitized cause per attempt (`broker:<code>`, `slack:<error>` or
+   * `error`), so a double refusal stays diagnosable without logging the
+   * message, its URL or the payload.
+   */
+  readonly causes?: { readonly ephemeral?: string; readonly dm?: string };
+}
+
 export interface SlackPrivateCardResult {
   readonly deliveries: SlackPrivateCardDelivery[];
-  readonly failures: Array<{ readonly userId: string; readonly error: string }>;
+  readonly failures: SlackPrivateCardFailure[];
 }
 
 /**
  * Sends one card privately to each person: an ephemeral message in the chat
  * (thread included) when Slack accepts it, otherwise a message in their DM with
  * the app. Nobody else sees the card.
+ *
+ * Each attempt is authorized on its own method: the ephemeral asks the broker
+ * for `chat.postEphemeral`, the DM for `chat.postMessage`. A refusal of the
+ * first (by the broker or by Slack) still leaves the DM, under the DM's own
+ * authorization and audit.
  */
 export async function sendSlackPrivateCards(
   input: SlackPrivateCardInput,
@@ -160,13 +177,22 @@ export async function sendSlackPrivateCards(
   if (!text) {
     throw new Error("Slack text is required");
   }
-  const client = await createSlackTextClient(input.accountId, "chat.postEphemeral", dependencies);
+  const clients = new Map<"chat.postEphemeral" | "chat.postMessage", Promise<SlackWebApiClient>>();
+  const clientFor = (action: "chat.postEphemeral" | "chat.postMessage") => {
+    let client = clients.get(action);
+    if (!client) {
+      client = createSlackTextClient(input.accountId, action, dependencies);
+      clients.set(action, client);
+    }
+    return client;
+  };
   const deliveries: SlackPrivateCardDelivery[] = [];
-  const failures: Array<{ userId: string; error: string }> = [];
+  const failures: SlackPrivateCardFailure[] = [];
   for (const userId of input.userIds) {
     let ephemeralError: string | undefined;
+    let ephemeralCause: string | undefined;
     try {
-      const ephemeral = await client.postEphemeral({
+      const ephemeral = await (await clientFor("chat.postEphemeral")).postEphemeral({
         channel: input.chatId,
         user: userId,
         text,
@@ -180,18 +206,37 @@ export async function sendSlackPrivateCards(
       // Usually `user_not_in_channel` / `channel_not_found`: the person cannot
       // see the chat. Any refusal still leaves their DM, which stays private.
       ephemeralError = error instanceof Error ? error.message : String(error);
+      ephemeralCause = slackDeliveryCause(error);
     }
     try {
       // Posting to a user id lands in that person's DM with the app.
-      const direct = await client.postMessage({ channel: userId, text, blocks: input.blocks });
+      const direct = await (await clientFor("chat.postMessage")).postMessage({
+        channel: userId,
+        text,
+        blocks: input.blocks,
+      });
       deliveries.push({ userId, kind: "dm", chatId: direct.channel, messageId: direct.messageId });
     } catch (error) {
       dependencies.onFailure?.();
       const dmError = error instanceof Error ? error.message : String(error);
-      failures.push({ userId, error: ephemeralError ? `${ephemeralError}; DM: ${dmError}` : dmError });
+      failures.push({
+        userId,
+        error: ephemeralError ? `${ephemeralError}; DM: ${dmError}` : dmError,
+        causes: { ...(ephemeralCause ? { ephemeral: ephemeralCause } : {}), dm: slackDeliveryCause(error) },
+      });
     }
   }
   return { deliveries, failures };
+}
+
+/**
+ * Short, non-secret cause of a failed Slack call: the broker's refusal code or
+ * Slack's error token, never the message text, a URL or the payload.
+ */
+export function slackDeliveryCause(error: unknown): string {
+  if (error instanceof CredentialBrokerError) return `broker:${error.code}`;
+  if (error instanceof SlackApiError && /^[a-z0-9_]{1,64}$/.test(error.slackError)) return `slack:${error.slackError}`;
+  return "error";
 }
 
 /**

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { Database } from "bun:sqlite";
 import { join } from "node:path";
+import { claimCardEdit, deliverCardEdit, dueCardRetries } from "../channels/slack/thread-card-store.js";
 import { createSlackThreadLifecycle } from "../channels/slack/thread-lifecycle-store.js";
 import { openStateDatabase } from "../db/state-boundary.js";
 import { prepareThreadFence } from "../threads/schema-fence.js";
@@ -1486,6 +1487,32 @@ describe("slack thread lifecycle schema", () => {
     );
   }
 
+  it("upgrades existing thread roots and preserves the current card revision through restart", async () => {
+    const record = createSlackThreadLifecycle({
+      requestId: "slack-thread:card-schema",
+      parentSessionKey: "parent",
+      parentSessionName: "parent",
+      accountId: "ravi-slack",
+      instanceId: "ravi-slack",
+      platformChatId: "C1",
+      initialPrompt: "brief",
+    });
+    getDb().exec("DROP TABLE slack_thread_card_updates");
+    closeRouterDb();
+    const now = Date.now();
+    const first = claimCardEdit(record, "queued", "queued", now)!;
+    expect(first.requestId).toBe(record.requestId);
+    expect(dueCardRetries(now)).toEqual([]);
+    expect(dueCardRetries(now + 120_000)).toEqual([record.requestId]);
+    const current = claimCardEdit(record, "running", "running", now + 1)!;
+    closeRouterDb();
+    expect(await deliverCardEdit(first, async () => "obsolete")).toBeNull();
+    expect(await deliverCardEdit(current, async () => "accepted")).toBe("accepted");
+    closeRouterDb();
+    expect(dueCardRetries(now + 600_000)).toEqual([]);
+    expect(claimCardEdit(record, "running", "running", now + 600_000)).toBeNull();
+  });
+
   it("adds requested_by to a ravi.db created before the thread card named who asked", () => {
     expect(lifecycleColumns(getDb())).toContain("requested_by");
     closeRouterDb();
@@ -1525,8 +1552,36 @@ describe("slack thread lifecycle schema", () => {
     expect(row.origin_json).toBeNull();
   });
 
+  it("adds root_session_name to a ravi.db created before the root name was frozen, leaving older rows null", () => {
+    expect(lifecycleColumns(getDb())).toContain("root_session_name");
+    createSlackThreadLifecycle({
+      requestId: "slack-thread:before-freeze",
+      parentSessionKey: "p",
+      parentSessionName: "p",
+      accountId: "ravi-slack",
+      instanceId: "ravi-slack",
+      platformChatId: "C1",
+      initialPrompt: "x",
+    });
+    closeRouterDb();
+
+    // Dropping the column turns the row into one written before the column existed.
+    const legacyDb = new Database(join(stateDir!, "ravi.db"));
+    legacyDb.exec("ALTER TABLE slack_thread_lifecycle DROP COLUMN root_session_name");
+    expect(lifecycleColumns(legacyDb)).not.toContain("root_session_name");
+    legacyDb.close();
+
+    const upgraded = getDb();
+    expect(lifecycleColumns(upgraded)).toContain("root_session_name");
+    // Rows accepted before the column existed fall back to the staged evidence; the migration never invents a name.
+    const row = upgraded
+      .prepare("SELECT root_session_name FROM slack_thread_lifecycle WHERE request_id = 'slack-thread:before-freeze'")
+      .get() as { root_session_name: string | null };
+    expect(row.root_session_name).toBeNull();
+  });
+
   it("adds the thread runtime columns to a ravi.db created before threads could pin them", () => {
-    const columns = ["provider_override", "effort_override", "thinking_level"];
+    const columns = ["provider_override", "effort_override", "thinking_level", "review_start_claim"];
     for (const column of columns) {
       expect(lifecycleColumns(getDb())).toContain(column);
     }

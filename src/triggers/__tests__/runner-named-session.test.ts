@@ -203,7 +203,8 @@ describe("thread follow handoff delivery", () => {
         },
         {
           request: (endpoint, method) => {
-            if (endpoint.includes("/git/ref/")) return { object: { sha: pr.head.sha } };
+            if (endpoint.includes("/git/ref/"))
+              return { ref: `refs/heads/${pr.head.ref}`, object: { type: "commit", sha: pr.head.sha } };
             if (endpoint.includes("/pulls?")) return [];
             if (endpoint === "repos/o/r/pulls" && method === "POST") {
               if (timing === "during publication") closeAndPrune();
@@ -215,7 +216,12 @@ describe("thread follow handoff delivery", () => {
           follow: {
             listWatches: () => ({ items: watches }) as never,
             createWatch: async (input) => {
-              const watch = { ...input, id: `api-${input.placement ?? "console"}`, status: "active" } as WatchRecord;
+              const watch = {
+                ...input,
+                createdAt: 1,
+                id: `api-${input.placement ?? "console"}`,
+                status: "active",
+              } as WatchRecord;
               watches.push(watch);
               return { watch, createdRemote: false };
             },

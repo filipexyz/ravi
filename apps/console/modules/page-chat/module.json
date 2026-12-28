@@ -1,0 +1,34 @@
+{
+  "id": "page-chat",
+  "version": "1.0.0",
+  "distribution": "oss",
+  "description": "The voice and text agent on a Page.",
+  "provides": {
+    "page-chat/chat": {
+      "version": "1.0.0"
+    }
+  },
+  "requires": {
+    "core/tenancy": "^1",
+    "pages/sites": "^1",
+    "usage/ledger": "^1"
+  },
+  "features": [
+    "console.pages.chat"
+  ],
+  "tables": {
+    "prefix": [
+      "page_chat_"
+    ]
+  },
+  "fkTargets": [
+    "core",
+    "pages"
+  ],
+  "jobs": [],
+  "connectors": [],
+  "sources": [
+    "src/server/console/pages/chat/**",
+    "src/server/console/pages/chat-rooms/**"
+  ]
+}

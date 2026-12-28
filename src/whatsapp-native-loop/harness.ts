@@ -15,6 +15,7 @@
  * document, a voice note that is not `audio/ogg`, a sticker over its size), its timeouts and its rate limit. Those rules
  * are proven against the real binary (`outbound-sticker.real-sidecar.test.ts` and the sidecar's Go tests), not here.
  */
+import { pinFixtureNats } from "../test/nats-fixture.js";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -193,6 +194,7 @@ export class FullLoop {
 
   private async startLoop(prepare?: (loop: FullLoop) => void | Promise<void>): Promise<void> {
     this.stateDir = await createIsolatedRaviState("ravi-wa-loop-");
+    pinFixtureNats(this.stateDir, this.nats.url);
     this.previousNatsUrl = process.env.NATS_URL;
     this.natsUrlOverridden = true;
     process.env.NATS_URL = this.nats.url;

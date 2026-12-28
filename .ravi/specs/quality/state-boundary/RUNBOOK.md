@@ -25,10 +25,12 @@ ravi daemon restart -m "prepare state"
 Select a disposable directory explicitly on the command:
 
 ```bash
-RAVI_STATE_DIR="$(mktemp -d)" bun test src/router/state-boundary.test.ts
+RAVI_STATE_DIR="$(mktemp -d)" python3 scripts/supervise-tests.py bun test src/router/state-boundary.test.ts
 ```
 
 Code run from a checkout, a worktree or a build never reaches real state. Selecting `~/.ravi` explicitly, setting process-name variables or adding `daemon run` to argv does not turn a worktree into the runtime or into the operator's CLI. Do not change HOME or copy real databases into a test path to evade the boundary. An agent's turn carries a runtime context and goes through the installed daemon gateway.
+
+For a supervised run, use a private temporary directory on platforms without Linux child adoption. If the launcher reports uncertain ownership or live descendants, keep the directory until its owner verifies that all users exited. A missing process group does not suffice. Never search for older trees to delete.
 
 A refusal after cleanup means the caller lost its isolated state. Fix its state selection/cleanup; do not disable the guard. `getDb()` is not a readonly operation because it initializes schema.
 
@@ -72,9 +74,17 @@ If a rollout unexpectedly refuses a legitimate runtime, restore the exact previo
 
 No package installation, environment mutation, daemon restart or live-state repair is part of this PR's development work.
 
+## Test preload refusal
+
+On `REVIEW_CONTEXT_REFUSED`, stop and use static evidence. Never remove inherited markers or repeat the run on the host. A private state directory or broker does not isolate the caller. On older versions even a failed run may have evaluated later files. Preserve the existing output privately and check for later module or test activity without rerunning it.
+
+For preload changes, review statically and verify the exact PR head in disposable CI. Check shard 4 for both file selections in `src/test/state-isolation.test.ts` and the positive controls in CHECKS.md. Any entry event on refusal, missing control event or missing CI evidence leaves the boundary unverified.
+
 ## Publication
 
-Run focused tests and the spec/coverage gate with isolated state, then commit on
+Use an independent isolated runner for focused tests and the spec/coverage gate.
+If unavailable, document the gap and verify them in PR CI. Do not clear inherited
+markers to retry a refusal. Commit on
 a work branch with pre-commit enabled. Preview and execute the canonical
 publisher from the publishing Ravi session, or from the operator's terminal with
 the installed CLI, naming the session whose chat receives the CI follow:

@@ -15,6 +15,13 @@
   `--execute` MUST be accepted as an unused no-op. `--body` MUST be wrapped
   in a simple HTML5 document. Success JSON MUST include
   `{url, site, slug, route, visibility, artifactId}`.
+- Salas checks in `src/pages/ship.test.ts` and `src/cli/commands/pages.test.ts`
+  cover public, password and unknown modes, with and without the Bases
+  override. Declared public uses fail before Console calls, kit additions
+  before upload. Public refusals exit 2 with `LIVE_DATA_PUBLIC_ROUTE`
+  and no override advice. Explicit `--visibility password` remains invalid.
+  On one host, alternate private (default) and protected_link Salas ships
+  with public static ships. Only the room route sends its Salas ids.
 - `pages create` without `--execute` MUST exit 3 with `WRITE_REQUIRES_EXECUTE`
   before any Console call. With `--execute` it MUST write the host record.
 - `pages publish` without `--execute` MUST exit 3 with

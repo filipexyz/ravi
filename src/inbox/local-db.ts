@@ -121,6 +121,17 @@ export function ensureLocalInboxSchema(): void {
     CREATE INDEX IF NOT EXISTS idx_inbox_items_snoozed
       ON inbox_items(snoozed_until);
 
+    CREATE INDEX IF NOT EXISTS idx_inbox_runtime_bootstrap
+      ON inbox_items(json_extract(metadata_json, '$.sessionKey'))
+      WHERE source_domain = 'system' AND source_type = 'runtime_start_rejected'
+        AND json_extract(metadata_json, '$.prompt._turnOrigin.action') = 'session.bootstrap';
+
+    CREATE INDEX IF NOT EXISTS idx_inbox_bootstrap_dependents
+      ON inbox_items(json_extract(metadata_json, '$.waitingForBootstrap'), COALESCE(occurred_at,created_at))
+      WHERE source_domain = 'system' AND source_type = 'runtime_start_rejected'
+        AND json_extract(metadata_json, '$.waitingForBootstrap') IS NOT NULL
+        AND status IN ('open','seen','assigned','snoozed');
+
     CREATE TABLE IF NOT EXISTS inbox_item_events (
       id TEXT PRIMARY KEY,
       item_id TEXT NOT NULL REFERENCES inbox_items(id) ON DELETE CASCADE,
@@ -137,15 +148,18 @@ export function ensureLocalInboxSchema(): void {
 
 export function upsertLocalInboxItem(input: UpsertLocalInboxItemInput): { item: LocalInboxItem; created: boolean } {
   ensureLocalInboxSchema();
+  return executeWrite(getDb(), () => upsertLocalInboxItemInTransaction(input), { label: "local_inbox_upsert" });
+}
+
+/** For ownership transfers that must commit the source receipt and inbox event together. */
+export function upsertLocalInboxItemInTransaction(input: UpsertLocalInboxItemInput) {
+  const db = getDb();
+  if (!db.inTransaction) throw new Error("Inbox transfer requires a write transaction");
   const now = input.now ?? Date.now();
   const id = input.id?.trim() || uniqueId("inbox_item");
-
-  return executeWrite(
-    getDb(),
-    (db) => {
-      const existing = getItemRowByDedupe(input.dedupeKey);
-      db.prepare(
-        `
+  const existing = getItemRowByDedupe(input.dedupeKey);
+  db.prepare(
+    `
         INSERT INTO inbox_items (
           id, source_domain, source_type, source_id, dedupe_key, title, summary,
           status, priority, assigned_to_agent_id, assigned_to_contact_id,
@@ -162,38 +176,35 @@ export function upsertLocalInboxItem(input: UpsertLocalInboxItemInput): { item: 
           metadata_json = excluded.metadata_json,
           updated_at = excluded.updated_at
       `,
-      ).run(
-        id,
-        requireText(input.sourceDomain, "sourceDomain"),
-        requireText(input.sourceType, "sourceType"),
-        requireText(input.sourceId, "sourceId"),
-        requireText(input.dedupeKey, "dedupeKey"),
-        nullableText(input.title),
-        nullableText(input.summary),
-        input.status ?? "open",
-        input.priority ?? "normal",
-        nullableText(input.assignedToAgentId),
-        nullableText(input.assignedToContactId),
-        input.snoozedUntil ?? null,
-        input.occurredAt ?? null,
-        stableJson(input.metadata ?? {}),
-        now,
-        now,
-      );
-
-      const row = getItemRowByDedupe(input.dedupeKey);
-      if (!row) throw new Error("Failed to upsert inbox item.");
-      const created = !existing;
-      appendInboxEvent(row.id, created ? "created" : "updated", {
-        actorType: input.actorType ?? "system",
-        actorId: input.actorId ?? null,
-        payload: { sourceDomain: input.sourceDomain, sourceType: input.sourceType, sourceId: input.sourceId },
-        now,
-      });
-      return { item: rowToItem(row), created };
-    },
-    { label: "local_inbox_upsert" },
+  ).run(
+    id,
+    requireText(input.sourceDomain, "sourceDomain"),
+    requireText(input.sourceType, "sourceType"),
+    requireText(input.sourceId, "sourceId"),
+    requireText(input.dedupeKey, "dedupeKey"),
+    nullableText(input.title),
+    nullableText(input.summary),
+    input.status ?? "open",
+    input.priority ?? "normal",
+    nullableText(input.assignedToAgentId),
+    nullableText(input.assignedToContactId),
+    input.snoozedUntil ?? null,
+    input.occurredAt ?? null,
+    stableJson(input.metadata ?? {}),
+    now,
+    now,
   );
+
+  const row = getItemRowByDedupe(input.dedupeKey);
+  if (!row) throw new Error("Failed to upsert inbox item.");
+  const created = !existing;
+  appendInboxEvent(row.id, created ? "created" : "updated", {
+    actorType: input.actorType ?? "system",
+    actorId: input.actorId ?? null,
+    payload: { sourceDomain: input.sourceDomain, sourceType: input.sourceType, sourceId: input.sourceId },
+    now,
+  });
+  return { item: rowToItem(row), created };
 }
 
 export function projectMailMessageToInbox(
@@ -301,8 +312,8 @@ export function readLocalInboxItem(id: string): { item: LocalInboxItem; events: 
   const row = getDb().prepare(`SELECT * FROM inbox_items WHERE id = ?`).get(id) as LocalInboxItemRow | undefined;
   if (!row) throw new Error(`Inbox item not found: ${id}`);
   // Reading history must not reopen it: a closed item stays closed, its events are still returned.
-  if (!TERMINAL_INBOX_STATUSES.has(row.status as LocalInboxStatus))
-    markLocalInboxItem(id, "seen", { eventType: "seen" });
+  if (!TERMINAL_INBOX_STATUSES.has(row.status as LocalInboxStatus) && row.status !== "snoozed")
+    markLocalInboxItem(id, "seen", { eventType: "seen", inspection: true });
   return {
     item: rowToItem((getDb().prepare(`SELECT * FROM inbox_items WHERE id = ?`).get(id) as LocalInboxItemRow) ?? row),
     events: listLocalInboxEvents(id),
@@ -315,6 +326,9 @@ export function markLocalInboxItem(
   options: {
     eventType?: string;
     snoozedUntil?: number | null;
+    /** Record the asynchronous outcome even if an operator abandoned the item meanwhile. */
+    preserveAbandonment?: boolean;
+    inspection?: boolean;
     actorType?: LocalInboxActorType;
     actorId?: string | null;
     payload?: Record<string, unknown>;
@@ -325,13 +339,24 @@ export function markLocalInboxItem(
   return executeWrite(
     getDb(),
     (db) => {
-      db.prepare(
-        `UPDATE inbox_items
+      const change = db
+        .prepare(
+          `UPDATE inbox_items
          SET status = ?, snoozed_until = ?, updated_at = ?
-         WHERE id = ?`,
-      ).run(status, options.snoozedUntil ?? null, now, id);
+         WHERE id = ? AND (? = 0 OR status NOT IN ('archived','dismissed'))
+           AND (? = 0 OR status IN ('open','seen','assigned'))`,
+        )
+        .run(
+          status,
+          options.snoozedUntil ?? null,
+          now,
+          id,
+          options.preserveAbandonment ? 1 : 0,
+          options.inspection ? 1 : 0,
+        );
       const row = db.prepare(`SELECT * FROM inbox_items WHERE id = ?`).get(id) as LocalInboxItemRow | undefined;
       if (!row) throw new Error(`Inbox item not found: ${id}`);
+      if (options.inspection && !change.changes) return rowToItem(row);
       appendInboxEvent(id, options.eventType ?? status, {
         actorType: options.actorType ?? "unknown",
         actorId: options.actorId ?? null,
@@ -360,6 +385,8 @@ export function claimLocalInboxItem(
      * latest of `claimEvents` + `releaseEvents` is a claim, even if someone reset the status (inbox read, mark).
      */
     fence?: { claimEvents: readonly string[]; releaseEvents: readonly string[] };
+    canClaim?: () => boolean;
+    onClaim?: () => void;
   } = {},
 ): boolean {
   ensureLocalInboxSchema();
@@ -368,6 +395,7 @@ export function claimLocalInboxItem(
   return executeWrite(
     getDb(),
     (db) => {
+      if (options.canClaim && !options.canClaim()) return false;
       if (options.fence && latestLocalInboxEventIsClaim(id, options.fence)) return false;
       const result = db
         .prepare(
@@ -376,6 +404,7 @@ export function claimLocalInboxItem(
         )
         .run(to, now, id, ...from);
       if (Number(result.changes ?? 0) !== 1) return false;
+      options.onClaim?.();
       appendInboxEvent(id, options.eventType ?? to, {
         actorType: "system",
         actorId: null,
@@ -432,6 +461,7 @@ export function listLocalInboxItemsBySourceType(input: {
   sourceType: string;
   statuses: readonly LocalInboxStatus[];
   limit?: number;
+  afterId?: string;
 }): LocalInboxItem[] {
   ensureLocalInboxSchema();
   if (input.statuses.length === 0) return [];
@@ -440,10 +470,19 @@ export function listLocalInboxItemsBySourceType(input: {
     .prepare(
       `SELECT * FROM inbox_items
         WHERE source_domain = ? AND source_type = ? AND status IN (${input.statuses.map(() => "?").join(",")})
+        AND (? IS NULL OR (COALESCE(occurred_at, created_at),rowid) >
+           (SELECT COALESCE(occurred_at,created_at),rowid FROM inbox_items WHERE id=?))
         ORDER BY COALESCE(occurred_at, created_at) ASC, rowid ASC
         LIMIT ?`,
     )
-    .all(input.sourceDomain, input.sourceType, ...input.statuses, limit) as LocalInboxItemRow[];
+    .all(
+      input.sourceDomain,
+      input.sourceType,
+      ...input.statuses,
+      input.afterId ?? null,
+      input.afterId ?? null,
+      limit,
+    ) as LocalInboxItemRow[];
   return rows.map(rowToItem);
 }
 
@@ -521,11 +560,46 @@ export function listLocalInboxSources(): Array<{ sourceDomain: string; count: nu
   return rows.map((row) => ({ sourceDomain: row.sourceDomain, count: row.count, open: row.open ?? 0 }));
 }
 
+export function recordLocalInboxSystemEvent(itemId: string, eventType: string, payload: Record<string, unknown>): void {
+  ensureLocalInboxSchema();
+  const db = getDb();
+  const append = () =>
+    appendInboxEvent(itemId, eventType, {
+      actorType: "system",
+      actorId: null,
+      payload,
+      now: Date.now(),
+    });
+  // Restart handoff commits the note transfer alongside the contact receipt.
+  if (db.inTransaction) append();
+  else executeWrite(db, append);
+}
+
+/** Appends several system events in one transaction: all of them are recorded or none is. Returns their ids. */
+export function recordLocalInboxSystemEvents(
+  events: ReadonlyArray<{ itemId: string; eventType: string; payload: Record<string, unknown> }>,
+): string[] {
+  if (!events.length) return [];
+  ensureLocalInboxSchema();
+  return executeWrite(getDb(), () => {
+    const now = Date.now();
+    return events.map((event) =>
+      appendInboxEvent(event.itemId, event.eventType, {
+        actorType: "system",
+        actorId: null,
+        payload: event.payload,
+        now,
+      }),
+    );
+  });
+}
+
 function appendInboxEvent(
   itemId: string,
   eventType: string,
   input: { actorType: LocalInboxActorType; actorId: string | null; payload: Record<string, unknown>; now: number },
-): void {
+): string {
+  const id = uniqueId("inbox_evt");
   getDb()
     .prepare(
       `
@@ -534,15 +608,8 @@ function appendInboxEvent(
       ) VALUES (?, ?, ?, ?, ?, ?, ?)
     `,
     )
-    .run(
-      uniqueId("inbox_evt"),
-      itemId,
-      eventType,
-      input.actorType,
-      input.actorId,
-      stableJson(input.payload),
-      input.now,
-    );
+    .run(id, itemId, eventType, input.actorType, input.actorId, stableJson(input.payload), input.now);
+  return id;
 }
 
 function getItemRowByDedupe(dedupeKey: string): LocalInboxItemRow | null {

@@ -278,10 +278,6 @@
       "count": 2,
       "reason": "`ravi daemon` maintenance reads from the install layout (PM2, bundle, restart reason, env file); no path argument names a file to read"
     },
-    "cli/commands/daemon.ts::readRestartReason": {
-      "count": 2,
-      "reason": "`ravi daemon` maintenance reads from the install layout (PM2, bundle, restart reason, env file); no path argument names a file to read"
-    },
     "cli/commands/daemon.ts::resolveExistingFile": {
       "count": 2,
       "reason": "`ravi daemon` maintenance reads from the install layout (PM2, bundle, restart reason, env file); no path argument names a file to read"
@@ -393,6 +389,10 @@
     "cli/commands/update.ts::sourceRootFromPackageRoot": {
       "count": 1,
       "reason": "the updater reads the install layout and the update config under the state dir; no path argument"
+    },
+    "cli/commands/update.ts::supervisorExitReason": {
+      "count": 2,
+      "reason": "reads the update supervisor's own log under the state dir; the path comes from the supervisor's result, never from a caller argument, and the content is evidence for the message only"
     },
     "cli/daemon-process-tree.ts::procParentPid": {
       "count": 1,

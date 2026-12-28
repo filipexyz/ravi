@@ -5,7 +5,7 @@ import { connect, type NatsConnection } from "nats";
 import { GH_PR_FOLLOW_TOPIC } from "../hooks/gh-watch.js";
 import { eventSubject } from "../watch/connectors.js";
 
-const server = which("nats-server");
+const server = process.env.NATS_SERVER_BIN?.trim() || which("nats-server");
 const brokerTest = server ? it : it.skip;
 brokerTest(
   "delivers PR, CI and comment subjects through the follow pattern on a real isolated NATS broker",

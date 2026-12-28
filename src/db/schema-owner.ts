@@ -63,11 +63,12 @@ export function initializeStateSchema(
     assertStateSchemaReady(db, component, boundary);
     return;
   }
-  prepareRegisteredThreadFence(db);
-  assertThreadFenceSchemaWriteAllowed(db);
-  if (initialized.get(db)?.has(component)) return;
   withSchemaMigrationLock(db, () => {
+    // Even an unregistered connection reads sqlite_master to discover the fence.
+    // Check it under exclusion, including on a cache hit.
+    prepareRegisteredThreadFence(db);
     assertThreadFenceSchemaWriteAllowed(db);
+    if (initialized.get(db)?.has(component)) return;
     // Invalidate under the same lock as migration and readiness publication.
     // No outer SQL transaction: migrations own their BEGIN/COMMIT and FK mode.
     db.exec("CREATE TABLE IF NOT EXISTS state_schema_versions (component TEXT PRIMARY KEY, version TEXT NOT NULL)");
@@ -88,8 +89,8 @@ export function initializeStateSchema(
       component,
       STATE_SCHEMA_VERSION,
     );
+    const components = initialized.get(db) ?? new Set<string>();
+    components.add(component);
+    initialized.set(db, components);
   });
-  const components = initialized.get(db) ?? new Set<string>();
-  components.add(component);
-  initialized.set(db, components);
 }

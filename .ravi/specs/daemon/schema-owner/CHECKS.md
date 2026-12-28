@@ -1,6 +1,6 @@
 # Checks
 
-- `bun test src/db/schema-lock.test.ts`: real subprocess contention, kernel ownership through pause/crash, alias handling, descriptor inheritance and transaction semantics.
+- `bun test src/db/schema-lock.test.ts`: real subprocess contention (including fence discovery while the owner holds both the schema lock and an exclusive SQLite transaction), kernel ownership through pause/crash, alias handling, descriptor inheritance and transaction semantics.
 - `bun test src/cli/commands/daemon-restart-supervision.test.ts`: standby evidence, PID incarnation, predecessor preservation and readiness after cutover.
 - `bun test src/cli/commands/daemon-schema-cutover.test.ts`: the real supervisor function with subprocess owners and a simulated PM2 registry; no database activity before predecessor exit, including a failed stop.
 - `bun test src/db/schema-owner.test.ts`: owner/consumer marker semantics after integration with the state boundary.

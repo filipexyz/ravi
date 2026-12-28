@@ -59,7 +59,15 @@ contract errors rethrow first, recognizable Console not-found failures map to
    `--execute` MAY remain as an unused compatibility no-op so existing scripts
    keep working. `pages create` and `pages publish` MUST dry-run (exit 3)
    until `--execute`. Public visibility on `ship`/`create`/`publish` is
-   allowed in the same call. `pages domains` MUST
+   allowed in the same call subject to the route's data requirements.
+   For each ship, check only the ids used by that route. Check explicit
+   `--uses` before any Console call and the merged kit list before upload.
+   Any `ravi.salas.*` id MUST require a route that requests a signed-in
+   Pages session (`private`, the default, or `protected_link`). Public,
+   password and any other mode without this guarantee MUST be refused.
+   `--members-best-effort` MAY override a public `ravi.bases.*` refusal only.
+   It MUST NOT override a Salas refusal, including on mixed routes.
+   `pages domains` MUST
    still default to dry-run and require `--execute` before credential, project
    or provider resolution. Its plan MUST contain only parsed identifiers,
    counts and presence metadata.
@@ -232,13 +240,27 @@ route.
 | Console site not found | `SITE_NOT_FOUND` + listing suggestedAction | 1 |
 | Console route not found | `ROUTE_NOT_FOUND` + listing suggestedAction | 1 |
 | braked write without `--execute` | `WRITE_REQUIRES_EXECUTE` + plan | 3 |
-| ship with `ravi.bases.*` (declared or kit-derived) on a public route | `LIVE_DATA_PUBLIC_ROUTE` | 2 |
+| ship on a public route with declared or kit-derived `ravi.salas.*`, or `ravi.bases.*` without the override | `LIVE_DATA_PUBLIC_ROUTE` | 2 |
 | page kit rejects the HTML (422) | `KIT_INVALID` + one issue per diagnostic | 2 |
 | page kit: only widgets with code and no passing audit | `KIT_WIDGET_UNAUDITED` + audit URL in `suggestedAction` | 2 |
 | Console without the page kit route | success + warning `KIT_UNAVAILABLE` | 0 |
 | domain setup saved but waiting for DNS/provider readiness | `DOMAIN_SETUP_REQUIRED` + exact safe DNS action | 1 |
 | Console HTTPS failed from a provider sandbox | `HOST_UNREACHABLE` + host CLI suggestedAction | 1 |
+| `ship`/`publish` mutation not answered inside the local wait, or cancelled by the caller | `CONSOLE_REQUEST_TIMEOUT` / `CONSOLE_REQUEST_CANCELLED`, `mayHaveRun: true`, `retryable: false`, suggestedAction to read `ravi pages published` before repeating | 1 |
+| `ship`/`publish` time budget already spent before the mutation | `CONSOLE_REQUEST_TIMEOUT`, `mayHaveRun: false`: the FINAL publish request was not sent (earlier steps, such as host, upload session and files, may have run; the page was not changed) | 1 |
 | other Console failures (auth, payload, rate limit) | stable CloudAuthError code | `2` for `PAYLOAD_INVALID`; otherwise `1` |
+
+## Publish wait (`ship`, `publish`)
+
+The publish mutation (`POST /api/cli/artifacts/publish`: finalize the upload, create and activate the release) MAY wait
+up to 120 s for the Console (`CONSOLE_PUBLISH_MUTATION_TIMEOUT_MS`); every other Console call of the command keeps the
+client's 30 s. The wait is capped by the caller's own budget (`externalBudgetMs`, the gateway wait of
+`PAGES_UPLOAD_REMOTE_TIMEOUT_MS`), counted from the start of the command (the Console calls that run before the publish count), minus the time already spent (the wait also covers reading the response body, not only the headers) and a 15 s margin, so the answer reaches the caller
+before the caller gives up; with under 5 s left the mutation is not sent. When the wait still elapses, the result is
+uncertain: the Console may have published (21/12/2026: 194 of 194 reported `SERVER_UNAVAILABLE` on `ship` had gone live).
+The command reports `CONSOLE_REQUEST_TIMEOUT` with `mayHaveRun: true`, does not retry, and tells the reader to check the
+state (`ravi pages published`) before shipping again. This is a Pages-side rule only: it does not say why the Console is
+slow, and it does not change the wait of reads, auth, uploads or `ravi artifacts publish`.
 
 ## Internal consumers
 

@@ -18,9 +18,10 @@
  * - Errors keep their contract (code, cause, next step, retryable, mayHaveRun, requestId) and are worded the same way.
  */
 
-import { stripVTControlCharacters } from "node:util";
 import { SLACK_THREAD_REPLAY_WINDOW_MS } from "../channels/slack/thread-request-identity.js";
 import type { ContractErrorEnvelope } from "./agent-contract.js";
+import { isRec, one, type Rec, type Renderer, type RenderResult, sessionLabel, str } from "./agent-text-format.js";
+import { READ_RENDERERS, asksAudit, isReadResult } from "./agent-text-reads.js";
 
 /**
  * The env a daemon-spawned automation carries (`RAVI_AUTOMATION_PRINCIPAL_ENV` in `src/runtime/turn-origin.ts`; a test
@@ -36,6 +37,9 @@ export const CLI_OUTPUT_ENV = "RAVI_CLI_OUTPUT";
 const FULL_DETAIL_READ = "detalhe completo: repita com --json";
 const FULL_DETAIL_WRITE =
   "detalhe completo: passe --json na próxima chamada; este comando muda estado, não o repita só para ver detalhes";
+/** `apps run`: the operation ran, and only the app's own report says what it changed (review of #1383, B9). */
+const FULL_DETAIL_APP_RUN =
+  "detalhe completo: passe --json na próxima chamada; a operação já rodou e pode ter mudado estado, não a repita só para ver detalhes";
 
 /**
  * `RAVI_CLI_OUTPUT=json` in a process that holds a runtime context key: behave as if `--json` was passed, for the
@@ -53,38 +57,6 @@ export function isAgentTurnTextOutput(env: NodeJS.ProcessEnv = process.env): boo
   if (env.RAVI_APP_ID?.trim()) return false;
   if (env[AUTOMATION_PRINCIPAL_ENV]?.trim()) return false;
   return true;
-}
-
-type Rec = Record<string, unknown>;
-/**
- * Lines to print, null to print the JSON as before, or `incomplete`: the answer lacks what the fact needs, so the
- * text says so and what to check, and the JSON follows it unchanged (no claim from a partial answer, no fact lost).
- */
-type RenderResult = string[] | null | { incomplete: string[] };
-type Renderer = (payload: Rec, input: Rec) => RenderResult;
-
-function isRec(value: unknown): value is Rec {
-  return !!value && typeof value === "object" && !Array.isArray(value);
-}
-
-/** One line, no control characters, bounded. A value never breaks the "fact on the first line" shape. */
-function one(value: unknown, max = 240): string {
-  const raw = typeof value === "string" ? value : value === null || value === undefined ? "" : String(value);
-  const flat = stripVTControlCharacters(raw)
-    .replace(/[\u0000-\u001f\u007f]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
-}
-
-/** A present string field, already flattened to one bounded line (ids, names, urls, shas). */
-function str(value: unknown): string | null {
-  return typeof value === "string" && value.trim() ? one(value, 400) : null;
-}
-
-function sessionLabel(ref: unknown): string | null {
-  if (!isRec(ref)) return null;
-  return str(ref.sessionName) ?? str(ref.sessionKey);
 }
 
 function runtimeLabel(child: Rec): string | null {
@@ -197,7 +169,9 @@ function ageLabel(minutes: unknown): string {
   return typeof minutes === "number" && Number.isFinite(minutes) ? `há ${Math.round(minutes)} min` : "";
 }
 
-const renderHandoffs: Renderer = (p) => {
+const renderHandoffs: Renderer = (p, input) => {
+  // `--audit` adds a report this text does not word: the JSON carries it whole (security review of acf3435, N1).
+  if (asksAudit(p, input)) return null;
   if (!Array.isArray(p.handoffs)) return null;
   const handoffs = p.handoffs.filter(isRec);
   if (handoffs.length !== p.handoffs.length) return null;
@@ -358,6 +332,9 @@ const renderPrPublish: Renderer = (p, input) => {
       ? `PR ${pr.reused === true ? "existente reutilizada" : "aberta"}: ${one(url, 300)} · head ${localSha} publicado e conferido com o --expect-sha · pronta para revisão`
       : `PR ${pr.reused === true ? "existente reutilizada" : "aberta"}: ${one(url, 300)} · head ${localSha} publicado (remoto igual ao local), NÃO conferido contra um head esperado: a chamada não passou --expect-sha`,
     `CI: ${one(checks.state, 20)} (${typeof checks.count === "number" ? checks.count : "?"} checks) · follow do CI verificado em ${one(follow.replySession, 120)} (trigger ${one(follow.triggerId, 80)})`,
+    ...(pr.bodyHead === "stale"
+      ? ["o corpo da PR ainda cita um head anterior: o comando não edita PR existente, corrija à mão (gh api -X PATCH)"]
+      : []),
     `${one(p.repo, 120)}: ${one(p.head, 120)} → ${one(p.base, 120)} · publicação ${one(p.publicationId, 80)}`,
   ];
 };
@@ -481,7 +458,11 @@ const renderSessionsQueue: Renderer = (p) => {
   return lines;
 };
 
-/** Fatia 1: the commands agents call most. Keyed by `<group path> <command>` as in `commandOperation`. */
+/**
+ * The commands agents call most, keyed by `<group path> <command>` as in `commandOperation`. Fatia 1: threads,
+ * handoffs, publish, jobs and `sessions queue`; fatia 2 (`agent-text-reads.ts`): the reads measured next in the
+ * turn audit.
+ */
 const RENDERERS: Record<string, Renderer> = {
   "sessions create-thread": renderCreateThread,
   "sessions thread-send": renderThreadSend,
@@ -496,10 +477,15 @@ const RENDERERS: Record<string, Renderer> = {
   "jobs wait": renderJobsWait,
   "jobs kill": renderJobsKill,
   "sessions queue": renderSessionsQueue,
+  ...READ_RENDERERS,
 };
 
 /** Reads can be repeated with --json to see the detail; every other renderer is a write. */
 const READ_OPS = new Set(["sessions handoffs", "sessions queue", "jobs list", "jobs show", "jobs tail", "jobs wait"]);
+
+function isRead(op: string, payload: Rec): boolean {
+  return READ_OPS.has(op) || isReadResult(op, payload);
+}
 
 export function hasAgentTextRenderer(op: string): boolean {
   return Object.hasOwn(RENDERERS, op);
@@ -512,6 +498,8 @@ export function hasAgentTextRenderer(op: string): boolean {
 export function renderAgentSuccessText(op: string, body: string, input: Rec = {}): string | null {
   const renderer = RENDERERS[op];
   if (!renderer) return null;
+  // A projection the caller chose (`--fields`) is printed as asked: no renderer drops one of its columns (review B3).
+  if (input.fields !== undefined && input.fields !== null && input.fields !== false) return null;
   let payload: unknown;
   try {
     payload = JSON.parse(body);
@@ -530,7 +518,8 @@ export function renderAgentSuccessText(op: string, body: string, input: Rec = {}
   if (result && !Array.isArray(result))
     return `${[...result.incomplete, JSON.stringify(payload, null, 2)].join("\n")}\n`;
   if (!result || result.length === 0 || !result[0]?.trim()) return null;
-  return `${[...result, READ_OPS.has(op) ? FULL_DETAIL_READ : FULL_DETAIL_WRITE].join("\n")}\n`;
+  const footer = op === "apps run" ? FULL_DETAIL_APP_RUN : isRead(op, payload) ? FULL_DETAIL_READ : FULL_DETAIL_WRITE;
+  return `${[...result, footer].join("\n")}\n`;
 }
 
 /**
@@ -559,8 +548,18 @@ export function renderAgentErrorText(
       lines.push(
         "pode ter rodado: antes de repetir um comando que muda estado, confira o estado (show, list, read); um comando de leitura pode repetir",
       );
-    else if (error.mayHaveRun === false || error.transient === true)
-      lines.push(error.retryable === true ? "não rodou; pode repetir" : "não rodou");
+    else if (error.mayHaveRun === false)
+      // Only the request that failed is said not to have run: steps before it (a host, an upload session) may have.
+      lines.push(
+        error.retryable === true ? "o pedido que falhou não rodou; pode repetir" : "o pedido que falhou não rodou",
+      );
+    else if (error.transient === true)
+      // The field is absent: nothing is known, and "did not run" is not said.
+      lines.push(
+        error.retryable === true
+          ? "não se sabe se rodou: confira o estado antes de repetir um comando que muda estado; um comando de leitura pode repetir"
+          : "não se sabe se rodou: confira o estado antes de repetir um comando que muda estado",
+      );
     else if (error.retryable === true) lines.push("pode repetir");
     // #1075: a transient failure must not be read as a rule about what the caller may do.
     if (error.transient === true)

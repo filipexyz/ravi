@@ -20,12 +20,16 @@ import { getAppManifest } from "./service.js";
 import { isAppTrusted, trustApp, untrustApp } from "./trust.js";
 import { AppsCommands } from "../cli/commands/apps.js";
 import { runWithContext } from "../cli/context.js";
-import { createBashPermissionHook, createToolPermissionHook } from "../bash/hook.js";
+import { createBashPermissionHook, createToolPermissionHook, evaluateBashPermission } from "../bash/hook.js";
 import { logger } from "../utils/logger.js";
 import { createCodexRuntimeProvider } from "../runtime/codex-provider.js";
 import { ContractError } from "../cli/agent-contract.js";
 import { restrictedCodexApprovalCommand, restrictedCodexApprovalPolicy } from "../runtime/codex-provider.js";
+import { CODEX_FEATURES_KEPT_FOR_CONFINED, CONFINED_CODEX_FEATURES_OFF } from "../runtime/codex-confined-features.js";
 
+const REVIEWED_CODEX_FEATURES_JSON = JSON.stringify(
+  [...CONFINED_CODEX_FEATURES_OFF, ...CODEX_FEATURES_KEPT_FOR_CONFINED].map((name) => ({ name })),
+);
 let dir: string;
 let context: ContextRecord;
 let manifestPath: string;
@@ -525,6 +529,38 @@ it("Bash hook makes only the exact trusted call usable without granting Bash", a
   expect(hookDecision((await check("ravi apps show sample"))[0])).toBe("deny");
 });
 
+it("a person with no shell keeps the held turn's escalations: a trusted app call and one literal host Ravi CLI call", () => {
+  trustApp(record(), env);
+  process.env.PATH = env.PATH;
+  // The held person's shell decision (Claude's Bash hook and Codex's command hook share it).
+  const ctx = {
+    agentId: "held-app",
+    context,
+    capabilities: context.capabilities,
+    metadata: context.metadata,
+    cwd: join(dir, "workspace"),
+  };
+  expect(evaluateBashPermission("ravi apps show sample", ctx).allowed).toBe(true);
+  expect(evaluateBashPermission("ravi apps run sample read --json", ctx).allowed).toBe(true);
+  // A client agent asks the host's CLI by path; the daemon authorizes the command as the person.
+  expect(evaluateBashPermission(`${raviBin} pages published --json`, ctx).allowed).toBe(true);
+  expect(evaluateBashPermission(`${raviBin} sessions list`, ctx).allowed).toBe(true);
+  // Anything else is the shell, refused with the reason in Portuguese.
+  for (const command of [
+    "cat notes.txt",
+    "ravi apps show sample; id",
+    `${raviBin} sessions list | cat`,
+    `${raviBin} sessions read $HOME`,
+    "ls",
+  ]) {
+    const decision = evaluateBashPermission(command, ctx);
+    expect(decision.allowed, command).toBe(false);
+    expect(decision.reason, command).toContain("não roda comandos de shell");
+  }
+  untrustApp("sample", env);
+  expect(evaluateBashPermission("ravi apps show sample", ctx).allowed).toBe(false);
+});
+
 it("Codex transport approves once, keeps read-only, and refuses unrelated requests even with a permissive fallback", async () => {
   trustApp(record(), env);
   // The held turn's login shell resolves a bare `ravi` to the host's CLI.
@@ -545,6 +581,7 @@ createInterface({input:process.stdin}).on('line', line => {
  const m = JSON.parse(line);
  if (m.method === 'initialize') return send({id:m.id,result:{}});
  if (m.method === 'mcpServerStatus/list') return send({id:m.id,result:{data:[],nextCursor:null}});
+ if (m.method === 'experimentalFeature/list') return send({id:m.id,result:{data:${REVIEWED_CODEX_FEATURES_JSON},nextCursor:null}});
  if (m.method === 'thread/start') { opened=m.params; return send({id:m.id,result:{thread:{id:'t',turns:[]}}}); }
  if (m.method === 'turn/start') {
   started=m.params; send({id:m.id,result:{turn:{id:'u',status:'inProgress'}}});

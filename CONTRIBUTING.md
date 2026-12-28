@@ -5,31 +5,27 @@ This guide covers building Ravi from source, running the checks CI runs, and sen
 ## Branches and releases
 
 - `dev` is the default branch. Branch from it and open pull requests against it.
-- After CI passes on a push to `dev`, the "Version And Publish" workflow bumps the version, tags it and publishes the package to npm as `ravi.bot@next` (when the push changed publishable files). Pushes to `main` publish `ravi.bot@latest`.
-- The version bump is a CI commit (`chore(version): bump to <version> [skip ci]`). Do not edit `version` in `package.json` yourself.
+- Merging into `dev` (or `main`) publishes nothing. The CLI is released by `.github/workflows/release-signed.yml`: a manual dispatch from `main` that builds the chosen commit, waits for one approval, signs the catalog and publishes a GitHub Release (`next` from a commit on `dev`, `stable` from a commit on `main`; runbook `design/release-ci-operator.md`). The CLI is no longer published to npm; `@ravi-os/sdk` and `@ravi-os/voice` keep their own npm workflows.
+- The CLI version is stamped into the package at release time and never committed back. Do not edit `version` in `package.json` yourself.
 
 ### npm trusted publishing setup (package owner)
 
 Both release workflows use GitHub-hosted runners, Node 24 and pinned npm 11.21.1.
 The publish job has `id-token: write`. Bun still installs and builds dependencies;
-`npm publish` publishes `ravi.bot`, `@ravi-os/sdk` and `@ravi-os/voice` with provenance.
+`npm publish` publishes `@ravi-os/sdk` and `@ravi-os/voice` with provenance (the CLI `ravi.bot` left npm).
 The SDK and voice manifests identify this repository and its package directory for provenance.
 
 **Manual prerequisite — Luís, or an npm maintainer who can change each package's
 settings, must configure each package on npmjs.com.** This is separate from
 merging a workflow change; no secret or package policy is changed by the PR.
 
-1. Open **Packages → ravi.bot → Settings → Trusted publishing → Add trusted publisher → GitHub Actions**.
-   Set **Organization or user** to `filipexyz`, **Repository** to `ravi`, and
-   **Workflow filename** to `version.yml` (filename only). Leave **Environment name**
-   empty; this workflow does not use a GitHub environment.
-2. Enable **Allow npm publish** and **Allow npm dist-tag**. New configurations allow
-   staged publishing by default; this workflow requires direct publication and
-   dist-tag management as separate allowed actions.
-3. Repeat for **Packages → @ravi-os/sdk → Settings → Trusted publishing** with the
-   same owner/repository, filename **`sdk-release.yml`**, no environment, and both
-   allowed actions enabled.
-   For **@ravi-os/voice**, the package does not exist on npm until its first publish,
+1. `ravi.bot` (the CLI) is no longer published to npm: its releases are GitHub Releases
+   signed in CI (`.github/workflows/release-signed.yml`, runbook `design/release-ci-operator.md`).
+   Remove the `version.yml` trusted publisher from **Packages → ravi.bot** if it still exists.
+2. Open **Packages → @ravi-os/sdk → Settings → Trusted publishing → Add trusted publisher → GitHub Actions**
+   with owner `filipexyz`, repository `ravi`, filename **`sdk-release.yml`**, no environment,
+   and enable **Allow npm publish** and **Allow npm dist-tag** (staged publishing is not used).
+3. For **@ravi-os/voice**, the package does not exist on npm until its first publish,
    so npm has no settings page for it yet. The first release of the voice kit
    authenticates with the `NPM_TOKEN` fallback (the token must be able to publish
    under the `@ravi-os` scope). Dispatch **Voice Release** on `dev`. Then add the
@@ -72,6 +68,7 @@ References: [npm trusted publishers](https://docs.npmjs.com/trusted-publishers/)
 
 - [Bun](https://bun.sh) (CI uses 1.3.11). Use Bun for every package operation: `bun install`, `bun add`, `bun remove`.
 - git.
+- For the supervised test scripts, Linux or macOS and Python 3.9+ with `waitid` or `kqueue` and descriptor-based `shutil.rmtree` (standard library only).
 - For isolated foreground development: a dedicated development machine/container and a separate NATS server with JetStream. Installed services use PM2, as described in [Install Ravi](https://docs.ravi.bot/start/install).
 - Optional: a Swift toolchain for `bun run test:swift-sdk`, which CI also runs.
 
@@ -91,7 +88,10 @@ Source commands must select isolated state. On a dedicated development machine/c
 ```bash
 RAVI_STATE_DIR="$(mktemp -d)" bun src/cli/index.ts agents list --help
 # Development broker on :4322 must use its own JetStream storage, not the live server.
-RAVI_STATE_DIR="$(mktemp -d)" NATS_URL="nats://127.0.0.1:4322" bun src/cli/index.ts daemon run
+state="$(mktemp -d)"
+broker="nats://127.0.0.1:4322"
+printf %s "$broker" > "$state/.fixture-nats-url"
+RAVI_STATE_DIR="$state" NATS_URL="$broker" bun --no-env-file src/cli/index.ts daemon run
 ```
 
 Stop the foreground process with Ctrl-C. Do not use checkout `daemon start`, `daemon restart`, `daemon dev` or `channels restart` for this flow: lifecycle commands address shared PM2 process names and may replace installed services. An isolated `RAVI_STATE_DIR` does not isolate PM2, broker consumers or external credentials. Do not link the checkout over the installed `ravi` command or invoke the auto-building wrapper on a production host.
@@ -110,30 +110,75 @@ Installed PM2 services are a separate operational flow. Their lifecycle must use
 
 Configuration changed through the CLI (agents, instances, routes, triggers, cron) is picked up without a restart.
 
+## Reviewing Ravi changes
+
+Default to static review, including on resume. With reviewer context, uncertain code provenance, or missing external isolation, trusted launcher or review preload, use only existing evidence and state what remains unverified. Never remove markers to retry. A private broker only isolates the service.
+
+Changes to the launcher, any preload or `bunfig.toml` always require static review. For other changes, the examples below require trusted code and a verified disposable external runner without operator context, credentials, processes, files or services. Resolve the launcher and all preloads from a trusted checkout of `origin/dev` outside the PR tree. The relative tool paths below refer to that checkout. If any tool is missing or its provenance is uncertain, keep the review static.
+
+The source launcher manages one experiment per invocation. It starts an exclusive loopback JetStream server on an OS-assigned port, waits for readiness, binds the endpoint to a fresh state directory and gives the child a clean environment. It stops the server and removes that fixture on completion, including SIGINT and SIGTERM during startup (exit 130 and 143). If a running helper ignores termination, the launcher gives its direct child two seconds to exit before forcing it to stop, then awaits its exit before cleaning up. Provide trusted Bun, Git and `nats-server` in the runner. The runner may supply only `HOME`, `TMPDIR`, `PATH`, `LANG`, `LC_ALL`, `TZ`, `NODE_ENV` and `NATS_SERVER_BIN`. Use private directories, trusted executable paths and no inherited context.
+
+Start at the root of the trusted tools checkout. Substitute the absolute path of a separate, immutable target checkout for `$TARGET` and the full head SHA verified against the PR for `$SHA`. The launcher checks the target root, HEAD and clean status, including ignored files, before startup and again before entry. Provide trusted dependencies in the target's parent directory. Test and helper paths must name tracked files relative to the target. CLI mode runs the target's `src/cli/index.ts`. Child Bun configuration and the test preload come from the tools checkout.
+
+```bash
+bun --no-env-file --preload ./src/test/review-preload.ts scripts/review-test.ts --target "$TARGET" --sha "$SHA" test src/pr/follow-broker.test.ts
+bun --no-env-file --preload ./src/test/review-preload.ts scripts/review-test.ts --target "$TARGET" --sha "$SHA" cli contacts list --json
+bun --no-env-file --preload ./src/test/review-preload.ts scripts/review-test.ts --target "$TARGET" --sha "$SHA" helper "$TRACKED_HELPER"
+```
+
+Each invocation is independent. Keep a multi-command experiment in one helper. Its children must run the source CLI with `--no-env-file` and the launcher's environment. Never run an installed CLI as a test subject. If the launcher or broker is unavailable, use static review and record the missing proof. Do not run untrusted changes on a live host.
+
+Ordinary `bun test` runs offline unless the fixture selects a broker. Source code, including a checkout bundle and standalone helpers, refuses NATS before reading credentials unless a single dedicated loopback URL matches the fixture file exactly. An explicit state directory, clearing the environment or suppressing audit alone cannot isolate a broker. A suite starting its own server calls `pinFixtureNats(state, url)` with the listener it owns. The marker prevents accidental crossover. Code running as the operator can still open arbitrary network sockets.
+
 ## Test and check
+
+If you see `REVIEW_CONTEXT_REFUSED`, switch to static review. The preload writes the diagnostic to stderr and exits the entire test process with status 1. A thrown preload exception alone can leave later files running. For changes here, verify in disposable CI that shard 4 observes zero module and test-body events on refusal and all expected events in the isolated controls for one and two files.
+
+This also applies to authors. Even one inherited turn marker, including an empty one, stops the run before test modules load. Never clear markers to retry. If no independent isolated runner is available, use the sanctioned publication path and verify focused checks and the gate in PR CI.
 
 ```bash
 bun run test          # the suite CI runs
-bun test <path>       # one focused file or directory
+python3 scripts/supervise-tests.py bun test <path>  # one focused file or directory
 make quality          # lint + typecheck, no auto-fix (make lint, make typecheck)
 bun run lint:fix      # apply Biome fixes in src/
 ```
 
 - `bun run test` runs a curated list of suites and then checks generated code against the live command registry: the TypeScript SDK, `docs/openapi.json`, `openapi.json`, and the Swift and Dart SDKs. A plain `bun test` with no path runs every test file, which is not what CI runs: CI runs only the files its commands select, and a test file that no command selects fails `src/ci/test-discovery.test.ts`.
 - Other entry points: `bun run test:cli-commands`, `bun run test:sdk`, `bun run test:agent-contract`, `bun run test:swift-sdk` (needs Swift), and `bun run test:live` (sets `RAVI_LIVE_TESTS=1` and calls real providers).
+- Package scripts and direct Bun tests in CI use `python3 scripts/supervise-tests.py bun test ...`. Use the same prefix on focused Bun commands in checklists. The supervisor preserves streams, state selection and test status. It resets inherited `SIGCHLD` handling before launch. A cleanup failure is reported separately.
+- The supervisor observes leader exit without reaping it, reserving the group ID for up to two seconds while helpers may remain. An interruption during the run or this final wait goes to the original group. If the group may still be active two seconds after forwarding, the supervisor sends it `SIGKILL` even if the leader exited first. It never signals the group after collecting the leader's status. The caller receives the original interruption.
+- On Linux the supervisor registers as a child subreaper before creating a private temporary directory. Cleanup requires confirmation that no children remain, including descendants that started another session. Cancellation allows up to two additional seconds for physical exit after escalation. Helpers outside the group receive no signals. If any remain or exit cannot be confirmed, the supervisor reports why and leaves the tree alone. A replaced directory is also retained. Keep evidence outside the disposable directory.
+- Without a subreaper (including macOS), the supervisor warns and keeps the caller's temporary storage. Use a private temporary directory per run. Fixture teardown still runs on ordinary exit. Only an owner that can establish the end of all users can clean up after interruption.
+- The environment and CA tests keep their files inside an independent private PM2 home. Its owner checks the socket and manager identity, the stop result and process exits before removal. If the owner is killed or shutdown cannot be verified, the path in the fixture diagnostic is retained. Do not run these tests against a live installation.
+- The fixture lock coordinates users of the same temporary directory. Independently launched tests have separate fixture state. Shared database schema locks follow the database path across temporary directories.
+- A bare `bun test` has no such supervisor. Neither a killed supervisor nor an unsupervised process can guarantee cleanup after SIGKILL. No later run scavenges abandoned state. The trusted review sandbox and the two retained-evidence runners keep their own lifecycle.
 - Tests that touch Ravi's SQLite state must isolate it with `createIsolatedRaviState()` and `cleanupIsolatedRaviState()` from `src/test/ravi-state.ts`, which point `RAVI_STATE_DIR` at a temporary directory.
 - A launcher-level `RAVI_STATE_DIR` must survive fixture cleanup: later tests may open storage after the fixture closes. Run source checks with an explicit temporary state directory; on a production host also block production SQLite opens before imports. An environment override alone is not a storage access guard. `src/test/ravi-state.test.ts` covers restoration of the outer sandbox.
-- Run the session-dispatcher regression with `bun test --timeout 20000 --preload ./src/test/isolated-runtime-preload.ts src/runtime/session-dispatcher.test.ts`. This dedicated test process creates the outer sandbox, blocks SQLite opens under the operator's `~/.ravi` (including path aliases), and fails even when a recovery path catches the blocked-open exception. `test:runtime-host` uses this command; the preload is not a runtime storage policy.
+- Run the session-dispatcher regression with `python3 scripts/supervise-tests.py bun test --timeout 20000 --preload ./src/test/isolated-runtime-preload.ts src/runtime/session-dispatcher.test.ts`. This dedicated test process creates the outer sandbox, blocks SQLite opens under the operator's `~/.ravi` (including path aliases), and fails even when a recovery path catches the blocked-open exception. `test:runtime-host` uses this command; the preload is not a runtime storage policy.
 - `src/cli/execute-consumers.test.ts` checks exact command strings in `README.md`, `AGENTS.md`, skills and docs. If you change whether a command needs `--execute`, update that test and the files it checks.
+
+### Local Biome checks
+
+`bun run lint`, `bun run lint:fix` and `make lint` use Node.js to run
+`scripts/local-biome.mjs`. It checks the local `@biomejs/biome` and native CLI
+against the version resolved in `bun.lock`. Missing or mismatched packages stop
+the check. On a development machine, run `bun install --frozen-lockfile` in
+that checkout to prepare it. The check never installs packages.
+
+For individual files, use `node scripts/local-biome.mjs check src/path.ts`.
+The root `biome.json` includes `src/**` with explicit exclusions. A successful
+check with `--no-errors-on-unmatched` can mean zero files checked for
+`apps/console/**`. Validate Console changes separately. To exercise both
+cases offline after setup, run `bash scripts/check-local-biome.sh`.
 
 ## Git hooks
 
 `bun install` sets `core.hooksPath` to `.githooks/`.
 
-- **pre-commit** runs `biome check` on staged `.ts`, `.tsx`, `.js` and `.jsx` files.
+- **pre-commit** passes staged `.ts`, `.tsx`, `.js` and `.jsx` paths to `bunx biome check` directly. It still needs the correct local dependencies before committing. Without them, Bun can fetch an unrelated package named `biome`. The root include rules above still apply.
 - **pre-push** mirrors CI: `bun run sdk:check`, then `bun run build`, `bun run typecheck` and `bun run test`. If the generated TypeScript SDK is stale, the hook regenerates it with `bun run sdk:generate`, leaves the changed files in your worktree and blocks the push until you commit them.
 
-The pre-push checks clear both runtime identity and Git's repository-local
+The pre-push checks clear selected runtime markers and Git's repository-local
 environment variables. Test fixtures that initialize their own repositories must
 not inherit the pushing checkout's `GIT_DIR`, index or worktree paths.
 
@@ -151,7 +196,7 @@ If a legitimate runtime is refused after rollout, restore the previous known-goo
 
 The production host must not run the full build/suite required by pre-push.
 For that host's explicitly sanctioned Git Data API path, keep pre-commit active,
-run focused tests, upload the Git objects and branch via the API, and verify
+run focused tests in a separate isolated runner when available, publish via the canonical CLI, and verify
 the remote tree and commit SHA against the local commit. Do not use `git push`
 with disabled hooks. Record the literal upload commands and checks left to CI
 in the PR description.
@@ -281,7 +326,7 @@ Read the spec that governs a file before changing it (its `applies_to` frontmatt
 
 ## Documentation
 
-The site [docs.ravi.bot](https://docs.ravi.bot) is built with Mintlify from `docs/`. `docs/docs.json` holds the navigation. Published pages are `.mdx` files with `title` and `description` frontmatter; plain `.md` files in `docs/` are internal notes kept off the site by `docs/.mintignore`. The docs describe the `dev` branch, which ships as `ravi.bot@next`.
+The site [docs.ravi.bot](https://docs.ravi.bot) is built with Mintlify from `docs/`. `docs/docs.json` holds the navigation. Published pages are `.mdx` files with `title` and `description` frontmatter; plain `.md` files in `docs/` are internal notes kept off the site by `docs/.mintignore`. The docs describe the `dev` branch, which ships through the `next` channel of the signed GitHub Releases (`ravi update --next`).
 
 ```bash
 bun run docs:dev            # regenerates docs/openapi.json, then starts the Mintlify dev server

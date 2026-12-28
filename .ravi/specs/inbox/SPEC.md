@@ -145,7 +145,7 @@ ravi inbox archive <item>
 ravi inbox sources
 ```
 
-All commands consumed by agents MUST support `--json`.
+All commands consumed by agents MUST support `--json`. Reading a snoozed item MUST preserve both its status and wake time. Inspection cannot release a pause or reopen a terminal item.
 
 Console delivery diagnostics SHOULD move to a separate technical surface such
 as:

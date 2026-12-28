@@ -11,6 +11,8 @@ import {
 import { resolveOwnerDirectTarget, resolveOwnerDirectTargets, type OwnerDirectTarget } from "../knowledge/owner.js";
 import { createOmniClient } from "../omni/client.js";
 import { resolveOmniConnection } from "../omni-config.js";
+import { publishSessionPrompt } from "../omni/session-stream.js";
+import { getMainSession } from "../router/index.js";
 import { dbGetInstance } from "../router/router-db.js";
 import { logger } from "../utils/logger.js";
 import { countCronFailuresSince } from "./run-db.js";
@@ -24,7 +26,8 @@ export type CronFailureJob = Pick<CronJob, "id" | "name" | "agentId" | "ownerPri
 
 export function classifyCronFailure(
   error: string,
-): "configuration" | "credential" | "timeout" | "interruption" | "execution" {
+): "configuration" | "credential" | "timeout" | "interruption" | "execution" | "delivery" {
+  if (error.startsWith("Response delivery ")) return "delivery";
   if (/model.*(?:does not belong|requires the|cannot run|not supported)|invalid.*model/i.test(error))
     return "configuration";
   if (/credential|auth|not logged in|api.?key|unauthorized|\b401\b/i.test(error)) return "credential";
@@ -39,6 +42,7 @@ const FAILURE_COPY = {
   timeout: "tempo de execução esgotado",
   interruption: "execução interrompida antes de concluir",
   execution: "erro de execução",
+  delivery: "turno concluído com entrega falha ou sem confirmação",
 } as const;
 
 /** The classified reason, never the raw provider text: it may reach a shared chat. */
@@ -86,6 +90,16 @@ function lastJobNoticeAt(jobId: string): number | null {
     sourceId: jobId,
     eventType: "cron.failure.notified",
   });
+}
+
+/**
+ * `agent:<id>` -> `<id>`. A job an agent created answers to that agent: its failure is told to the agent's
+ * main session (the agent decides whether a person needs to hear it), not to a person's chat.
+ */
+export function cronFailureAgentOwner(ownerPrincipal: string | null | undefined): string | null {
+  if (!ownerPrincipal?.startsWith("agent:")) return null;
+  const id = ownerPrincipal.slice("agent:".length).trim();
+  return id || null;
 }
 
 /** The operator or a contact owns the run, so a direct message is owed (and retried, a bounded number of times). */
@@ -163,6 +177,8 @@ export interface CronFailureNoticeDeps {
   owner?: typeof resolveCronFailureOwner;
   owners?: typeof resolveCronFailureOwners;
   deliver?: (target: OwnerDirectTarget, text: string) => Promise<unknown>;
+  /** Tells an agent-owned job's failure to that agent's main session. */
+  informAgent?: (agentId: string, text: string) => Promise<unknown>;
   reachable?: CronFailureReachability;
   lastNoticeAt?: (jobId: string) => number | null;
   failuresSince?: (jobId: string, since: number) => number;
@@ -177,6 +193,8 @@ export interface CronFailureReport {
   category: ReturnType<typeof classifyCronFailure>;
   failedAt: number | null;
   ownerKey: string;
+  /** Set when an agent owns the job: the notice goes to that agent's main session, not to a chat. */
+  agentOwnerId?: string;
   targets: OwnerDirectTarget[];
   priorAttempts: number;
   /** Failed runs of the job this notice covers: since its last notice, or within the window. */
@@ -217,9 +235,11 @@ export function prepareCronFailureReport(
   });
   const events = listLocalInboxEvents(item.id);
   if (events.some((event) => SETTLED_EVENTS.has(event.eventType))) return null;
-  // No person owns the run (`unknown`, an agent): no direct message is owed.
-  // The inbox item is the report; settle it so it is not resent every start.
-  if (!cronFailureOwesDirectMessage(job.ownerPrincipal)) {
+  // An agent owns the run: it is told in its own main session (below), never in a person's chat.
+  const agentOwnerId = cronFailureAgentOwner(job.ownerPrincipal);
+  // No one owns the run (`unknown`): no message is owed. The inbox item is the report; settle it
+  // so it is not resent every start.
+  if (!cronFailureOwesDirectMessage(job.ownerPrincipal) && !agentOwnerId) {
     markLocalInboxItem(item.id, item.status, { eventType: "cron.failure.unowned", actorType: "system" });
     return null;
   }
@@ -251,6 +271,7 @@ export function prepareCronFailureReport(
     category,
     failedAt: typeof job.lastRunAt === "number" ? job.lastRunAt : null,
     ownerKey: job.ownerPrincipal && job.ownerPrincipal !== "operator" ? job.ownerPrincipal : "operator",
+    ...(agentOwnerId ? { agentOwnerId } : {}),
     targets,
     priorAttempts: events.filter((event) => event.eventType === "cron.failure.delivery_failed").length,
     // Runs joined to the previous notice were settled without a message: count them here, so the
@@ -263,6 +284,8 @@ export function prepareCronFailureReport(
 }
 
 function singleRunText(name: string, category: CronFailureReport["category"]): string {
+  if (category === "delivery")
+    return `O agendamento “${name}” concluiu o turno, mas a entrega da resposta falhou ou ficou sem confirmação. Confira os efeitos antes de repetir.`;
   return `O agendamento “${name}” falhou: ${FAILURE_COPY[category]}. O trabalho ficou pendente; revise a execução antes de repetir.`;
 }
 
@@ -285,6 +308,8 @@ export function cronFailureDigestText(reports: CronFailureReport[]): string {
   if (jobs.length === 1) {
     const { last, count } = jobs[0]!;
     if (count <= 1) return singleRunText(last.jobName, last.category);
+    if (last.category === "delivery")
+      return `O agendamento “${last.jobName}” falhou ${count} vezes. Na última, o turno terminou e a entrega falhou ou ficou sem confirmação. Confira os efeitos antes de repetir.`;
     return `O agendamento “${last.jobName}” falhou ${count} vezes; a última: ${FAILURE_COPY[last.category]}. O trabalho ficou pendente; revise a execução antes de repetir.`;
   }
   const sorted = jobs.sort((a, b) => b.count - a.count || a.last.jobName.localeCompare(b.last.jobName));
@@ -330,6 +355,85 @@ async function reachableTargets(
 }
 
 /**
+ * What an agent owner reads: one line per job, free-text names kept to one bounded line, and where to
+ * look. It is a system notice for the agent, not a message to a person.
+ */
+export function cronFailureAgentNotice(reports: CronFailureReport[]): string {
+  const byJob = new Map<string, CronFailureReport[]>();
+  for (const report of reports) byJob.set(report.jobId, [...(byJob.get(report.jobId) ?? []), report]);
+  const jobs = [...byJob.entries()].map(([jobId, runs]) => {
+    const last = runs.reduce((a, b) => ((b.failedAt ?? 0) > (a.failedAt ?? 0) ? b : a));
+    return { jobId, last, count: Math.max(runs.length, ...runs.map((run) => run.failureCount)) };
+  });
+  const lines = jobs
+    .slice(0, CRON_FAILURE_DIGEST_MAX_LINES)
+    .map(
+      ({ jobId, last, count }) =>
+        `- ${jobId} “${plainName(last.jobName)}”: ${count} ${count === 1 ? "falha" : "falhas"}, a última em ${formatFailedAt(last.failedAt)} (${FAILURE_COPY[last.category]})`,
+    );
+  if (jobs.length > CRON_FAILURE_DIGEST_MAX_LINES)
+    lines.push(`- e mais ${jobs.length - CRON_FAILURE_DIGEST_MAX_LINES}`);
+  return [
+    `[System] Inform: [from: cron:failures] ${jobs.length === 1 ? "Um agendamento seu falhou" : `${jobs.length} agendamentos seus falharam`}; o trabalho ficou pendente.`,
+    ...lines,
+    "Inspecione com ravi cron show <id> --json (lastStatus, lastDeliveryReason). Corrija, repita ou avise quem depende do resultado. Sem novidade para quem depende, responda @@SILENT@@.",
+  ].join("\n");
+}
+
+/** The main session of the agent that owns the job. It must exist: a notice to nowhere is not a notice. */
+async function informOwnerAgent(agentId: string, text: string): Promise<void> {
+  const main = getMainSession(agentId);
+  if (!main?.name) throw new Error(`agent ${agentId} has no main session`);
+  await publishSessionPrompt(main.name, {
+    prompt: text,
+    deliveryBarrier: "after_response",
+    deliveryBarrierSource: "default",
+  });
+}
+
+/** Settles an agent owner's reports: told once, or retried a bounded number of times across starts. */
+async function deliverToOwnerAgent(
+  group: CronFailureReport[],
+  agentId: string,
+  deps: CronFailureNoticeDeps,
+  settled: Set<string>,
+): Promise<void> {
+  const inform = deps.informAgent ?? informOwnerAgent;
+  let failure: string | null = null;
+  try {
+    await inform(agentId, cronFailureAgentNotice(group));
+  } catch (cause) {
+    failure = cause instanceof Error ? cause.message : String(cause);
+  }
+  for (const report of group) {
+    if (failure === null) {
+      markLocalInboxItem(report.itemId, deliveryStatus(report.itemId), {
+        eventType: "cron.failure.notified",
+        actorType: "system",
+        payload: { channel: "agent-session", agentId, digest: group.length > 1 },
+      });
+      settled.add(report.itemId);
+      continue;
+    }
+    const attempts = report.priorAttempts + 1;
+    markLocalInboxItem(report.itemId, deliveryStatus(report.itemId), {
+      eventType: "cron.failure.delivery_failed",
+      actorType: "system",
+      payload: { attempt: attempts, agentId },
+    });
+    if (attempts >= CRON_FAILURE_MAX_DELIVERY_ATTEMPTS) {
+      markLocalInboxItem(report.itemId, deliveryStatus(report.itemId), {
+        eventType: "cron.failure.undeliverable",
+        actorType: "system",
+        payload: { attempts, reason: "owner_agent_unreachable" },
+      });
+      settled.add(report.itemId);
+    }
+  }
+  if (failure !== null) log.warn("Cron failure notice not delivered to the owner agent", { agentId, reason: failure });
+}
+
+/**
  * Deliver reports, one message per owner (a digest when it covers several jobs or runs). Returns
  * the item ids that are settled: sent, or undeliverable after bounded attempts. The rest stay
  * pending for a later start. Nothing is sent to a chat known to be offline, and with no reachable
@@ -344,6 +448,11 @@ export async function deliverCronFailureReports(
   for (const report of reports) byOwner.set(report.ownerKey, [...(byOwner.get(report.ownerKey) ?? []), report]);
   const deliver = deps.deliver ?? ((owner, message) => deliverToChat(owner, { text: message }));
   for (const group of byOwner.values()) {
+    const agentId = group[0]!.agentOwnerId;
+    if (agentId) {
+      await deliverToOwnerAgent(group, agentId, deps, settled);
+      continue;
+    }
     const { ordered, down } = await reachableTargets(group[0]!.targets, deps.reachable ?? defaultReachable);
     const text = cronFailureDigestText(group);
     const reasons: string[] = [];

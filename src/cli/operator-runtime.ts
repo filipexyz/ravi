@@ -60,6 +60,21 @@ export function isLocalRecoveryCommand(group: string, command: string): boolean 
   return RECOVERY_COMMANDS.has(`${group} ${command}`);
 }
 
+// A local invocation of the registry, after remote dispatch. Never infer this
+// from the absence of an agent, a caller-supplied flag or a default credential.
+const localCliContexts = new WeakSet<ToolContext>();
+
+export function localCliContext(): ToolContext {
+  const context = getContext() ?? {};
+  if (!getContext({ localOnly: true }) && !hasRuntimeInvocationEnv(process.env)) localCliContexts.add(context);
+  return context;
+}
+
+export function isLocalCliContext(): boolean {
+  const context = getContext({ localOnly: true });
+  return context !== undefined && localCliContexts.has(context);
+}
+
 const LOCAL_CREDENTIAL_COMMANDS = new Set(["list", "add", "set-default", "remove"]);
 const localCredentialContexts = new WeakSet<ToolContext>();
 

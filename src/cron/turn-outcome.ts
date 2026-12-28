@@ -28,7 +28,15 @@ export type CronTurnTerminalKind = "complete" | "failed" | "interrupted";
  */
 export type CronTurnProvenanceMatch = "cron" | "other" | "none";
 
+/** The host could not produce a gateway receipt. Never accept arbitrary diagnostic text. */
+export type CronDeliveryIssue = "missing_target" | "unconfirmed";
+
+export function cronDeliveryIssueFields(value: unknown): { deliveryIssue?: CronDeliveryIssue } {
+  return value === "missing_target" || value === "unconfirmed" ? { deliveryIssue: value } : {};
+}
+
 export interface CronTurnOutcome {
+  deliveryIssue?: CronDeliveryIssue;
   kind: CronTurnTerminalKind;
   sessionName: string;
   provenance: CronTurnProvenanceMatch;
@@ -114,6 +122,7 @@ export function parseCronTurnOutcome(event: { topic: string; data: unknown }): C
     kind,
     sessionName,
     ...resolveProvenance(data),
+    ...cronDeliveryIssueFields(data._cronDeliveryIssue),
     ...(error ? { error } : {}),
     ...(reason ? { reason } : {}),
   };

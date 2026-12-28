@@ -131,7 +131,7 @@ function validHostIntent(input: { provider: string; action: string; authority?: 
   const actions: Record<Extract<CredentialBrokerAuthority, { kind: "internal-service" }>["service"], string[]> = {
     "slack-channel-runtime": ["socket_mode.connect"],
     "slack-delivery": ["chat.postMessage", "chat.postEphemeral", "chat.update", "files.getUploadURLExternal"],
-    "identity-link": ["chat.postMessage", "users.info"],
+    "identity-link": ["chat.postMessage", "chat.postEphemeral", "users.info"],
     "approval-delivery": ["chat.update"],
   };
   return actions[input.authority.service]?.includes(input.action) === true;

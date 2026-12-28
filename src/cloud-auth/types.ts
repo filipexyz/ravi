@@ -26,6 +26,12 @@ export interface CloudCredentials {
   organization?: CloudAuthOrganization | null;
   createdAt: string;
   updatedAt: string;
+  /**
+   * Names one login (one `ravi login`), not the machine: minted when the Console accepts the login, carried by every renewal
+   * of it and never by another login saved next to it. It is what tells the logout "this login" from "another login of this
+   * installation". Absent on a login saved before it existed (such a login is told apart by account id or token only).
+   */
+  loginId?: string;
 }
 
 export const CLOUD_AUTH_BACKENDS = ["file", "libsecret", "keychain"] as const;

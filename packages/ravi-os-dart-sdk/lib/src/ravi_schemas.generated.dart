@@ -65713,7 +65713,7 @@ class RaviSchemas {
     },
     "noCascade": {
       "default": false,
-      "description": "Do not revoke descendant contexts (use only for narrow rotation; emits a loud warning)",
+      "description": "Do not cascade the revoke through this context's lineage (narrow rotation only; warns). Ordinary child keys may stay authenticated; actor projections end with their source turn, bridge keys with their authorization",
       "type": "boolean"
     },
     "reason": {
@@ -68453,7 +68453,7 @@ class RaviSchemas {
       "type": "string"
     },
     "user": {
-      "description": "Slack user who will provide the credential privately",
+      "description": "Slack user who will provide the credential privately (Slack only)",
       "type": "string"
     }
   },
@@ -68469,16 +68469,25 @@ class RaviSchemas {
   "additionalProperties": false,
   "properties": {
     "delivery": {
-      "const": "ephemeral",
+      "enum": [
+        "ephemeral",
+        "link"
+      ],
       "type": "string"
     },
     "expiresAt": {
       "type": "number"
     },
+    "keyFingerprint": {
+      "type": "string"
+    },
     "requestId": {
       "type": "string"
     },
     "target": {
+      "type": "string"
+    },
+    "url": {
       "type": "string"
     }
   },
@@ -68501,7 +68510,7 @@ class RaviSchemas {
       "type": "string"
     },
     "target": {
-      "description": "remote:<destination>:<KEY>",
+      "description": "The request target: remote:<destination>:<KEY>, or any target of a link request",
       "type": "string"
     }
   },
@@ -71599,7 +71608,7 @@ class RaviSchemas {
       "type": "string"
     },
     "at": {
-      "description": "One-shot time (e.g., 2025-02-01T15:00)",
+      "description": "One-shot time (e.g., 2025-02-01T15:00). Without an offset it is read in --tz, or, when --tz is absent, in the timezone of the process running the command (the gateway host for a gateway call); an explicit offset (Z, -03:00) always wins",
       "type": "string"
     },
     "cron": {
@@ -71663,7 +71672,7 @@ class RaviSchemas {
       "type": "string"
     },
     "tz": {
-      "description": "Timezone (e.g., America/Sao_Paulo)",
+      "description": "Timezone for --cron and for an --at time without an offset (e.g., America/Sao_Paulo)",
       "type": "string"
     },
     "visible": {
@@ -73339,12 +73348,24 @@ class RaviSchemas {
       "description": "Additional provenance only; never authority",
       "type": "string"
     },
+    "chosen": {
+      "description": "The option chosen, by id, from the question's structured choice; records that option's full text",
+      "type": "string"
+    },
+    "confirmRisk": {
+      "description": "Needed with --chosen when the option's risk is irreversible or unknown: its full effect was read",
+      "type": "boolean"
+    },
     "execute": {
       "description": "Required for a thread: queues work in the waiting session",
       "type": "boolean"
     },
     "id": {
       "description": "Decision id from ask/list",
+      "type": "string"
+    },
+    "revision": {
+      "description": "Required with --chosen: the revision whose options you read (decisions show); a question asked again since refuses the answer",
       "type": "string"
     },
     "scope": {
@@ -73395,6 +73416,16 @@ class RaviSchemas {
             }
           ]
         },
+        "answerChoiceId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "answeredAt": {
           "anyOf": [
             {
@@ -73433,6 +73464,97 @@ class RaviSchemas {
         },
         "blocks": {
           "type": "boolean"
+        },
+        "choice": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "single",
+                    "yes_no"
+                  ],
+                  "type": "string"
+                },
+                "options": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "fullText": {
+                        "type": "string"
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "label": {
+                        "type": "string"
+                      },
+                      "risk": {
+                        "enum": [
+                          "none",
+                          "irreversible",
+                          "unknown"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "label",
+                      "fullText",
+                      "risk"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "question": {
+                  "type": "string"
+                },
+                "recommendation": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "optionId": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "text": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "text",
+                        "optionId"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "question",
+                "options",
+                "recommendation"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "createdAt": {
           "type": "number"
@@ -73589,10 +73711,12 @@ class RaviSchemas {
         "ownerType",
         "ownerId",
         "ask",
+        "choice",
         "askedBy",
         "askedAt",
         "revisedAt",
         "answer",
+        "answerChoiceId",
         "answeredBy",
         "answeredAt",
         "blocks",
@@ -73701,6 +73825,10 @@ class RaviSchemas {
       "description": "Blocks work; a human-owned task decision derives parked",
       "type": "boolean"
     },
+    "choiceJson": {
+      "description": "Structured choice instead of --ask (thread decisions); the question text is generated from it. kind single|yes_no (yes_no: 2 options), 2-6 options, label <= 70 and the start of fullText (<= 500), risk none|irreversible|unknown (absent = unknown), recommendation.optionId optional; the whole generated question fits 2900 characters; no invisible, control or direction characters (visible emoji pass: a zero-width joiner between pictographs, a variation selector right after a pictograph, keycaps; tag characters never). Example: {\"kind\":\"single\",\"question\":\"Faço o deploy hoje?\",\"options\":[{\"id\":\"hoje\",\"label\":\"Sim, hoje\",\"fullText\":\"Sim, hoje às 22h\",\"risk\":\"irreversible\"},{\"id\":\"esperar\",\"label\":\"Esperar\",\"risk\":\"none\"}],\"recommendation\":{\"text\":\"Esperar a revisão\",\"optionId\":\"esperar\"}}",
+      "type": "string"
+    },
     "execute": {
       "description": "Required for a thread: publishes the question",
       "type": "boolean"
@@ -73750,6 +73878,16 @@ class RaviSchemas {
             }
           ]
         },
+        "answerChoiceId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "answeredAt": {
           "anyOf": [
             {
@@ -73788,6 +73926,97 @@ class RaviSchemas {
         },
         "blocks": {
           "type": "boolean"
+        },
+        "choice": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "single",
+                    "yes_no"
+                  ],
+                  "type": "string"
+                },
+                "options": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "fullText": {
+                        "type": "string"
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "label": {
+                        "type": "string"
+                      },
+                      "risk": {
+                        "enum": [
+                          "none",
+                          "irreversible",
+                          "unknown"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "label",
+                      "fullText",
+                      "risk"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "question": {
+                  "type": "string"
+                },
+                "recommendation": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "optionId": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "text": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "text",
+                        "optionId"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "question",
+                "options",
+                "recommendation"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "createdAt": {
           "type": "number"
@@ -73944,10 +74173,12 @@ class RaviSchemas {
         "ownerType",
         "ownerId",
         "ask",
+        "choice",
         "askedBy",
         "askedAt",
         "revisedAt",
         "answer",
+        "answerChoiceId",
         "answeredBy",
         "answeredAt",
         "blocks",
@@ -74099,6 +74330,16 @@ class RaviSchemas {
               }
             ]
           },
+          "answerChoiceId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "answeredAt": {
             "anyOf": [
               {
@@ -74137,6 +74378,97 @@ class RaviSchemas {
           },
           "blocks": {
             "type": "boolean"
+          },
+          "choice": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "single",
+                      "yes_no"
+                    ],
+                    "type": "string"
+                  },
+                  "options": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "fullText": {
+                          "type": "string"
+                        },
+                        "id": {
+                          "type": "string"
+                        },
+                        "label": {
+                          "type": "string"
+                        },
+                        "risk": {
+                          "enum": [
+                            "none",
+                            "irreversible",
+                            "unknown"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "label",
+                        "fullText",
+                        "risk"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "question": {
+                    "type": "string"
+                  },
+                  "recommendation": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "optionId": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "text": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "text",
+                          "optionId"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "kind",
+                  "question",
+                  "options",
+                  "recommendation"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "createdAt": {
             "type": "number"
@@ -74293,10 +74625,12 @@ class RaviSchemas {
           "ownerType",
           "ownerId",
           "ask",
+          "choice",
           "askedBy",
           "askedAt",
           "revisedAt",
           "answer",
+          "answerChoiceId",
           "answeredBy",
           "answeredAt",
           "blocks",
@@ -74415,6 +74749,16 @@ class RaviSchemas {
             }
           ]
         },
+        "answerChoiceId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "answeredAt": {
           "anyOf": [
             {
@@ -74453,6 +74797,97 @@ class RaviSchemas {
         },
         "blocks": {
           "type": "boolean"
+        },
+        "choice": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "single",
+                    "yes_no"
+                  ],
+                  "type": "string"
+                },
+                "options": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "fullText": {
+                        "type": "string"
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "label": {
+                        "type": "string"
+                      },
+                      "risk": {
+                        "enum": [
+                          "none",
+                          "irreversible",
+                          "unknown"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "label",
+                      "fullText",
+                      "risk"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "question": {
+                  "type": "string"
+                },
+                "recommendation": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "optionId": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "text": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "text",
+                        "optionId"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "question",
+                "options",
+                "recommendation"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "createdAt": {
           "type": "number"
@@ -74609,10 +75044,12 @@ class RaviSchemas {
         "ownerType",
         "ownerId",
         "ask",
+        "choice",
         "askedBy",
         "askedAt",
         "revisedAt",
         "answer",
+        "answerChoiceId",
         "answeredBy",
         "answeredAt",
         "blocks",
@@ -74749,6 +75186,16 @@ class RaviSchemas {
             }
           ]
         },
+        "answerChoiceId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "answeredAt": {
           "anyOf": [
             {
@@ -74787,6 +75234,97 @@ class RaviSchemas {
         },
         "blocks": {
           "type": "boolean"
+        },
+        "choice": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "single",
+                    "yes_no"
+                  ],
+                  "type": "string"
+                },
+                "options": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "fullText": {
+                        "type": "string"
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "label": {
+                        "type": "string"
+                      },
+                      "risk": {
+                        "enum": [
+                          "none",
+                          "irreversible",
+                          "unknown"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "label",
+                      "fullText",
+                      "risk"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "question": {
+                  "type": "string"
+                },
+                "recommendation": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "optionId": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "text": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "text",
+                        "optionId"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "question",
+                "options",
+                "recommendation"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "createdAt": {
           "type": "number"
@@ -74943,10 +75481,12 @@ class RaviSchemas {
         "ownerType",
         "ownerId",
         "ask",
+        "choice",
         "askedBy",
         "askedAt",
         "revisedAt",
         "answer",
+        "answerChoiceId",
         "answeredBy",
         "answeredAt",
         "blocks",
@@ -75079,6 +75619,16 @@ class RaviSchemas {
             }
           ]
         },
+        "answerChoiceId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "answeredAt": {
           "anyOf": [
             {
@@ -75117,6 +75667,97 @@ class RaviSchemas {
         },
         "blocks": {
           "type": "boolean"
+        },
+        "choice": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "single",
+                    "yes_no"
+                  ],
+                  "type": "string"
+                },
+                "options": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "fullText": {
+                        "type": "string"
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "label": {
+                        "type": "string"
+                      },
+                      "risk": {
+                        "enum": [
+                          "none",
+                          "irreversible",
+                          "unknown"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "label",
+                      "fullText",
+                      "risk"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "question": {
+                  "type": "string"
+                },
+                "recommendation": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "optionId": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "text": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "text",
+                        "optionId"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "question",
+                "options",
+                "recommendation"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "createdAt": {
           "type": "number"
@@ -75273,10 +75914,12 @@ class RaviSchemas {
         "ownerType",
         "ownerId",
         "ask",
+        "choice",
         "askedBy",
         "askedAt",
         "revisedAt",
         "answer",
+        "answerChoiceId",
         "answeredBy",
         "answeredAt",
         "blocks",
@@ -75401,11 +76044,75 @@ class RaviSchemas {
         "type": "object"
       },
       "type": "array"
+    },
+    "presentationSummary": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "counts": {
+              "additionalProperties": false,
+              "properties": {
+                "closed": {
+                  "type": "number"
+                },
+                "failed": {
+                  "type": "number"
+                },
+                "pending": {
+                  "type": "number"
+                },
+                "sending": {
+                  "type": "number"
+                },
+                "sent": {
+                  "type": "number"
+                },
+                "unknown": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "pending",
+                "sending",
+                "sent",
+                "closed",
+                "unknown",
+                "failed"
+              ],
+              "type": "object"
+            },
+            "guidance": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "revision": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "revision",
+            "counts",
+            "guidance"
+          ],
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "required": [
     "decision",
     "deliveries",
+    "presentationSummary",
     "history"
   ],
   "type": "object"
@@ -75474,6 +76181,16 @@ class RaviSchemas {
             }
           ]
         },
+        "answerChoiceId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "answeredAt": {
           "anyOf": [
             {
@@ -75512,6 +76229,97 @@ class RaviSchemas {
         },
         "blocks": {
           "type": "boolean"
+        },
+        "choice": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "single",
+                    "yes_no"
+                  ],
+                  "type": "string"
+                },
+                "options": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "fullText": {
+                        "type": "string"
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "label": {
+                        "type": "string"
+                      },
+                      "risk": {
+                        "enum": [
+                          "none",
+                          "irreversible",
+                          "unknown"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "label",
+                      "fullText",
+                      "risk"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "question": {
+                  "type": "string"
+                },
+                "recommendation": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "optionId": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "text": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "text",
+                        "optionId"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "question",
+                "options",
+                "recommendation"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "createdAt": {
           "type": "number"
@@ -75668,10 +76476,12 @@ class RaviSchemas {
         "ownerType",
         "ownerId",
         "ask",
+        "choice",
         "askedBy",
         "askedAt",
         "revisedAt",
         "answer",
+        "answerChoiceId",
         "answeredBy",
         "answeredAt",
         "blocks",
@@ -103935,7 +104745,8 @@ class RaviSchemas {
             "enum": [
               "planned",
               "applied",
-              "unchanged"
+              "unchanged",
+              "blocked"
             ],
             "type": "string"
           },
@@ -104474,7 +105285,8 @@ class RaviSchemas {
             "enum": [
               "planned",
               "applied",
-              "unchanged"
+              "unchanged",
+              "blocked"
             ],
             "type": "string"
           },
@@ -106251,7 +107063,8 @@ class RaviSchemas {
             "enum": [
               "planned",
               "applied",
-              "unchanged"
+              "unchanged",
+              "blocked"
             ],
             "type": "string"
           },
@@ -106699,6 +107512,14 @@ class RaviSchemas {
     "pr": {
       "additionalProperties": false,
       "properties": {
+        "bodyHead": {
+          "enum": [
+            "current",
+            "stale",
+            "unmarked"
+          ],
+          "type": "string"
+        },
         "number": {
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991,
@@ -109300,6 +110121,352 @@ class RaviSchemas {
 }
 ''';
 
+  static const runtimeCredentialsRenameInputSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "execute": {
+      "description": "Apply the rename; without it only the before/after is shown",
+      "type": "boolean"
+    },
+    "id": {
+      "description": "Credential id",
+      "type": "string"
+    },
+    "label": {
+      "description": "New label (no secrets; unique per runtime provider; max 80 characters)",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "label"
+  ],
+  "type": "object"
+}
+''';
+
+  static const runtimeCredentialsRenameReturnSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "credential": {
+      "additionalProperties": false,
+      "properties": {
+        "agentAllowlist": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "authMethod": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "authProfileRef": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "bindings": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "remoteForward": {
+                "type": "boolean"
+              },
+              "secretRef": {
+                "type": "string"
+              },
+              "sensitive": {
+                "type": "boolean"
+              },
+              "sourceHint": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "sourceKind": {
+                "type": "string"
+              },
+              "targetKind": {
+                "type": "string"
+              },
+              "targetName": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "sourceKind",
+              "targetKind",
+              "targetName",
+              "secretRef",
+              "sourceHint",
+              "sensitive",
+              "remoteForward"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "number"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "fingerprint": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "lastErrorCode": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lastErrorMessageRedacted": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lastErrorReason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "modelAllowlist": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "modelDenylist": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "notes": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "priority": {
+          "type": "number"
+        },
+        "remoteForwardEnvKeys": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "resetAt": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "runtimeProvider": {
+          "type": "string"
+        },
+        "sensitiveEnvKeys": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "sessionCompatibilityKey": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sourceKind": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "type": "string"
+        },
+        "strategyHint": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "taskProfileAllowlist": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "updatedAt": {
+          "type": "number"
+        },
+        "upstreamProvider": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "weight": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "runtimeProvider",
+        "upstreamProvider",
+        "modelAllowlist",
+        "modelDenylist",
+        "agentAllowlist",
+        "taskProfileAllowlist",
+        "priority",
+        "weight",
+        "enabled",
+        "status",
+        "authMethod",
+        "sourceKind",
+        "strategyHint",
+        "sessionCompatibilityKey",
+        "authProfileRef",
+        "fingerprint",
+        "sensitiveEnvKeys",
+        "remoteForwardEnvKeys",
+        "lastErrorCode",
+        "lastErrorReason",
+        "lastErrorMessageRedacted",
+        "resetAt",
+        "notes",
+        "createdAt",
+        "updatedAt",
+        "bindings"
+      ],
+      "type": "object"
+    },
+    "executed": {
+      "type": "boolean"
+    },
+    "notices": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "rename": {
+      "additionalProperties": false,
+      "properties": {
+        "changed": {
+          "type": "boolean"
+        },
+        "credentialId": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "previousLabel": {
+          "type": "string"
+        },
+        "runtimeProvider": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "credentialId",
+        "runtimeProvider",
+        "previousLabel",
+        "label",
+        "changed"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "executed",
+    "rename",
+    "notices",
+    "credential"
+  ],
+  "type": "object"
+}
+''';
+
   static const runtimeCredentialsResetHealthInputSchema = r'''
 {
   "additionalProperties": false,
@@ -109521,6 +110688,275 @@ class RaviSchemas {
       "type": "number"
     }
   },
+  "type": "object"
+}
+''';
+
+  static const runtimeCredentialsUsageInputSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "description": "Credential id (default: every credential, up to 500)",
+      "type": "string"
+    }
+  },
+  "type": "object"
+}
+''';
+
+  static const runtimeCredentialsUsageReturnSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "total": {
+      "type": "number"
+    },
+    "truncated": {
+      "type": "boolean"
+    },
+    "usage": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "account": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "email": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "type": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "type",
+                  "email"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "checkedAt": {
+            "type": "number"
+          },
+          "credentialId": {
+            "type": "string"
+          },
+          "credits": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "balance": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "hasCredits": {
+                    "type": "boolean"
+                  },
+                  "unlimited": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "hasCredits",
+                  "unlimited",
+                  "balance"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "code": {
+                    "enum": [
+                      "unsupported",
+                      "disabled",
+                      "secret_unavailable",
+                      "provider_rate_limited",
+                      "provider_auth_rejected",
+                      "provider_error",
+                      "unknown_shape",
+                      "timeout"
+                    ],
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "retryAfterMs": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "retryable": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message",
+                  "retryable",
+                  "retryAfterMs"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "label": {
+            "type": "string"
+          },
+          "limitReached": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "plan": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "provider": {
+            "type": "string"
+          },
+          "source": {
+            "const": "provider-live",
+            "type": "string"
+          },
+          "usageAllowed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "windows": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "resetAt": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "usedPercent": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "windowMinutes": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "name",
+                "usedPercent",
+                "windowMinutes",
+                "resetAt"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "credentialId",
+          "label",
+          "provider",
+          "source",
+          "checkedAt",
+          "account",
+          "plan",
+          "windows",
+          "usageAllowed",
+          "limitReached",
+          "credits",
+          "error"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "total",
+    "truncated",
+    "usage"
+  ],
   "type": "object"
 }
 ''';
@@ -114099,6 +115535,9 @@ class RaviSchemas {
             "invited": {
               "type": "number"
             },
+            "seedDelivered": {
+              "type": "boolean"
+            },
             "sessionKey": {
               "type": "string"
             },
@@ -114111,7 +115550,8 @@ class RaviSchemas {
             "sessionKey",
             "sessionName",
             "invited",
-            "inviteFailed"
+            "inviteFailed",
+            "seedDelivered"
           ],
           "type": "object"
         },
@@ -117377,6 +118817,10 @@ class RaviSchemas {
     "reason": {
       "description": "What the parent did (for example: review dispatched)",
       "type": "string"
+    },
+    "redundantWith": {
+      "description": "Close a decision wait whose question another decision of the same thread already carries (open or answered). Nothing is answered and nothing reaches the thread; the reason recorded is fixed, so --reason is refused with it",
+      "type": "string"
     }
   },
   "required": [
@@ -117422,6 +118866,10 @@ class RaviSchemas {
       "description": "Also list closed handoffs (acknowledged, superseded, expired), newest 100, to audit how each wait ended",
       "type": "boolean"
     },
+    "audit": {
+      "description": "Read the PR of each open wait (at most 30 PRs within 20 s) and report the waits that outlived it: PR merged or closed, or a head the PR no longer has. Reads only and closes nothing: the parent closes a wait (handoff-ack); the reconciler closes only a review or merge wait whose PR ended",
+      "type": "boolean"
+    },
     "session": {
       "description": "Only handoffs waiting on this parent session (defaults to all)",
       "type": "string"
@@ -117435,6 +118883,100 @@ class RaviSchemas {
 {
   "additionalProperties": false,
   "properties": {
+    "audit": {
+      "additionalProperties": false,
+      "properties": {
+        "counts": {
+          "additionalProperties": false,
+          "properties": {
+            "headMoved": {
+              "type": "number"
+            },
+            "live": {
+              "type": "number"
+            },
+            "prEnded": {
+              "type": "number"
+            },
+            "unread": {
+              "type": "number"
+            },
+            "untied": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "live",
+            "prEnded",
+            "headMoved",
+            "untied",
+            "unread"
+          ],
+          "type": "object"
+        },
+        "findings": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "handoffId": {
+                "type": "string"
+              },
+              "pr": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "reason": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "verdict": {
+                "enum": [
+                  "live",
+                  "pr-ended",
+                  "head-moved",
+                  "untied",
+                  "unread"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "handoffId",
+              "verdict",
+              "pr",
+              "reason"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "prsRead": {
+          "type": "number"
+        },
+        "readFailures": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "prsRead",
+        "readFailures",
+        "counts",
+        "findings"
+      ],
+      "type": "object"
+    },
     "handoffs": {
       "items": {
         "additionalProperties": false,
@@ -117461,6 +119003,16 @@ class RaviSchemas {
           },
           "ageMin": {
             "type": "number"
+          },
+          "decisionId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "id": {
             "type": "string"
@@ -117572,7 +119124,8 @@ class RaviSchemas {
           "ownerEscalatedAt",
           "status",
           "acknowledgedAt",
-          "ackReason"
+          "ackReason",
+          "decisionId"
         ],
         "type": "object"
       },
@@ -119527,7 +121080,11 @@ class RaviSchemas {
       "type": "string"
     },
     "awaiting": {
-      "description": "Declare that this thread now waits for the parent: review, decision, merge, dispatch, instruction. The parent is reminded after 15 min and the owner told once after 45 min until the parent acts on this thread",
+      "description": "Declare that this thread now waits for the parent: review, decision, merge, dispatch, instruction. The parent is reminded after 15 min until it acts on this thread; the owner is told once after 45 min only if the parent could not be reminded",
+      "type": "string"
+    },
+    "choiceJson": {
+      "description": "With --awaiting decision, use instead of --ask/--options/--recommend. A recommendation requires optionId. Its text may explain the choice but cannot name a different option verbatim. Risk \"none\" becomes \"unknown\" so the owner always confirms. Example: {\"kind\":\"single\",\"question\":\"Faço o deploy hoje?\",\"options\":[{\"id\":\"hoje\",\"label\":\"Sim, hoje\",\"fullText\":\"Sim, hoje às 22h\",\"risk\":\"irreversible\"},{\"id\":\"esperar\",\"label\":\"Esperar\",\"risk\":\"none\"}],\"recommendation\":{\"text\":\"Esperar a revisão\",\"optionId\":\"esperar\"}}",
       "type": "string"
     },
     "message": {
@@ -119543,7 +121100,7 @@ class RaviSchemas {
       "type": "string"
     },
     "recommend": {
-      "description": "With --awaiting decision and --ask: what this thread recommends",
+      "description": "With --awaiting decision and --ask, copy the exact text of one unique option when there are two or more choices. If a label cannot fit, omit --recommend or use --choice-json with short labels.",
       "type": "string"
     },
     "ref": {
@@ -119761,6 +121318,69 @@ class RaviSchemas {
                 "model",
                 "publishPending",
                 "gate"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "lenses": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "lens": {
+                        "enum": [
+                          "security",
+                          "correctness"
+                        ],
+                        "type": "string"
+                      },
+                      "requestId": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "lens",
+                      "requestId"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "pending": {
+                  "items": {
+                    "enum": [
+                      "security",
+                      "correctness"
+                    ],
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "status": {
+                  "const": "partial",
+                  "type": "string"
+                },
+                "uncertain": {
+                  "items": {
+                    "enum": [
+                      "security",
+                      "correctness"
+                    ],
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "status",
+                "reason",
+                "lenses",
+                "pending",
+                "uncertain"
               ],
               "type": "object"
             },
@@ -120017,7 +121637,7 @@ class RaviSchemas {
       "type": "boolean"
     },
     "force": {
-      "description": "Resume even if the session was served later or the request expired (also after the daemon closed it)",
+      "description": "Override supersession or expiry for ordinary requests. Cannot renew an expired first instruction or detach a supplement.",
       "type": "boolean"
     },
     "item": {
@@ -123400,6 +125020,16 @@ class RaviSchemas {
         "requestId": {
           "type": "string"
         },
+        "rootIssue": {
+          "enum": [
+            "refused",
+            "suppressed",
+            "unconfirmed",
+            "retrying",
+            "conflict"
+          ],
+          "type": "string"
+        },
         "runtime": {
           "additionalProperties": false,
           "properties": {
@@ -124342,6 +125972,16 @@ class RaviSchemas {
         "requestId": {
           "type": "string"
         },
+        "rootIssue": {
+          "enum": [
+            "refused",
+            "suppressed",
+            "unconfirmed",
+            "retrying",
+            "conflict"
+          ],
+          "type": "string"
+        },
         "runtime": {
           "additionalProperties": false,
           "properties": {
@@ -124678,8 +126318,24 @@ class RaviSchemas {
       "description": "Include closed threads",
       "type": "boolean"
     },
+    "audit": {
+      "description": "Judge every open thread, all pages, against its PR (the PR and SHA of a review the runtime opened, or else the PR its open wait names): live, pr-ended, head-moved, untied, unread, or target-conflict when a review's wait names another PR. Reads at most 30 PRs within 20 s; changes nothing",
+      "type": "boolean"
+    },
+    "limit": {
+      "description": "Threads per page, newest first (1-500, default 50)",
+      "type": "string"
+    },
+    "offset": {
+      "description": "Skip this many threads of the state before the page (default 0)",
+      "type": "string"
+    },
     "session": {
       "description": "Explicit session (defaults to current session)",
+      "type": "string"
+    },
+    "state": {
+      "description": "Which threads to list: open (default), closed or all (--all is all)",
       "type": "string"
     }
   },
@@ -124691,8 +126347,157 @@ class RaviSchemas {
 {
   "additionalProperties": false,
   "properties": {
+    "audit": {
+      "additionalProperties": false,
+      "properties": {
+        "counts": {
+          "additionalProperties": false,
+          "properties": {
+            "headMoved": {
+              "type": "number"
+            },
+            "live": {
+              "type": "number"
+            },
+            "prEnded": {
+              "type": "number"
+            },
+            "targetConflict": {
+              "type": "number"
+            },
+            "unread": {
+              "type": "number"
+            },
+            "untied": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "live",
+            "prEnded",
+            "headMoved",
+            "untied",
+            "unread",
+            "targetConflict"
+          ],
+          "type": "object"
+        },
+        "findings": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "childSessionName": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "pr": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "reason": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "requestId": {
+                "type": "string"
+              },
+              "title": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "verdict": {
+                "enum": [
+                  "live",
+                  "pr-ended",
+                  "head-moved",
+                  "untied",
+                  "unread",
+                  "target-conflict"
+                ],
+                "type": "string"
+              },
+              "via": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "wait",
+                      "review"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "requestId",
+              "childSessionName",
+              "title",
+              "via",
+              "verdict",
+              "pr",
+              "reason"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "openTotal": {
+          "type": "number"
+        },
+        "prsRead": {
+          "type": "number"
+        },
+        "readFailures": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "openTotal",
+        "prsRead",
+        "readFailures",
+        "counts",
+        "findings"
+      ],
+      "type": "object"
+    },
     "includeClosed": {
       "type": "boolean"
+    },
+    "limit": {
+      "type": "number"
+    },
+    "offset": {
+      "type": "number"
+    },
+    "openTotal": {
+      "type": "number"
     },
     "parentSession": {
       "additionalProperties": false,
@@ -124709,6 +126514,14 @@ class RaviSchemas {
         "sessionName"
       ],
       "type": "object"
+    },
+    "state": {
+      "enum": [
+        "open",
+        "closed",
+        "all"
+      ],
+      "type": "string"
     },
     "threads": {
       "items": {
@@ -125160,6 +126973,16 @@ class RaviSchemas {
           "requestId": {
             "type": "string"
           },
+          "rootIssue": {
+            "enum": [
+              "refused",
+              "suppressed",
+              "unconfirmed",
+              "retrying",
+              "conflict"
+            ],
+            "type": "string"
+          },
           "runtime": {
             "additionalProperties": false,
             "properties": {
@@ -125476,11 +127299,19 @@ class RaviSchemas {
         "type": "object"
       },
       "type": "array"
+    },
+    "total": {
+      "type": "number"
     }
   },
   "required": [
     "parentSession",
     "includeClosed",
+    "state",
+    "limit",
+    "offset",
+    "total",
+    "openTotal",
     "threads"
   ],
   "type": "object"
@@ -139056,6 +140887,121 @@ class RaviSchemas {
     "source",
     "items",
     "pagination"
+  ],
+  "type": "object"
+}
+''';
+
+  static const slackFilesReadInputSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "channel": {
+      "description": "Ravi channel config",
+      "type": "string"
+    },
+    "maxBytes": {
+      "description": "Largest content to download (default 1000000, max 10000000)",
+      "type": "string"
+    },
+    "ref": {
+      "description": "File or canvas ID (F...) or a slack.com /docs/ or /files/ link",
+      "type": "string"
+    }
+  },
+  "required": [
+    "ref"
+  ],
+  "type": "object"
+}
+''';
+
+  static const slackFilesReadReturnSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "connection": {
+      "type": "string"
+    },
+    "item": {
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "enum": [
+            "text",
+            "omitted_binary",
+            "omitted_external",
+            "omitted_no_download_url",
+            "omitted_untrusted_origin",
+            "omitted_too_large",
+            "omitted_download_failed"
+          ],
+          "type": "string"
+        },
+        "contentNote": {
+          "type": "string"
+        },
+        "contentTrust": {
+          "const": "untrusted_data",
+          "type": "string"
+        },
+        "filetype": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "canvas",
+            "file"
+          ],
+          "type": "string"
+        },
+        "mimetype": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "permalink": {
+          "type": "string"
+        },
+        "size": {
+          "type": "number"
+        },
+        "text": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "contentTrust",
+        "content"
+      ],
+      "type": "object"
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "provider": {
+      "const": "slack",
+      "type": "string"
+    },
+    "source": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "ok",
+    "provider",
+    "connection",
+    "source",
+    "item"
   ],
   "type": "object"
 }

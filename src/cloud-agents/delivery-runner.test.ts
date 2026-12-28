@@ -10,7 +10,12 @@ import {
   dbPendingCloudChatQuestion,
 } from "./chat-db.js";
 import type { CloudChatTarget } from "./chat-target.js";
-import { acceptCloudInboxItem, CLOUD_DELIVERY_MAX_ATTEMPTS, CloudDeliveryRunner } from "./delivery-runner.js";
+import {
+  acceptCloudInboxItem,
+  CLOUD_DELIVERY_MAX_ATTEMPTS,
+  CloudDeliveryRunner,
+  type CloudInformSource,
+} from "./delivery-runner.js";
 import {
   createFakeCloudConsole,
   type FakeCloudConsole,
@@ -91,7 +96,7 @@ interface SetupOptions {
 
 function setup(fake: FakeCloudConsole, options: SetupOptions = {}) {
   let offset = 0;
-  const informs: Array<{ session: string; prompt: string; messageId: string; source: CloudChatTarget | null }> = [];
+  const informs: Array<{ session: string; prompt: string; messageId: string; source: CloudInformSource | null }> = [];
   const sent: Array<{ target: CloudChatTarget; message: Record<string, unknown> }> = [];
   const cards: Array<{ threadKey: string; status: string; summary: string | null }> = [];
   const runner = new CloudDeliveryRunner({
@@ -163,6 +168,7 @@ describe("CloudDeliveryRunner", () => {
     expect(informs[0]).toMatchObject({ session: "dev-main", messageId: `cloud-delivery:${item.eventId}` });
     expect(informs[0]!.prompt).toContain("Esta run custou R$ 0,42 (US$ 0,08).");
     expect(informs[0]!.prompt).toContain("report.md");
+    expect(informs[0]!.source).toMatchObject({ actorType: "system" });
     expect(fake.writes().map((request) => [request.path, request.body])).toEqual([
       ["/runs/run_1/delivered", { kind: "result" }],
     ]);
@@ -384,7 +390,7 @@ describe("CloudDeliveryRunner", () => {
     const same = setup(fake);
     acceptCloudInboxItem(inboxItem("cloud_agents.run.result", { ...RESULT, delivery }));
     await same.runner.tickOnce();
-    expect(same.informs[0]!.source).toEqual(WHATSAPP_CHAT);
+    expect(same.informs[0]!.source).toEqual({ ...WHATSAPP_CHAT, actorType: "system" });
   });
 
   it("run.thread: updates the card; the binding ends with the run", async () => {

@@ -139,6 +139,12 @@ public struct RaviContractErrorPayload: Decodable, Sendable, Equatable {
         details[key.stringValue] = projected
       }
     }
+    // Denial stage identifier (e.g. `terminal_only`); anything else is dropped, never echoed.
+    if let stage = try? container.decode(String.self, forKey: RaviErrorCodingKey("stage")),
+      stage.range(of: "^[a-z][a-z0-9_]{0,63}$", options: .regularExpression) != nil
+    {
+      details["stage"] = .string(stage)
+    }
     if let cause { details["cause"] = .string(cause) }
     if let context { details["context"] = context.json }
     self.details = details

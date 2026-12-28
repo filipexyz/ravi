@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 
 import type { SessionEntry } from "../router/types.js";
 import {
@@ -13,6 +13,7 @@ import {
   type SessionCloneProvisionInput,
   validateSessionCloneName,
 } from "./clone.js";
+import { logger } from "../utils/logger.js";
 import { buildSessionRecap, type SessionRecap } from "./recap.js";
 
 function origin(overrides: Partial<SessionEntry> = {}): SessionEntry {
@@ -287,6 +288,7 @@ describe("runSessionClone", () => {
       sessionName: "pesquisa",
       invited: 1,
       inviteFailed: false,
+      seedDelivered: true,
     });
     // The origin is not touched.
     expect(before).toEqual(origin());
@@ -330,19 +332,45 @@ describe("runSessionClone", () => {
     expect(recorded.seeds).toEqual([]);
   });
 
-  it("says the chat exists when only the seed failed", async () => {
-    const { deps } = fakes({
+  it("returns the clone, not a refusal, when the chat and the session exist and only the seed failed (ravi-music)", async () => {
+    const { deps, recorded } = fakes({
       publishSeed: async () => {
         throw new Error("queue down");
       },
     });
+    const plan = await runSessionClone(
+      { origin: origin(), name: "x", messages: 20, inviteActorIds: [], execute: true },
+      deps,
+    );
+    expect(plan.status).toBe("cloned");
+    expect(plan.clone).toEqual({
+      chatId: "room-2",
+      sessionKey: "agent:main:testchat:group:room-2",
+      sessionName: "x",
+      invited: 0,
+      inviteFailed: false,
+      seedDelivered: false,
+    });
+    expect(recorded.provisions).toHaveLength(1);
+    expect(recorded.created).toHaveLength(1);
+  });
+
+  it("logs the cause of an unconfirmed seed", async () => {
+    const warn = spyOn(Object.getPrototypeOf(logger), "warn");
     try {
+      const cause = new Error("queue down");
+      const { deps } = fakes({
+        publishSeed: async () => {
+          throw cause;
+        },
+      });
       await runSessionClone({ origin: origin(), name: "x", messages: 20, inviteActorIds: [], execute: true }, deps);
-      throw new Error("expected failure");
-    } catch (error) {
-      expect(error).toBeInstanceOf(SessionCloneError);
-      expect((error as SessionCloneError).message).toContain("room-2");
-      expect((error as SessionCloneError).message).toContain("exist");
+      const logged = warn.mock.calls.find(
+        ([message]) => message === "Clone seed not confirmed; the chat and the session exist",
+      );
+      expect((logged?.[1] as { error?: unknown } | undefined)?.error).toBe(cause);
+    } finally {
+      warn.mockRestore();
     }
   });
 });

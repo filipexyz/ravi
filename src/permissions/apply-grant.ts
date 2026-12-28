@@ -18,8 +18,9 @@ import { addContactTag, getContactById, type ContactPolicyActor } from "../conta
 import { getDb } from "../router/router-db.js";
 import { revokeLiveRuntimeContextsForPermissionProfile } from "../runtime/context-registry.js";
 import { dbCreateTagDefinition, dbGetTagDefinition, dbUpdateTagDefinition, normalizeTagSlug } from "../tags/index.js";
+import type { TagDefinition } from "../tags/types.js";
 import { ensureAgentRuntimeCapability } from "./agent-default-capabilities-provider.js";
-import { runApprovedBreakGlassGrant } from "./break-glass.js";
+import { isAdminProfileSlug, isBreakGlassCapability, runApprovedBreakGlassGrant } from "./break-glass.js";
 import {
   formatCanonicalCapability,
   normalizeAuthorizationCapabilityInput,
@@ -71,9 +72,17 @@ export const ADMIN_PERMISSION_PROFILES: readonly string[] = [
 
 export const FULL_ACCESS_PROFILE = "permission-admin";
 
+/**
+ * One identity for a built-in admin profile, in every spelling the CLI and the contact-policy provider accept
+ * (`admin`, `Admin.`, `admin_`, `OWNER`): resolving its capabilities, planning its definition and the
+ * upsert all ask this.
+ */
 export function isAdminPermissionProfile(profileSlug: string): boolean {
-  return ADMIN_PERMISSION_PROFILES.includes(profileSlug);
+  return ADMIN_PERMISSION_PROFILES.includes(profileSlug) || isAdminProfileSlug(profileSlug);
 }
+
+/** What an upsert answers for a built-in admin profile; the `allow` preview reports the same. */
+export const BUILT_IN_ADMIN_PROFILE_MESSAGE = "Built-in admin permission profile needs no definition.";
 
 export function normalizePermissionProfileSlug(profile: string): string {
   const base = profile
@@ -114,9 +123,27 @@ export interface UpsertPermissionProfileInput {
   readonly capabilities: readonly PermissionCapability[];
   readonly label?: string;
   readonly description?: string;
-  /** The caller named the capabilities explicitly, so they replace the definition. */
+  /**
+   * The caller named the capabilities explicitly, so they replace the definition. A definition that already holds
+   * exactly that list, label and description is left as it is: naming them again writes nothing.
+   */
   readonly explicitCapabilities?: boolean;
   readonly updatedBy?: string;
+}
+
+/**
+ * Whether writing this label, description and capability list would change a stored definition. The upsert and the
+ * `allow` preview ask the same question, so a repeat with the same explicit capabilities is `unchanged` in both.
+ */
+export function permissionProfileDefinitionDiffers(
+  existing: TagDefinition,
+  next: { label: string; description?: string; capabilities: readonly PermissionCapability[] },
+): boolean {
+  return (
+    next.label !== existing.label ||
+    (next.description ?? undefined) !== (existing.description ?? undefined) ||
+    !capabilityListsEqual(readPermissionTagCapabilities(existing), next.capabilities.map(normalizeGrantCapability))
+  );
 }
 
 export interface UpsertPermissionProfileResult {
@@ -147,7 +174,7 @@ function upsertPermissionProfileInTransaction(input: UpsertPermissionProfileInpu
       status: "unchanged",
       tagSlug,
       created: false,
-      message: "Built-in admin permission profile needs no definition.",
+      message: BUILT_IN_ADMIN_PROFILE_MESSAGE,
     };
   }
 
@@ -158,11 +185,7 @@ function upsertPermissionProfileInTransaction(input: UpsertPermissionProfileInpu
   if (existing) {
     assertProviderOwnedPermissionTag(tagSlug, existing.kind, existing.source);
     const current = readPermissionTagCapabilities(existing);
-    const shouldUpdate =
-      input.explicitCapabilities === true ||
-      label !== existing.label ||
-      (description ?? undefined) !== (existing.description ?? undefined) ||
-      !capabilityListsEqual(current, capabilities);
+    const shouldUpdate = permissionProfileDefinitionDiffers(existing, { label, description, capabilities });
     if (!shouldUpdate) {
       return {
         status: "unchanged",
@@ -282,11 +305,23 @@ export function grantContactProfile(input: GrantContactProfileInput): GrantConta
 export interface EnsureAgentCeilingInput {
   readonly agentId: string;
   readonly capability: PermissionCapability;
+  /** Preview only: report what the ensure would do and the same message, writing nothing. */
+  readonly dryRun?: boolean;
+  /**
+   * Preview only: capabilities earlier items of the same plan would write on this agent. The preview then answers as
+   * the apply will, which sees those writes before this item.
+   */
+  readonly plannedCapabilities?: readonly PermissionCapability[];
 }
 
+/** What the ensure does to the ceiling: writes the entry, finds it covered, or keeps it behind break-glass. */
+export type AgentCeilingEffect = "write" | "covered" | "kept-behind-break-glass";
+
 export interface EnsureAgentCeilingResult {
-  readonly status: "applied" | "unchanged";
+  /** `planned` only for a preview that would write; a preview that would not reports `unchanged`. */
+  readonly status: "applied" | "unchanged" | "planned";
   readonly changed: boolean;
+  readonly effect: AgentCeilingEffect;
   readonly target: string;
   readonly capability: string;
   readonly message: string;
@@ -298,18 +333,48 @@ export interface EnsureAgentCeilingResult {
  */
 export function ensureAgentCeilingCapability(input: EnsureAgentCeilingInput): EnsureAgentCeilingResult {
   const capability = normalizeGrantCapability(input.capability);
-  const result = ensureAgentRuntimeCapability(input.agentId, capability);
+  // Every caller gets the same rule (allow --to agent, the executor ceiling of a contact grant, resolve, an approved
+  // card): an ordinary capability that only break-glass covered is written, a named entry under it never is.
+  const dryRun = input.dryRun === true;
+  const result = ensureAgentRuntimeCapability(input.agentId, capability, {
+    explicitOverBreakGlass: true,
+    dryRun,
+    plannedCapabilities: dryRun ? (input.plannedCapabilities ?? []).map(normalizeGrantCapability) : undefined,
+  });
   if (!result.agent) {
     throw new Error(`Agent not found: ${input.agentId}`);
   }
+  // Where the coverage came from: an explicit break-glass entry, the full-access profile, or both.
+  const coverageSource = result.coveredByProfile
+    ? "the agent's full-access profile"
+    : result.coveredByProfileToo
+      ? "break-glass (an explicit wildcard and the agent's full-access profile)"
+      : "a break-glass wildcard";
   return {
-    status: result.changed ? "applied" : "unchanged",
+    status: result.changed ? (dryRun ? "planned" : "applied") : "unchanged",
     changed: result.changed,
+    effect: result.keptBehindBreakGlass ? "kept-behind-break-glass" : result.changed ? "write" : "covered",
     target: `agent:${input.agentId}`,
     capability: formatCanonicalCapability(capability),
-    message: result.changed
-      ? "Added capability to agent runtime ceiling."
-      : "Agent runtime ceiling already includes this capability.",
+    message: result.keptBehindBreakGlass
+      ? `Não gravei ${formatCanonicalCapability(capability)} no teto do agente ${input.agentId}: hoje ela só vem do curinga de break-glass, que fica retido no turno de pessoas sem grant de chat. Gravá-la explícita liberaria isso para qualquer pessoa sem grant de chat que fale com este agente. Segue valendo nos turnos que não são de pessoa (operador, cron, o próprio agente). ${
+          isBreakGlassCapability(capability)
+            ? `Para uma pessoa num chat, peça acesso total com aprovação do dono: ravi permissions request full-access --to contact:<id> --chat <chat> --agent ${input.agentId} --execute. A aprovação concede acesso total (admin:system:*) a essa pessoa nesse chat, não só ${formatCanonicalCapability(capability)}.`
+            : `Para liberar a uma pessoa, conceda no chat dela: ravi permissions allow <perfil> --to contact:<id> --chat <chat> --agent ${input.agentId} --capabilities ${formatCanonicalCapability(capability)} --apply.`
+        }`
+      : !result.changed
+        ? result.presentButWithheld
+          ? "Agent runtime ceiling already has this entry; the agent's own deny_* still withholds it. Nothing written."
+          : result.coveredByPlan
+            ? "Will not add it: an earlier capability of this plan already covers it."
+            : "Agent runtime ceiling already includes this capability."
+        : result.coveredByBreakGlass
+          ? dryRun
+            ? `Will add the capability to the agent runtime ceiling explicitly; today only ${coverageSource} covers it.`
+            : `Added capability to agent runtime ceiling explicitly; before, only ${coverageSource} covered it.`
+          : dryRun
+            ? "Will add the capability to the agent runtime ceiling."
+            : "Added capability to agent runtime ceiling.",
   };
 }
 
@@ -428,7 +493,7 @@ function applyPermissionGrantApproved(input: ApplyPermissionGrantInput): ApplyPe
     });
     operations.push({
       kind: "agent-ceiling",
-      status: ceilingResult.status,
+      status: ceilingResult.changed ? "applied" : "unchanged",
       target: ceilingResult.target,
       capability: ceilingResult.capability,
       message: ceilingResult.message,

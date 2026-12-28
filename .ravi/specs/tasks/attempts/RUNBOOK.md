@@ -26,4 +26,4 @@ ravi sessions handoffs --all --json
 ravi decisions list --all --json
 ```
 
-`sessions threads --json` returns at most 50 threads; count from the database (`sqlite3 -readonly`) when a number matters.
+`sessions threads --json` returns one page (`--limit` 1-500, default 50; `--offset`; `--state open|closed|all`) and the counts `total` and `openTotal` of every page; use them when a number matters.

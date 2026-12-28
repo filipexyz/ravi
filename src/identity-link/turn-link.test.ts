@@ -91,3 +91,25 @@ describe("startTurnLink in a turn a contact's trigger fired", () => {
     expect(requested).toBe(true);
   });
 });
+
+describe("turnLinkCopy, the line the agent says in the chat", () => {
+  it("never carries an error code, a command or a URL, and tells the agent to keep them out of the chat", async () => {
+    const { turnLinkCopy } = await import("./turn-link-copy.js");
+    for (const flow of ["awaiting_dm", "dm_sent", "unavailable"] as const) {
+      const copy = turnLinkCopy(flow);
+      expect(copy.chatLinePt).toBeTruthy();
+      expect(copy.chatLinePt).not.toMatch(/[A-Z_]{4,}/);
+      expect(copy.chatLinePt).not.toMatch(/\bravi\s+[a-z]/);
+      expect(copy.chatLinePt).not.toMatch(/https?:\/\//);
+      expect(copy.message).toContain("no error codes");
+      expect(copy.suggestedAction).toContain("no error codes");
+    }
+  });
+
+  it("says the next steps already reached the person privately when the link went out", async () => {
+    const { turnLinkCopy } = await import("./turn-link-copy.js");
+    expect(turnLinkCopy("dm_sent").chatLinePt).toBe(
+      "Te mandei os próximos passos só pra você. Depois de concluir, me pede de novo.",
+    );
+  });
+});

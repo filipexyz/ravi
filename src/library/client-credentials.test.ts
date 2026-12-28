@@ -1,9 +1,12 @@
+import { installRefreshLockProbe } from "../test/cloud-auth-state.js";
 import { describe, expect, it } from "bun:test";
 
 import { ConsoleApiClient } from "../cloud-auth/client.js";
 import type { CloudCredentials } from "../cloud-auth/types.js";
 import { LibraryClient } from "./client.js";
 import { FAKE_CONSOLE_URL, fakeCredentials } from "./test-fixtures.js";
+
+const expectRefreshLock = installRefreshLockProbe();
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -21,6 +24,7 @@ function rotatingConsole() {
     const path = new URL(String(url instanceof Request ? url.url : url)).pathname;
     paths.push(path);
     if (path === "/api/cli/auth/refresh") {
+      expectRefreshLock();
       const body = JSON.parse(String(init?.body ?? "{}")) as { refreshToken?: string };
       if (body.refreshToken !== `refresh-${generation}` || spent.has(body.refreshToken)) {
         return json({ error: { code: "AUTH_REQUIRED", message: "refresh token already used" } }, 401);

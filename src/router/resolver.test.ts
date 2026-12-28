@@ -12,11 +12,13 @@
 import { afterEach, beforeEach, describe, it, expect } from "bun:test";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import {
+  commitMatchedRoute,
   matchPattern,
   findRoute,
   matchRoute,
   previewCommittedSessionKey,
   resolveCommittedSessionKey,
+  RouteAgentExpectationError,
 } from "./resolver.js";
 import { parseSessionKey } from "./session-key.js";
 import { getOrCreateSession, listSessions } from "./sessions.js";
@@ -587,6 +589,64 @@ describe("previewCommittedSessionKey", () => {
     const before = listSessions().length;
     previewCommittedSessionKey(matchRoute(configForcing("main"), peer)!, { threadId: thread });
     previewCommittedSessionKey(matchRoute(configForcing("not-created-yet"), peer)!, {});
+    expect(listSessions()).toHaveLength(before);
+  });
+});
+
+describe("commitMatchedRoute — expectedAgentId", () => {
+  let commitState: string | null = null;
+  const peer = { phone: "U0PEER", accountId: "acc", channel: "slack", isGroup: false, peerKind: "dm" };
+  const params = { phone: "U0PEER", isGroup: false, peerKind: "dm" };
+
+  function config(session?: string): RouterConfig {
+    return {
+      agents: { main: { id: "main", cwd: "/tmp/main", dmScope: "per-peer" } },
+      routes: [{ pattern: "*", accountId: "acc", agent: "main", ...(session ? { session } : {}) }],
+      defaultAgent: "main",
+      defaultDmScope: "per-peer",
+      accountAgents: { acc: "main" },
+      instanceToAccount: {},
+      instances: {},
+    };
+  }
+
+  beforeEach(async () => {
+    commitState = await createIsolatedRaviState("ravi-commit-expected-agent-");
+  });
+
+  afterEach(async () => {
+    await cleanupIsolatedRaviState(commitState);
+    commitState = null;
+  });
+
+  it("commits as before when the agent is the one expected, and when nothing is expected", () => {
+    const withExpectation = commitMatchedRoute(matchRoute(config(), peer)!, params, { expectedAgentId: "main" });
+    expect(withExpectation.agent.id).toBe("main");
+    const withoutExpectation = commitMatchedRoute(matchRoute(config(), peer)!, params);
+    expect(withoutExpectation.sessionKey).toBe(withExpectation.sessionKey);
+  });
+
+  it("refuses before it creates any session when the agent it would choose is not the expected one", () => {
+    const matched = matchRoute(config(), peer)!;
+    const before = listSessions().length;
+    expect(() => commitMatchedRoute(matched, params, { expectedAgentId: "vendas" })).toThrow(
+      RouteAgentExpectationError,
+    );
+    expect(listSessions()).toHaveLength(before);
+  });
+
+  it("refuses the redirect to an existing session a route forces, with nothing written", () => {
+    getOrCreateSession("agent:main:forced", "main", "/tmp/main", { name: "forced" });
+    const matched = matchRoute(config("forced"), peer)!;
+    const before = listSessions().length;
+    let error: unknown;
+    try {
+      commitMatchedRoute(matched, params, { expectedAgentId: "vendas" });
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(RouteAgentExpectationError);
+    expect((error as RouteAgentExpectationError).details).toMatchObject({ expectedAgentId: "vendas", agentId: "main" });
     expect(listSessions()).toHaveLength(before);
   });
 });

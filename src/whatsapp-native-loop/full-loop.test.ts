@@ -1,13 +1,22 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sendMediaWithOmniCli, sendStickerThroughNativeChannel } from "../cli/media-send.js";
 import { getContactById, upsertAgentPlatformIdentity, upsertContactFromPlatformIdentity } from "../contacts.js";
+import { isFixtureBroker } from "../nats-target.js";
 import { currentOwnerContactIds, issueOwnerClaimCode } from "../permissions/owner-claim/service.js";
-import { dbCreateRoute, dbDeleteInstance, dbRecordChannelSentMessage, dbUpsertInstance } from "../router/router-db.js";
+import {
+  dbCreateRoute,
+  dbDeleteInstance,
+  dbRecordChannelSentMessage,
+  dbUpsertInstance,
+  getDb,
+} from "../router/router-db.js";
 import { listSessions } from "../router/sessions.js";
 import { tinyWebp } from "../test/webp.js";
+import { FULL_LOOP_PROVIDER_ID } from "./test-agent-provider.js";
+import { createFailureNotice, publishFailureNotice } from "../runtime/failure-notice.js";
 import { DEFAULT_LINE, FullLoop, startTestNats, type LineConfig, type TestNats } from "./harness.js";
 
 /**
@@ -147,10 +156,8 @@ function promptsWith(loop: FullLoop, marker: string) {
 }
 
 async function waitForPrompt(loop: FullLoop, marker: string, timeoutMs = 15_000) {
-  await loop.server.waitFor(`the agent to see ${marker}`, () => promptsWith(loop, marker).length > 0, timeoutMs);
-  // The prompt is pushed to the agent after the server's last line; poll the agent directly too.
-  const deadline = Date.now() + timeoutMs;
-  while (promptsWith(loop, marker).length === 0 && Date.now() < deadline) await sleep(50);
+  // The agent can see the prompt after the last server frame. Only the agent knows when that happened.
+  await until(`the agent to see ${marker}`, () => promptsWith(loop, marker).length > 0, timeoutMs);
   return promptsWith(loop, marker);
 }
 
@@ -181,6 +188,12 @@ describe("owner DM on an active native line (DMs closed, one open route for the 
     await current?.stop();
   }, 60_000);
 
+  it("binds only the loop's own NATS listener to its private state", () => {
+    expect(process.env.NATS_URL).toBe(nats.url);
+    expect(isFixtureBroker(nats.url, loop().stateDir)).toBe(true);
+    expect(isFixtureBroker("nats://127.0.0.1:4222", loop().stateDir)).toBe(false);
+  });
+
   it("a text DM is accepted, marked read, and reaches the agent once, in the owner's session", async () => {
     const sent = await sendDm(loop(), "texto m-text-1");
     expect(sent.ack.status).toBe("accepted");
@@ -196,6 +209,26 @@ describe("owner DM on an active native line (DMs closed, one open route for the 
     expect(ownerSessions()).toHaveLength(1);
   });
 
+  it("a #command in a DM reaches the agent once, rendered by the shared step, with its metadata", async () => {
+    const commands = join(loop().stateDir, "agent", ".ravi", "commands");
+    mkdirSync(commands, { recursive: true });
+    writeFileSync(join(commands, "resumo-loop.md"), "Resuma em uma linha: $ARGUMENTS");
+    const sent = await sendDm(loop(), "#resumo-loop m-cmd-1");
+    expect(sent.ack.status).toBe("accepted");
+    const prompts = await waitForPrompt(loop(), "Resuma em uma linha: m-cmd-1");
+    await quietFor(500);
+    expect(promptsWith(loop(), "Resuma em uma linha: m-cmd-1")).toHaveLength(1);
+    expect(prompts[0]!.content).toContain("## Ravi Command: #resumo-loop");
+    expect(prompts[0]!.content).toContain("Original: #resumo-loop m-cmd-1");
+    expect(prompts[0]!.agentId).toBe("wa-agent");
+    // The command is traced ONCE: the adapter writes its trace and the receipt of the turn writes the same one, and
+    // only the key they share (session, event, message, chat, account) keeps them from being two.
+    const traced = getDb()
+      .prepare("SELECT COUNT(*) AS n FROM session_events WHERE event_type = 'command.invoked' AND message_id = ?")
+      .get(sent.messageId) as { n: number };
+    expect(traced.n).toBe(1);
+  });
+
   it("the agent's answer reaches sendText once, in the chat it came from", async () => {
     await sendDm(loop(), "texto m-text-2");
     await waitForPrompt(loop(), "m-text-2");
@@ -207,6 +240,33 @@ describe("owner DM on an active native line (DMs closed, one open route for the 
     expect(answers).toHaveLength(1);
     expect(answers[0]!.op).toBe("sendText");
     expect(answers[0]!.args.to).toBe(OWNER);
+  });
+
+  it("B4 clears only this line's incident on the real DM delivery receipt, then admits a new outage", async () => {
+    const target = { channel: "whatsapp", accountId: LINE, instanceId: LINE, chatId: OWNER };
+    const incident = (address: typeof target & { threadId?: string }) =>
+      createFailureNotice(address, FULL_LOOP_PROVIDER_ID, "HTTP 503 Service unavailable");
+    const others = [
+      { ...target, instanceId: "different" },
+      { ...target, accountId: "different" },
+      { ...target, threadId: "different" },
+    ];
+    const reserve = (address: typeof target, id: string) => publishFailureNotice(incident(address), async () => {}, id);
+    const pending = () =>
+      getDb().query("SELECT emit_id FROM runtime_failure_notices WHERE emit_id=?").get("loop-incident");
+    expect(await reserve(target, "loop-incident")).toBe(true);
+    for (const [index, other] of others.entries()) expect(await reserve(other, "loop-other-" + index)).toBe(true);
+    expect(await reserve(target, "loop-repeat")).toBe(false);
+    const marker = "m-recovery-dm";
+    expect((await sendDm(loop(), marker)).ack.status).toBe("accepted");
+    await waitForPrompt(loop(), marker);
+    const sent = () => loop().server.sent.filter((message) => String(message.args.text ?? "").includes(marker));
+    await loop().server.waitFor("the actual answer before checking recovery", () => sent().length > 0);
+    await until("the outbound consumer receipt to release the original DM incident", () => !pending());
+    expect(sent()).toHaveLength(1);
+    expect(sent()[0]!.args.to).toBe(OWNER);
+    expect(await reserve(target, "loop-new")).toBe(true);
+    for (const [index, other] of others.entries()) expect(await reserve(other, "loop-again-" + index)).toBe(false);
   });
 
   it("the turn's events project: no missing sink for the answer (turn.complete) nor for the working state (status)", async () => {
@@ -644,11 +704,9 @@ describe("media on an active native line", () => {
   }
 
   it("the media directory of the sidecar is left empty after the sends", async () => {
-    await quietFor(1_000);
-    const outbound = readdirSync(join(loop().stateDir, "channels", "whatsapp", LINE, "media")).filter((name) =>
-      name.startsWith("out-"),
-    );
-    expect(outbound).toEqual([]);
+    const dir = join(loop().stateDir, "channels", "whatsapp", LINE, "media");
+    // sendMedia is visible on the server before the driver receives its reply and removes the staged file.
+    await until("outbound media cleanup", () => !readdirSync(dir).some((name) => name.startsWith("out-")));
   });
 });
 

@@ -199,6 +199,11 @@ offers it) and the real context registry.
   type with no adapter fails closed in runtime and delegation, upgrades only the
   exact legacy configuration, and fails if a non-test executor file names a
   channel or imports a channel package (static, multi-line and dynamic imports).
+- `src/channels/slack/omie-conversation-authority.test.ts` accepts persisted human
+  turns in a configured direct message (root and thread), refuses another person's
+  direct message as a channel refusal and a bot turn as an identity refusal, and
+  proves the direct-message pair rule: a non-member, a third member on a later
+  page, duplicate entries and a malformed page all answer false.
 - `client.test.ts` verifies the public CLI receives the original child context,
   exact handler arguments and safe errors; candidate generation grants nothing.
 - Before publication, inspect the complete diff AND its commit ancestry for

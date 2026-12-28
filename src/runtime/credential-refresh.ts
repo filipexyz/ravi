@@ -152,7 +152,17 @@ function recoverGenericCredentialState(
   const expiredQuota = credential.status === "exhausted" && resetAt !== undefined && resetAt <= input.now;
 
   if (expiredCooldown || expiredQuota) {
-    const transition = resetRuntimeCredentialHealth(credential.id);
+    const transition = resetRuntimeCredentialHealth(credential.id, { credential, health, checkedAt: input.now });
+    if (transition.credential.status !== "healthy") {
+      return buildRefreshResult(credential, transition.credential.status, {
+        action: "skipped",
+        reason: input.reason,
+        now: input.now,
+        message: "credential changed or a usage window is still active",
+        cooldownUntil: transition.health.cooldownUntil,
+        resetAt: transition.credential.resetAt,
+      });
+    }
     return buildRefreshResult(credential, transition.credential.status, {
       action: "recovered",
       reason: expiredCooldown ? "expired_cooldown" : input.reason,

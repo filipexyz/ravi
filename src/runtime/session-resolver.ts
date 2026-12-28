@@ -1,3 +1,4 @@
+import { getUnexpiredSession } from "../router/sessions.js";
 import { chosenThreadChildAgentId } from "../threads/child-agent.js";
 import { configStore } from "../config-store.js";
 import { DecisionError, DecisionDispatchRejectedError } from "../decisions/model.js";
@@ -15,6 +16,7 @@ import type { RuntimeProviderId } from "./types.js";
 import { resolveRuntimeDefaults } from "./runtime-defaults.js";
 import { isExplicitRuntimeProviderSource, resolveRequestedRuntimeProvider } from "./runtime-selection.js";
 import { resolveStoredRuntimeProvider } from "./host-session.js";
+import { assertRecoveryTarget } from "./debounce-store.js";
 import { isThreadAttentionPrompt, assertThreadAttentionSession, type RuntimeLaunchPrompt } from "./message-types.js";
 import type { RuntimeCapabilities, SessionRuntimeProvider } from "./types.js";
 import { validateRuntimeSessionState, type RuntimeSessionStateInvalidReason } from "./session-state.js";
@@ -194,13 +196,40 @@ export function resolveRuntimeSession(options: {
   };
 }
 
+/** Reusable names are routing hints. Never create or reassign a row to admit a replay. */
+export function restartDestinationMatches(
+  name: string,
+  prompt: RuntimeLaunchPrompt,
+  entry = getSessionByName(name),
+): boolean {
+  const meta = prompt._daemonRestartResume;
+  if (!meta) return true;
+  const owner = meta.destinationAgentId ?? meta.reservationOwner ?? prompt._agentId;
+  return Boolean(
+    owner &&
+      meta.sessionKey &&
+      entry?.name === name &&
+      entry.sessionKey === meta.sessionKey &&
+      entry.agentId === owner &&
+      (!meta.reservationOwner || meta.reservationOwner === owner) &&
+      (!prompt._agentId || prompt._agentId === owner) &&
+      getUnexpiredSession(meta.sessionKey)?.agentId === owner,
+  );
+}
+
 export function resolveRuntimeSessionIdentity(options: {
   sessionName: string;
   prompt: RuntimeLaunchPrompt;
 }): RuntimeSessionIdentity | null {
   const routerConfig = configStore.getConfig();
   const sessionEntry = getSessionByName(options.sessionName);
+  assertRecoveryTarget(options.prompt, options.sessionName, sessionEntry?.sessionKey);
   assertThreadAttentionSession(options.prompt, sessionEntry);
+  if (
+    options.prompt._daemonRestartResume &&
+    !restartDestinationMatches(options.sessionName, options.prompt, sessionEntry)
+  )
+    throw new Error("Restart destination changed before runtime launch");
   // Dispatch preflight can await I/O. A renamed/replaced session must not inherit its queued answer.
   if (
     options.prompt._decisionDeliveryId &&
@@ -209,7 +238,7 @@ export function resolveRuntimeSessionIdentity(options: {
     throw new DecisionError("DECISION_ORIGIN_MISMATCH", "The waiting session changed before runtime launch.");
   }
   if (
-    options.prompt._taskAssignmentId &&
+    (options.prompt._taskAssignmentId || options.prompt._taskAssigneeInput) &&
     (!sessionEntry ||
       sessionEntry.sessionKey !== options.prompt._taskSessionKey ||
       sessionEntry.agentId !== options.prompt._agentId)
@@ -232,18 +261,24 @@ export function resolveRuntimeSessionIdentity(options: {
     routerConfig.defaultAgent;
   const agent =
     routerConfig.agents[agentId] ??
-    (options.prompt._decisionDeliveryId || options.prompt._taskAssignmentId || isThreadAttentionPrompt(options.prompt)
+    (options.prompt._decisionDeliveryId ||
+    options.prompt._taskAssignmentId ||
+    options.prompt._taskAssigneeInput ||
+    isThreadAttentionPrompt(options.prompt)
       ? undefined
       : routerConfig.agents[routerConfig.defaultAgent]);
 
   if (!agent) {
     if (options.prompt._decisionDeliveryId) throw new DecisionDispatchRejectedError();
-    if (options.prompt._taskAssignmentId) throw new Error("Task assignment agent is unavailable");
+    if (options.prompt._taskAssignmentId || options.prompt._taskAssigneeInput)
+      throw new Error("Task assignment agent is unavailable");
     if (isThreadAttentionPrompt(options.prompt)) throw new Error("Thread attention agent is unavailable");
     log.error("No agent found", { sessionName: options.sessionName, agentId });
     return null;
   }
 
+  if (options.prompt._daemonRestartResume && agent.id !== sessionEntry?.agentId)
+    throw new Error("Restart executor unavailable before runtime launch");
   const agentCwd = expandHome(agent.cwd);
   let session: SessionEntry;
   if (sessionEntry && sessionEntry.agentId !== agentId) {

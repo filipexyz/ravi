@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { openHandoff } from "../../handoffs/store.js";
 import { closeSessionStore, getOrCreateSession } from "../../router/sessions.js";
 import { createRuntimeContext } from "../../runtime/context-registry.js";
+import type { RuntimeLaunchPrompt } from "../../runtime/message-types.js";
+import { classifyTurnProvenance } from "../../runtime/turn-provenance.js";
 import { recordSessionEvent, upsertSessionTurn } from "../../session-trace/session-trace-db.js";
 import { recordTerminalTurnTrace } from "../../session-trace/runtime-trace.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
@@ -12,6 +14,7 @@ import {
   decideThreadParentReturn,
   getThreadReturnWatch,
   markThreadParentReturn,
+  readThreadTurnOrigin,
   THREAD_RETURN_NUDGE_TIMEOUT_MS,
   THREAD_RETURN_WATCH_WINDOW_MS,
   type ThreadReturnInput,
@@ -270,6 +273,8 @@ describe.each(["claude", "codex", "pi"])("thread parent return through the gatew
     origin: string;
     automationId?: string;
     triggerTopic?: string;
+    /** The provenance the runtime classified for the turn's real prompt, recorded as is. */
+    provenance?: Record<string, unknown>;
     reply: string | null;
     outputState: "final" | "silent";
   }) {
@@ -301,7 +306,7 @@ describe.each(["claude", "codex", "pi"])("thread parent return through the gatew
       payloadJson: {
         context_id: context.contextId,
         provider,
-        turn_provenance: {
+        turn_provenance: input.provenance ?? {
           origin: input.origin,
           ...(input.automationId ? { automationId: input.automationId } : {}),
           ...(input.triggerTopic ? { triggerTopic: input.triggerTopic } : {}),
@@ -438,6 +443,37 @@ describe.each(["claude", "codex", "pi"])("thread parent return through the gatew
     await tick(now + 120_000);
     expect(calls()).toHaveLength(1);
     expect(getThreadReturnWatch(requestId)).toMatchObject({ stage: "returned", followupTurnId: "f3" });
+  });
+
+  // A cloud result informed to the thread is not work the parent ordered: no ask, no Inform to the parent,
+  // as before cloud results were marked system. The plain system inform stays delegated (control).
+  it.each([
+    ["a cloud result", { _cloudDeliveryItemId: "cloud-delivery:item-1" }, 0],
+    ["a plain system inform", {}, 1],
+  ] as const)("treats %s turn in the thread by its recorded provenance", async (_label, marker, asks) => {
+    const prompt: Partial<RuntimeLaunchPrompt> = {
+      prompt: "[System] Inform: run result",
+      source: { channel: "slack", accountId: "test-slack", chatId: "chat-thread-return", actorType: "system" },
+      ...marker,
+    };
+    const provenance = classifyTurnProvenance({ prompt });
+    expect(provenance.origin).toBe("system");
+    seedTurn({
+      turnId: "cloud-1",
+      startedAt: now - 10 * 60_000,
+      completedAt: now - 2 * 60_000,
+      origin: "system",
+      provenance: provenance as unknown as Record<string, unknown>,
+      reply: "Resultado da run na nuvem.",
+      outputState: "final",
+    });
+    expect(readThreadTurnOrigin("cloud-1")).toBe(asks ? "system" : "unknown");
+    await tick();
+    expect(calls()).toHaveLength(asks);
+    if (asks) expect(calls()[0]!.session).toBe(childName);
+    // Past the 15 minute window a delegated turn's unanswered ask reaches the parent; the cloud result never does.
+    await tick(now + 20 * 60_000);
+    expect(calls().filter((call) => call.session === parentKey)).toHaveLength(asks);
   });
 
   it("does not ask a thread whose turn answered a person writing in it", async () => {

@@ -386,7 +386,11 @@ export function createSessionFollowupRun(input: SessionFollowupRunInput): Sessio
   return { run: rowToRun(row), created: true };
 }
 
-export function listRunnableSessionFollowupRuns(now = Date.now(), limit = 50): SessionFollowupRun[] {
+export function listRunnableSessionFollowupRuns(
+  now = Date.now(),
+  limit = 50,
+  page: { cadenceId?: string; after?: Pick<SessionFollowupRun, "dueAt" | "createdAt" | "id"> } = {},
+): SessionFollowupRun[] {
   ensureSessionFollowupTables();
   const rows = getDb()
     .prepare(
@@ -398,11 +402,24 @@ export function listRunnableSessionFollowupRuns(now = Date.now(), limit = 50): S
           OR (status = 'leased' AND leased_until IS NOT NULL AND leased_until <= ?)
           OR (status = 'failed' AND (next_attempt_at IS NULL OR next_attempt_at <= ?))
         )
-      ORDER BY due_at ASC, created_at ASC
+        AND (? IS NULL OR cadence_id = ?)
+        AND (? IS NULL OR (due_at,created_at,id) > (?,?,?))
+      ORDER BY due_at ASC, created_at ASC, id ASC
       LIMIT ?
       `,
     )
-    .all(now, now, now, Math.max(1, Math.min(500, limit))) as RunRow[];
+    .all(
+      now,
+      now,
+      now,
+      page.cadenceId ?? null,
+      page.cadenceId ?? null,
+      page.after?.id ?? null,
+      page.after?.dueAt ?? null,
+      page.after?.createdAt ?? null,
+      page.after?.id ?? null,
+      Math.max(1, Math.min(500, limit)),
+    ) as RunRow[];
   return rows.map(rowToRun);
 }
 

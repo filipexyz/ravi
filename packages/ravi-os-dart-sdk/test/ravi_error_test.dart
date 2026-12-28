@@ -164,4 +164,29 @@ void main() {
     expect(error.code, 'RETURN_SHAPE');
     expect(error.outcome, RaviContractOutcome.failed);
   });
+
+  test('keeps_terminal_only_stage_and_drops_non_identifier_stage', () {
+    Map<String, Object?> body(Object? stage) => {
+          'success': false,
+          'op': 'metrics show',
+          'exitCode': 1,
+          'outcome': 'denied',
+          'error': {
+            'code': 'PERMISSION_DENIED',
+            'message': 'Nothing was run: this command runs only in a terminal on the Ravi host.',
+            'retryable': false,
+            'suggestedAction': 'ask the operator to run the original request in a terminal',
+            'stage': stage,
+          },
+        };
+    final kept = buildRaviError(statusCode: 403, body: jsonEncode(body('terminal_only')));
+    final keptError = kept.body!['error'] as Map;
+    expect(keptError['stage'], 'terminal_only');
+    expect(keptError['suggestedAction'],
+        'ask the operator to run the original request in a terminal');
+    for (final stage in ['Terminal Only', 'terminal-only', 7]) {
+      final dropped = buildRaviError(statusCode: 403, body: jsonEncode(body(stage)));
+      expect((dropped.body!['error'] as Map).containsKey('stage'), isFalse);
+    }
+  });
 }

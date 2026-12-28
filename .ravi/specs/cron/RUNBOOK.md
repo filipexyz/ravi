@@ -19,6 +19,28 @@ or change its owner in the DB. Correcting ownership never auto-enables it.
 Rollback of the code does not enable rows already disabled; inspect each one
 before an explicit operator recovery. No production data is deleted.
 
+## Shell Job Held: Owner Unproven
+
+`cron list` displays `owner-unproven` for an enabled shell job and `cron show <id> --json`
+reports `ownershipError: CRON_SHELL_OWNER_UNPROVEN`. The job is still enabled, does not run
+and sends no notice: the scheduler could not read the evidence that its owner is the operator
+(not that the owner is someone else). `cron run` reports the trigger but the daemon runs
+nothing.
+
+Find the cause in the daemon log (`cron:runner`, "Shell cron held: owner could not be checked"),
+logged at most once an hour per job. `reason` is `active_login_unreadable` (no active
+`ravi login`, or its credentials cannot be read), `binding_unreadable_or_expired` (the
+contact's Console binding is missing, older than its 24 h cache, for another installation or
+unreadable) or `resolution_error` (with `cause`). Restore the evidence: `ravi login`, then
+let the binding refresh (the link watcher revalidates it) or run `ravi link` again. The job runs
+at its next scheduled time, or at the next 5-minute retry if it was already due; a one-shot that
+came due meanwhile runs late.
+
+A contact that was never bound to the operator, or whose link was revoked or removed (the
+binding cache is deleted, which reads as missing), stays in this state for good: convert the
+job to an agent prompt or recreate it from the operator's own authenticated turn. Do not
+change its owner in the DB.
+
 ## Stale Agent on a Cron Job
 
 ### Symptom
@@ -51,8 +73,7 @@ ravi cron disable <id>
 ### Diagnosis
 
 The `replySession` stored on the job does not resolve to a live session.
-The runner falls back to derived-key routing if the session key encodes
-channel info.
+In main mode the runner can fall back to routing derived from a key. For an isolated run a derived key cannot authorize delivery. In a session with multiple chats, compare the last saved source at admission with the selected output, including the thread and any account override. If the last source was a different input, there is no binding. Repeated traffic on the selected output leaves the selection intact. Switching away and back or detaching and reattaching invalidates the pending binding. A resolved inspection describes the current configuration only. Check the run's turn and delivery results separately. A successful silent turn has no delivery receipt. A queued run from before output pinning may report `missing_target` even with a valid destination now. Do not replay it automatically.
 
 ### Fix
 

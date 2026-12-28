@@ -1,3 +1,5 @@
+import { ownedDaemonStores } from "./db/daemon-schema-owner.js";
+import { effectiveStores, storeHash } from "./distribution/stores.js";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -21,6 +23,9 @@ export type RuntimeBootObservation = {
 };
 export type RuntimeBootReceipt = RuntimeBootObservation & {
   schemaVersion: 1;
+  storeHash?: string;
+  runnerReady?: boolean;
+  readyAt?: number;
   name: RuntimeProcessName;
   pid: number;
   startedAt: number;
@@ -97,6 +102,20 @@ export function getRuntimeBootObservation(): RuntimeBootObservation | null {
   return bootObservation;
 }
 
+/**
+ * N6 (review of PR #1516): whether this process runs from a managed GitHub release. Only then is the channel
+ * runner's readiness consumed (managedRuntimeMatchesTarget reads `runnerReady`/`readyAt` only for a target under
+ * `/distribution/releases/`), so only then does the runner keep its receipt fresh.
+ */
+export function runsFromManagedRelease(): boolean {
+  return managedReleaseBundle(bootObservation?.bundlePath);
+}
+
+/** The same predicate managed-runtime.ts applies to a target: a bundle inside `<state>/distribution/releases/`. */
+export function managedReleaseBundle(bundlePath: string | null | undefined): boolean {
+  return typeof bundlePath === "string" && bundlePath.includes("/distribution/releases/");
+}
+
 export function writeRuntimeBootReceipt(receipt: RuntimeBootReceipt, stateDir = getRaviStateDir()): void {
   const directory = join(stateDir, "runtime-processes");
   mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -107,13 +126,22 @@ export function writeRuntimeBootReceipt(receipt: RuntimeBootReceipt, stateDir = 
 }
 
 /** Run only in the actual daemon/runner entry point, including PM2 auto-restarts. */
-export function recordManagedRuntimeBoot(name: RuntimeProcessName): boolean {
+export function recordManagedRuntimeBoot(name: RuntimeProcessName, runnerReady = false): boolean {
   const observation = bootObservation;
   if (!observation) return false;
   const managed = getPm2Process(name);
   if (managed?.pid !== process.pid || !managed.startedAt) return false;
   try {
-    writeRuntimeBootReceipt({ ...observation, schemaVersion: 1, name, pid: process.pid, startedAt: managed.startedAt });
+    const owned = name === "ravi" ? ownedDaemonStores() : effectiveStores(getRaviStateDir(), process.env);
+    writeRuntimeBootReceipt({
+      ...observation,
+      storeHash: owned && storeHash(owned),
+      ...(name === "ravi-channels" && { runnerReady, readyAt: runnerReady ? Date.now() : undefined }),
+      schemaVersion: 1,
+      name,
+      pid: process.pid,
+      startedAt: managed.startedAt,
+    });
     return true;
   } catch (cause) {
     logger.warn(
@@ -146,6 +174,16 @@ export function retireManagedRuntimeBoot(
       errorDiagnostic(cause, { operation: "runtime boot receipt" }),
     );
     return false;
+  }
+}
+
+export function refreshRunnerReady(ready: boolean) {
+  const receipt = readLastRuntimeBootReceipt("ravi-channels");
+  if (receipt?.pid !== process.pid) return;
+  try {
+    writeRuntimeBootReceipt({ ...receipt, runnerReady: ready, readyAt: Date.now() });
+  } catch {
+    // no-cause: A stale observation expires even if the disk stopped accepting writes.
   }
 }
 

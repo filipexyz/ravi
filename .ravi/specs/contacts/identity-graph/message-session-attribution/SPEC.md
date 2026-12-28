@@ -277,9 +277,13 @@ calls) for the person who asked, and only when that person is proven:
   own parent turn is authorized as theirs (the direct handoff above), never
   upgraded to the thread's requester. If the first request no longer resolves,
   the turn MUST NOT fall through to a later, different requester; in
-  particular, once that first request is more than 72 hours old the thread
-  inherits nobody again, and work that still needs the person's authority
-  needs a new thread opened from a fresh request. A thread no person ever
+  particular, once that first request is more than 72 hours old the thread's
+  own turns (its reports and returns) inherit nobody again, and that
+  inheritance never reopens. A fresh request from the person still acts in
+  the same thread, asked there directly or handed over by the parent from
+  one of the person's own turns (the direct handoff above); opening a new
+  thread from that fresh request is optional, and only lets the thread's
+  own returns inherit again. A thread no person ever
   asked into inherits nothing.
 - **Task.** `ravi tasks create` MUST record on the task (`requester_context_id`,
   written once) the verified request behind the creating turn: the turn

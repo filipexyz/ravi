@@ -9,6 +9,7 @@ import type { RuntimeSafeEmit } from "./host-event-loop.js";
 import type { RuntimeHostStreamingSession } from "./host-session.js";
 import { reportRuntimeModelBrokerAttempt } from "./model-broker.js";
 import { createModelBroker } from "./model-broker-registry.js";
+import { createFailureNotice, failureNoticeSource, publishFailureNotice } from "./failure-notice.js";
 import { formatUserFacingTurnFailure } from "./public-failure.js";
 import { resolveRuntimePromptSource } from "./runtime-request-builder.js";
 import { resolveSessionOutputTargetPreserving } from "./session-output-target.js";
@@ -140,9 +141,15 @@ export function createCapacityRetryExhaustionHandler(
         error,
         payloadJson: { reason, providerDelivered: false },
       });
+      const failureNotice = createFailureNotice(
+        retryPrompt && agent.mode !== "sentinel" ? failureNoticeSource(retryPrompt) : undefined,
+        runtimeProviderId,
+        error,
+      );
       if (retryPrompt?._channelBackend) {
         await projectChannelRuntimeEvent({
           metadata: retryPrompt._channelBackend,
+          failureNotice,
           event: { type: "turn.failed", error, recoverable: false },
         });
       }
@@ -162,6 +169,7 @@ export function createCapacityRetryExhaustionHandler(
         !retryPrompt ||
         retryPrompt._channelBackend ||
         retryPrompt._cliDestination ||
+        retryPrompt._cronReplyMissing ||
         retryPrompt._observation ||
         isObserverRuntimeSessionName(sessionName) ||
         agent.mode === "sentinel"
@@ -174,14 +182,16 @@ export function createCapacityRetryExhaustionHandler(
         previous: streamingSession.lastBoundReplyTarget ?? streamingSession.currentReplyTarget,
       });
       if (!target) return;
-      await safeEmit(`ravi.session.${sessionName}.response`, {
-        response: formatUserFacingTurnFailure(error),
-        target,
-        _emitId: Math.random().toString(36).slice(2, 8),
-        _instanceId: instanceId,
-        _pid: process.pid,
-        _v: 2,
-      });
+      await publishFailureNotice(failureNotice, async (emitId) =>
+        safeEmit(`ravi.session.${sessionName}.response`, {
+          response: formatUserFacingTurnFailure(error),
+          target,
+          _emitId: emitId,
+          _instanceId: instanceId,
+          _pid: process.pid,
+          _v: 2,
+        }),
+      );
     } finally {
       // Feedback failure must stop successor admission without suppressing
       // the terminal capacity error already owed to this logical request.

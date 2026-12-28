@@ -7,7 +7,11 @@ import { closeSessionStore, getOrCreateSession } from "../../router/sessions.js"
 import { closeRouterDb, getDb } from "../../router/router-db.js";
 import { createRuntimeContext } from "../../runtime/context-registry.js";
 import type { RuntimeLaunchPrompt } from "../../runtime/message-types.js";
-import { RuntimeStartCapacityError } from "../../runtime/start-admission.js";
+import {
+  RuntimeStartCapacityError,
+  RuntimePlanningFailure,
+  RecoveryTargetChanged,
+} from "../../runtime/start-admission.js";
 import { recordSessionEvent, upsertSessionTurn } from "../../session-trace/session-trace-db.js";
 import {
   cleanupIsolatedRaviState,
@@ -170,7 +174,26 @@ describe("durable thread attention admission", () => {
     expect(handle).toHaveBeenCalledTimes(1);
   });
 
-  it("permits only a typed pre-handoff capacity refusal to retry", async () => {
+  for (const failure of [new RecoveryTargetChanged(), new RuntimePlanningFailure(new Error("before handoff"))]) {
+    it(`allows one retry after ${failure.name} before provider delivery`, async () => {
+      const prompt = await notice();
+      await expect(
+        admitThreadAttention(parentKey, prompt, async () => {
+          throw failure;
+        }),
+      ).rejects.toBe(failure);
+      expect(status()).toBe("refused");
+      closeSessionStore();
+      closeRouterDb();
+      const handle = mock(async () => {});
+      await admitThreadAttention(parentKey, prompt, handle);
+      await admitThreadAttention(parentKey, prompt, handle);
+      expect(handle).toHaveBeenCalledTimes(1);
+      expect(status()).toBe("admitted");
+    });
+  }
+
+  it("permits a typed pre-handoff capacity refusal to retry", async () => {
     const prompt = await notice();
     const error = new RuntimeStartCapacityError({
       lane: "background",

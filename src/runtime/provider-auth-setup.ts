@@ -4,7 +4,12 @@
  */
 
 import { getAgent, updateAgent } from "../router/config.js";
-import { createRuntimeCredential, listRuntimeCredentials, serializeRuntimeCredential } from "./credential-store.js";
+import {
+  assertRuntimeCredentialLabelPrintable,
+  createRuntimeCredential,
+  listRuntimeCredentials,
+  serializeRuntimeCredential,
+} from "./credential-store.js";
 import type { RuntimeCredentialInput, RuntimeCredentialRecord } from "./credential-types.js";
 import {
   type DeviceLoginDeps,
@@ -46,10 +51,14 @@ export function configureClaudeOAuth(input: {
 }): ClaudeConfigureResult {
   const token = input.token.trim();
   if (!token) throw new Error("Claude OAuth token must not be empty.");
+  // Refuse a bad label (checked raw, before trim or the default) before the token is written to the
+  // env file: a refusal leaves nothing behind.
+  if (input.label !== undefined) assertRuntimeCredentialLabelPrintable(input.label);
+  const label = input.label?.trim() || "claude-oauth";
   const env = setRaviEnvKey("CLAUDE_CODE_OAUTH_TOKEN", token, input.env ?? process.env);
   const agentIds = normalizeAgentIds(input.agents);
   const credential = upsertRuntimeCredential({
-    label: input.label?.trim() || "claude-oauth",
+    label,
     runtimeProvider: "claude",
     upstreamProvider: "anthropic",
     authMethod: "claude-oauth",
@@ -85,6 +94,8 @@ export function completeProviderLogin(
   } = {},
   deps: DeviceLoginDeps = {},
 ): ProviderLoginCompleteResult {
+  // Refuse a bad label before the login is read or completed: a refusal leaves the login usable.
+  if (input.label !== undefined) assertRuntimeCredentialLabelPrintable(input.label);
   const login = requireAuthorizedLogin(loginId, deps);
   if (login.provider !== provider) {
     throw new Error(`Login ${loginId} belongs to ${login.provider}, not ${provider}.`);
@@ -140,22 +151,23 @@ export function completeProviderLogin(
   };
 }
 
-function upsertRuntimeCredential(input: RuntimeCredentialInput): {
+/** Finds a credential by label + auth method + profile/source, else creates it. Exported for tests. */
+export function upsertRuntimeCredential(input: RuntimeCredentialInput): {
   record: RuntimeCredentialRecord;
   created: boolean;
 } {
+  // The whole key (provider + label + auth method + profile or source) is applied in SQL before the
+  // page limit, so a credential is found however many homonyms or higher-priority entries precede it.
   const existing = listRuntimeCredentials({
     runtimeProvider: input.runtimeProvider,
+    label: input.label,
+    // An absent component is NULL, never a wildcard: a request without a method or source must not reuse a
+    // credential that has one.
+    authMethod: input.authMethod ?? null,
+    ...(input.authProfileRef ? { authProfileRef: input.authProfileRef } : { sourceKind: input.sourceKind ?? null }),
     includeDisabled: true,
-    limit: 500,
-  }).items.find(
-    (credential) =>
-      credential.label === input.label &&
-      credential.authMethod === input.authMethod &&
-      (input.authProfileRef
-        ? credential.authProfileRef === input.authProfileRef
-        : credential.sourceKind === input.sourceKind),
-  );
+    limit: 1,
+  }).items[0];
   if (existing) return { record: existing, created: false };
   return { record: createRuntimeCredential(input), created: true };
 }

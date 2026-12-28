@@ -916,6 +916,7 @@ describe("clone <name>", () => {
             messages: 3,
             redacted: true,
             inviteFailed: false,
+            seedDelivered: false,
           };
         },
       },
@@ -934,9 +935,31 @@ describe("clone <name>", () => {
         messages: 3,
         redacted: true,
         inviteFailed: false,
+        seedDelivered: false,
       },
     ]);
     expect(h.audits[0]).toMatchObject({ subcommand: "clone", decision: "allowed", code: "ok" });
+  });
+
+  it("passes seedDelivered through for both values", async () => {
+    for (const seedDelivered of [true, false]) {
+      const h = harness({
+        capabilities: READER,
+        deps: {
+          cloneSession: async () => ({
+            kind: "cloned",
+            sessionName: "pesquisa",
+            chatId: "C1",
+            messages: 3,
+            redacted: false,
+            inviteFailed: false,
+            seedDelivered,
+          }),
+        },
+      });
+      await runChatCommand(h.channel("clone pesquisa"), h.deps);
+      expect(h.replies).toMatchObject([{ kind: "cloned", seedDelivered }]);
+    }
   });
 
   it("refuses without access to the session, and never clones", async () => {

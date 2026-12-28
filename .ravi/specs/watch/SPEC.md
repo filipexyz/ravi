@@ -20,6 +20,7 @@ applies_to:
   - src/triggers
   - src/hooks/gh-watch.ts
   - src/hooks/gh-follow-sweep.ts
+  - src/hooks/gh-follow-pending.ts
   - src/hooks/gh-pr-publish.ts
   - src/cli/commands/pr.ts
   - src/pr/follow-health.ts
@@ -199,6 +200,39 @@ second trigger runner.
   scoped to its installation DB path, with local producer running state and
   a fingerprint of its loaded subscription. Publication MUST confirm that
   fingerprint matches the desired follow, not merely that a DB row exists.
+- Producer eligibility MUST also require a readable generation cursor and
+  no persisted WATCH_STATE_* pause. Probe the current files read-only even
+  before the first tick. A genuinely empty history is a valid starting point.
+  Maintenance MUST count a paused producer as unavailable and preserve its
+  row, generation and files, including during catalog changes and orphan
+  cleanup. Neither maintenance nor publication may infer a binding.
+  Retry after recovery MUST reuse the selected watch and trigger when their
+  configuration still matches.
+- Automatic retirement MUST revalidate the selected ID, birth, configuration
+  revision, provider, resource, active local placement, management marker and
+  cursor health under the SQLite writer lock through the soft delete. No
+  provider calls or asynchronous work may run inside that transaction.
+  Orphan cleanup MUST recheck current follows and pending creations. Queue
+  writers MUST take the same installation's SQLite writer lock before reading
+  the queue and hold it through atomic replacement. A committed claim keeps
+  the existing generation. If retirement wins, the later claim MUST survive
+  for reconciliation with a new generation.
+  Every automatic retirement MUST read and validate the entire pending queue
+  inside that transaction, including catalog upgrades initiated by observation,
+  publication or producer reconciliation outside maintenance. Only ENOENT means
+  an empty queue. An invalid or unreadable queue MUST block replacement of the
+  file and retirement of any managed producer. The sweep MUST defer retirement
+  during pending registration until consumption succeeds. A queue failure
+  during the tick MUST veto all further automatic retirement for that tick,
+  even after an immediate repair. The next tick MUST retry from a fresh read.
+  Existing follows MUST still be reconciled. If only queue replacement fails,
+  also repair producers for unexpired pending rows from the successful locked
+  read. An earlier observation cannot replace a failed locked read.
+  Creating a needed replacement
+  while keeping the previous generation is allowed.
+  Catalog replacement MUST recheck that the candidate still lacks coverage and that
+  a healthy active local replacement covers the same repository. A failed
+  check leaves the candidate intact. Explicit operator removal is unchanged.
 - The follow subscription MUST use `ravi.watch.github.>`: NATS `*` matches
   one token and cannot receive `pull_request.opened` or `workflow_run.completed`.
   Reconciliation MUST repair an existing selected follow's obsolete topic;
@@ -241,3 +275,49 @@ second trigger runner.
   `ravi.watch...` subjects.
 - Ordinary `ravi triggers` subscriptions can react to watch events and reply in
   the chat where the trigger was created.
+
+## Local snapshot ownership
+
+- A local poller MUST use the installation state root once. The only writable
+  cursor is `watch-local/<id>.<createdAt>.json`. Its v2 envelope MUST match
+  the row's ID and creation time in milliseconds. An edit keeps this identity.
+  A revival MUST advance creation time even with a stalled or regressing clock.
+  Removal MUST retire the generation and retain its files.
+- Old v1 snapshots at `watch-local/<id>.json` and
+  `watch-local/watch-local/<id>.json` contain no generation. For an existing
+  watch, the runner MUST pause on unbound files, even a single or identical
+  pair. File timestamps, equal bytes and deterministic IDs cannot prove ownership.
+  A verified operator MAY bind exactly one valid source, or explicitly attest
+  that both predate this generation, following RUNBOOK. The decision MUST pin
+  both SHA-256 values including absence. Never combine histories, pick by mtime,
+  overwrite a bound cursor on retry, or delete originals.
+- For an insert or revival the DB writer knows that any pre-existing raw files
+  precede this generation. It MUST record that fact before exposing the row.
+  A first successful reading without prior state MUST publish nothing. A valid
+  imported reading MUST participate in the very next comparison, including
+  comments, workflow runs and mergeability.
+- An invalid cursor, changed source set, or generation mismatch MUST block that
+  poll without advancing or emitting. Advancement MUST reject a changed cursor
+  and revalidate the active generation under the lifecycle writer lock.
+  Before each publish and delivery mark the runner MUST recheck the generation.
+  Already submitted sends cannot be recalled.
+- The same identity check MUST apply before each provider call, during cursor
+  advancement and between sends. A changed updatedAt invalidates the in-flight
+  poll while the generation cursor survives an ordinary edit. Configuration
+  edits and status changes MUST advance updatedAt even within one millisecond
+  or on a clock rollback. Health and event marks leave this revision intact.
+  An edit after advance suppresses any remaining sends, including the first
+  if none has started. The 20-second
+  per-call limit and child shutdown rules in watch/connectors/github apply
+  to the last call as well. A stop after advancement ends the batch, with no
+  retry of its unsent remainder and no replay of its sent prefix.
+- A local cursor failure MUST persist a WATCH_STATE_* lastErrorCode on the
+  matching active row without changing its configured status. A successful
+  advance clears that health signal. Releases MUST carry a standalone
+  offline inventory and reconciliation tool and this domain's runbook.
+- Each uninterrupted tick MUST consider every active local GitHub watch,
+  including rows beyond the first listing page. Console coverage MUST be
+  rechecked for the same repository regardless of ordering or page size.
+- The offline tool MUST require an existing absolute directory for inventory,
+  inspection and binding. An empty directory is valid. A missing root MUST
+  fail without creating it.

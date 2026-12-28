@@ -1,0 +1,21 @@
+# Checks: console/access
+
+- [ ] An invite URL is shown once; the database holds only its hash.
+- [ ] `GET /invite/<token>` never changes state; accepting is a same-origin POST.
+- [ ] A different or unverified email cannot accept; the refusal is audited.
+- [ ] A second invite to the same email revokes the first link.
+- [ ] Expired, revoked and used invites fail with `INVITE_EXPIRED`, `INVITE_REVOKED`, `INVITE_USED`.
+- [ ] Viewers and billing members cannot share Pages; developers and above can.
+- [ ] A route grant opens that route and its assets only; a site grant opens every private route of the site.
+- [ ] A person admitted by a grant gets no toolbar, Page Chat, connectors, Bases data or Console workspace.
+- [ ] Auth start issues a guest claim code only for a path that matches a granted private route; otherwise the member denial stands.
+- [ ] Password and public routes never consult grants.
+- [ ] Revoking or expiring a grant closes the page on the next request.
+- [ ] Signing in with an unverified email never takes over an account created for that email.
+- [ ] An access request link shows the request only to its requester and to people who can share the site; opening it changes nothing.
+- [ ] Approving creates one grant attributed to the approver; denying creates none; both are same-origin POSTs.
+- [ ] A new request records `pages.access.requested` in the resource org; an approved CLI request records `pages.access.approved` for the requesting installation.
+- [ ] A CLI `actor` without an active `ravi link` binding fails with `ACTOR_NOT_LINKED`; with one, writes need both the session user and the actor to pass the role check.
+- [ ] `pages read` opens a private Page of another org for a member of that org or a person with a grant, and still answers `org_forbidden` otherwise.
+- [ ] `bun test src/server/console/access src/server/console/pages/auth.test.ts src/server/console/pages/resolve.test.ts src/app/api/pages/auth/start` passes; the DB suite runs with `ACCESS_TEST_DATABASE_URL` set.
+- [ ] A `meeting` tuple without `meeting_bot_id`, or a Pages tuple without `page_site_id`, is refused by the database (`src/server/console/meetings/sharing.db.test.ts`).

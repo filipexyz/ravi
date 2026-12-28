@@ -13,6 +13,22 @@ import {
 const NOW = Date.UTC(2026, 11, 1, 14, 16, 44);
 const MIN = 60_000;
 
+it("keeps agent restrictions and quota independent of model restrictions and disabled entries", () => {
+  for (const reason of ["agent_not_allowed", "status:exhausted", "model_not_allowed", "disabled"]) {
+    const rejected = [{ credentialId: "fixture", label: "private-label", reason }];
+    const failure = new RuntimeCredentialUnavailableError({
+      message: "unavailable",
+      selection: { runtimeProvider: "claude", agentId: "reviewer" },
+      rejected,
+      outage: describeRuntimeCredentialOutage(rejected, () => null, NOW),
+      now: NOW,
+    });
+    expect(failure.agentRestricted).toBe(reason === "agent_not_allowed");
+    expect(failure.quotaExhausted).toBe(reason === "status:exhausted");
+    expect(JSON.stringify(failure)).not.toContain("private-label");
+  }
+});
+
 describe("describeRuntimeCredentialOutage", () => {
   it("names the usage limit, the moment the last credential failed and the earliest reset (01/12 case)", () => {
     const health = new Map([
@@ -88,7 +104,7 @@ describe("formatRuntimeCredentialOutageMessage", () => {
       { kind: "usage_limit", since: NOW - 36 * MIN, nextRecheckAt: NOW + (71 * 60 + 43) * MIN },
       NOW,
     );
-    expect(text).toBe("Atingi o limite de uso do serviço de IA. Volto a responder em cerca de 3 dias.");
+    expect(text).toBe("Atingi o limite de uso do serviço de IA. O limite deve ser renovado em cerca de 3 dias.");
     expect(
       formatRuntimeCredentialOutageMessage({ kind: "cooldown", since: NOW - MIN, nextRecheckAt: NOW + 7 * MIN }, NOW),
     ).toBe("O serviço de IA está limitando os pedidos agora. Tente de novo em cerca de 7 minutos.");
@@ -105,9 +121,35 @@ describe("formatRuntimeCredentialOutageMessage", () => {
     expect(formatRuntimeCredentialOutageMessage({ kind }, NOW)).toBe(sentence);
   });
 
+  it("estimates a known cooldown without asking for a duplicate or promising a retry", () => {
+    expect(
+      formatRuntimeCredentialWaitNotice(4 * 60 * MIN, { kind: "cooldown", nextRecheckAt: NOW + 7 * MIN }, NOW),
+    ).toBe("⚠️ Sua mensagem está na fila por até 4 horas. O limite deve ser liberado em cerca de 7 minutos.");
+  });
+
+  it("only estimates a quota episode from the provider clock", () => {
+    const outage = { kind: "usage_limit" as const, nextRecheckAt: NOW + 60 * MIN, providerResetAt: undefined };
+    const unheld = new RuntimeCredentialUnavailableError({
+      message: "unavailable",
+      selection: { runtimeProvider: "claude" },
+      outage,
+      now: NOW,
+    });
+    expect(unheld.publicMessage).toBe(PERSON_FAILURE_SENTENCES.usageLimit);
+    expect(formatRuntimeCredentialOutageMessage({ ...outage, providerResetAt: NOW + 7 * MIN }, NOW)).toContain(
+      "7 minutos",
+    );
+    expect(formatRuntimeCredentialWaitNotice(4 * 60 * MIN, outage, NOW)).toBe(
+      formatRuntimeCredentialWaitNotice(4 * 60 * MIN, { kind: "usage_limit" }, NOW),
+    );
+    expect(
+      formatRuntimeCredentialWaitNotice(4 * 60 * MIN, { ...outage, providerResetAt: NOW + 7 * MIN }, NOW),
+    ).toContain("7 minutos");
+  });
+
   it("tells the person how long the held message waits", () => {
-    expect(formatRuntimeCredentialWaitNotice(4 * 60 * MIN)).toBe(
-      "Sua mensagem fica guardada por até 4 horas e roda sozinha assim que o acesso voltar.",
+    expect(formatRuntimeCredentialWaitNotice(4 * 60 * MIN, { kind: "usage_limit" })).toBe(
+      "⚠️ Sua mensagem está na fila por até 4 horas. Atingi o limite de uso do serviço de IA.",
     );
   });
 });

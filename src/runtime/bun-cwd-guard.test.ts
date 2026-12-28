@@ -39,6 +39,8 @@ const NOT_A_TURN_CWD: Record<string, string> = {
   "cli/commands/daemon.ts": "detached restart of the daemon, started with the install directory as cwd",
   "cli/commands/service.ts": "the operator's own terminal (`ravi service tui`), cwd is the operator's",
   "cli/tui-launcher.ts": "the operator's own terminal (`ravi tui`), cwd is the operator's",
+  "cli/commands/setup.ts":
+    "the operator's own `ravi setup`; the daemon start runs the verified release's bundle with the release directory as cwd, and `setupDaemonArgs` (distribution/lifecycle.ts) already puts `--no-install --no-env-file --config=/dev/null` in front of it",
   "fs/fifo-probe.ts":
     "test helper (imported by *.test.ts only) that runs a snippet in a child bun against a mkfifo it made itself",
 };

@@ -21,7 +21,12 @@ const REQUIRED_COMPANIONS = ["WHY.md", "RUNBOOK.md", "CHECKS.md"] as const;
 export const RUNTIME_PATH_MAP: Record<string, string[]> = {
   "src/channels/health.ts": ["src/channels/health.test.ts", "src/cli/commands/channels.test.ts"],
   "src/channels/runner.ts": ["src/channels/runner.test.ts", "src/db/schema-owner.test.ts"],
-  "src/channels/slack/socket-mode.ts": ["src/channels/slack/socket-mode.test.ts"],
+  // Reading one Slack file or canvas by reference: parsing, canvas text, refusals.
+  "src/channels/slack/file-read.ts": ["src/channels/slack/file-read.test.ts", "src/cli/commands/slack.test.ts"],
+  "src/channels/slack/socket-mode.ts": [
+    "src/channels/slack/socket-mode.test.ts",
+    "src/channels/slack/agent-command-invocation.test.ts",
+  ],
   // The full loop of a native WhatsApp line (real components, fake WhatsApp server): its harness changes with it.
   "src/whatsapp-native-loop/": [
     "src/whatsapp-native-loop/full-loop.test.ts",
@@ -31,6 +36,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/whatsapp-native-loop/thread-return.test.ts",
   ],
   "src/channels/": [
+    // Reading one Slack file or canvas by reference: parsing, canvas text, refusals.
+    "src/channels/slack/file-read.test.ts",
     // The full loop of a native WhatsApp line, end to end with the real components and a fake WhatsApp server.
     "src/whatsapp-native-loop/full-loop.test.ts",
     // Where an installed runner finds the packaged sidecar, and the stable detail of a failed native start.
@@ -66,6 +73,13 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // Grant requests: the Slack adapter (reach approvers, private card, click handled by the core).
     "src/channels/slack/grant-request-adapter.test.ts",
     "src/channels/whatsapp/grant-request-adapter.test.ts",
+    // Decision answers on the card: the Slack form (options, confirmation, free text) and its hand-off to the core.
+    "src/channels/slack/decision-answer.test.ts",
+    // Option buttons on the decision card: one per option, the click checked and recorded, answered only when recorded.
+    "src/channels/slack/decision-card-options.test.ts",
+    "src/channels/slack/decision-card-options.real.test.ts",
+    // A parent's threads: one page of a state with its totals, the full sweep, and the audit of every open thread.
+    "src/channels/slack/thread-list-audit.test.ts",
     // WhatsApp sidecar protocol: the schema, its golden frames and the TypeScript mirror cannot drift apart.
     "src/channels/whatsapp/protocol/transport.v1.test.ts",
     "src/channels/whatsapp/protocol/sidecar-binary.test.ts",
@@ -126,6 +140,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // Automatic media receipts: durable suppression recovery and no-resend ambiguity fences.
     "src/channels/slack/automatic-media-output.test.ts",
     "src/channels/slack/socket-mode.test.ts",
+    // A command of the agent reached from Slack, as `#name` or as `/ravi name`: authority, one turn, no private leak.
+    "src/channels/slack/agent-command-invocation.test.ts",
     // `channels start` liveness: PM2-online runner probed on its PID health subject, stale ones bounced.
     "src/channels/runner-liveness.test.ts",
     // Runner left on the previous release after a daemon restart: refused by the state guard, relaunches once.
@@ -168,6 +184,10 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // Waiting thread rule: the wait is visible, has a deadline per kind and is rechecked; 3 rechecks without progress tell the parent.
     "src/channels/slack/thread-stall.test.ts",
     "src/channels/slack/thread-wait.test.ts",
+    // A wait whose thread's latest turn failed: the parent is reminded on a bounded, persisted schedule; nothing is woken.
+    "src/channels/slack/thread-wait-blocked.test.ts",
+    // The Slack adapter records the reminder's emission before it publishes it (the core rule and receipt live in src/threads).
+    "src/threads/wait-blocked-admission.test.ts",
     // Automation runs shown as Slack threads: the run's own launch at materialization, never the bootstrap.
     "src/channels/slack/automation-surface.test.ts",
     // Parent-owned thread runtime options: lifecycle authorization, validation and atomic configuration.
@@ -181,6 +201,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/channels/slack/thread-card.test.ts",
     // Default App Home: app_home_opened parsing and a valid view within Block Kit limits.
     "src/channels/slack/app-home.test.ts",
+    // Owner operations Home: sections, limits and escaping (a credential label stays on one line).
+    "src/channels/slack/ops-home.test.ts",
     "src/channels/slack/thread-text.test.ts",
     // Native channel readiness: broker connection, backend prerequisites, queued-but-undeliverable warnings.
     "src/channels/native-readiness.test.ts",
@@ -240,6 +262,19 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // Instance gating: disabled, ignored, unregistered, and accounts owned by their native channel.
     "src/omni/consumer-unregistered.test.ts",
   ],
+  // GitHub Releases install/update and the first hop from a legacy install: the safety suites must keep running.
+  "src/distribution/": [
+    "src/distribution/legacy-record.test.ts",
+    "src/distribution/legacy-proof.test.ts",
+    "src/distribution/legacy-path.test.ts",
+    "src/distribution/first-hop-eligibility.test.ts",
+    "src/distribution/legacy-references.test.ts",
+    "src/cli/commands/github-distribution.test.ts",
+    "scripts/bootstrap-env.test.ts",
+  ],
+  // The release guard of the daemon and runner entry, over the launcher and the effective state directory.
+  "src/cli/entry-guard.ts": ["src/cli/entry-guard.test.ts", "src/db/schema-lock.test.ts"],
+  "src/cli/env.ts": ["src/cli/entry-guard.test.ts", "src/db/schema-lock.test.ts"],
   "src/db.ts": ["src/db.test.ts", "src/db/journal-mode-retry.test.ts"],
   "src/db/schema-owner.ts": ["src/db/schema-owner.test.ts", "src/db/schema-lock.test.ts"],
   "src/db/schema-lock.ts": ["src/db/schema-lock.test.ts"],
@@ -291,6 +326,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // Ravi's send record: the provider ids its own accounts sent, read to tell an agent account from a person.
     "src/router/channel-sent-messages.test.ts",
     "src/router/chat-schema.test.ts",
+    // A new group, room or channel chat is announced once (ravi.chats.created), whatever the route or policy.
+    "src/router/chat-created-event.test.ts",
     "src/router/sessions.test.ts",
     "src/router/resolver.test.ts",
     // Rename reports which routes followed it; the config projection keeps each route's channel.
@@ -308,6 +345,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/router/router-db.contexts.test.ts",
     // Every router statement adds to the query-time window the daemon lag report reads; expensive ones keep their call site.
     "src/router/router-db.query-time.test.ts",
+    // The blocked-wait episode table: created empty on open, rows kept across a reopen, negative count refused.
+    "src/router/router-db.wait-blocked.test.ts",
     // Channel compaction notices stay off unless announceCompaction is true.
     "src/router/router-db.announce-compaction.test.ts",
     // Daemon restart ledger records resume vs notice, only for published events.
@@ -336,6 +375,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
   ],
   "src/session-inbox/": ["src/session-inbox/session-inbox.test.ts"],
   "src/runtime/": [
+    // The parent's durable receipt of a blocked-wait reminder, in the shared admission chain of the prompt consumer.
+    "src/threads/wait-blocked-admission.test.ts",
     // The host loop fires the tool-after app hook after tool.end, never awaited (real loop, deterministic agent).
     "src/whatsapp-native-loop/app-tool-after.test.ts",
     // A live runtime counts its compactions so an app's prompt-hook block goes whole again after one.
@@ -360,16 +401,23 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/runtime/agent-env-policy.test.ts",
     // Credential pool: the liveness probe, the select preview and a real turn ask the same question (derived upstream, secret checks).
     "src/runtime/credential-probe-parity.test.ts",
+    "src/runtime/credential-store.test.ts",
+    // One formatter for every human line that embeds a credential label (escape, one logical line, source sweep).
+    "src/runtime/credential-label.test.ts",
     // Codex stored-session control spawns through the same env filter.
     "src/runtime/codex-control-env.test.ts",
     // Shutdown failure propagation and scoped drain evidence.
     "src/runtime/shutdown.test.ts",
+    // Disk guard classification of heavy commands, including the supervised test command.
+    "src/runtime/disk-guard.test.ts",
     // Restart-reason path follows the state dir; a first boot sends no restart notice.
     "src/runtime/restart-reason.test.ts",
     // Reset refusal must still settle its captured logical request under ownership fences.
     "src/runtime/host-event-loop.reset-failure.test.ts",
     // Exhausted credential cooldown ends at the provider's real reset (event, header or notice), not 24 h later.
     "src/runtime/credential-reset-time.test.ts",
+    // Live account status reads each provider without spending quota; a failed read is an error state, never zero usage.
+    "src/runtime/credential-live-status.test.ts",
     // An empty credential pool holds the session and resumes it when a credential is usable, without a restart.
     "src/runtime/credential-unavailable.test.ts",
     "src/runtime/credential-wait.test.ts",
@@ -398,6 +446,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // Context keys stored only as hashes: issuance, lookup, hash-as-key refusal, migration.
     "src/runtime/context-key-hash.test.ts",
     "src/runtime/crash-recovery-store.test.ts",
+    // Crash recovery coordinator: default lease length, heartbeat renewal and fail-closed expiry.
+    "src/runtime/crash-recovery.test.ts",
     "src/runtime/observation-plane.test.ts",
     "src/runtime/runtime-request-context.test.ts",
     // Golden of the authority a direct human turn is issued, byte for byte.
@@ -410,6 +460,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/runtime/runtime-request-context-lifetime.test.ts",
     // Slack thread and task turns keep the verified requester for Bases.
     "src/runtime/delegated-requester.test.ts",
+    // A refused relay names only the evidence it verified was missing.
+    "src/runtime/handoff-diagnosis.test.ts",
     "src/runtime/runtime-request-builder.context-key.test.ts",
     // A trigger fire through the real turn start: its session, where it answers, and what Bases decides.
     "src/runtime/runtime-request-builder.trigger-owner.test.ts",
@@ -483,6 +535,10 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/runtime/host-hooks.test.ts",
     // Executable approval per command: a flag line is refused without a card.
     "src/runtime/host-services.approval.test.ts",
+    // A confined person's file tools through the runtime host services (Codex, Pi, Grok).
+    "src/runtime/host-services.confined-files.test.ts",
+    // Codex features a confined person does not get, reviewed against the installed Codex.
+    "src/runtime/codex-confined-features.test.ts",
     // Empty-join mash split: initials such as "R.M." stay inside one reply.
     "src/runtime/assistant-transcript.test.ts",
     // Runtime tree marks: a Bash call's leftovers end with the runtime that started them.

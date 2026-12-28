@@ -23,6 +23,7 @@ import { extractOptionName } from "./utils.js";
 import {
   ContractError,
   binaryResponseToContractError,
+  cliOnlyOptionError,
   contractFailureOutcome,
   mapExecutionErrorToContractError,
   permissionDeniedToContractError,
@@ -31,13 +32,14 @@ import {
 import { isCloudAuthError } from "../cloud-auth/errors.js";
 import { cloudErrorToContractError, commandOperation, renderCloudContractError } from "./cloud-error-contract.js";
 import { enforceCliCommandAuthorization, redactCommandAccessInput } from "./command-access.js";
-import { emitCliAuditEvent } from "./audit.js";
-import { getContext, runWithContext } from "./context.js";
+import { callerProcessCostHeaders, cliProcessUptimeMs, emitCliAuditEvent, readCliProcessCost } from "./audit.js";
+import { runWithContext } from "./context.js";
 import { omitRenderingFlags } from "./registry-snapshot.js";
 import {
   createLocalCredentialOperatorContext,
   isLocalCredentialCommand,
   isLocalRecoveryCommand,
+  localCliContext,
   usesOperatorRecoveryPath,
 } from "./operator-runtime.js";
 import {
@@ -284,6 +286,16 @@ function registerCommand(
       process.exit(error.exitCode);
     }
 
+    // Never forward a local selector or silently downgrade it to the ordinary remote command.
+    if (
+      optionsMeta.some((opt) => opt.localOnly && finalArgs[opt.index] !== undefined) &&
+      (remoteConfig || requiresRemoteGateway(process.env))
+    ) {
+      const error = cliOnlyOptionError(commandOperation(groupName, cmdMeta.name));
+      renderContractError(error, input.json === true);
+      process.exit(error.exitCode);
+    }
+
     // A CLI-only command dispatched to the gateway answers 404, which reads as a
     // transport outage. It has no remote-call semantics: refuse it with the real
     // reason instead of sending it to a route table that excludes it by design.
@@ -329,7 +341,7 @@ function registerCommand(
       ? createLocalCredentialOperatorContext()
       : localRecovery
         ? {}
-        : (getContext() ?? {});
+        : localCliContext();
     await runWithContext(handlerContext, async () => {
       const accessResult = enforceCliCommandAuthorization({
         group: groupName,
@@ -364,6 +376,8 @@ function registerCommand(
 
       // Execute and emit single event with input + output
       const startTime = Date.now();
+      // Everything this process did before the command's method: loading, parsing, authorization.
+      const startupMs = cliProcessUptimeMs();
       let outcome: "succeeded" | "blocked" | "usage_error" | "denied" | "failed" = "succeeded";
       let contractExitCode: number | null = null;
       let contractErrorCode: string | undefined;
@@ -410,6 +424,7 @@ function registerCommand(
         errorCode: contractErrorCode,
         status: "completed",
         durationMs: Date.now() - startTime,
+        processCost: readCliProcessCost(startupMs),
         closeLazyConnection: true,
       });
 
@@ -485,6 +500,10 @@ async function dispatchRemoteCommand(input: DispatchRemoteCommandInput): Promise
       config: input.config,
       contextKey,
       cwd: process.cwd(),
+      // The gateway runs the method, so this process can only say what it spent up to the sending. The gateway
+      // client calls this once the body is serialized, as it hands the request to the transport. What the process
+      // spends waiting for and printing the answer is not in these numbers.
+      declareProcessCost: () => callerProcessCostHeaders(readCliProcessCost(cliProcessUptimeMs())),
       timeoutMs: input.timeoutMs,
     });
   } catch (caughtError) {

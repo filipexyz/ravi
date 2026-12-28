@@ -1,5 +1,7 @@
+import { channelOutboundRequestFingerprint } from "./outbound-stream.js";
+import { obsoleteDecisionPublication } from "./decision-outbound-policy.js";
 import { TrackedWorkDrain, type WorkDrainProof, type WorkDrainStatus } from "../runtime/work-drain.js";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { StringCodec } from "nats";
 import { flushNats as flushNatsConnection, nats, getNats } from "../nats.js";
 import { getAgentPlatformIdentity } from "../contacts.js";
@@ -24,17 +26,8 @@ import { errorDiagnostic } from "../utils/error-diagnostic.js";
 import { reportErrorDiagnostic } from "../utils/error-reporting.js";
 import { markSlackThreadRootDelivered } from "./slack/thread-lifecycle-store.js";
 import { getChannelOutboundPublishJob, markChannelOutboundPublishJobSuppressed } from "./outbound-publish-outbox.js";
-import {
-  resolveSlackAutomaticOutputContext,
-  SlackAutomaticOutputOriginError,
-} from "./slack/automatic-output-origin.js";
 import { reserveSlackAutomaticOutput } from "./slack/automatic-output-circuit.js";
-import {
-  assertSlackAutomaticTerminalPart,
-  getSlackAutomaticTerminalManifest,
-  slackAutomaticTerminalResponseId,
-  type SlackAutomaticTerminalManifest,
-} from "./slack/automatic-terminal-manifest.js";
+import { type PreparedOutboundText, prepareOutboundText, outboundReceiptKey } from "./outbound-text-identity.js";
 import type {
   NativeChatActionDelivery,
   NativeChatActionDeliveryResult,
@@ -412,10 +405,11 @@ export function guardChannelOutboundJob(
   if (!guarded) return job;
   const guardText = options.guardKnowledgeText ?? ((value, row) => guardTextForGuardedSession(value, row).text);
   const text = guardText(content.text, guarded);
-  // A thread root card also shows its note (latest progress or result).
-  const threadCard = (content as { threadCard?: { note?: unknown } }).threadCard;
-  const note = typeof threadCard?.note === "string" ? guardText(threadCard.note, guarded) : undefined;
-  if (text === content.text && note === threadCard?.note) return job;
+  // A thread root card also shows its note (latest progress or result) and its decisions' questions, option labels and
+  // full texts: every text it shows passes the same guard.
+  const threadCard = (content as { threadCard?: GuardableThreadCard }).threadCard;
+  const guardedCard = threadCard ? guardThreadCardText(threadCard, (value) => guardText(value, guarded!)) : undefined;
+  if (text === content.text && guardedCard === threadCard) return job;
   return {
     ...job,
     request: {
@@ -423,9 +417,67 @@ export function guardChannelOutboundJob(
       content: {
         ...job.request.content,
         text,
-        ...(threadCard && note !== undefined ? { threadCard: { ...threadCard, note } } : {}),
+        ...(guardedCard ? { threadCard: guardedCard } : {}),
       } as ChannelOutboundJob["request"]["content"],
     },
+  };
+}
+
+interface GuardableThreadCard {
+  note?: unknown;
+  decisions?: Array<{
+    key?: unknown;
+    question?: unknown;
+    questionWithheld?: unknown;
+    options?: Array<{ label?: unknown; fullText?: unknown; contentWithheld?: unknown }>;
+  }>;
+}
+
+/** The card with each shown text guarded; the same object when nothing changed. */
+function guardThreadCardText<T extends GuardableThreadCard>(card: T, guard: (value: string) => string): T {
+  let changed = false;
+  const one = (value: unknown): unknown => {
+    if (typeof value !== "string") return value;
+    const next = guard(value);
+    if (next !== value) changed = true;
+    return next;
+  };
+  const note = one(card.note);
+  const decisions = card.decisions?.map((decision) => {
+    const key = decision.key !== undefined ? one(decision.key) : undefined;
+    const question = decision.question !== undefined ? one(decision.question) : undefined;
+    // The guard changed what the question (or its key) says here: the options may point at what it hid, so none of
+    // them keeps a direct button (the renderer leaves the decision to the form).
+    const questionWithheld = key !== decision.key || question !== decision.question;
+    return {
+      ...decision,
+      ...(decision.key !== undefined ? { key } : {}),
+      ...(decision.question !== undefined ? { question } : {}),
+      ...(questionWithheld ? { questionWithheld: true } : {}),
+      ...(decision.options
+        ? {
+            options: decision.options.map((option) => {
+              const label = one(option.label);
+              const fullText = option.fullText !== undefined ? one(option.fullText) : undefined;
+              // The guard changed what the option says here: a click would record text the person never saw, so the
+              // option keeps no direct button (the renderer leaves it to the form).
+              const withheld = label !== option.label || fullText !== option.fullText;
+              return {
+                ...option,
+                label,
+                ...(option.fullText !== undefined ? { fullText } : {}),
+                ...(withheld ? { contentWithheld: true } : {}),
+              };
+            }),
+          }
+        : {}),
+    };
+  });
+  if (!changed) return card;
+  return {
+    ...card,
+    ...(card.note !== undefined ? { note } : {}),
+    ...(decisions ? { decisions } : {}),
   };
 }
 
@@ -484,9 +536,10 @@ export async function processChannelOutboundJob(
   options: ChannelOutboundConsumerOptions,
 ): Promise<ChannelOutboundProcessingResult> {
   const t0 = (options.now ?? Date.now)();
-  let automatic: PreparedSlackAutomaticText;
+  let automatic: PreparedOutboundText;
   try {
-    automatic = prepareSlackAutomaticText(inputJob);
+    if (obsoleteDecisionPublication(inputJob)) return { disposition: "ack", status: "dropped", retryable: false };
+    automatic = prepareOutboundText(inputJob);
   } catch (error) {
     return outboundProcessingFailure(error, { disposition: "nak", status: "failed", retryable: true, phase: "policy" });
   }
@@ -540,7 +593,7 @@ export async function processChannelOutboundJob(
   const persistChatAction = options.persistDeliveredChatAction ?? persistDeliveredChatAction;
   const persistMedia = options.persistDeliveredMedia ?? persistDeliveredMedia;
   const publicationRequestFingerprint = channelOutboundRequestFingerprint(inputJob);
-  const receiptKey = automatic.kind === "terminal" ? automatic.partId : job.request.idempotencyKey;
+  const receiptKey = outboundReceiptKey(job, automatic);
   const requestFingerprint = automatic.kind === "terminal" ? automatic.partFingerprint : publicationRequestFingerprint;
   let receipt: ChannelOutboundReceipt | null;
 
@@ -929,76 +982,12 @@ export async function processChannelOutboundJobAndCleanUp(
   return result;
 }
 
-type PreparedSlackAutomaticText =
-  | { kind: "unrelated" }
-  | { kind: "suppressed"; reason: string }
-  | { kind: "terminal"; manifest: SlackAutomaticTerminalManifest; partId: string; partFingerprint: string };
-
-/**
- * Classifies a job as unrelated, suppressed, or an exact frozen terminal text
- * part by checking durable origin, session/chat/destination, manifest and bytes.
- * A terminal fingerprint combines the manifest fingerprint and canonical part
- * ID; publication/emit IDs only correlate wrappers and do not define the part.
- * Expected origin and membership failures become suppression classifications;
- * unexpected origin-resolution or manifest-read errors propagate for retry.
- * This preparation neither reserves admission nor writes a send receipt.
- */
-function prepareSlackAutomaticText(job: ChannelOutboundJob): PreparedSlackAutomaticText {
-  const suppressed = (reason: string): PreparedSlackAutomaticText => ({ kind: "suppressed", reason });
-  let context;
-  try {
-    context = resolveSlackAutomaticOutputContext(job);
-  } catch (error) {
-    if (error instanceof SlackAutomaticOutputOriginError) return suppressed("slack_bot_reply_origin_invalid");
-    throw error;
-  }
-  if (!context || job.request.content.type !== "text") return { kind: "unrelated" };
-  if (
-    job.request.origin.sessionName !== job.request.origin.automatic?.binding.sessionId ||
-    (job.request.target.canonicalChatId !== undefined &&
-      job.request.target.canonicalChatId !== context.target.canonicalChatId)
-  )
-    return suppressed("slack_bot_reply_origin_invalid");
-  if (job.request.origin.responsePhase === "commentary") return suppressed("slack_bot_reply_commentary");
-  const responseId = slackAutomaticTerminalResponseId(context.turnId, context.target);
-  if (job.request.origin.automaticTerminalResponseId && job.request.origin.automaticTerminalResponseId !== responseId) {
-    return suppressed("slack_bot_reply_identity_conflict");
-  }
-  const manifest = getSlackAutomaticTerminalManifest(responseId);
-  if (!manifest) return suppressed("slack_bot_reply_manifest_missing");
-  if (manifest.kind === "cancelled") return suppressed("slack_bot_reply_cancelled");
-  if (
-    manifest.scope !== context.scope ||
-    manifest.sourceId !== context.sourceId ||
-    manifest.sourceReceivedAt !== context.sourceReceivedAt ||
-    manifest.turnId !== context.turnId ||
-    manifest.kind !== job.request.origin.responsePhase ||
-    manifest.target.canonicalChatId !== context.target.canonicalChatId
-  )
-    return suppressed("slack_bot_reply_identity_conflict");
-  let partId: string;
-  try {
-    partId = assertSlackAutomaticTerminalPart(manifest, { type: "text", text: job.request.content.text });
-  } catch (error) {
-    reportErrorDiagnostic(log, "Automatic terminal text identity rejected", error, {
-      operation: "outbound_terminal_part_identity",
-    });
-    return suppressed("slack_bot_reply_identity_conflict");
-  }
-  // Wrapper emit IDs are correlation only. Every representation of this exact
-  // text part shares the provider token, send lease and durable receipt.
-  const partFingerprint = createHash("sha256")
-    .update(JSON.stringify([manifest.requestFingerprint, partId]))
-    .digest("hex");
-  return { kind: "terminal", manifest, partId, partFingerprint };
-}
-
 /**
  * Reserves durable admission for a terminal response, shared by all its parts;
  * this is not a read-only policy check. Returns a reason closing this candidate,
  * or null for admitted/unrelated output, preserving any prepared suppression.
  */
-function automaticSlackSuppressionReason(automatic: PreparedSlackAutomaticText, now: number): string | null {
+function automaticSlackSuppressionReason(automatic: PreparedOutboundText, now: number): string | null {
   if (automatic.kind === "unrelated") return null;
   if (automatic.kind === "suppressed") return automatic.reason;
   const manifest = automatic.manifest;
@@ -1194,7 +1183,7 @@ function findNativeOutboundAdapter(
 async function executeNativeOutbound(
   job: ChannelOutboundJob,
   adapter: NativeOutboundDelivery,
-  automatic?: Extract<PreparedSlackAutomaticText, { kind: "terminal" }>,
+  automatic?: Extract<PreparedOutboundText, { kind: "terminal" }>,
   mediaRoot?: string,
 ): Promise<NativeOutboundDeliveryResult> {
   const baseRequest = {
@@ -1623,18 +1612,7 @@ export function persistDeliveredMedia(
   });
 }
 
-export function channelOutboundRequestFingerprint(job: ChannelOutboundJob): string {
-  const canonicalRequest = JSON.stringify(job.request, (_key, value: unknown) => {
-    if (!value || typeof value !== "object" || Array.isArray(value)) return value;
-    return Object.fromEntries(
-      Object.entries(value as Record<string, unknown>).sort(([left], [right]) =>
-        left < right ? -1 : left > right ? 1 : 0,
-      ),
-    );
-  });
-  if (!canonicalRequest) throw new Error("Outbound request cannot be fingerprinted");
-  return createHash("sha256").update(canonicalRequest).digest("hex");
-}
+export { channelOutboundRequestFingerprint } from "./outbound-stream.js";
 
 async function emitFingerprintConflict(
   emitEvent: typeof nats.emit,

@@ -16,6 +16,7 @@ import { isLibraryNotFoundError, openLibrarySession } from "../library/client.js
 import { parseLibraryRef } from "../library/refs.js";
 import { LibraryCommandError } from "../library/service.js";
 import type { TaskRecord } from "../tasks/types.js";
+import { assertNoVmAttempt } from "../tasks/vm-executor.js";
 import {
   cloudAgentsLoginRequiredError,
   openCloudAgentsSession,
@@ -183,7 +184,10 @@ export async function executeCloudTaskDispatch(prepared: PreparedCloudTaskDispat
         installationId: session.installationId,
         organizationId: session.organizationId,
       },
-      prepared.newIdempotencyKey ? { newKey: prepared.newIdempotencyKey } : {},
+      {
+        ...(prepared.newIdempotencyKey ? { newKey: prepared.newIdempotencyKey } : {}),
+        guard: () => assertNoVmAttempt(plan.taskId),
+      },
     );
   } catch (error) {
     if (error instanceof CloudTaskDispatchActiveError) throw taskRunActiveError(plan.taskId, error.runId);

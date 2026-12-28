@@ -16,7 +16,10 @@ import { resolveScopedSlackIdentity, resolveSlackInstanceAliases } from "./insta
 
 const SLACK = "slack";
 const SLACK_USER = /^[UW][A-Z0-9]+$/;
-const SLACK_CONVERSATION = /^[CG][A-Z0-9]+$/;
+/** A channel (`C`), a private or multi-person conversation (`G`) or a direct message (`D`). */
+const SLACK_CONVERSATION = /^[CDG][A-Z0-9]+$/;
+/** A direct message: exactly two participants, the app and one person. */
+const SLACK_DIRECT_MESSAGE = /^D[A-Z0-9]+$/;
 
 /** Persisted state the Slack adapter reads. Every lookup is called at verification time, never cached. */
 export interface SlackOmieLookups {
@@ -60,17 +63,24 @@ export const defaultSlackOmieLookups: SlackOmieLookups = {
   platform: (userId, scope) => scopedPlatform(userId, scope),
 };
 
-/** Paginate completely, fail closed on malformed pages, loops or unavailable Slack. No membership cache. */
+/**
+ * Paginate completely, fail closed on malformed pages, loops or unavailable Slack. No membership cache.
+ * A direct message proves membership only as a pair: the whole list is read and must hold exactly two distinct
+ * participants, one of them `userId`; anything else is not a direct message and answers false.
+ */
 export async function currentMember(client: MemberClient, userId: string, scope: OmieScope): Promise<boolean> {
   if (!SLACK_USER.test(userId)) return false;
+  const directMessage = SLACK_DIRECT_MESSAGE.test(scope.channel);
+  const pair: string[] = [];
   let cursor: string | undefined;
   const seen = new Set<string>();
   for (let page = 0; page < 100; page++) {
     const result = await client.conversationsMembers({ channel: scope.channel, limit: 200, cursor });
     if (!Array.isArray(result.members) || !result.members.every((x) => typeof x === "string")) return false;
-    if (result.members.includes(userId)) return true;
+    if (directMessage) pair.push(...(result.members as string[]));
+    else if (result.members.includes(userId)) return true;
     const next = result.response_metadata?.next_cursor;
-    if (!next) return false;
+    if (!next) return directMessage && pair.length === 2 && new Set(pair).size === 2 && pair.includes(userId);
     if (typeof next !== "string" || seen.has(next)) return false;
     seen.add(next);
     cursor = next;
@@ -96,8 +106,8 @@ async function slackMemberClient(scope: OmieScope, fetchImpl: typeof fetch): Pro
 }
 
 /**
- * The Slack conversation authority: a turn is accepted only from a persisted human message in the configured channel
- * or in one of its threads (a thread turn carries its own canonical chat, `<channel>#<threadTs>`), from a platform
+ * The Slack conversation authority: a turn is accepted only from a persisted human message in the configured
+ * conversation (a channel, a private or multi-person conversation, or a direct message) or in one of its threads (a thread turn carries its own canonical chat, `<channel>#<threadTs>`), from a platform
  * identity owned by the claimed contact on the configured workspace.
  */
 export function createSlackOmieConversationAuthority(

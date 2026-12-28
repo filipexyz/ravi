@@ -248,6 +248,8 @@ export type ChatCommandResult =
       readonly messages: number;
       readonly redacted: boolean;
       readonly inviteFailed: boolean;
+      /** False: the chat and the session exist but the recap could not be confirmed there. */
+      readonly seedDelivered: boolean;
     }
   | { readonly kind: "clone_refused"; readonly code: string; readonly message: string }
   | { readonly kind: "failed" };
@@ -301,6 +303,8 @@ export type ChatCommandCloneOutcome =
       readonly messages: number;
       readonly redacted: boolean;
       readonly inviteFailed: boolean;
+      /** False: the chat and the session exist but the recap could not be confirmed there. */
+      readonly seedDelivered: boolean;
     }
   | { readonly kind: "refused"; readonly code: string; readonly message: string };
 
@@ -821,6 +825,7 @@ async function run(
           messages: outcome.messages,
           redacted: outcome.redacted,
           inviteFailed: outcome.inviteFailed,
+          seedDelivered: outcome.seedDelivered,
         },
         outcome: { decision: "allowed", code: "ok" },
       };

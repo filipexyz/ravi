@@ -18,6 +18,8 @@ const DEFAULT_BATCH_LIMIT = 50;
 const DEFAULT_BATCH_BYTES = 256 * 1024;
 const DEFAULT_LEASE_MS = 60_000;
 const DEFAULT_MAX_ATTEMPTS = 8;
+/** How far off the next look is for a batch that waits for a new login (the renewal is not sent again meanwhile). */
+const AWAITING_LOGIN_RETRY_MS = 5 * 60_000;
 
 interface SyncOutboxRow {
   id: string;
@@ -101,6 +103,16 @@ export interface MarkOutboxFailedInput {
   ids: string[];
   errorCode: string;
   retryable?: boolean;
+  /**
+   * The batch waits for a new login (a login renewal did not finish and is not sent again): the attempt this lease
+   * took is given back, the batch never goes to the dead letters for it, and the next look is far off.
+   */
+  awaitingLogin?: boolean;
+  /**
+   * The lease this failure belongs to. With it, only the rows still leased under THIS lease are changed: a reservation
+   * that ran out and was taken by another sender, or a row that sender already acked, is not this failure's to touch.
+   */
+  leaseId?: string;
   now?: number;
   maxAttempts?: number;
 }
@@ -269,6 +281,15 @@ export function markOutboxAcked(ids: string[], now = Date.now()): number {
   return updateOutboxStatus(ids, "acked", now, { ackedAt: now });
 }
 
+/**
+ * A row the Console accepted: sent and acknowledged in ONE write. Two writes (sent, then acked) left a row stranded as
+ * `sent` when the second failed, a state no later batch selects and no failure under the lease can reach.
+ */
+export function markOutboxDelivered(ids: string[], now = Date.now()): number {
+  if (ids.length === 0) return 0;
+  return updateOutboxStatus(ids, "acked", now, { sentAt: now, ackedAt: now });
+}
+
 export function markOutboxFailed(input: MarkOutboxFailedInput): number {
   if (input.ids.length === 0) return 0;
   const now = input.now ?? Date.now();
@@ -278,9 +299,12 @@ export function markOutboxFailed(input: MarkOutboxFailedInput): number {
   return executeWrite(
     getDb(),
     (db) => {
+      const leaseClause = input.leaseId ? " AND status = 'leased' AND lease_id = ?" : "";
       const rows = db
-        .prepare(`SELECT id, attempt_count FROM sync_outbox WHERE id IN (${placeholders(input.ids.length)})`)
-        .all(...input.ids) as Array<{ id: string; attempt_count: number }>;
+        .prepare(
+          `SELECT id, attempt_count FROM sync_outbox WHERE id IN (${placeholders(input.ids.length)})${leaseClause}`,
+        )
+        .all(...input.ids, ...(input.leaseId ? [input.leaseId] : [])) as Array<{ id: string; attempt_count: number }>;
       const update = db.prepare(
         `
         UPDATE sync_outbox
@@ -293,8 +317,16 @@ export function markOutboxFailed(input: MarkOutboxFailedInput): number {
         WHERE id = ?
       `,
       );
+      const giveBack = db.prepare("UPDATE sync_outbox SET attempt_count = MAX(attempt_count - 1, 0) WHERE id = ?");
       let changed = 0;
       for (const row of rows) {
+        if (input.awaitingLogin === true) {
+          // Nothing was applied and the attempt was not the batch's fault: keep its attempts, keep it recoverable.
+          giveBack.run(row.id);
+          update.run("failed", now + AWAITING_LOGIN_RETRY_MS, safeCode, now, row.id);
+          changed += 1;
+          continue;
+        }
         const dead = !retryable || row.attempt_count >= maxAttempts;
         const nextAttemptAt = dead ? 0 : now + retryDelayMs(row.attempt_count);
         update.run(dead ? "dead" : "failed", nextAttemptAt, safeCode, now, row.id);

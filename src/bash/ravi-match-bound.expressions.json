@@ -1,0 +1,15 @@
+{
+  "_comment": "The three expressions src/bash/hook.ts runs to read a ravi call, kept as data so the tests hold no second regular-expression literal of them; ravi-match-bound.test.ts builds them from here and checks hook.ts still contains each one.",
+  "tool": {
+    "source": "(?:^|\\s|&&|\\|\\||;)\\s*(?:\\S+=\\S+\\s+)*(?:\\/\\S+\\/)?ravi\\s+([\\w-]+)\\s+([\\w-]+)",
+    "flags": ""
+  },
+  "target": {
+    "source": "(?:^|\\s|&&|\\|\\||;)\\s*(?:\\S+=\\S+\\s+)*(?:\\/\\S+\\/)?ravi\\s+[\\w-]+\\s+[\\w-]+\\s+(?:(?:-\\w+\\s+\\S+\\s+)*)[\"']?([^\"'\\s]+)",
+    "flags": ""
+  },
+  "answer": {
+    "source": "(?:^|\\s|&&|\\|\\||;)\\s*(?:\\S+=\\S+\\s+)*(?:\\/\\S+\\/)?ravi\\s+sessions\\s+answer\\b(.*)$",
+    "flags": "s"
+  }
+}

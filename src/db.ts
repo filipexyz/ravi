@@ -281,6 +281,28 @@ export function getLatestExternalUserMessageAt(sessionId: string): number | unde
   return parseMessageCreatedAtMs(row?.created_at);
 }
 
+/** Unlike edit recovery this lookup must prove uniqueness, including old duplicates. */
+export function uniqueInboundMessage(
+  sessionName: string,
+  source: {
+    agentId: string;
+    channel: string;
+    accountId: string;
+    chatId: string;
+    sourceMessageId: string;
+  },
+) {
+  const rows = getDb()
+    .query<{ id: number; text: string }, string[]>(
+      `SELECT id, content AS text FROM messages
+     WHERE session_id = ? AND role = 'user' AND agent_id = ? AND channel = ?
+       AND account_id = ? AND chat_id = ? AND source_message_id = ?
+     LIMIT 2`,
+    )
+    .all(sessionName, source.agentId, source.channel, source.accountId, source.chatId, source.sourceMessageId);
+  return rows.length === 1 ? rows[0] : undefined;
+}
+
 export interface MessageHistoryScope {
   agentId?: string | null;
   chatId?: string | null;

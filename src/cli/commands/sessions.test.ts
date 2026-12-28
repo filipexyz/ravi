@@ -74,9 +74,10 @@ let agentMessageByRef: Record<string, unknown> | null = null;
 const agentChatActionCounts = new Map<string, { ownMessageCount: number; ownTextMessageCount: number }>();
 let stickerCatalog: Array<Record<string, unknown>> = [];
 const publishedOutboundJobs: Array<Record<string, unknown>> = [];
+let duringReviewReport: (() => void) | undefined;
 const savedOutboundJobs = new Map<
   string,
-  { status: "pending" | "published" | "suppressed"; job: Record<string, unknown> }
+  { status: "pending" | "published" | "suppressed"; jobId: string; job: Record<string, unknown> }
 >();
 const createdSlackThreadLifecycles: Array<Record<string, unknown>> = [];
 /** The lifecycle table as the real store keeps it: the first insert for a request id wins, repeats change nothing. */
@@ -89,6 +90,9 @@ let closeThreadError: unknown = null;
 /** When set, the thread was already closed: the close changes nothing and keeps this stored return. */
 let alreadyClosedThread: { closeResult?: string } | null = null;
 let reportSlackThreadError: unknown = null;
+// What `sessions threads` asked the thread listing and the thread audit for (the mock records it, never ignores it).
+const listedThreadOptions: Array<Record<string, unknown>> = [];
+const threadAuditCalls: Array<Record<string, unknown>> = [];
 let sendSlackThreadError: unknown = null;
 let sentSlackThreadDeadlines: Array<number | undefined> = [];
 const closedSlackThreads: Array<{ session: Record<string, unknown>; returnResult?: string }> = [];
@@ -257,12 +261,16 @@ mock.module("../../omni/session-stream.js", () => ({
 }));
 
 mock.module("../../channels/outbound-publish-outbox.js", () => ({
+  ensureChannelOutboundPublishOutboxSchema: () => {},
+  saveChannelOutboundPublishJob: (job: any) => {
+    savedOutboundJobs.set(job.request.idempotencyKey, { status: "pending", jobId: job.jobId, job });
+  },
   // The outbox keeps the first job it accepts for a key and answers a repeat from it.
   getChannelOutboundPublishJob: (idempotencyKey: string) => savedOutboundJobs.get(idempotencyKey) ?? null,
   publishChannelOutboundJobDurably: mock(async (job: Record<string, unknown>) => {
     publishedOutboundJobs.push(job);
     const key = (job as any).request.idempotencyKey as string;
-    if (!savedOutboundJobs.has(key)) savedOutboundJobs.set(key, { status: "pending", job });
+    if (!savedOutboundJobs.has(key)) savedOutboundJobs.set(key, { status: "pending", jobId: String(job.jobId), job });
     return {
       ok: true,
       publishedNow: true,
@@ -275,17 +283,19 @@ mock.module("../../channels/outbound-publish-outbox.js", () => ({
 }));
 
 mock.module("../../channels/slack/thread-lifecycle-store.js", () => ({
-  createSlackThreadLifecycle: (input: Record<string, unknown>) => {
+  createSlackThreadLifecycle: (input: Record<string, unknown>, stageRoot?: (record: unknown) => void) => {
     createdSlackThreadLifecycles.push(input);
     const stored = storedSlackThreadRequests.get(String(input.requestId));
     if (stored) return stored;
     const record = {
       ...input,
       status: "queued",
+      createdAt: Date.now(),
       closeSequence: 0,
       parentReturnRequested: false,
     };
     storedSlackThreadRequests.set(String(input.requestId), record);
+    stageRoot?.(record);
     return record;
   },
   getSlackThreadLifecycle: (requestId: string) => {
@@ -358,13 +368,39 @@ mock.module("../../channels/slack/thread-lifecycle.js", () => ({
           }
         : null,
   summarizeSlackThread: () => fakeSlackThreadSummary,
-  listSlackThreadsForSession: (session: Record<string, unknown>) => ({
-    parentSessionKey: String(session.sessionKey).split(":thread:")[0],
-    parentSessionName: "dev-slack",
-    threads: [fakeSlackThreadSummary],
-  }),
+  listSlackThreadsForSession: (session: Record<string, unknown>, options: Record<string, unknown> = {}) => {
+    listedThreadOptions.push(options);
+    return {
+      parentSessionKey: String(session.sessionKey).split(":thread:")[0],
+      parentSessionName: "dev-slack",
+      threads: [fakeSlackThreadSummary],
+      total: 1,
+      openTotal: 1,
+      ...(options.withAudit ? { auditSnapshot: [{ snapshotOf: "listing" }] } : {}),
+    };
+  },
+  auditSlackThreadsForSession: async (_session: unknown, _read: unknown, options: Record<string, unknown> = {}) => {
+    threadAuditCalls.push(options);
+    return {
+      openTotal: Array.isArray(options.snapshot) ? options.snapshot.length : 0,
+      prsRead: 1,
+      readFailures: 0,
+      findings: [
+        {
+          requestId: "slack-thread:req-1",
+          childSessionName: "dev-slack-t-1",
+          title: "Revisão independente: filipexyz/ravi #938 @ 135fbbc",
+          via: "review",
+          verdict: "target-conflict",
+          pr: "filipexyz/ravi#938",
+          reason: "the review is of filipexyz/ravi#938 but its wait names filipexyz/ravi#937",
+        },
+      ],
+    };
+  },
   reportSlackThreadProgress: async (session: Record<string, unknown>, message: string) => {
     reportedSlackThreads.push({ session, message });
+    duringReviewReport?.();
     if (reportSlackThreadError !== null) throw reportSlackThreadError;
     return {
       messageId: "slack-thread-report:slack-thread:req-1:m1",
@@ -826,6 +862,43 @@ mock.module("../../permissions/source/no-owner.js", () => ({
   readOwnerPresence: () => ownerReading,
 }));
 
+// The decision a report records is checked here at the call the command makes: the settled question, whole.
+const settledWaitCalls: Array<{
+  sessionKey: string;
+  ref: string | null | undefined;
+  settled: unknown;
+  observedOpen?: readonly string[];
+}> = [];
+/** When set, the decision wait's write runs this instead of the default fixture (#1529). */
+let recordDecisionWaitFixture: ((wait: any) => Promise<unknown>) | undefined;
+const actualDecisionsServiceModule = await import("../../decisions/service.js");
+const { DecisionError: FixtureDecisionError } = await import("../../decisions/model.js");
+/** A ref the fixture treats as naming a decision the parent asked on the thread (#1529). */
+const PARENT_DECISION_REF = `dec_${"a".repeat(32)}`;
+const decisionRefChecks: Array<{ sessionKey: string; ref: string | null | undefined }> = [];
+mock.module("../../decisions/service.js", () => ({
+  ...actualDecisionsServiceModule,
+  resolveDecisionWaitRef: (sessionKey: string, ref: string | null | undefined) => {
+    decisionRefChecks.push({ sessionKey, ref });
+    if (ref === PARENT_DECISION_REF)
+      throw new FixtureDecisionError("DECISION_ALREADY_OPEN", `Decision ${ref} is already open on this thread.`, {
+        exitCode: 2,
+      });
+    return { key: actualDecisionsServiceModule.decisionKeyForWait(ref), decisionId: null };
+  },
+  recordDecisionWait: async (wait: any, settled: unknown) => {
+    settledWaitCalls.push({
+      sessionKey: wait.childSessionKey,
+      ref: wait.ref,
+      settled,
+      observedOpen: wait.observedOpen,
+    });
+    if (recordDecisionWaitFixture) return recordDecisionWaitFixture(wait);
+    const { declareHandoff } = await import("../../handoffs/service.js");
+    return declareHandoff({ ...wait, decisionId: `dec_fixture_${settledWaitCalls.length}` });
+  },
+}));
+
 mock.module("../../tags/service.js", () => ({
   searchTagBindingsForSelector: () => ({
     bindings: [],
@@ -951,6 +1024,8 @@ beforeEach(() => {
   sendSlackThreadError = null;
   sentSlackThreadDeadlines = [];
   reportedSlackThreads.length = 0;
+  listedThreadOptions.length = 0;
+  threadAuditCalls.length = 0;
   childThreadLifecycle = null;
   sentSlackThreadMessages.length = 0;
   configuredSlackThreadCalls.length = 0;
@@ -3573,6 +3648,21 @@ describe("SessionCommands attach hints", () => {
       expect((publishedOutboundJobs[1] as any).request.origin.sessionName).toBe("dev-main");
     });
 
+    it("never rebuilds a missing root job when an old key is repeated", async () => {
+      seedWhatsAppTurnInSlackAttachedSession("dm");
+      const first = await create("Resumo", { key: "missing" });
+      savedOutboundJobs.clear();
+      const second = await create("Resumo", { key: "missing" });
+      expect(second).toMatchObject({
+        replayed: true,
+        requestId: first.requestId,
+        publishedNow: false,
+        publishPending: false,
+      });
+      expect(publishedOutboundJobs).toHaveLength(1);
+      expect(savedOutboundJobs.size).toBe(0);
+    });
+
     it("returns the request a key created even after its thread ended, with nothing to publish", async () => {
       seedWhatsAppTurnInSlackAttachedSession("dm");
       const first = await create("Resumo da semana", { key: "weekly-summary" });
@@ -4168,9 +4258,440 @@ describe("SessionCommands attach hints", () => {
       "vinculado",
     )) as Record<string, any>;
     expect(decisionWait.handoff).toMatchObject({ kind: "decision" });
+    // The command hands the settled question whole: the text the owner reads and the choices as data.
+    expect(settledWaitCalls.at(-1)?.settled).toEqual({
+      text: "Qual modo é o padrão?\nOpções:\n- vinculado\n- conversa\nRecomendação: vinculado",
+      choice: {
+        kind: "single",
+        question: "Qual modo é o padrão?",
+        options: [
+          { id: "o1", label: "vinculado", fullText: "vinculado", risk: "unknown" },
+          { id: "o2", label: "conversa", fullText: "conversa", risk: "unknown" },
+        ],
+        recommendation: { text: "vinculado", optionId: "o1" },
+      },
+    });
+    expect(decisionWait.handoff.decisionId).toBe(`dec_fixture_${settledWaitCalls.length}`);
     expect(listOpenHandoffs(parentKey).find((h) => h.id === decisionWait.handoff.id)?.note).toBe(
       "Qual modo é o padrão?",
     );
+    // Choices the owner cannot read as recorded are refused before anything is published.
+    await expect(
+      new SessionCommands().report(
+        "x",
+        undefined,
+        true,
+        "decision",
+        undefined,
+        undefined,
+        "Qual modo?",
+        "vin\u2028culado; conversa",
+      ),
+    ).rejects.toMatchObject({ code: "DECISION_QUESTION_INVALID" });
+    // At the edge of a choice, where splitting and trimming would remove it, it is refused too, and nothing is sent.
+    const callsBefore = settledWaitCalls.length;
+    await expect(
+      new SessionCommands().report(
+        "x",
+        undefined,
+        true,
+        "decision",
+        undefined,
+        undefined,
+        "Qual modo?",
+        "vinculado\uFEFF; conversa",
+      ),
+    ).rejects.toMatchObject({ code: "DECISION_QUESTION_INVALID" });
+    expect(settledWaitCalls.length).toBe(callsBefore);
+    // --choice-json goes only with a decision wait and never with the text flags.
+    const choiceJson = JSON.stringify({
+      kind: "yes_no",
+      question: "Mergeio a #1?",
+      options: [
+        { id: "sim", label: "Sim", fullText: "Sim, mergear agora", risk: "irreversible" },
+        { id: "nao", label: "Não", risk: "none" },
+      ],
+      recommendation: { text: "Sim", optionId: "sim" },
+    });
+    const reportFlags = (kind: string, askText?: string, json = choiceJson) =>
+      new SessionCommands().report(
+        "pronta",
+        undefined,
+        true,
+        kind,
+        "pr-1",
+        undefined,
+        askText,
+        undefined,
+        undefined,
+        json,
+      );
+    const opposite = JSON.stringify({
+      question: "Quando enviar?",
+      options: [
+        { id: "hoje", label: "Enviar hoje" },
+        { id: "amanha", label: "Manter amanhã" },
+      ],
+      recommendation: { text: "Manter amanhã", optionId: "hoje" },
+    });
+    await expect(reportFlags("decision", undefined, opposite)).rejects.toMatchObject({
+      code: "DECISION_QUESTION_INVALID",
+    });
+    expect(settledWaitCalls.length).toBe(callsBefore);
+    await expect(reportFlags("merge")).rejects.toMatchObject({ code: "USAGE_ERROR" });
+    await expect(reportFlags("decision", "Mergeio?")).rejects.toMatchObject({ code: "USAGE_ERROR" });
+    // The wait's note is the question the choice generates.
+    const structuredWait = (await reportFlags("decision")) as Record<string, any>;
+    expect(listOpenHandoffs(parentKey).find((h) => h.id === structuredWait.handoff.id)?.note).toBe("Mergeio a #1?");
+  });
+
+  it("#1529: a decision ref is checked before publishing, a late report keeps the newer wait, and handoff-ack --redundant-with is wired to its guards", async () => {
+    const { listOpenHandoffs, acknowledgeHandoffById } = await import("../../handoffs/service.js");
+    const { openHandoff, getHandoff } = await import("../../handoffs/store.js");
+    const { askDecisionRecord, getDecision } = await import("../../decisions/store.js");
+    const { getDb } = await import("../../router/router-db.js");
+    const childKey = "agent:dev:slack:ravi-slack:C123:thread:1713000000.000529";
+    const parentKey = "agent:dev:slack:ravi-slack:C123";
+    const asChild = () => {
+      resolvedSession = { sessionKey: childKey, name: "dev-slack-t-1529", agentId: "dev", agentCwd: "/tmp/dev" };
+      toolContext = { sessionKey: childKey, sessionName: "dev-slack-t-1529" };
+    };
+    asChild();
+    childThreadLifecycle = { parentSessionKey: parentKey };
+    for (const open of listOpenHandoffs()) await acknowledgeHandoffById(open.id, "test reset");
+
+    // 1. A ref naming the parent's open decision is refused before anything is published, with its code and exit.
+    const reportsBefore = reportedSlackThreads.length;
+    await expect(
+      new SessionCommands().report("Segue com a #220?", undefined, true, "decision", PARENT_DECISION_REF),
+    ).rejects.toMatchObject({ code: "DECISION_ALREADY_OPEN", exitCode: 2 });
+    expect(reportedSlackThreads.length).toBe(reportsBefore);
+    expect(decisionRefChecks.at(-1)).toEqual({ sessionKey: childKey, ref: PARENT_DECISION_REF });
+    expect(listOpenHandoffs(parentKey)).toEqual([]);
+    // Other kinds never resolve a ref as a decision.
+    const checksBefore = decisionRefChecks.length;
+    await new SessionCommands().report("revisa", undefined, true, "review", PARENT_DECISION_REF);
+    expect(decisionRefChecks.length).toBe(checksBefore);
+
+    // 2. A report whose publishing overlaps another report of the same thread keeps the newer wait.
+    const seenBefore = listOpenHandoffs(parentKey).map((h) => h.id);
+    let concurrentId = "";
+    duringReviewReport = () => {
+      duringReviewReport = undefined;
+      concurrentId = openHandoff({
+        childSessionKey: childKey,
+        parentSessionKey: parentKey,
+        kind: "instruction",
+        note: "R2",
+        now: Date.now(),
+      }).handoff.id;
+    };
+    let late: Record<string, any>;
+    try {
+      late = (await new SessionCommands().report("R1 publicada por último", undefined, true, "merge")) as Record<
+        string,
+        any
+      >;
+    } finally {
+      duringReviewReport = undefined;
+    }
+    expect(seenBefore).toHaveLength(1);
+    expect(late.handoff).toBeUndefined();
+    expect(String(late.handoffError)).toContain(concurrentId);
+    expect(listOpenHandoffs(parentKey).map((h) => h.id)).toEqual([concurrentId]);
+    for (const open of listOpenHandoffs()) await acknowledgeHandoffById(open.id, "test reset");
+
+    // 2b. A decision report overtaken the same way (review B1 of 78b93c5): the command hands the waits it saw to the
+    // one write that records question and wait, returns that write's refusal as handoffError and opens no fallback.
+    const { DecisionWaitNotRecorded } = actualDecisionsServiceModule;
+    const { HandoffReplacedConcurrently } = await import("../../handoffs/store.js");
+    let decisionConcurrentId = "";
+    duringReviewReport = () => {
+      duringReviewReport = undefined;
+      decisionConcurrentId = openHandoff({
+        childSessionKey: childKey,
+        parentSessionKey: parentKey,
+        kind: "decision",
+        note: "Pergunta B?",
+        now: Date.now(),
+      }).handoff.id;
+    };
+    recordDecisionWaitFixture = async (wait) => {
+      // What the real write does when a wait it did not see is open: refuse, roll the question back.
+      const newer = listOpenHandoffs(parentKey).find((open) => !wait.observedOpen.includes(open.id));
+      if (newer) throw new DecisionWaitNotRecorded(new HandoffReplacedConcurrently(newer.id));
+      throw new Error("expected a newer wait");
+    };
+    let lateDecision: Record<string, any>;
+    try {
+      lateDecision = (await new SessionCommands().report(
+        "R1 de decisão publicada por último",
+        undefined,
+        true,
+        "decision",
+        undefined,
+        undefined,
+        "Pergunta A?",
+      )) as Record<string, any>;
+    } finally {
+      duringReviewReport = undefined;
+      recordDecisionWaitFixture = undefined;
+    }
+    expect(settledWaitCalls.at(-1)?.observedOpen).toEqual([]);
+    expect(lateDecision.handoff).toBeUndefined();
+    expect(lateDecision.decisionError).toBeUndefined();
+    expect(String(lateDecision.handoffError)).toContain(decisionConcurrentId);
+    expect(listOpenHandoffs(parentKey).map((h) => h.id)).toEqual([decisionConcurrentId]);
+    for (const open of listOpenHandoffs()) await acknowledgeHandoffById(open.id, "test reset");
+
+    // 2c. A question refused before its wait (decisionError) falls back to a plain wait, under the same guard: both
+    // errors are returned and the newer wait stays.
+    let fallbackConcurrentId = "";
+    duringReviewReport = () => {
+      duringReviewReport = undefined;
+      fallbackConcurrentId = openHandoff({
+        childSessionKey: childKey,
+        parentSessionKey: parentKey,
+        kind: "instruction",
+        note: "R2",
+        now: Date.now(),
+      }).handoff.id;
+    };
+    recordDecisionWaitFixture = async () => {
+      throw new FixtureDecisionError("DECISION_REF_NOT_OPEN", "--ref names x, which is not an open decision.", {
+        exitCode: 2,
+      });
+    };
+    let bothErrors: Record<string, any>;
+    try {
+      bothErrors = (await new SessionCommands().report(
+        "R1 com pergunta recusada",
+        undefined,
+        true,
+        "decision",
+        undefined,
+        undefined,
+        "Pergunta A?",
+      )) as Record<string, any>;
+    } finally {
+      duringReviewReport = undefined;
+      recordDecisionWaitFixture = undefined;
+    }
+    expect(String(bothErrors.decisionError)).toContain("not an open decision");
+    expect(String(bothErrors.handoffError)).toContain(fallbackConcurrentId);
+    expect(bothErrors.handoff).toBeUndefined();
+    expect(listOpenHandoffs(parentKey).map((h) => h.id)).toEqual([fallbackConcurrentId]);
+    for (const open of listOpenHandoffs()) await acknowledgeHandoffById(open.id, "test reset");
+
+    // 3. handoffs --json shows the decision a wait recorded; handoff-ack --redundant-with goes through its guards.
+    const origin = { type: "thread" as const, id: "slack-thread:req-1529", chatId: "chat-1529", sessionKey: childKey };
+    const dup = askDecisionRecord(origin, { key: "pausa", ask: "Pausa?", ownerType: "unassigned" }).decision;
+    const kept = askDecisionRecord(origin, { key: "segue", ask: "Segue?", ownerType: "unassigned" }).decision;
+    const wait = openHandoff({
+      childSessionKey: childKey,
+      parentSessionKey: parentKey,
+      kind: "decision",
+      note: "Pausa?",
+      decisionId: dup.id,
+      now: Date.now(),
+    }).handoff;
+    const plain = openHandoff({
+      childSessionKey: "agent:dev:slack:ravi-slack:C123:thread:1713000000.000530",
+      parentSessionKey: parentKey,
+      kind: "instruction",
+      note: "sem decisão",
+      now: Date.now(),
+    }).handoff;
+    const listed = (await new SessionCommands().handoffs(undefined, true)) as Record<string, any>;
+    expectReturnShape(sessionHandoffsReturnSchema, listed);
+    expect(listed.handoffs.find((h: any) => h.id === wait.id)?.decisionId).toBe(dup.id);
+    expect(listed.handoffs.find((h: any) => h.id === plain.id)?.decisionId).toBeNull();
+
+    resolvedSession = { sessionKey: parentKey, name: "dev-slack", agentId: "dev", agentCwd: "/tmp/dev" };
+    await expect(new SessionCommands().handoffAck(wait.id, "pai", true, kept.id)).rejects.toMatchObject({
+      code: "USAGE_ERROR",
+    });
+    await expect(new SessionCommands().handoffAck(wait.id, undefined, true, "   ")).rejects.toMatchObject({
+      code: "USAGE_ERROR",
+    });
+    // A tool context that only names the parent (no issued context), or an issued context of a third session.
+    for (const ctx of [
+      { sessionKey: parentKey, sessionName: "dev-slack" },
+      { sessionKey: "agent:dev:third", context: { sessionKey: "agent:dev:third" } },
+    ]) {
+      toolContext = ctx;
+      await expect(new SessionCommands().handoffAck(wait.id, undefined, true, kept.id)).rejects.toMatchObject({
+        code: "DECISION_REDUNDANT_NOT_PARENT",
+      });
+      expect(getHandoff(wait.id)?.status).toBe("open");
+    }
+    // The parent's issued context: an invalid other id is refused by the guard and closes nothing.
+    toolContext = { sessionKey: parentKey, context: { sessionKey: parentKey } };
+    await expect(
+      new SessionCommands().handoffAck(wait.id, undefined, true, `dec_${"0".repeat(32)}`),
+    ).rejects.toMatchObject({
+      code: "DECISION_REDUNDANT_REF_INVALID",
+      exitCode: 2,
+    });
+    expect(getHandoff(wait.id)?.status).toBe("open");
+    // And the valid claim closes the wait, retires only its decision, answers nothing, and records the detail.
+    const acked = (await new SessionCommands().handoffAck(wait.id, undefined, true, kept.id)) as Record<string, any>;
+    expectReturnShape(sessionHandoffAckReturnSchema, acked);
+    expect(acked).toMatchObject({ changed: true, status: "acknowledged" });
+    expect(getHandoff(wait.id)?.ackReason).toBe(`redundant with ${kept.id}`);
+    expect(getDecision(dup.id)).toMatchObject({ status: "superseded", answer: null, answeredAt: null });
+    expect(getDecision(kept.id)).toMatchObject({ status: "open", revision: kept.revision, ask: "Segue?" });
+    const history = getDb()
+      .query("SELECT snapshot_json AS snapshot FROM decision_history WHERE decision_id = ? AND type = 'superseded'")
+      .all(dup.id) as Array<{ snapshot: string }>;
+    expect(history.map((row) => JSON.parse(row.snapshot).detail)).toEqual([{ redundantWith: kept.id }]);
+    const answers = getDb()
+      .query("SELECT COUNT(*) AS n FROM decision_deliveries WHERE decision_id = ? AND kind = 'answer'")
+      .get(dup.id) as { n: number };
+    expect(answers.n).toBe(0);
+    for (const open of listOpenHandoffs()) await acknowledgeHandoffById(open.id, "test reset");
+  });
+
+  it("handoffs --audit reads the PR of each open wait and reports the waits that outlived it, closing nothing", async () => {
+    const { listOpenHandoffs, acknowledgeHandoffById, declareHandoff } = await import("../../handoffs/service.js");
+    const { setReviewGithubReadForTest } = await import("../../handoffs/review-dispatch.js");
+    const { setHandoffEventPublisherForTest } = await import("../../handoffs/events.js");
+    setHandoffEventPublisherForTest(async () => {});
+    for (const open of listOpenHandoffs()) await acknowledgeHandoffById(open.id, "test reset");
+    const parentKey = "agent:dev:slack:ravi-slack:C123";
+    const merged = "1".repeat(40);
+    const old = "2".repeat(40);
+    const head = "3".repeat(40);
+    const tenMinutesAgo = Date.now() - 10 * 60_000;
+    const ended = await declareHandoff({
+      childSessionKey: "agent:dev:audit-reviewer",
+      parentSessionKey: parentKey,
+      kind: "instruction",
+      ref: `filipexyz/ravi#1500@${merged}`,
+      now: tenMinutesAgo,
+    });
+    const moved = await declareHandoff({
+      childSessionKey: "agent:dev:audit-codex",
+      parentSessionKey: parentKey,
+      kind: "merge",
+      ref: `filipexyz/ravi#1501@${old}`,
+      // Older than the few minutes a fresh wait is shielded from a head read that may lag its push.
+      now: tenMinutesAgo,
+    });
+    // A verdict that names only its SHA is tied to no PR: the audit says so and how to tie it.
+    const plain = await declareHandoff({
+      childSessionKey: "agent:dev:audit-plain",
+      parentSessionKey: parentKey,
+      kind: "instruction",
+      ref: head,
+      now: tenMinutesAgo,
+    });
+    // A ref that only looks like a PR ref is untied with no reason: the text still names it (round 9).
+    const loose = await declareHandoff({
+      childSessionKey: "agent:dev:audit-loose",
+      parentSessionKey: parentKey,
+      kind: "merge",
+      ref: "o/r#1@next",
+      now: tenMinutesAgo,
+    });
+    // A hundred closed waits newer than the open ones: the history cut must not hide the open ones (B5).
+    for (let n = 0; n < 100; n++)
+      await declareHandoff({
+        childSessionKey: `agent:dev:audit-history-${n}`,
+        parentSessionKey: parentKey,
+        kind: "merge",
+        ref: null,
+        closedReason: "done",
+      });
+    // Only PRs of a repository this install follows are read (any follow of the repository).
+    const { dbCreateTrigger, dbDeleteTrigger } = await import("../../triggers/triggers-db.js");
+    const follow = dbCreateTrigger({
+      name: "gh-follow:filipexyz/ravi#1435",
+      topic: "ravi.watch.github.>",
+      message: "follow",
+      replySession: "dev-slack-t-1713000000000100",
+    });
+    const reads: string[] = [];
+    setReviewGithubReadForTest(async (endpoint) => {
+      reads.push(endpoint);
+      if (endpoint.endsWith("/pulls/1500")) return { state: "closed", merged: true };
+      return { state: "open", head: { sha: head } };
+    });
+    try {
+      const result = (await new SessionCommands().handoffs(undefined, true, false, true)) as Record<string, any>;
+      expectReturnShape(sessionHandoffsReturnSchema, result);
+      expect(result.audit.counts).toEqual({ live: 0, prEnded: 1, headMoved: 1, untied: 2, unread: 0 });
+      expect(result.audit.findings).toEqual(
+        expect.arrayContaining([
+          { handoffId: ended.id, verdict: "pr-ended", pr: "filipexyz/ravi#1500", reason: "PR merged" },
+          { handoffId: moved.id, verdict: "head-moved", pr: "filipexyz/ravi#1501", reason: "PR head moved: 3333333" },
+        ]),
+      );
+      expect(result.audit.findings.find((f: any) => f.handoffId === plain.id)?.reason).toContain(
+        `ravi sessions report "<one line for the parent>" --awaiting instruction --ref <owner/repo#n>@${head}`,
+      );
+      expect(reads.sort()).toEqual(["repos/filipexyz/ravi/pulls/1500", "repos/filipexyz/ravi/pulls/1501"]);
+      // The text output prints it too, not only the JSON (review of #1435, B9).
+      const human = await captureLogsAsync(() => new SessionCommands().handoffs(undefined, false, false, true));
+      expect(human).toContain(`--awaiting instruction --ref <owner/repo#n>@${head}`);
+      expect(human).toContain(`- ${loose.id}  untied`);
+      // With --all the history shows the newest 100 rows, and the audit still covers every open wait.
+      reads.length = 0;
+      const withHistory = (await new SessionCommands().handoffs(undefined, true, true, true)) as Record<string, any>;
+      expect(withHistory.handoffs).toHaveLength(100);
+      expect(withHistory.audit.counts).toEqual({ live: 0, prEnded: 1, headMoved: 1, untied: 2, unread: 0 });
+      // A report, not an action: the audit closes nothing.
+      expect(
+        listOpenHandoffs(parentKey)
+          .map((h) => h.id)
+          .sort(),
+      ).toEqual([ended.id, moved.id, plain.id, loose.id].sort());
+      // Without --audit nothing is read and the payload has no audit.
+      reads.length = 0;
+      const nothing = (await new SessionCommands().handoffs(undefined, true)) as Record<string, any>;
+      expect(nothing).not.toHaveProperty("audit");
+      expect(reads).toEqual([]);
+    } finally {
+      setReviewGithubReadForTest(null);
+      setHandoffEventPublisherForTest(null);
+      dbDeleteTrigger(follow.id);
+      for (const open of listOpenHandoffs()) await acknowledgeHandoffById(open.id, "test reset");
+    }
+  });
+
+  it("the arguments the audit's tie command parses to record the wait tied to the PR, for every kind (B9)", async () => {
+    const { getHandoff } = await import("../../handoffs/store.js");
+    const { acknowledgeHandoffById, listOpenHandoffs } = await import("../../handoffs/service.js");
+    const { setHandoffEventPublisherForTest } = await import("../../handoffs/events.js");
+    setHandoffEventPublisherForTest(async () => {});
+    const sha = "4".repeat(40);
+    const childKey = "agent:dev:slack:ravi-slack:C123:thread:1713000000.000400";
+    const parentKey = "agent:dev:slack:ravi-slack:C123";
+    resolvedSession = {
+      sessionKey: childKey,
+      name: "dev-slack-t-1713000000000400",
+      agentId: "dev",
+      agentCwd: "/tmp/dev",
+    };
+    toolContext = { sessionKey: childKey, sessionName: "dev-slack-t-1713000000000400" };
+    childThreadLifecycle = { parentSessionKey: parentKey, initialPrompt: "Construa a feature X" };
+    try {
+      // The same arguments `src/handoffs/tie-command-parse.test.ts` proves the real parser produces from the command.
+      for (const kind of ["instruction", "dispatch", "merge", "review"] as const) {
+        const result = (await new SessionCommands().report(
+          "<one line for the parent>",
+          undefined,
+          true,
+          kind,
+          `filipexyz/ravi#1500@${sha}`,
+        )) as Record<string, any>;
+        expect(getHandoff(result.handoff.id)?.ref).toBe(`filipexyz/ravi#1500@${sha}`);
+        await acknowledgeHandoffById(result.handoff.id, "test reset");
+      }
+    } finally {
+      setHandoffEventPublisherForTest(null);
+      for (const open of listOpenHandoffs()) await acknowledgeHandoffById(open.id, "test reset");
+    }
   });
 
   it("report --awaiting review --pr opens the review only for the PR head with a green gate", async () => {
@@ -4413,9 +4934,48 @@ describe("SessionCommands attach hints", () => {
       headSha = highSha;
       pull = { state: "open", head: { sha: highSha } };
       changedFiles = [{ filename: "src/permissions/break-glass.ts", status: "modified", patch: "@@\n+x" }];
+      for (const uncertain of [true, false]) {
+        const partialSha = (uncertain ? "7" : "8").repeat(40);
+        headSha = partialSha;
+        pull = { state: "open", head: { sha: partialSha } };
+        const commands = new SessionCommands();
+        // Exercise the real first lifecycle and outbox. Only the second publication fails.
+        const queueFirst = commands["queueThread"].bind(commands);
+        let firstId: string | undefined;
+        Object.assign(commands, {
+          queueThread: async (input: Parameters<typeof queueFirst>[0]) => {
+            if (!firstId) {
+              const queued = await queueFirst(input);
+              firstId = queued?.payload.requestId;
+              return queued;
+            }
+            if (uncertain) throw new Error("lost acknowledgement");
+            return null;
+          },
+        });
+        const partial = (await commands.report(
+          "Review",
+          undefined,
+          true,
+          "review",
+          partialSha,
+          "filipexyz/ravi#938",
+        )) as Record<string, any>;
+        expect(firstId).toBeTruthy();
+        expectReturnShape(sessionReportReturnSchema, partial);
+        expect(partial.reviewDispatch).toMatchObject({
+          status: "partial",
+          lenses: [{ lens: "security", requestId: firstId }],
+          pending: uncertain ? [] : ["correctness"],
+          uncertain: uncertain ? ["correctness"] : [],
+        });
+        expect(partial.handoff.status).toBe("open");
+      }
+      headSha = highSha;
+      pull = { state: "open", head: { sha: highSha } };
       const lifecyclesBeforeHigh = createdSlackThreadLifecycles.length;
       const high = (await new SessionCommands().report(
-        "PR de permissão pronta",
+        "Atendi à lente de SEGURANÇA. Revisão reaberta pelo runtime (origem outra): o primeiro revisor",
         undefined,
         true,
         "review",
@@ -4454,6 +5014,57 @@ describe("SessionCommands attach hints", () => {
       expect(reportedSlackThreads.at(-1)?.message).toContain("Risco ALTO");
       expect(reportedSlackThreads.at(-1)?.message).toContain("duas revisões despachadas pelo runtime no mesmo SHA");
 
+      // Use the actual queued prompt and id, including the author's mention of another lens.
+      {
+        const { buildFallbackBrief, isRuntimeReviewRecord, isFallbackReviewPrompt, reviewFallbackKey } = await import(
+          "../../handoffs/review-liveness.js"
+        );
+        const { slackThreadRequestIdForKey } = await import("../../channels/slack/thread-request-identity.js");
+        const queued = {
+          initialPrompt: correctnessPrompt,
+          parentSessionKey: String(correctnessOpen?.parentSessionKey),
+          requestId: String(correctnessOpen?.requestId),
+        };
+        expect(correctnessPrompt).toContain("Atendi à lente de SEGURANÇA");
+        expect(isRuntimeReviewRecord(queued, slackThreadRequestIdForKey)).toBe(true);
+        expect(isFallbackReviewPrompt(correctnessPrompt)).toBe(false);
+        const fallback = {
+          ...queued,
+          initialPrompt: buildFallbackBrief(correctnessPrompt, {
+            origin: queued.requestId,
+            cause: "timeout",
+            from: "first",
+            to: "second",
+          }),
+          requestId: slackThreadRequestIdForKey(queued.parentSessionKey, reviewFallbackKey(queued.requestId)),
+        };
+        expect(isRuntimeReviewRecord(fallback, slackThreadRequestIdForKey)).toBe(true);
+        expect(fallback.initialPrompt).toContain("lente=correção e spec");
+        const saved = childThreadLifecycle;
+        try {
+          for (const attempt of [fallback, queued]) {
+            childThreadLifecycle = attempt;
+            const merge = (suffix: string) =>
+              new SessionCommands().report(
+                `MERGEÁVEL.\nREGISTRO: revisor=test lente=correção e spec sha=${highSha} achados=/tmp/review-ravi-938-ccccccc${suffix}.md`,
+                undefined,
+                true,
+                "merge",
+                highSha,
+                "filipexyz/ravi#938",
+              );
+            await expect(merge("")).rejects.toMatchObject({ code: "REVIEW_RECORD_REQUIRED" });
+            const result = (await merge(
+              attempt === fallback ? "-correcao-1234abcdEFGH" : "-correcao-5678ijklMNOP",
+            )) as Record<string, any>;
+            expect(result.handoff.ref).toBe(`filipexyz/ravi#938@${highSha}`);
+            await acknowledgeHandoffById(result.handoff.id, "test reset");
+          }
+        } finally {
+          childThreadLifecycle = saved;
+        }
+      }
+
       // The same report again opens nothing, and reads nothing from GitHub: both reviews of the head exist already.
       setReviewGithubReadForTest(async () => {
         throw new Error("a replay must not read GitHub");
@@ -4470,6 +5081,97 @@ describe("SessionCommands attach hints", () => {
       expect(highAgain.reviewDispatch.lenses.every((entry: any) => entry.replayed)).toBe(true);
       expect(createdSlackThreadLifecycles.length).toBe(lifecyclesBeforeHigh + 2);
       setReviewGithubReadForTest(readGithub);
+
+      // The second root's staged job is gone (staging is atomic with the lifecycle insert, so only retention or loss
+      // removes it). A replay never rebuilds it: absence may hide an actual send. The lens stays pending until the
+      // outbox holds the job again.
+      {
+        const [firstId, secondId] = high.reviewDispatch.lenses.map((l: { requestId: string }) => l.requestId);
+        const missing = [...savedOutboundJobs.keys()].find((key) => key.startsWith(secondId + ":"))!;
+        expect(missing).toBeTruthy();
+        const repeat = () =>
+          new SessionCommands().report("Retry", undefined, true, "review", highSha, "filipexyz/ravi#938") as Promise<
+            Record<string, any>
+          >;
+        const staged = savedOutboundJobs.get(missing)!;
+        savedOutboundJobs.delete(missing);
+        const before = storedSlackThreadRequests.size;
+        try {
+          const pending = await repeat();
+          expect(pending.handoff.status).toBe("open");
+          expect(pending.reviewDispatch).toMatchObject({
+            status: "partial",
+            reason: "review root not accepted by outbox",
+            lenses: [{ lens: "security", requestId: firstId }],
+            pending: ["correctness"],
+            uncertain: [],
+          });
+          expect(savedOutboundJobs.has(missing)).toBeFalse();
+        } finally {
+          savedOutboundJobs.set(missing, staged);
+        }
+        const repaired = await repeat();
+        expect(repaired.reviewDispatch.status).toBe("dispatched");
+        expect(savedOutboundJobs.has(missing)).toBeTrue();
+        expect(repaired.handoff.status).toBe("acknowledged");
+        const calls = publishedOutboundJobs.length;
+        await repeat();
+        expect(storedSlackThreadRequests.size).toBe(before);
+        expect(publishedOutboundJobs.length).toBe(calls);
+        const firstRow = storedSlackThreadRequests.get(firstId)!;
+        const secondRow = storedSlackThreadRequests.get(secondId)!;
+        storedSlackThreadRequests.delete(secondId);
+        setReviewGithubReadForTest(async (endpoint) => {
+          if (endpoint.includes("check-runs")) throw new Error("gate unavailable");
+          return readGithub(endpoint);
+        });
+        try {
+          const unavailable = await repeat();
+          expect(unavailable.handoff.status).toBe("open");
+          expect(unavailable.reviewDispatch).toMatchObject({
+            status: "partial",
+            lenses: [{ lens: "security", requestId: firstId }],
+            pending: ["correctness"],
+            uncertain: [],
+          });
+        } finally {
+          storedSlackThreadRequests.set(secondId, secondRow);
+          setReviewGithubReadForTest(readGithub);
+        }
+        // Fail the first lens between the report and the wait write. (There is no repair window to race: a lens
+        // whose staged job is gone is never rebuilt, so no evidence is read to repair it; a closed first lens is
+        // covered by the loop below.)
+        duringReviewReport = () => {
+          firstRow.status = "failed";
+        };
+        try {
+          const changed = await repeat();
+          expect(savedOutboundJobs.has(missing)).toBeTrue();
+          expect(changed.handoff.status).toBe("open");
+          expect(changed.reviewDispatch).toMatchObject({
+            status: "partial",
+            lenses: [{ lens: "correctness", requestId: secondId }],
+            pending: ["security"],
+            uncertain: [],
+          });
+        } finally {
+          firstRow.status = "queued";
+          duringReviewReport = undefined;
+          setReviewGithubReadForTest(readGithub);
+        }
+        for (const status of ["closed", "failed"]) {
+          firstRow.status = status;
+          const partial = await repeat();
+          expect(partial.reviewDispatch).toMatchObject({
+            status: "partial",
+            lenses: [{ lens: "correctness", requestId: secondId }],
+            pending: ["security"],
+          });
+          expect(partial.handoff.status).toBe("open");
+        }
+        firstRow.status = "queued";
+        await repeat();
+      }
 
       // A file list that cannot be read counts as high risk (one more review beats the riskiest change reviewed once).
       const blindSha = "d".repeat(40);
@@ -4702,7 +5404,7 @@ describe("SessionCommands attach hints", () => {
     const merge = (message: string, ref = sha) =>
       new SessionCommands().report(message, undefined, true, "merge", ref, "filipexyz/ravi#938");
     const record = (lens: string, at = sha) =>
-      `MERGEÁVEL.\nREGISTRO: revisor=sonnet lente=${lens} sha=${at} achados=/tmp/review-ravi-938-${at.slice(0, 7)}.md`;
+      `MERGEÁVEL.\nREGISTRO: revisor=sonnet lente=${lens} sha=${at} achados=/tmp/review-ravi-938-${at.slice(0, 7)}-seguranca-a1b2c3d4e5f6.md`;
 
     // A reviewer in the lens format: refused without the record line, with another lens or another SHA.
     // The runtime's own review: its request id is the one derived from the brief's PR, SHA and lens.
@@ -4718,6 +5420,37 @@ describe("SessionCommands attach hints", () => {
     await expect(merge(record("correção e spec"))).rejects.toMatchObject({ code: "REVIEW_RECORD_REQUIRED" });
     await expect(merge(record("segurança", "b".repeat(40)))).rejects.toMatchObject({ code: "REVIEW_RECORD_REQUIRED" });
     expect(listOpenHandoffs(parentKey)).toHaveLength(0);
+    await expect(merge(record("segurança").replace("-seguranca-a1b2c3d4e5f6", ""))).rejects.toMatchObject({
+      code: "REVIEW_RECORD_REQUIRED",
+    });
+    // A late report cannot move both the record and the wait to another head, even on a short-SHA collision.
+    const before = reportedSlackThreads.length;
+    const attempt = record("segurança");
+    for (const other of ["b".repeat(40), sha.slice(0, 7) + "0".repeat(33)]) {
+      const moved = attempt.replace(sha, other);
+      for (const reference of [other, `filipexyz/ravi#938@${other}`]) {
+        await expect(new SessionCommands().report(moved, undefined, true, "merge", reference)).rejects.toMatchObject({
+          code: "REVIEW_RECORD_REQUIRED",
+        });
+      }
+      await expect(merge(moved, other)).rejects.toMatchObject({ code: "REVIEW_RECORD_REQUIRED" });
+    }
+    for (const other of ["filipexyz/ravi#939", "elsewhere/ravi#938", "filipexyz/other#938"]) {
+      await expect(new SessionCommands().report(attempt, undefined, true, "merge", sha, other)).rejects.toMatchObject({
+        code: "REVIEW_RECORD_REQUIRED",
+      });
+      await expect(
+        new SessionCommands().report(attempt, undefined, true, "merge", `${other}@${sha}`),
+      ).rejects.toMatchObject({ code: "REVIEW_RECORD_REQUIRED" });
+    }
+    expect(reportedSlackThreads).toHaveLength(before);
+    expect(listOpenHandoffs(parentKey)).toHaveLength(0);
+    const plainRef = (await new SessionCommands().report(attempt, undefined, true, "merge", sha)) as Record<
+      string,
+      any
+    >;
+    expect(plainRef.handoff.ref).toBe(sha);
+    await acknowledgeHandoffById(plainRef.handoff.id, "test reset");
     // With the record line for its lens and the SHA the wait names, the wait is delivered.
     const delivered = (await merge(record("segurança"))) as Record<string, any>;
     expect(delivered.handoff).toMatchObject({ kind: "merge", status: "open" });
@@ -4749,6 +5482,52 @@ describe("SessionCommands attach hints", () => {
       sha,
     )) as Record<string, any>;
     expect(notMergeable.handoff).toMatchObject({ kind: "instruction", status: "open" });
+  });
+
+  it("the audit's tie command recovers a runtime review's merge verdict: the record line is checked on the SHA in the ref", async () => {
+    const { listOpenHandoffs, acknowledgeHandoffById } = await import("../../handoffs/service.js");
+    const { buildReviewerBrief, reviewThreadKey } = await import("../../handoffs/review-dispatch.js");
+    const { slackThreadRequestIdForKey } = await import("../../channels/slack/thread-request-identity.js");
+    const { getHandoff } = await import("../../handoffs/store.js");
+    const sha = "135fbbc78acc79545ca641d4ae21819c56d498e1";
+    const childKey = "agent:dev:slack:ravi-slack:C123:thread:1713000000.000300";
+    const parentKey = "agent:dev:slack:ravi-slack:C123";
+    resolvedSession = {
+      sessionKey: childKey,
+      name: "dev-slack-t-1713000000000300",
+      agentId: "dev",
+      agentCwd: "/tmp/dev",
+    };
+    toolContext = { sessionKey: childKey, sessionName: "dev-slack-t-1713000000000300" };
+    for (const open of listOpenHandoffs()) await acknowledgeHandoffById(open.id, "test reset");
+    const gate = { name: "Quality Gate", checkRunId: 7, conclusion: "success", completedAt: "2026-12-03T03:00:00Z" };
+    childThreadLifecycle = {
+      parentSessionKey: parentKey,
+      initialPrompt: buildReviewerBrief({
+        target: { repo: "filipexyz/ravi", pr: 938, sha },
+        gate,
+        authorSessionName: "dev-slack-t-1",
+        authorModel: "opus",
+        note: null,
+        lens: "security",
+      }),
+      requestId: slackThreadRequestIdForKey(
+        parentKey,
+        reviewThreadKey({ repo: "filipexyz/ravi", pr: 938, sha }, "security"),
+      ),
+    };
+    const record = (at: string) =>
+      `MERGEÁVEL.\nREGISTRO: revisor=sonnet lente=segurança sha=${at} achados=/tmp/review-ravi-938-${at.slice(0, 7)}-seguranca-a1b2c3d4e5f6.md`;
+    const report = (message: string, ref: string) =>
+      new SessionCommands().report(message, undefined, true, "merge", ref) as Promise<Record<string, any>>;
+    // The form `handoffs --audit` prints: `--ref <owner/repo#n>@<sha>`.
+    const tied = await report(record(sha), `filipexyz/ravi#938@${sha}`);
+    expect(getHandoff(tied.handoff.id)?.ref).toBe(`filipexyz/ravi#938@${sha}`);
+    await acknowledgeHandoffById(tied.handoff.id, "test reset");
+    // The record line must still name the SHA inside the ref.
+    await expect(report(record(sha), `filipexyz/ravi#938@${"b".repeat(40)}`)).rejects.toMatchObject({
+      code: "REVIEW_RECORD_REQUIRED",
+    });
   });
 
   it("refuses report and close-thread with THREAD_IDENTITY_MISMATCH from a session that took an open thread's name", async () => {
@@ -4787,6 +5566,62 @@ describe("SessionCommands attach hints", () => {
     await expect(new SessionCommands().threadSend("vanished", "Hello", undefined, true)).rejects.toMatchObject({
       code: "THREAD_SESSION_MISSING",
     });
+  });
+
+  it("threads takes a page and a state, says the total, and refuses a bad page or state before listing", async () => {
+    const rootKey = "agent:dev:slack:ravi-slack:C123";
+    resolvedSession = { sessionKey: rootKey, name: "dev-slack", agentId: "dev", agentCwd: "/tmp/dev" };
+    toolContext = { sessionKey: rootKey, sessionName: "dev-slack" };
+    const commands = new SessionCommands();
+    const listed = (await commands.threads(undefined, undefined, true, "closed", "10", "20")) as Record<string, any>;
+    expectReturnShape(sessionThreadsReturnSchema, listed);
+    expect(listed).toMatchObject({
+      state: "closed",
+      limit: 10,
+      offset: 20,
+      total: 1,
+      openTotal: 1,
+      // Legacy field: true whenever closed threads can appear.
+      includeClosed: true,
+    });
+    // The listing is asked for exactly that state and page (a mock that ignored them let a regression pass, N1).
+    expect(listedThreadOptions.at(-1)).toEqual({ state: "closed", limit: 10, offset: 20, withAudit: false });
+    const human = await captureLogsAsync(() => commands.threads());
+    expect(human).toContain("open Slack threads for dev-slack: 1-1 of 1 (1 open)");
+    expect(listedThreadOptions.at(-1)).toEqual({ state: "open", limit: 50, offset: 0, withAudit: false });
+    // --audit reads its entries with the listing (one read, B6) and reports a review whose wait names another PR.
+    const audited = (await commands.threads(
+      undefined,
+      undefined,
+      true,
+      undefined,
+      undefined,
+      undefined,
+      true,
+    )) as Record<string, any>;
+    expectReturnShape(sessionThreadsReturnSchema, audited);
+    expect(listedThreadOptions.at(-1)).toMatchObject({ withAudit: true });
+    expect(threadAuditCalls.at(-1)).toEqual({ snapshot: [{ snapshotOf: "listing" }] });
+    expect(audited.audit).toMatchObject({ openTotal: 1, counts: { targetConflict: 1, prEnded: 0 } });
+    const auditText = await captureLogsAsync(() =>
+      commands.threads(undefined, undefined, undefined, undefined, undefined, undefined, true),
+    );
+    expect(auditText).toContain("1 com conflito de alvo");
+    expect(auditText).toContain(
+      "target-conflict: the review is of filipexyz/ravi#938 but its wait names filipexyz/ravi#937",
+    );
+    for (const [args, label] of [
+      [[undefined, undefined, true, "archived"], "unknown state"],
+      [[true, undefined, true, "open"], "--all with another state"],
+      [[undefined, undefined, true, undefined, "0"], "limit 0"],
+      [[undefined, undefined, true, undefined, "501"], "limit over 500"],
+      [[undefined, undefined, true, undefined, undefined, "-1"], "negative offset"],
+      [[undefined, undefined, true, undefined, "1.5"], "fractional limit"],
+    ] as const) {
+      await expect((commands.threads as (...a: unknown[]) => Promise<unknown>)(...args), label).rejects.toMatchObject({
+        code: "USAGE_ERROR",
+      });
+    }
   });
 
   it.each([0, 1, 2])("renders %i pending answers in human and JSON thread listings", async (count) => {
@@ -5150,6 +5985,11 @@ describe("SessionCommands attach hints", () => {
     expect(listed).toEqual({
       parentSession: { sessionKey: rootKey, sessionName: "dev-slack" },
       includeClosed: false,
+      state: "open",
+      limit: 50,
+      offset: 0,
+      total: 1,
+      openTotal: 1,
       // The open thread carries its queue state; the runtime double gives no live snapshot, so it is not idle-for-sure.
       threads: [
         {

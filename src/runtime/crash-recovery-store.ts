@@ -972,6 +972,17 @@ export function getRuntimeBootEpoch(bootEpoch: string): RuntimeBootEpochRecord |
   return row ? rowToBootEpoch(row) : null;
 }
 
+/** A PID may have several ledger owners. Pin the registration once, before
+ * any recovery await, and fail closed if the start boundary is ambiguous. */
+export function resolveUpdateBootEpoch(pid: number, current: string | null, startedAt = 0): string | null {
+  if (!Number.isSafeInteger(startedAt) || startedAt < 0) return null;
+  const rows = getDb()
+    .prepare(`SELECT boot_epoch FROM runtime_boot_epochs
+    WHERE pid=? AND boot_epoch<>? AND started_at>=? LIMIT 2`)
+    .all(pid, current ?? "", startedAt) as { boot_epoch: string }[];
+  return rows.length === 1 ? rows[0]!.boot_epoch : null;
+}
+
 export function listRuntimeBootEpochs(
   options: { instanceId?: string; status?: RuntimeBootEpochStatus; limit?: number } = {},
 ): RuntimeBootEpochRecord[] {
@@ -1288,9 +1299,52 @@ export function createRuntimeTurnAttempt(input: CreateRuntimeTurnAttemptInput): 
   );
 }
 
+/** A missing shutdown snapshot proves nothing. Only the daemon's actual
+ * apply claim for this epoch can identify an interrupted orphaned turn.
+ * Delivery can race completion of the claim. */
+export function claimedRestartPendingIds(restartEpoch: string, sessionKey: string): string[] {
+  const row = getDb()
+    .prepare(`
+    SELECT a.pending_ids_json FROM runtime_recovery_candidates c
+    JOIN runtime_recovery_claims k ON k.claim_id = c.claim_id AND k.recovery_run_id = c.recovery_run_id
+    JOIN runtime_recovery_runs r ON r.recovery_run_id = k.recovery_run_id
+    JOIN runtime_turn_attempts a ON a.attempt_id = k.attempt_id AND a.session_key = k.session_key
+    WHERE c.session_key = ? AND k.session_key = c.session_key AND c.attempt_id = k.attempt_id
+      AND c.decision = 'resume' AND c.action = 'publish_verify_continue'
+      AND (k.status IN ('claimed', 'applied')
+           OR (k.status = 'failed' AND json_type(k.result_json, '$.publicationUncertain') = 'true'))
+      AND r.mode = 'apply'
+      AND json_extract(r.metadata_json, '$.kind') = 'daemon_restart_orphaned_turns'
+      AND json_extract(r.metadata_json, '$.restartEpoch') = ?
+    LIMIT 1`)
+    .get(sessionKey, restartEpoch) as { pending_ids_json: string | null } | null;
+  return row ? parseStringArray(row.pending_ids_json, "runtime_turn_attempts.pending_ids_json") : [];
+}
+
 export function getRuntimeTurnAttempt(attemptId: string): RuntimeTurnAttemptRecord | null {
   const row = getTurnAttemptRow(getDb(), requiredText(attemptId, "attemptId"));
   return row ? rowToTurnAttempt(row) : null;
+}
+
+/** Once an update observes a human approval on this physical attempt,
+ * settling it must not make that orphan runnable on a later scan or boot. */
+export function holdUpdateAttemptForApproval(attempt: RuntimeTurnAttemptRecord, restartEpoch: string): void {
+  executeWrite(
+    getDb(),
+    (db) => {
+      db.prepare(`UPDATE runtime_turn_attempts
+    SET metadata_json=json_set(COALESCE(metadata_json,'{}'),'$.approvalHeldAtUpdate',?,'$.approvalObservedAt',?)
+    WHERE attempt_id=? AND session_key=? AND boot_epoch=? AND status='running'
+      AND recovery_claim_id IS NULL`).run(
+        restartEpoch,
+        Date.now(),
+        attempt.attemptId,
+        attempt.sessionKey,
+        attempt.bootEpoch,
+      );
+    },
+    { label: "runtime-update-hold-attempt" },
+  );
 }
 
 export function listRuntimeTurnAttempts(
@@ -1527,6 +1581,36 @@ export function hasLaterRuntimeTurnAttempt(
       attempt.startedAt,
       attempt.attemptId,
     ) as { found: number } | null;
+  return Boolean(row);
+}
+
+/**
+ * Whether a daemon restart's turn recovery deferred this session's scheduled turn to its next
+ * schedule: an applied `defer_next_schedule` verdict on a turn attempt that started at or after
+ * `since`, with no later attempt in the session. Scheduled turns (cron, trigger, heartbeat,
+ * follow-up) are never resumed after a restart, so that turn will not end: its run can be closed.
+ */
+export function scheduledTurnDeferredByRestart(sessionKey: string, since: number): boolean {
+  const row = getDb()
+    .prepare(
+      `SELECT 1 AS found
+       FROM runtime_recovery_candidates c
+       JOIN runtime_turn_attempts a ON a.attempt_id = c.attempt_id
+       WHERE c.session_key = ?
+         AND c.candidate_type = 'turn_attempt'
+         AND c.decision = 'defer_next_schedule'
+         AND c.action_status = 'applied'
+         AND a.session_key = c.session_key
+         AND a.started_at >= ?
+         AND NOT EXISTS (
+           SELECT 1 FROM runtime_turn_attempts b
+           WHERE b.session_key = a.session_key
+             AND b.attempt_id <> a.attempt_id
+             AND (b.started_at > a.started_at OR (b.started_at = a.started_at AND b.attempt_id > a.attempt_id))
+         )
+       LIMIT 1`,
+    )
+    .get(requiredText(sessionKey, "sessionKey"), since) as { found: number } | null;
   return Boolean(row);
 }
 
@@ -1934,6 +2018,12 @@ export function compareAndSetRuntimePromptQueueStatus(input: {
   );
 }
 
+// The publication reconciler groups all five ledger steps in one immediate
+// transaction. Keep a savepoint for each step so even a caught error cannot
+// expose partially updated projections. Standalone calls retain write retry.
+const writeRecoveryStep: typeof executeWrite = (db, step, options) =>
+  db.inTransaction ? db.transaction(() => step(db))() : executeWrite(db, step, options);
+
 export function createRuntimeRecoveryRun(input: {
   recoveryRunId?: string;
   mode: RuntimeRecoveryRunMode;
@@ -1946,7 +2036,7 @@ export function createRuntimeRecoveryRun(input: {
   const startedAt = assertTimestamp(input.startedAt ?? Date.now(), "startedAt");
   const metadataJson = stringifyOptionalJson(input.metadata);
 
-  return executeWrite(
+  return writeRecoveryStep(
     getDb(),
     (database) => {
       const existing = getRecoveryRunRow(database, recoveryRunId);
@@ -2030,7 +2120,7 @@ export function completeRuntimeRecoveryRun(input: {
   if (input.status === "failed" && !error) throw new Error("Failed recovery run requires an error");
   if (input.status === "complete" && error) throw new Error("Completed recovery run cannot include an error");
 
-  return executeWrite(
+  return writeRecoveryStep(
     getDb(),
     (database) => {
       const current = getRecoveryRunRow(database, recoveryRunId);
@@ -2107,7 +2197,7 @@ export function recordRuntimeRecoveryCandidate(
   const detailsJson = stringifyOptionalJson(input.details);
   const recordedAt = assertTimestamp(input.recordedAt ?? Date.now(), "recordedAt");
 
-  return executeWrite(
+  return writeRecoveryStep(
     getDb(),
     (database) => {
       const run = getRecoveryRunRow(database, recoveryRunId);
@@ -2268,7 +2358,7 @@ export function acquireRuntimeRecoveryClaim(input: {
   const requestedClaimId = requiredText(input.claimId ?? `claim_${randomUUID()}`, "claimId");
   const claimedAt = assertTimestamp(input.claimedAt ?? Date.now(), "claimedAt");
 
-  return executeWrite(
+  return writeRecoveryStep(
     getDb(),
     (database) => {
       const run = getRecoveryRunRow(database, recoveryRunId);
@@ -2452,7 +2542,7 @@ export function completeRuntimeRecoveryClaim(input: {
   const completedAt = assertTimestamp(input.completedAt ?? Date.now(), "completedAt");
   const resultJson = stringifyRequiredJson(input.result, "claim result");
 
-  return executeWrite(
+  return writeRecoveryStep(
     getDb(),
     (database) => {
       const current = getRecoveryClaimByIdRow(database, claimId);

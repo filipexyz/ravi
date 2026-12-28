@@ -1,3 +1,5 @@
+import type { ContractErrorEnvelope } from "../cli/agent-contract.js";
+import { renderAgentErrorText } from "../cli/agent-text.js";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ContextCapability } from "../router/router-db.js";
@@ -227,8 +229,15 @@ export default function (pi) {
           };
         }
         if (!parsed.success) {
+          // The reason may be missing from an older host: the failed result carries the cause as text.
+          const failureItems = Array.isArray(parsed.contentItems) ? parsed.contentItems : [];
+          const failureText = failureItems.find((item) => item && typeof item.text === "string" && item.text.trim());
           throw new Error(
-            typeof parsed.reason === "string" && parsed.reason ? parsed.reason : "Ravi host tool failed",
+            typeof parsed.reason === "string" && parsed.reason
+              ? parsed.reason
+              : failureText
+                ? Array.from(failureText.text.trim()).slice(0, 600).join("")
+                : "Ravi host tool failed",
           );
         }
         const items = Array.isArray(parsed.contentItems) ? parsed.contentItems : [];
@@ -246,6 +255,7 @@ export default function (pi) {
 `;
 
 export interface PiToolPermissionHandlers {
+  onCommandRewrite?: (toolUseId: string, originalCommand: string, command: string) => void;
   canUseTool?: RuntimeToolPermissionHandler;
   approveRuntimeRequest?: RuntimeApprovalHandler;
   /**
@@ -449,7 +459,9 @@ export function parsePiPermissionUiRequest(event: Record<string, unknown>): PiEx
       message,
       toolName: firstString(payload.toolName, payload.tool_name, payload.name) ?? "tool",
       toolInput: asRecord(payload.input) ?? asRecord(payload.args) ?? asRecord(payload.rawInput) ?? {},
-      rawRequest: event,
+      // The extension puts the tool ID inside the payload. The outer id
+      // belongs to the UI dialog and cannot identify a shell execution.
+      rawRequest: { ...event, toolCallId: firstString(payload.toolCallId, payload.tool_call_id, event.toolCallId) },
     };
   }
 
@@ -565,6 +577,12 @@ export async function authorizePiToolCall(
     };
   }
 
+  // Pi has already emitted tool_execution_start with the old arguments.
+  // Report the actual approved input, never the detach wrapper or a denied edit.
+  if (mapped === "Bash" && toolCallId && originalCommand && command && command !== originalCommand) {
+    handlers.onCommandRewrite?.(toolCallId, originalCommand, command);
+  }
+
   // Autorizado. Só agora o comando pode ganhar o wrapper de detach: o gate de
   // permissão decide sobre o comando que o agente pediu, nunca sobre o wrapper.
   const detachCommand = buildPiDetachCommand(mapped, command);
@@ -622,7 +640,12 @@ export async function resolvePiExtensionUiResponse(
     return { type: "extension_ui_response", id: request.id, cancelled: true };
   }
 
-  const decision = await authorizePiToolCall(request.toolName ?? "tool", request.toolInput ?? {}, handlers, event);
+  const decision = await authorizePiToolCall(
+    request.toolName ?? "tool",
+    request.toolInput ?? {},
+    handlers,
+    request.rawRequest,
+  );
   return buildPiPermissionUiResponse(request.id, request.method, decision);
 }
 
@@ -686,18 +709,100 @@ export function parsePiDynamicToolUiRequest(event: Record<string, unknown>): PiD
   };
 }
 
+/** Longest plain failure text the bridge hands back to the model as the tool error. */
+const PI_DYNAMIC_TOOL_FAILURE_TEXT_MAX_CHARS = 600;
+/**
+ * Longest rendered failure envelope. The renderer already bounds every field, and the lines that say whether the
+ * command may have run and whether it may be repeated come after the message, so they must not be cut off.
+ */
+const PI_DYNAMIC_TOOL_FAILURE_ENVELOPE_MAX_CHARS = 2000;
+
+function truncateByCodePoint(text: string, max: number): string {
+  const points = Array.from(text);
+  return points.length > max ? points.slice(0, max).join("") : text;
+}
+
+/**
+ * A command failure reaches the result text as the canonical envelope
+ * `{success:false, op, error:{code, message, ...}}`. Render it with the same renderer an agent gets from the CLI, so
+ * the model keeps "may have run" (`mayHaveRun`), "temporary failure" (`transient`) and "may repeat" (`retryable`):
+ * without them it could repeat an effect that already happened. The logger would also redact the raw nested JSON as
+ * an opaque body. Anything that is not a failure envelope is left to the caller as plain text.
+ */
+function renderFailureEnvelope(text: string): string | undefined {
+  if (!text.startsWith("{")) return undefined;
+  let parsed: { success?: unknown; error?: { code?: unknown; message?: unknown } };
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    // no-cause: text that only looks like JSON is shown as plain text
+    return undefined;
+  }
+  const error = parsed?.error;
+  if (parsed?.success !== false || !error || typeof error !== "object") return undefined;
+  if (typeof error.code !== "string" || !error.code.trim() || typeof error.message !== "string") return undefined;
+  try {
+    const rendered = renderAgentErrorText(parsed as unknown as ContractErrorEnvelope).trim();
+    return rendered || undefined;
+  } catch {
+    // no-cause: an envelope the renderer cannot read is shown as plain text, which carries every field
+    return undefined;
+  }
+}
+
+/**
+ * The reason a failed host tool call is shown with. A handler that fails through its result (`isError`) puts the
+ * cause in the result content, not in `reason`; the Pi bridge only reads `reason`, so without this the model saw
+ * "Ravi host tool failed" and nothing else. An explicit `reason` is passed as it is.
+ */
+export function piDynamicToolFailureReason(result: RuntimeDynamicToolCallResult): string | undefined {
+  if (result.success) return undefined;
+  const explicit = result.reason?.trim();
+  if (explicit) return explicit;
+  for (const item of result.contentItems ?? []) {
+    const text = typeof (item as { text?: unknown })?.text === "string" ? (item as { text: string }).text.trim() : "";
+    if (!text) continue;
+    const envelope = renderFailureEnvelope(text);
+    return envelope
+      ? truncateByCodePoint(envelope, PI_DYNAMIC_TOOL_FAILURE_ENVELOPE_MAX_CHARS)
+      : truncateByCodePoint(text, PI_DYNAMIC_TOOL_FAILURE_TEXT_MAX_CHARS);
+  }
+  return undefined;
+}
+
+/** The daemon log line for a host tool call the Pi bridge asked for: a failure carries its reason on one line. */
+export function piDynamicToolLogEntry(
+  toolName: string,
+  result: RuntimeDynamicToolCallResult,
+): { level: "info" | "warn"; message: string; data: Record<string, unknown> } {
+  if (result.success) {
+    return { level: "info", message: "Answered Pi dynamic tool request", data: { toolName, success: true } };
+  }
+  const reason = piDynamicToolFailureReason(result);
+  return {
+    level: "warn",
+    message: "Pi dynamic tool request failed",
+    data: {
+      toolName,
+      success: false,
+      reason: reason ? reason.replace(/\s*\n\s*/g, " | ") : "no reason or text in the failed result",
+    },
+  };
+}
+
 /** Encode a host tool result as the extension-UI value the Pi bridge parses. */
 export function formatPiDynamicToolUiResponse(
   request: PiDynamicToolUiRequest,
   result: RuntimeDynamicToolCallResult,
 ): Record<string, unknown> {
+  const reason = piDynamicToolFailureReason(result);
   return {
     type: "extension_ui_response",
     id: request.id,
     value: JSON.stringify({
       success: result.success,
       contentItems: result.contentItems,
-      ...(result.reason ? { reason: result.reason } : {}),
+      ...(reason ? { reason } : {}),
     }),
   };
 }
@@ -731,6 +836,7 @@ async function authorizePiHostApproval(
       return hostServices.authorizeCommandExecution({
         command,
         input: request.input,
+        callId: firstString(request.rawRequest?.toolCallId, request.rawRequest?.tool_call_id),
         eventData: buildPiApprovalEventData(request),
       });
     }

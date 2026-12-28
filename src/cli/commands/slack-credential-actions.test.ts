@@ -37,6 +37,7 @@ const SLACK_CREDENTIAL_ACTIONS: Record<string, number> = {
   "conversations.members": 1,
   "conversations.rename": 1,
   "entity.presentDetails": 1,
+  "files.info": 1,
   "files.list": 1,
   "slack.canvas.artifact.publish": 1,
   "slack.canvas.channelShowcase": 1,

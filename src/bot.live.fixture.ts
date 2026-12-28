@@ -237,6 +237,7 @@ mock.module("./bash/index.js", () => ({
   }),
   emitBashDeniedAudit: mock(() => {}),
   evaluateBashPermission: () => ({ allowed: true }),
+  extractRaviTarget: () => null,
   parseBashCommand: () => ({ success: true, executables: [] }),
   UNCONDITIONAL_BLOCKS: new Set(["bash", "sh", "zsh"]),
 }));

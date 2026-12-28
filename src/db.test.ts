@@ -4,7 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
 import { spawn } from "bun";
-import { close, countHistoryByChatIds, getRecentHistory, getRecentHistoryByChatIds, saveMessage } from "./db.js";
+import {
+  close,
+  countHistoryByChatIds,
+  getRecentHistory,
+  getRecentHistoryByChatIds,
+  saveMessage,
+  uniqueInboundMessage,
+} from "./db.js";
 
 describe("chat db messages", () => {
   let stateDir: string;
@@ -63,6 +70,25 @@ describe("chat db messages", () => {
       chat_id: "63295117615153@lid",
       source_message_id: "wamid-1",
     });
+  });
+
+  it("requires one user row with the complete origin before checking its content", () => {
+    const source = { agentId: "a", channel: "c", accountId: "b", chatId: "room", sourceMessageId: "m" };
+    for (const key of Object.keys(source)) {
+      saveMessage("session", "user", "partial", null, { ...source, [key]: null });
+      saveMessage("session", "user", "different", null, { ...source, [key]: "other" });
+    }
+    saveMessage("other-session", "user", "other", null, source);
+    saveMessage("session", "assistant", "response", null, source);
+    expect(uniqueInboundMessage("session", source)).toBeUndefined();
+
+    saveMessage("session", "user", "original", null, source);
+    const [row] = getRecentHistory("session", 1);
+    for (let i = 0; i < 40; i++)
+      saveMessage("session", "user", "later", null, { ...source, sourceMessageId: String(i) });
+    expect(uniqueInboundMessage("session", source)).toEqual({ id: row.id, text: "original" });
+    saveMessage("session", "user", "changed content", null, source);
+    expect(uniqueInboundMessage("session", source)).toBeUndefined();
   });
 
   it("upgrades an existing chat database without rewriting historical output", () => {

@@ -1,3 +1,4 @@
+import { pm2ReadEnv } from "../pm2-env-allowlist.js";
 import { execFileSync } from "node:child_process";
 import { parsePm2Jlist } from "../pm2-output.js";
 import { getRaviDbPath, dbGetChannel, dbGetInstance } from "../router/router-db.js";
@@ -63,6 +64,7 @@ export function matchesLiveDaemonRuntime(input: {
 function readDaemonRuntimeInfo(): DaemonRuntimeInfo {
   try {
     const raw = execFileSync("pm2", ["jlist"], {
+      env: pm2ReadEnv(),
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
     });

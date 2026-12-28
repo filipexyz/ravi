@@ -8,7 +8,14 @@ import type { CloudCredentials } from "../cloud-auth/types.js";
 import { createRuntimeContext } from "../runtime/context-registry.js";
 import type { ContextRecord } from "../router/router-db.js";
 import type { IdentityLinkDeps } from "./link-service.js";
-import type { LinkChatTarget, LinkDmRoute, LinkMessenger } from "./link-dm.js";
+import {
+  type LinkChatTarget,
+  type LinkDeliveryResult,
+  type LinkDmRoute,
+  type LinkMessenger,
+  type LinkRequestDelivery,
+  linkRequestDmText,
+} from "./link-dm.js";
 
 export const CONSOLE_URL = "https://console.example";
 export const APPROVE_URL = "https://console.example/link/ravi_lr_secret_token";
@@ -115,8 +122,20 @@ export interface SentMessage {
   privateLink: boolean;
 }
 
-export function createFakeMessenger(options: { email?: string | null; dmChatId?: string; fail?: boolean } = {}) {
+export interface SentLinkRequest {
+  route: LinkDmRoute;
+  request: LinkRequestDelivery;
+}
+
+/**
+ * `sendLinkRequest` records the core's intent, then plays the default
+ * adapter (the approval text to the recipient) so `sent` shows what landed.
+ */
+export function createFakeMessenger(
+  options: { email?: string | null; dmChatId?: string; fail?: boolean; linkResult?: LinkDeliveryResult } = {},
+) {
   const sent: SentMessage[] = [];
+  const linkRequests: SentLinkRequest[] = [];
   const messenger: LinkMessenger = {
     async send(target, text, sendOptions = {}) {
       if (options.fail) throw new Error("channel_not_found");
@@ -124,11 +143,21 @@ export function createFakeMessenger(options: { email?: string | null; dmChatId?:
       const isDm = target.chatId.startsWith("U") && options.dmChatId;
       return { chatId: isDm ? (options.dmChatId as string) : target.chatId };
     },
+    async sendLinkRequest(route, request) {
+      linkRequests.push({ route, request });
+      if (options.linkResult) return options.linkResult;
+      const landed = await messenger.send(
+        { channel: route.channel, accountId: route.accountId, chatId: route.recipient },
+        linkRequestDmText(request),
+        { privateLink: true },
+      );
+      return { status: "delivered", chatId: landed.chatId };
+    },
     async lookupEmail(_route: LinkDmRoute) {
       return options.email ?? null;
     },
   };
-  return { messenger, sent };
+  return { messenger, sent, linkRequests };
 }
 
 /** A native Slack account; the route only reads `kind` and `provider`. */

@@ -66,3 +66,24 @@ describe("channel_held_messages (WA-6)", () => {
     expect(dbListHeldMessages("hana").map((row) => row.messageRef)).toEqual(["m6", "m5", "m4"]);
   });
 });
+
+describe("work pause membership", () => {
+  it("takes only reachable open waits and terminates on overlapping ownership", async () => {
+    const state = await createIsolatedRaviState("ravi-pause-membership-");
+    try {
+      const { dbListWorkSessionTree } = await import("./router-db.js");
+      const { openHandoff, acknowledgeHandoff } = await import("../handoffs/store.js");
+      const edge = (parentSessionKey: string, childSessionKey: string) =>
+        openHandoff({ parentSessionKey, childSessionKey, kind: "instruction", now: 1 }).handoff;
+      edge("root", "child");
+      edge("child", "grandchild");
+      edge("grandchild", "root");
+      edge("elsewhere", "root-similar");
+      const old = edge("root", "closed");
+      acknowledgeHandoff(old.id, "complete", 2);
+      expect(dbListWorkSessionTree("root").sort()).toEqual(["child", "grandchild", "root"]);
+    } finally {
+      await cleanupIsolatedRaviState(state);
+    }
+  });
+});

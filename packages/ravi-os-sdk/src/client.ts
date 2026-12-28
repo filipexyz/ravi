@@ -610,9 +610,11 @@ import type {
   RuntimeCredentialsImportReturn,
   RuntimeCredentialsListReturn,
   RuntimeCredentialsRefreshReturn,
+  RuntimeCredentialsRenameReturn,
   RuntimeCredentialsResetHealthReturn,
   RuntimeCredentialsSelectReturn,
   RuntimeCredentialsStatusReturn,
+  RuntimeCredentialsUsageReturn,
   RuntimeEnvGetReturn,
   RuntimeEnvSetReturn,
   RuntimeEnvUnsetReturn,
@@ -788,6 +790,7 @@ import type {
   SlackChannelsListReturn,
   SlackChannelsRenameReturn,
   SlackFilesListReturn,
+  SlackFilesReadReturn,
   SlackInteractionsRespondReturn,
   SlackMembersListReturn,
   SlackMessagesInspectReturn,
@@ -4698,7 +4701,7 @@ export class RaviClient {
         });
       }
     },
-    /** Send a private Slack button to add an API credential; accepts metadata only */
+    /** Ask a person to add an API credential privately (Slack modal or one-time Console link); accepts metadata only */
     request: async (target: string, options?: {
       backend?: string;
       execute?: boolean;
@@ -4713,7 +4716,7 @@ export class RaviClient {
         body: { target, ...(options ?? {}) },
       });
     },
-    /** Reconcile a remote credential request without reading or resubmitting its secret */
+    /** Read the outcome of a remote or link credential request without reading or resubmitting its secret */
     requestStatus: async (target: string, requestId: string): Promise<CredentialsRequestStatusReturn> => {
       return this.transport.call({
         groupSegments: ["credentials"],
@@ -5506,7 +5509,10 @@ export class RaviClient {
     /** Record an immutable answer; thread answers resume the waiting work */
     answer: async (id: string, options?: {
       by?: string;
+      chosen?: string;
+      confirmRisk?: boolean;
       execute?: boolean;
+      revision?: string;
       scope?: string;
       sourceMessage?: string;
       sourceQuote?: string;
@@ -5523,6 +5529,7 @@ export class RaviClient {
     ask: async (options?: {
       ask?: string;
       blocks?: boolean;
+      choiceJson?: string;
       execute?: boolean;
       key?: string;
       owner?: string;
@@ -8652,6 +8659,16 @@ export class RaviClient {
           body: { id, ...(options ?? {}) },
         });
       },
+      /** Change only the display label of a runtime credential (dry run unless --execute) */
+      rename: async (id: string, label: string, options?: {
+        execute?: boolean;
+      }): Promise<RuntimeCredentialsRenameReturn> => {
+        return this.transport.call({
+          groupSegments: ["runtime","credentials"],
+          command: "rename",
+          body: { id, label, ...(options ?? {}) },
+        });
+      },
       /** Clear cooldown/error state for a credential */
       resetHealth: async (id: string): Promise<RuntimeCredentialsResetHealthReturn> => {
         return this.transport.call({
@@ -8674,11 +8691,19 @@ export class RaviClient {
           body: { ...(options ?? {}) },
         });
       },
-      /** Show credential health and provider health */
+      /** Show credential health and provider health as the pool knows them (account usage from the provider: runtime credentials usage) */
       status: async (id?: string): Promise<RuntimeCredentialsStatusReturn> => {
         return this.transport.call({
           groupSegments: ["runtime","credentials"],
           command: "status",
+          body: { id },
+        });
+      },
+      /** Ask the provider how much of each usage window is spent and when it resets (Claude subscription tokens today; Codex answers unsupported). Uses the stored credential against the provider's account endpoint; never spends model quota */
+      usage: async (id?: string): Promise<RuntimeCredentialsUsageReturn> => {
+        return this.transport.call({
+          groupSegments: ["runtime","credentials"],
+          command: "usage",
           body: { id },
         });
       }
@@ -9138,7 +9163,7 @@ export class RaviClient {
         body: { nameOrKey, ...(options ?? {}) },
       });
     },
-    /** Clone a session into a new chat with the chosen name: same agent, new session seeded with the recap; dry-run unless --execute */
+    /** Clone a session into a new chat with the chosen name: same agent, new session, then an attempt to publish the recap to it (clone.seedDelivered says whether it was confirmed); dry-run unless --execute */
     clone: async (name: string, options?: {
       execute?: boolean;
       invite?: string;
@@ -9473,6 +9498,7 @@ export class RaviClient {
     /** Mark a thread's open handoff as handled by the parent (for actions that do not message the thread) */
     handoffAck: async (handoff: string, options?: {
       reason?: string;
+      redundantWith?: string;
     }): Promise<SessionsHandoffAckReturn> => {
       return this.transport.call({
         groupSegments: ["sessions"],
@@ -9483,6 +9509,7 @@ export class RaviClient {
     /** List what threads are waiting for their parent session to do (open handoffs) */
     handoffs: async (options?: {
       all?: boolean;
+      audit?: boolean;
       session?: string;
     }): Promise<SessionsHandoffsReturn> => {
       return this.transport.call({
@@ -9614,6 +9641,7 @@ export class RaviClient {
     report: async (message: string, options?: {
       ask?: string;
       awaiting?: string;
+      choiceJson?: string;
       options?: string;
       pr?: string;
       recommend?: string;
@@ -9880,7 +9908,11 @@ export class RaviClient {
     /** List the Slack threads this session opened or owns */
     threads: async (options?: {
       all?: boolean;
+      audit?: boolean;
+      limit?: string;
+      offset?: string;
       session?: string;
+      state?: string;
     }): Promise<SessionsThreadsReturn> => {
       return this.transport.call({
         groupSegments: ["sessions"],
@@ -10727,6 +10759,17 @@ export class RaviClient {
         groupSegments: ["slack"],
         command: "files-list",
         body: { ...(options ?? {}) },
+      });
+    },
+    /** Read one Slack file or canvas by ID or slack.com link: metadata, plus the text when it is text */
+    filesRead: async (ref: string, options?: {
+      channel?: string;
+      maxBytes?: string;
+    }): Promise<SlackFilesReadReturn> => {
+      return this.transport.call({
+        groupSegments: ["slack"],
+        command: "files-read",
+        body: { ref, ...(options ?? {}) },
       });
     },
     /** Respond to a Slack interaction response handle; dry-run unless --execute is set */

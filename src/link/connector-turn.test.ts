@@ -36,6 +36,7 @@ import {
   buildExecContext,
   classifyConnectorTurn,
   cronOwnerActsAsOperator,
+  cronOwnerOperatorVerdict,
   decodeExecContextHeader,
   encodeExecContextHeader,
   EXEC_CONTEXT_MAX_BYTES,
@@ -433,6 +434,45 @@ describe("connector turn classification", () => {
       const error = expectBlocked(result, "CONNECTOR_SPEAKER_NOT_OWNER");
       expect(error.message).toContain("contact:c_ana");
       expect(!result.ok && result.routineOwner).toEqual({ kind: "cron", id: job.id, ownerPrincipal: "contact:c_ana" });
+    });
+
+    it("tells apart an owner shown not to be the operator from one that could not be checked", () => {
+      const binding =
+        (consoleUserId: string, consoleOrgId = "org_1") =>
+        () => ({ consoleUserId, consoleOrgId });
+      // Shown to be the operator.
+      expect(cronOwnerOperatorVerdict("operator", OWNER).kind).toBe("operator");
+      expect(
+        cronOwnerOperatorVerdict("contact:c_luis", { ...OWNER, getContactBinding: binding("user_luis") }).kind,
+      ).toBe("operator");
+      // Shown not to be: a readable binding that names another user, or an owner that is not a contact.
+      expect(cronOwnerOperatorVerdict("contact:c_ana", { ...OWNER, getContactBinding: binding("user_ana") }).kind).toBe(
+        "not-operator",
+      );
+      expect(cronOwnerOperatorVerdict("agent:helper", OWNER).kind).toBe("not-operator");
+      expect(cronOwnerOperatorVerdict(null, OWNER).kind).toBe("not-operator");
+      // Not shown either way: no readable binding (missing, expired or failed read), no active login, or a throw.
+      expect(cronOwnerOperatorVerdict("contact:c_luis", { ...OWNER, getContactBinding: () => null })).toEqual({
+        kind: "unproven",
+        reason: "binding_unreadable_or_expired",
+      });
+      expect(
+        cronOwnerOperatorVerdict("contact:c_luis", {
+          ...OWNER,
+          activeUserId: null,
+          getContactBinding: binding("user_luis"),
+        }),
+      ).toEqual({ kind: "unproven", reason: "active_login_unreadable" });
+      expect(
+        cronOwnerOperatorVerdict("contact:c_luis", {
+          ...OWNER,
+          getContactBinding: () => {
+            throw new Error("EMFILE");
+          },
+        }),
+      ).toEqual({ kind: "unproven", reason: "resolution_error", cause: "EMFILE" });
+      // Whatever is not proven yes is still a no for running.
+      expect(cronOwnerActsAsOperator("contact:c_luis", { ...OWNER, getContactBinding: () => null })).toBe(false);
     });
 
     it("agrees with cronOwnerActsAsOperator for every owner", () => {

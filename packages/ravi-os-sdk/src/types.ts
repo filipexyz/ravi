@@ -12520,10 +12520,12 @@ export type CredentialsRequestInput = {
 
 /** Return shape for `credentials.request`. */
 export type CredentialsRequestReturn = {
-  delivery: "ephemeral";
+  delivery: "ephemeral" | "link";
   expiresAt: number;
+  keyFingerprint?: string;
   requestId: string;
   target: string;
+  url?: string;
 };
 
 /** Input shape for `credentials.request-status`. */
@@ -13805,8 +13807,11 @@ export type DbPruneReturn = ({
 /** Input shape for `decisions.answer`. */
 export type DecisionsAnswerInput = {
   by?: string;
+  chosen?: string;
+  confirmRisk?: boolean;
   execute?: boolean;
   id: string;
+  revision?: string;
   scope?: string;
   sourceMessage?: string;
   sourceQuote?: string;
@@ -13819,12 +13824,27 @@ export type DecisionsAnswerReturn = {
   created?: boolean;
   decision: {
     answer: string | null;
+    answerChoiceId: string | null;
     answeredAt: number | null;
     answeredBy: string | null;
     ask: string;
     askedAt: number;
     askedBy: string | null;
     blocks: boolean;
+    choice: ({
+      kind: "single" | "yes_no";
+      options: Array<{
+        fullText: string;
+        id: string;
+        label: string;
+        risk: "none" | "irreversible" | "unknown";
+      }>;
+      question: string;
+      recommendation: ({
+        optionId: string | null;
+        text: string;
+      }) | null;
+    }) | null;
     createdAt: number;
     id: string;
     key: string;
@@ -13865,6 +13885,7 @@ export type DecisionsAnswerReturn = {
 export type DecisionsAskInput = {
   ask?: string;
   blocks?: boolean;
+  choiceJson?: string;
   execute?: boolean;
   key?: string;
   owner?: string;
@@ -13878,12 +13899,27 @@ export type DecisionsAskReturn = {
   created?: boolean;
   decision: {
     answer: string | null;
+    answerChoiceId: string | null;
     answeredAt: number | null;
     answeredBy: string | null;
     ask: string;
     askedAt: number;
     askedBy: string | null;
     blocks: boolean;
+    choice: ({
+      kind: "single" | "yes_no";
+      options: Array<{
+        fullText: string;
+        id: string;
+        label: string;
+        risk: "none" | "irreversible" | "unknown";
+      }>;
+      question: string;
+      recommendation: ({
+        optionId: string | null;
+        text: string;
+      }) | null;
+    }) | null;
     createdAt: number;
     id: string;
     key: string;
@@ -13935,12 +13971,27 @@ export type DecisionsListInput = {
 export type DecisionsListReturn = {
   decisions: Array<{
     answer: string | null;
+    answerChoiceId: string | null;
     answeredAt: number | null;
     answeredBy: string | null;
     ask: string;
     askedAt: number;
     askedBy: string | null;
     blocks: boolean;
+    choice: ({
+      kind: "single" | "yes_no";
+      options: Array<{
+        fullText: string;
+        id: string;
+        label: string;
+        risk: "none" | "irreversible" | "unknown";
+      }>;
+      question: string;
+      recommendation: ({
+        optionId: string | null;
+        text: string;
+      }) | null;
+    }) | null;
     createdAt: number;
     id: string;
     key: string;
@@ -13988,12 +14039,27 @@ export type DecisionsResolveDeliveryReturn = {
   created?: boolean;
   decision: {
     answer: string | null;
+    answerChoiceId: string | null;
     answeredAt: number | null;
     answeredBy: string | null;
     ask: string;
     askedAt: number;
     askedBy: string | null;
     blocks: boolean;
+    choice: ({
+      kind: "single" | "yes_no";
+      options: Array<{
+        fullText: string;
+        id: string;
+        label: string;
+        risk: "none" | "irreversible" | "unknown";
+      }>;
+      question: string;
+      recommendation: ({
+        optionId: string | null;
+        text: string;
+      }) | null;
+    }) | null;
     createdAt: number;
     id: string;
     key: string;
@@ -14041,12 +14107,27 @@ export type DecisionsRetryReturn = {
   created?: boolean;
   decision: {
     answer: string | null;
+    answerChoiceId: string | null;
     answeredAt: number | null;
     answeredBy: string | null;
     ask: string;
     askedAt: number;
     askedBy: string | null;
     blocks: boolean;
+    choice: ({
+      kind: "single" | "yes_no";
+      options: Array<{
+        fullText: string;
+        id: string;
+        label: string;
+        risk: "none" | "irreversible" | "unknown";
+      }>;
+      question: string;
+      recommendation: ({
+        optionId: string | null;
+        text: string;
+      }) | null;
+    }) | null;
     createdAt: number;
     id: string;
     key: string;
@@ -14093,12 +14174,27 @@ export type DecisionsShowReturn = {
   created?: boolean;
   decision: {
     answer: string | null;
+    answerChoiceId: string | null;
     answeredAt: number | null;
     answeredBy: string | null;
     ask: string;
     askedAt: number;
     askedBy: string | null;
     blocks: boolean;
+    choice: ({
+      kind: "single" | "yes_no";
+      options: Array<{
+        fullText: string;
+        id: string;
+        label: string;
+        risk: "none" | "irreversible" | "unknown";
+      }>;
+      question: string;
+      recommendation: ({
+        optionId: string | null;
+        text: string;
+      }) | null;
+    }) | null;
     createdAt: number;
     id: string;
     key: string;
@@ -14140,6 +14236,18 @@ export type DecisionsShowReturn = {
     snapshot: string;
     type: string;
   }>;
+  presentationSummary: ({
+    counts: {
+      closed: number;
+      failed: number;
+      pending: number;
+      sending: number;
+      sent: number;
+      unknown: number;
+    };
+    guidance: string | null;
+    revision: number;
+  }) | null;
 };
 
 /** Input shape for `decisions.supersede`. */
@@ -14158,12 +14266,27 @@ export type DecisionsSupersedeReturn = {
   };
   replacement: {
     answer: string | null;
+    answerChoiceId: string | null;
     answeredAt: number | null;
     answeredBy: string | null;
     ask: string;
     askedAt: number;
     askedBy: string | null;
     blocks: boolean;
+    choice: ({
+      kind: "single" | "yes_no";
+      options: Array<{
+        fullText: string;
+        id: string;
+        label: string;
+        risk: "none" | "irreversible" | "unknown";
+      }>;
+      question: string;
+      recommendation: ({
+        optionId: string | null;
+        text: string;
+      }) | null;
+    }) | null;
     createdAt: number;
     id: string;
     key: string;
@@ -19404,7 +19527,7 @@ export type PermissionsAllowReturn = {
     capability?: string;
     kind: string;
     message: string;
-    status: "planned" | "applied" | "unchanged";
+    status: "planned" | "applied" | "unchanged" | "blocked";
     target?: string;
   }>;
   profile: string;
@@ -19532,7 +19655,7 @@ export type PermissionsDenyReturn = {
     capability?: string;
     kind: string;
     message: string;
-    status: "planned" | "applied" | "unchanged";
+    status: "planned" | "applied" | "unchanged" | "blocked";
     target?: string;
   }>;
   profile: string;
@@ -19911,7 +20034,7 @@ export type PermissionsResolveReturn = {
     capability?: string;
     kind: string;
     message: string;
-    status: "planned" | "applied" | "unchanged";
+    status: "planned" | "applied" | "unchanged" | "blocked";
     target?: string;
   }>;
   profile: string;
@@ -20015,6 +20138,7 @@ export type PrPublishReturn = {
   head: string;
   localSha: string;
   pr: {
+    bodyHead?: "current" | "stale" | "unmarked";
     number: number;
     ready: true;
     reused: boolean;
@@ -20692,6 +20816,65 @@ export type RuntimeCredentialsRefreshReturn = {
   [k: string]: unknown;
 };
 
+/** Input shape for `runtime.credentials.rename`. */
+export type RuntimeCredentialsRenameInput = {
+  execute?: boolean;
+  id: string;
+  label: string;
+};
+
+/** Return shape for `runtime.credentials.rename`. */
+export type RuntimeCredentialsRenameReturn = {
+  credential: {
+    agentAllowlist: string[];
+    authMethod: string | null;
+    authProfileRef: string | null;
+    bindings: Array<{
+      id: string;
+      remoteForward: boolean;
+      secretRef: string;
+      sensitive: boolean;
+      sourceHint: string | null;
+      sourceKind: string;
+      targetKind: string;
+      targetName: string;
+    }>;
+    createdAt: number;
+    enabled: boolean;
+    fingerprint: string;
+    id: string;
+    label: string;
+    lastErrorCode: string | null;
+    lastErrorMessageRedacted: string | null;
+    lastErrorReason: string | null;
+    modelAllowlist: string[];
+    modelDenylist: string[];
+    notes: string | null;
+    priority: number;
+    remoteForwardEnvKeys: string[];
+    resetAt: number | null;
+    runtimeProvider: string;
+    sensitiveEnvKeys: string[];
+    sessionCompatibilityKey: string | null;
+    sourceKind: string | null;
+    status: string;
+    strategyHint: string | null;
+    taskProfileAllowlist: string[];
+    updatedAt: number;
+    upstreamProvider: string | null;
+    weight: number | null;
+  };
+  executed: boolean;
+  notices: string[];
+  rename: {
+    changed: boolean;
+    credentialId: string;
+    label: string;
+    previousLabel: string;
+    runtimeProvider: string;
+  };
+};
+
 /** Input shape for `runtime.credentials.reset-health`. */
 export type RuntimeCredentialsResetHealthInput = {
   id: string;
@@ -20744,6 +20927,48 @@ export type RuntimeCredentialsStatusReturn = {
   providerHealth?: Array<Record<string, unknown>>;
   total?: number;
   [k: string]: unknown;
+};
+
+/** Input shape for `runtime.credentials.usage`. */
+export type RuntimeCredentialsUsageInput = {
+  id?: string;
+};
+
+/** Return shape for `runtime.credentials.usage`. */
+export type RuntimeCredentialsUsageReturn = {
+  total: number;
+  truncated: boolean;
+  usage: Array<{
+    account: ({
+      email: string | null;
+      type: string | null;
+    }) | null;
+    checkedAt: number;
+    credentialId: string;
+    credits: ({
+      balance: string | null;
+      hasCredits: boolean;
+      unlimited: boolean;
+    }) | null;
+    error: ({
+      code: "unsupported" | "disabled" | "secret_unavailable" | "provider_rate_limited" | "provider_auth_rejected" | "provider_error" | "unknown_shape" | "timeout";
+      message: string;
+      retryAfterMs: number | null;
+      retryable: boolean;
+    }) | null;
+    label: string;
+    limitReached: string | null;
+    plan: string | null;
+    provider: string;
+    source: "provider-live";
+    usageAllowed: boolean | null;
+    windows: Array<{
+      name: string;
+      resetAt: number | null;
+      usedPercent: number | null;
+      windowMinutes: number | null;
+    }>;
+  }>;
 };
 
 /** Input shape for `runtime.env.get`. */
@@ -21777,6 +22002,7 @@ export type SessionsCloneReturn = {
     chatId: string;
     inviteFailed: boolean;
     invited: number;
+    seedDelivered: boolean;
     sessionKey: string;
     sessionName: string;
   }) | null;
@@ -22498,6 +22724,7 @@ export type SessionsGoalReturn = {
 export type SessionsHandoffAckInput = {
   handoff: string;
   reason?: string;
+  redundantWith?: string;
 };
 
 /** Return shape for `sessions.handoff-ack`. */
@@ -22510,15 +22737,34 @@ export type SessionsHandoffAckReturn = {
 /** Input shape for `sessions.handoffs`. */
 export type SessionsHandoffsInput = {
   all?: boolean;
+  audit?: boolean;
   session?: string;
 };
 
 /** Return shape for `sessions.handoffs`. */
 export type SessionsHandoffsReturn = {
+  audit?: {
+    counts: {
+      headMoved: number;
+      live: number;
+      prEnded: number;
+      unread: number;
+      untied: number;
+    };
+    findings: Array<{
+      handoffId: string;
+      pr: string | null;
+      reason: string | null;
+      verdict: "live" | "pr-ended" | "head-moved" | "untied" | "unread";
+    }>;
+    prsRead: number;
+    readFailures: number;
+  };
   handoffs: Array<{
     ackReason: string | null;
     acknowledgedAt: number | null;
     ageMin: number;
+    decisionId: string | null;
     id: string;
     kind: "review" | "decision" | "merge" | "dispatch" | "instruction";
     note: string | null;
@@ -22896,6 +23142,7 @@ export type SessionsRenameReturn = Record<string, unknown>;
 export type SessionsReportInput = {
   ask?: string;
   awaiting?: string;
+  choiceJson?: string;
   message: string;
   options?: string;
   pr?: string;
@@ -22944,6 +23191,15 @@ export type SessionsReportReturn = ({
     riskReasons?: string[];
     runtimeNote?: string;
     status: "dispatched";
+  }) | ({
+    lenses: Array<{
+      lens: "security" | "correctness";
+      requestId: string;
+    }>;
+    pending: Array<"security" | "correctness">;
+    reason: string;
+    status: "partial";
+    uncertain: Array<"security" | "correctness">;
   }) | ({
     reason: string;
     status: "skipped";
@@ -23618,6 +23874,7 @@ export type SessionsThreadConfigureReturn = {
       }) | null;
     };
     requestId: string;
+    rootIssue?: "refused" | "suppressed" | "unconfirmed" | "retrying" | "conflict";
     runtime: {
       effort: string;
       effortSource: string;
@@ -23753,6 +24010,7 @@ export type SessionsThreadSendReturn = {
       }) | null;
     };
     requestId: string;
+    rootIssue?: "refused" | "suppressed" | "unconfirmed" | "retrying" | "conflict";
     runtime: {
       effort: string;
       effortSource: string;
@@ -23797,16 +24055,46 @@ export type SessionsThreadSendReturn = {
 /** Input shape for `sessions.threads`. */
 export type SessionsThreadsInput = {
   all?: boolean;
+  audit?: boolean;
+  limit?: string;
+  offset?: string;
   session?: string;
+  state?: string;
 };
 
 /** Return shape for `sessions.threads`. */
 export type SessionsThreadsReturn = {
+  audit?: {
+    counts: {
+      headMoved: number;
+      live: number;
+      prEnded: number;
+      targetConflict: number;
+      unread: number;
+      untied: number;
+    };
+    findings: Array<{
+      childSessionName: string | null;
+      pr: string | null;
+      reason: string | null;
+      requestId: string;
+      title: string | null;
+      verdict: "live" | "pr-ended" | "head-moved" | "untied" | "unread" | "target-conflict";
+      via: ("wait" | "review") | null;
+    }>;
+    openTotal: number;
+    prsRead: number;
+    readFailures: number;
+  };
   includeClosed: boolean;
+  limit: number;
+  offset: number;
+  openTotal: number;
   parentSession: {
     sessionKey: string;
     sessionName: string;
   };
+  state: "open" | "closed" | "all";
   threads: Array<{
     childSessionKey: string | null;
     childSessionMissing: boolean;
@@ -23865,6 +24153,7 @@ export type SessionsThreadsReturn = {
       }) | null;
     };
     requestId: string;
+    rootIssue?: "refused" | "suppressed" | "unconfirmed" | "retrying" | "conflict";
     runtime: {
       effort: string;
       effortSource: string;
@@ -23904,6 +24193,7 @@ export type SessionsThreadsReturn = {
       since: number;
     }) | null;
   }>;
+  total: number;
 };
 
 /** Input shape for `sessions.trace`. */
@@ -26463,6 +26753,35 @@ export type SlackFilesListReturn = {
   };
   provider: "slack";
   raw?: Record<string, unknown>;
+  source: string;
+};
+
+/** Input shape for `slack.files-read`. */
+export type SlackFilesReadInput = {
+  channel?: string;
+  maxBytes?: string;
+  ref: string;
+};
+
+/** Return shape for `slack.files-read`. */
+export type SlackFilesReadReturn = {
+  connection: string;
+  item: {
+    content: "text" | "omitted_binary" | "omitted_external" | "omitted_no_download_url" | "omitted_untrusted_origin" | "omitted_too_large" | "omitted_download_failed";
+    contentNote?: string;
+    contentTrust: "untrusted_data";
+    filetype?: string;
+    id: string;
+    kind: "canvas" | "file";
+    mimetype?: string;
+    name?: string;
+    permalink?: string;
+    size?: number;
+    text?: string;
+    title?: string;
+  };
+  ok: boolean;
+  provider: "slack";
   source: string;
 };
 

@@ -1389,7 +1389,9 @@ Code: `src/mcp/oauth-provider.ts` (stored login, refresh, lock),
   a ticket; elsewhere it is only opened in the browser, and `--paste`, which
   needs the URL shown, is refused before anything is sent
   (`INVALID_OPTION`). The URL never reaches `--json` output, a log, a trace or
-  an error text. The browser is opened unless `--paste`. Ravi does not
+  an error text. The browser is opened unless `--paste`. It is opened by the
+  CLI's shared opener (`src/link/open-external.ts`), which checks the same
+  rule again and never goes through a shell. Ravi does not
   change the server's URLs. The loopback listener
   binds 127.0.0.1 only, answers one path, and counts only a redirect that
   carries this login's state; any other request is answered and ignored. With

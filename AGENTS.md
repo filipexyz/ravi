@@ -50,15 +50,18 @@ bun install          # also points git at .githooks/
 bun run build        # gen:commands, bundle CLI (dist/bundle) and TUI (dist/tui), gen:plugins
 make quality         # biome check src/ + tsc --noEmit
 bun run test         # the CI suite, including SDK, OpenAPI, Swift and Dart drift checks
-bun test <path>      # one focused suite
+python3 scripts/supervise-tests.py bun test <path>      # one focused suite
 ```
 
+- For focused checks in a disposable environment, prefix ordinary `bun test` commands in specs with `python3 scripts/supervise-tests.py`. Bare Bun has no interruption cleanup. Linux can reclaim private state after proving all descendants exited. Where this proof is unavailable (including macOS), the supervisor warns and leaves recovery to the fixture owner. Never scan old directories. The review policy below still applies.
 - Pre-commit runs Biome on staged files. Ordinary pre-push runs SDK/build/typecheck/full tests on development machines. On production hosts run focused checks in isolated state and use `ravi pr publish --repo filipexyz/ravi --base dev --title "..." --body-file <file>` (preview), then `--execute`; see CONTRIBUTING.md. Full validation remains mandatory in PR CI. Never disable hooks or use `--no-verify`.
 - Publication, including preview, runs with the installed `ravi`: in a publishing Ravi session through the gateway/agent, or in the operator's terminal with `--reply-session <session>` (the session whose chat receives the CI follow; a destination, not authority). A checkout or worktree CLI cannot publish; never bypass the journal.
 - After publishing through the Git Data API, create or update the ready PR from the publishing Ravi session and register its standard CI follow. Verify the uploaded tree/SHA and record the literal publication commands in the PR. Do not claim persistent follow-up before the watcher exists.
 - Changing a command's flags or return schema changes the generated SDKs and `openapi.json`/`docs/openapi.json`; `CONTRIBUTING.md` lists the regenerate commands.
 - `src/cli/execute-consumers.test.ts` checks exact command strings in `README.md`, `AGENTS.md`, skills and docs. When a command gains or loses its `--execute` brake, update that test and those files.
 - Try source commands with isolated `RAVI_STATE_DIR="$(mktemp -d)"`; avoid the auto-building wrapper on production hosts. Real-state schema initialization belongs only to the installed PM2 daemon by process identity; channels validates the same-release schema before serving and never migrates; CLI/build/tests/worktrees must select isolated state explicitly and cannot opt in to real state. No new launcher flag is needed. All new writable SQLite constructors must use `openStateDatabase` from `src/db/state-boundary.ts`.
+
+Review statically by default, including resumed reviews. Changes to the launcher, any preload or `bunfig.toml` always require static review. Disposable NATS isolates only the service. Use only static evidence and report any gap if reviewer context is present or any prerequisite is missing. Require trusted code, verified external isolation, an exclusive broker and tools from a trusted `origin/dev` checkout outside the PR tree. Require the review preload and pass the separate clean target root and independently verified full PR head to the launcher. Never run the installed CLI as a test subject. See CONTRIBUTING.md.
 
 For source runtime testing, use an isolated foreground daemon only on a dedicated development machine/container without live credentials and with a separate NATS/JetStream server. See CONTRIBUTING.md for that flow. An isolated state directory does not isolate shared PM2 names or broker consumers. Do not use checkout `daemon start`, `daemon restart`, `daemon dev` or `channels restart`, and do not link the checkout over the installed CLI.
 

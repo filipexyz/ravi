@@ -12,6 +12,10 @@ import { buildRuntimeRequestContext } from "../runtime/runtime-request-context.j
 import type { RuntimeLaunchPrompt } from "../runtime/message-types.js";
 import type { OwnerDirectTarget } from "../knowledge/owner.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
+import { writeCachedActorBinding } from "../cloud-auth/actor-bindings.js";
+import { getActiveCloudAuthPointerPath } from "../cloud-auth/storage.js";
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
 
 afterAll(() => mock.restore());
 
@@ -44,7 +48,11 @@ mock.module("../nats.js", () => ({
   },
 }));
 
+// The shard shares the first module's export table. Keep the real
+// predicates used by restart recovery, replacing only transport I/O.
+const sessionStream = await import("../omni/session-stream.js");
 mock.module("../omni/session-stream.js", () => ({
+  ...sessionStream,
   publishSessionPrompt: mock(async (sessionName: string, payload: Record<string, unknown>) => {
     if (publishError) throw publishError;
     publishCalls.push({ sessionName, payload });
@@ -113,6 +121,27 @@ mock.module("../cloud-agents/chat-target.js", () => ({
     return { messageId: "m1", deliveries: [] };
   }),
 }));
+
+// The proof a shell job's owner needs to be turned off: a login is active and the owner's binding names another
+// Console user. Without both, the owner is unproven and the job is left alone.
+function activateLogin(userId = "user_luis") {
+  const path = getActiveCloudAuthPointerPath();
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, JSON.stringify({ version: 1, activeUserId: userId, backend: "file" }), { mode: 0o600 });
+}
+function bindContact(contactId: string, consoleUserId: string) {
+  writeCachedActorBinding({
+    contactId,
+    actorPrincipal: `contact:${contactId}`,
+    consoleUserId,
+    orgId: "org_1",
+    installationId: "inst_1",
+  });
+}
+function proveNotOperator(contactId: string) {
+  activateLogin("user_luis");
+  bindContact(contactId, "user_bob");
+}
 
 const { CronRunner } = await import("./runner.js");
 const { resolveConnectorTurn } = await import("../link/connector-turn.js");
@@ -444,6 +473,220 @@ describe("CronRunner agent job outcome tracking", () => {
     const elsewhere = createAgentJob({ sessionTarget: "main", replySession: "ana-chat" });
     await runner.triggerJob(elsewhere.id);
     expect(publishCalls.at(-1)?.sessionName).toBe("ana-chat");
+  });
+
+  it.each(["main", "isolated"] as const)(
+    "preserves an unresolved reply request on %s launches",
+    async (sessionTarget) => {
+      const job = createAgentJob({ sessionTarget, replySession: "unresolved-fixture" });
+      await new CronRunner().triggerJob(job.id);
+      expect(publishCalls.at(-1)?.payload).toMatchObject({ _cronReplyExpected: true, _cronReplyMissing: true });
+      const legacy = createAgentJob({ sessionTarget, replySession: "agent:test-agent:whatsapp:main:dm:5511888888888" });
+      await new CronRunner().triggerJob(legacy.id);
+      expect(publishCalls.at(-1)?.payload.source).toMatchObject({ channel: "whatsapp" });
+      expect(publishCalls.at(-1)?.payload._cronReplyMissing).toBeUndefined();
+    },
+  );
+
+  for (const mode of ["delete-after", "early-at"] as const) {
+    it.each(["sent", "dropped", "expired"] as const)(
+      `consumes ${mode} once across two deadlines and a database reopen (%s)`,
+      async (outcome) => {
+        const { closeRouterDb, getDb } = await import("../router/router-db.js");
+        const { expectCronDelivery, getCronRun, recordCronDelivery, admitCronRun } = await import("./run-db.js");
+        const { claimChannelOutboundReceipt, recordChannelOutboundSent } = await import(
+          "../channels/outbound-receipts.js"
+        );
+        const minute = 60_000;
+        const start = Date.now();
+        const clock = spyOn(Date, "now").mockReturnValue(start);
+        let runner = new CronRunner();
+        try {
+          const job = createAgentJob({
+            sessionTarget: "main",
+            deleteAfterRun: mode === "delete-after",
+            schedule: mode === "early-at" ? { type: "at", at: start + 2 * minute } : { type: "every", every: minute },
+          });
+          const admitted = start + minute;
+          clock.mockReturnValue(admitted);
+          if (mode === "early-at") await runner.triggerJob(job.id);
+          else {
+            runner["running"] = true;
+            await runner["runDueJobs"]();
+            await runner.stop();
+          }
+          expect(publishCalls).toHaveLength(1);
+          const { sessionName, payload } = publishCalls[0]!;
+          const ref = { jobId: job.id, runId: String(payload._cronRunId) };
+          expect(expectCronDelivery(ref, sessionName, "reply")).toBe(true);
+          if (outcome !== "dropped") {
+            recordCronDelivery(ref, sessionName, "reply", { status: "queued" }, ["publication"]);
+          }
+          await runner.handleRuntimeEvent(
+            runtimeEvent(sessionName, {
+              type: "turn.complete",
+              _turnProvenance: cronProvenance(job.id),
+            }),
+          );
+          expect(getCronRun(ref.runId)).toMatchObject({ status: "pending", turn_status: "ok" });
+          expect(dbGetCronJob(job.id)?.nextRunAt).toBeUndefined();
+          closeRouterDb();
+          runner = new CronRunner();
+          runner["running"] = true;
+          for (const n of [1, 2]) {
+            clock.mockReturnValue(admitted + n * minute);
+            await runner["runDueJobs"]();
+            expect(publishCalls).toHaveLength(1);
+          }
+          // A runner holding the old due-list row also loses the slot.
+          expect(admitCronRun("stale", job, sessionName, Date.now(), undefined, true)).toBe(false);
+          if (outcome === "sent") {
+            const claim = {
+              idempotencyKey: "fixture",
+              jobId: "publication",
+              requestId: "fixture",
+              requestFingerprint: "fixture",
+              sessionName,
+              provider: "fixture",
+              owner: "sender",
+            };
+            claimChannelOutboundReceipt(claim);
+            recordChannelOutboundSent({ ...claim, sentAt: Date.now() });
+          } else if (outcome === "dropped") {
+            recordCronDelivery(ref, sessionName, "reply", { status: "dropped", reason: "missing_instance" });
+          }
+          clock.mockReturnValue(admitted + 5 * minute);
+          runner["scheduleChildRunReconcile"]();
+          await runner["childRunReconcile"];
+          if (outcome === "expired") {
+            expect(getCronRun(ref.runId)?.status).toBe("pending");
+            clock.mockReturnValue(admitted + 120 * minute);
+            runner["scheduleChildRunReconcile"]();
+            await runner["childRunReconcile"];
+          }
+          await runner["runDueJobs"]();
+          expect(publishCalls).toHaveLength(1);
+          expect(getDb().query("SELECT id FROM cron_runs WHERE job_id = ?").all(job.id)).toEqual([{ id: ref.runId }]);
+          expect(getCronRun(ref.runId)).toMatchObject({
+            status: outcome === "sent" ? "ok" : "error",
+            delivery_status: outcome === "sent" ? "delivered" : outcome === "expired" ? "unknown" : "dropped",
+          });
+          if (outcome === "sent") expect(dbGetCronJob(job.id)).toBeNull();
+          else {
+            expect(dbGetCronJob(job.id)?.lastStatus).toBe("error");
+            expect(dbGetCronJob(job.id)?.nextRunAt).toBeUndefined();
+            expect(await runner.triggerJob(job.id)).toBe(true);
+            expect(publishCalls).toHaveLength(2);
+          }
+        } finally {
+          clock.mockRestore();
+          await runner.stop();
+        }
+      },
+    );
+  }
+
+  it("keeps a normal recurrence scheduled during delivery", async () => {
+    const { expectCronDelivery } = await import("./run-db.js");
+    const start = Date.now();
+    const clock = spyOn(Date, "now").mockReturnValue(start);
+    const runner = new CronRunner();
+    try {
+      const job = createAgentJob({ sessionTarget: "main" });
+      runner["running"] = true;
+      clock.mockReturnValue(start + 60_000);
+      await runner["runDueJobs"]();
+      const { sessionName, payload } = publishCalls[0]!;
+      expect(expectCronDelivery({ jobId: job.id, runId: String(payload._cronRunId) }, sessionName, "reply")).toBe(true);
+      await runner.handleRuntimeEvent(
+        runtimeEvent(sessionName, { type: "turn.complete", _turnProvenance: cronProvenance(job.id) }),
+      );
+      clock.mockReturnValue(start + 120_000);
+      await runner["runDueJobs"]();
+      expect(publishCalls).toHaveLength(2);
+      expect(dbGetCronJob(job.id)?.nextRunAt).toBe(start + 180_000);
+    } finally {
+      clock.mockRestore();
+      await runner.stop();
+    }
+  });
+
+  it("expires a missing receipt on the periodic pass once, two hours after completion", async () => {
+    const { expectCronDelivery, getCronRun, settleCronRun } = await import("./run-db.js");
+    const job = createAgentJob({ ownerPrincipal: "operator", schedule: { type: "at", at: Date.now() } });
+    operatorChat = OPERATOR_CHAT;
+    const runner = new CronRunner();
+    await runner.triggerJob(job.id);
+    const { sessionName, payload } = publishCalls[0]!;
+    const runId = String(payload._cronRunId);
+    expect(expectCronDelivery({ runId, jobId: job.id }, sessionName, "reply")).toBe(true);
+    const finished = Date.now();
+    settleCronRun(runId, sessionName, { lastStatus: "ok" }, finished);
+    const clock = spyOn(Date, "now").mockReturnValue(finished);
+    const pass = async (elapsed: number) => {
+      clock.mockReturnValue(finished + elapsed);
+      runner["scheduleChildRunReconcile"]();
+      await runner["childRunReconcile"];
+    };
+    runner["running"] = true;
+    try {
+      const expiry = 2 * 60 * 60_000;
+      await pass(expiry - 1);
+      expect(getCronRun(runId)?.status).toBe("pending");
+      expect(directMessages).toHaveLength(0);
+      await pass(expiry);
+      expect(getCronRun(runId)).toMatchObject({
+        status: "error",
+        delivery_status: "unknown",
+        delivery_reason: "unconfirmed",
+      });
+      expect(dbGetCronJob(job.id)?.lastStatus).toBe("error");
+      await pass(expiry + 60_000);
+      expect(directMessages).toHaveLength(1);
+      expect(publishCalls).toHaveLength(1);
+    } finally {
+      runner["running"] = false;
+      clock.mockRestore();
+    }
+  });
+
+  it("isolates late delivery from the next admission and reports it once without replay", async () => {
+    const { expectCronDelivery, getCronRun } = await import("./run-db.js");
+    const { trackCronDelivery } = await import("./delivery.js");
+    const { closeRouterDb } = await import("../router/router-db.js");
+    const job = createAgentJob({ ownerPrincipal: "operator" });
+    operatorChat = OPERATOR_CHAT;
+    const runner = new CronRunner();
+    await runner.triggerJob(job.id);
+    const { sessionName, payload } = publishCalls[0]!;
+    const ref = { runId: String(payload._cronRunId), jobId: job.id };
+    expect(expectCronDelivery(ref, sessionName, "first")).toBe(true);
+    const complete = (index: number) =>
+      runner.handleRuntimeEvent(
+        runtimeEvent(sessionName, { type: "turn.complete", _turnProvenance: cronProvenance(job.id, index) }),
+      );
+    await complete(0);
+    await runner.triggerJob(job.id);
+    await complete(1);
+    closeRouterDb();
+    const failed = trackCronDelivery(ref, sessionName, "first");
+    failed.observe({ status: "failed", reason: "send_error", error: "private fixture" });
+    failed.observe({ status: "delivered" });
+    await failed.finish();
+    await failed.finish();
+    await complete(0);
+    expect(getCronRun(ref.runId)).toMatchObject({
+      status: "error",
+      turn_status: "ok",
+      delivery_status: "failed",
+      error: "Response delivery failed (send_error)",
+    });
+    expect(dbGetCronJob(job.id)?.lastStatus).toBe("ok");
+    expect(dbGetCronJob(job.id)?.lastDeliveryStatus).toBeUndefined();
+    expect(publishCalls).toHaveLength(2);
+    expect(directMessages).toHaveLength(1);
+    expect(directMessages[0]!.text).toContain("entrega");
+    expect(directMessages[0]!.text).not.toContain("private fixture");
   });
 
   it("records ok only after the turn completes", async () => {
@@ -1035,6 +1278,7 @@ describe("CronRunner shell jobs and personal connectors", () => {
   });
 
   it("does not run a shell job someone other than the operator owns", async () => {
+    proveNotOperator("c_bob");
     const out = join(stateDir!, "contact-shell.txt");
     const job = dbCreateCronJob({
       name: "shell-contact",
@@ -1056,6 +1300,7 @@ describe("CronRunner shell jobs and personal connectors", () => {
   });
 
   it("tells the operator alone by direct message, not the contact that owns it nor the main session, when it turns a shell job off", async () => {
+    proveNotOperator("c_bob");
     operatorChat = OPERATOR_CHAT;
     contactChats.set("c_bob", BOB_CHAT);
     const out = join(stateDir!, "contact-shell-dm.txt");
@@ -1093,6 +1338,7 @@ describe("CronRunner shell jobs and personal connectors", () => {
   });
 
   it("falls back to the main session when the operator's chat does not resolve, though the owner has one", async () => {
+    proveNotOperator("c_bob");
     // No contact is tagged as the operator (or more than one is): the operator would hear nothing.
     contactChats.set("c_bob", BOB_CHAT);
     const job = dbCreateCronJob({
@@ -1113,6 +1359,7 @@ describe("CronRunner shell jobs and personal connectors", () => {
   });
 
   it("falls back to the main session when the message to the operator fails, though the owner has a chat", async () => {
+    proveNotOperator("c_bob");
     operatorChat = OPERATOR_CHAT;
     contactChats.set("c_bob", BOB_CHAT);
     directDeliveryFails = true;
@@ -1164,6 +1411,75 @@ describe("CronRunner shell jobs and personal connectors", () => {
     expect(publishCalls[0]!.payload.prompt).toContain("Shell cron disabled (CRON_SHELL_NOT_OPERATOR)");
     expect(publishCalls[0]!.payload._jobId).toBe(second.id);
     expect(directMessages).toHaveLength(1);
+  });
+
+  it("keeps a shell job enabled, does not run it and says nothing when its owner cannot be checked", async () => {
+    operatorChat = OPERATOR_CHAT;
+    const out = join(stateDir!, "unproven-shell.txt");
+    const job = dbCreateCronJob({
+      name: "monitor do operador",
+      schedule: { type: "every", every: 600_000 },
+      message: "",
+      executionType: "shell",
+      shellCommand: `echo ran > '${out}'`,
+      ownerPrincipal: "contact:c_luis",
+    });
+    // No active login and no binding for the contact: neither "operator" nor "not the operator" is shown.
+    await new CronRunner().triggerJob(job.id);
+    const after = dbGetCronJob(job.id)!;
+    expect(existsSync(out)).toBe(false);
+    expect(after.enabled).toBe(true);
+    expect(after.nextRunAt).toBe(job.nextRunAt);
+    expect(after.lastRunAt).toBeUndefined();
+    expect(after.lastStatus).toBeUndefined();
+    expect(publishCalls).toHaveLength(0);
+    expect(directAttempts).toHaveLength(0);
+  });
+
+  it("does not turn a shell job off when the login is readable but the owner's binding is missing or expired", async () => {
+    activateLogin("user_luis");
+    const job = dbCreateCronJob({
+      name: "monitor com binding vencido",
+      schedule: { type: "every", every: 600_000 },
+      message: "",
+      executionType: "shell",
+      shellCommand: "true",
+      ownerPrincipal: "contact:c_luis",
+    });
+    await new CronRunner().triggerJob(job.id);
+    expect(dbGetCronJob(job.id)?.enabled).toBe(true);
+    expect(publishCalls).toHaveLength(0);
+  });
+
+  it("pushes a due shell job with an unproven owner back instead of spinning on it, and runs it once the owner is proven", async () => {
+    const out = join(stateDir!, "unproven-then-proven.txt");
+    const job = dbCreateCronJob({
+      name: "monitor vencido",
+      schedule: { type: "every", every: 600_000 },
+      message: "",
+      executionType: "shell",
+      shellCommand: `echo ran > '${out}'`,
+      ownerPrincipal: "contact:c_luis",
+    });
+    dbUpdateJobState(job.id, { lastRunAt: 123, lastStatus: "ok", nextRunAt: Date.now() - 1_000 });
+    const runner = new CronRunner();
+    const before = Date.now();
+    await runner.start();
+    try {
+      const held = dbGetCronJob(job.id)!;
+      expect(held.enabled).toBe(true);
+      expect(held.nextRunAt!).toBeGreaterThanOrEqual(before + 5 * 60_000);
+      expect(held.lastRunAt).toBe(123);
+      expect(existsSync(out)).toBe(false);
+      // The owner is shown to be the operator: the same job now runs.
+      activateLogin("user_luis");
+      bindContact("c_luis", "user_luis");
+      await runner.triggerJob(job.id);
+      await waitUntil(() => existsSync(out));
+      expect(dbGetCronJob(job.id)?.enabled).toBe(true);
+    } finally {
+      await runner.stop();
+    }
   });
 
   it("reconciles legacy shell jobs at load once, including distant and unscheduled jobs", async () => {

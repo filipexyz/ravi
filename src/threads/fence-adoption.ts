@@ -1336,14 +1336,39 @@ async function adoptAtBoot(host: BootAdoptionHost): Promise<BootAdoptionResult> 
  * operator stopped has no intent and stays stopped.
  */
 const channelsIntentPath = (stateDir: string) => join(maintenanceDirectory(stateDir), "channels-after-upgrade.json");
-export type ChannelsIntent = { at: number; by: string };
+export type ChannelsIntent = { at: number; by: string; id?: string };
 
-export function recordChannelsStoppedForUpgrade(stateDir: string, by: string): void {
+function withChannelsIntentLock<T>(stateDir: string, fn: () => T): T {
   mkdirSync(maintenanceDirectory(stateDir), { recursive: true, mode: 0o700 });
-  writeAtomic(channelsIntentPath(stateDir), maintenanceDirectory(stateDir), {
-    at: Date.now(),
-    by,
-  } satisfies ChannelsIntent);
+  const lock = acquireSchemaFileLock(channelsIntentPath(stateDir) + ".lock", 2000);
+  try {
+    return fn();
+  } finally {
+    lock.release();
+  }
+}
+
+export function recordChannelsStoppedForUpgrade(
+  stateDir: string,
+  by: string,
+  options: { onlyIfAbsent?: boolean } = {},
+): ChannelsIntent {
+  return withChannelsIntentLock(stateDir, () => {
+    const existing = options.onlyIfAbsent && readChannelsStoppedForUpgrade(stateDir);
+    if (existing) return existing;
+    const intent = { at: Date.now(), by, id: randomUUID() };
+    writeAtomic(channelsIntentPath(stateDir), maintenanceDirectory(stateDir), intent);
+    return intent;
+  });
+}
+
+/** A late supervisor may only complete its own handoff. */
+export function completeChannelsUpgradeIntent(stateDir: string, expected: ChannelsIntent): void {
+  withChannelsIntentLock(stateDir, () => {
+    const current = readChannelsStoppedForUpgrade(stateDir);
+    if (current && current.id === expected.id && current.at === expected.at && current.by === expected.by)
+      rmSync(channelsIntentPath(stateDir), { force: true });
+  });
 }
 
 export function readChannelsStoppedForUpgrade(stateDir: string): ChannelsIntent | null {
@@ -1372,7 +1397,8 @@ export type ChannelsResumeOutcome = "none" | "fence-missing" | "already-running"
 
 /** Runs in a ready daemon. Starts the runner the upgrade stopped, on this daemon's bundle, once. */
 export function resumeChannelsAfterUpgrade(host: ChannelsResumeHost): ChannelsResumeOutcome {
-  if (!readChannelsStoppedForUpgrade(host.stateDir)) return "none";
+  const intent = readChannelsStoppedForUpgrade(host.stateDir);
+  if (!intent) return "none";
   if (!databaseHasThreadFence(host.databasePath)) return "fence-missing";
   const registrations = host.registry().filter((entry) => entry.name === "ravi-channels");
   let outcome: ChannelsResumeOutcome;
@@ -1380,7 +1406,7 @@ export function resumeChannelsAfterUpgrade(host: ChannelsResumeHost): ChannelsRe
   else if (registrations.length === 1 && samePath(registrations[0]!.scriptPath, host.ownBundlePath))
     outcome = host.startExisting() === 0 ? "started" : "failed";
   else outcome = host.recreate() === 0 ? "started" : "failed";
-  if (outcome !== "failed") rmSync(channelsIntentPath(host.stateDir), { force: true });
+  if (outcome !== "failed") completeChannelsUpgradeIntent(host.stateDir, intent);
   return outcome;
 }
 

@@ -321,6 +321,24 @@ describe("credential broker authorization boundary", () => {
     );
   });
 
+  it("lets the identity-link service show its private card and fall back to the DM, each on its own method", async () => {
+    const identityLink = { kind: "internal-service", service: "identity-link" } as const;
+    for (const action of ["chat.postEphemeral", "chat.postMessage", "users.info"]) {
+      await resolveCredentialSecret({ provider: "slack", connection: "fixture", action, authority: identityLink });
+      expect(audits().at(-1)).toMatchObject({ decision: "allow", action, actor_context_id: "system:identity-link" });
+    }
+    readSecret.mockClear();
+    await denied(
+      resolveCredentialSecret({
+        provider: "slack",
+        connection: "fixture",
+        action: "chat.update",
+        authority: identityLink,
+      }),
+      "caller_invalid",
+    );
+  });
+
   it("checks a real signed external provider denial even when the snapshot allows", async () => {
     externalAuthority([useCapability]);
     await denied(

@@ -1124,7 +1124,8 @@ describe("bootstrap_runs_node_like_bun", () => {
     }
   });
 
-  it("keeps node and bun for a person's turn held below the agent's break-glass", () => {
+  it("gives a person's turn held below the agent's break-glass no shell at all", () => {
+    // The shell runs on the agent's operating-system user: a held person has none (spec permissions/agent-identity).
     const held: BashPermissionContext = {
       ...bootstrap(),
       capabilities: [
@@ -1133,11 +1134,11 @@ describe("bootstrap_runs_node_like_bun", () => {
         { permission: "deny_execute", objectType: "executable", objectId: "*" },
       ],
     };
-    expect(evaluateBashPermission("node build-v4.mjs", held).allowed).toBe(true);
-    expect(evaluateBashPermission("bun build-v4.mjs", held).allowed).toBe(true);
-    const refused = evaluateBashPermission("rm -f x", held);
-    expect(refused.allowed).toBe(false);
-    expect(refused.reason).toContain("cannot execute: rm");
+    for (const command of ["node build-v4.mjs", "bun build-v4.mjs", "rm -f x"]) {
+      const refused = evaluateBashPermission(command, held);
+      expect(refused.allowed, command).toBe(false);
+      expect(refused.reason, command).toContain("não roda comandos de shell");
+    }
   });
 });
 
@@ -1156,15 +1157,15 @@ describe("executable_refusal_names_what_the_turn_may_run", () => {
   });
 
   it("never lists a name the same context would refuse, nor a wildcard", () => {
-    const held: BashPermissionContext = {
+    const narrowed: BashPermissionContext = {
       ...named("printf"),
       capabilities: [...grant("printf", "*"), { permission: "deny_execute", objectType: "executable", objectId: "*" }],
     };
-    const decision = evaluateBashPermission("rm -f x", held);
+    const decision = evaluateBashPermission("rm -f x", narrowed);
     expect(decision.allowed).toBe(false);
-    expect(decision.reason).toBe(
-      "Permission denied: agent:bash-named cannot execute: rm. Allowed executables here: printf",
-    );
+    // A wildcard deny of executables is a person held below the agent: no shell, so no executable is offered.
+    expect(decision.reason).not.toContain("Allowed executables here");
+    expect(decision.reason).toContain("não roda comandos de shell");
   });
 
   it("adds nothing when the context may run no named executable", () => {

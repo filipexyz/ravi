@@ -3,10 +3,35 @@ import {
   processExitState,
   runtimeReplacementReadiness,
 } from "./runtime-maintenance.js";
+import { planUpdateRestart, UPDATE_EPOCH_ENV } from "./runtime/planned-update.js";
 import { spawn } from "node:child_process";
+import { check } from "./distribution/artifact.js";
+import { currentId, releaseId, ReleaseStore, type Transition } from "./distribution/releases.js";
+import { requireRecordedPathEligible, settleFirstHopPath } from "./distribution/legacy-path.js";
+import { requireStateBroker } from "./distribution/broker.js";
+import {
+  removalEvidence,
+  begin,
+  advance,
+  finish,
+  journalLegacyHop,
+  markPathPending,
+  migratedPredecessor,
+  pending,
+  requireIdle,
+} from "./distribution/journal.js";
+import {
+  launchEnv,
+  legacyRunnerEvidence,
+  requireRecoveryCapabilities,
+  rollbackPackage,
+} from "./distribution/lifecycle.js";
+import { spawnDetachedSupervisor } from "./distribution/detached.js";
+import { checkSavedProcesses, checkSavedTopology } from "./distribution/saved-processes.js";
+import { agreedStores } from "./distribution/stores.js";
 import { which } from "bun";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { isInsideDaemonProcessTree } from "./cli/daemon-process-tree.js";
 import { MANAGED_RUNTIME_READY_TIMEOUT_MS } from "./db/state-boundary.js";
 import {
@@ -20,6 +45,7 @@ import { hopThroughWaypoint, type WaypointHopDependencies, type WaypointHopOutco
 import { setTimeout as delay } from "node:timers/promises";
 import { buildRunnerPm2Env } from "./channels/pm2-env.js";
 import {
+  completeChannelsUpgradeIntent,
   readChannelsStoppedForUpgrade,
   recordChannelsStoppedForUpgrade,
   settleThreadFenceLeftovers,
@@ -27,21 +53,39 @@ import {
 import { getRaviStateDir } from "./utils/paths.js";
 import {
   managedRuntimeMatchesTarget,
+  buildManagedRuntimeIdentity,
+  resolveManagedRuntimeTargetFromBundle,
   managedRuntimeBundlePath,
   normalizeRuntimePath,
   resolveManagedRuntimeTargetFromPackageRoot,
   type ManagedRuntimeProcessSnapshot,
   type ManagedRuntimeTarget,
 } from "./managed-runtime.js";
-import { buildChannelsPm2Env, buildChannelsPm2StartArgs, buildDaemonPm2StartArgs } from "./daemon-stdin.js";
+import {
+  buildChannelsPm2Env,
+  buildChannelsPm2StartArgs,
+  buildDaemonPm2StartArgs,
+  daemonPm2Cwd,
+} from "./daemon-stdin.js";
 import { readDaemonSchemaPhase } from "./db/daemon-schema-owner.js";
 import { acquireSchemaFileLock, SchemaLockBusyError } from "./db/schema-lock.js";
 import { observeStableManagedRuntime } from "./runtime-stability.js";
+import { updateTestCut } from "./update-test-cut.js";
 import { performSupervisedDaemonRestart, type ManagedDaemonProcess } from "./cli/daemon-restart-supervision.js";
-import { buildPm2Env, CHANNELS_PM2_PROCESS_NAME, getPm2Processes, PM2_PROCESS_NAME, type Pm2Process } from "./pm2.js";
+import {
+  buildPm2Env,
+  composeRuntimeCliEnv,
+  CHANNELS_PM2_PROCESS_NAME,
+  getPm2Processes,
+  guardedPm2Delete,
+  PM2_PROCESS_NAME,
+  type Pm2Process,
+  stableWorkingDirectory,
+} from "./pm2.js";
 import {
   acquireStateStoreOwnership,
   planUpdateSnapshot,
+  SNAPSHOT_ID_PATTERN,
   takeUpdateSnapshot,
   UPDATE_SNAPSHOT_SPACE,
   updateSnapshotsDir,
@@ -60,9 +104,13 @@ import {
   resolveUnreceiptedRollbackPlan,
   UPDATE_PREVIOUS_RELEASE_UNAVAILABLE,
   UpdatePreviousReleaseUnavailableError,
+  legacyServiceFiles,
   resolveUpdateRollbackPlan,
   rollBackUpdate,
+  UPDATE_LEGACY_SERVICE,
+  UpdateLegacyServiceError,
   superviseOperatorRollback,
+  FIRST_HOP_MINIMUM_STABILITY_WINDOW_MS,
   UPDATE_ROLLBACK_UNAVAILABLE,
   type OperatorRollbackSupervisorDependencies,
   type UpdateRollbackDependencies,
@@ -73,7 +121,7 @@ import {
 
 export { observeStableManagedRuntime } from "./runtime-stability.js";
 
-const MANAGED_RUNTIME_REBIND_ENV = "RAVI_INTERNAL_UPDATE_RUNTIME_REBIND";
+export const MANAGED_RUNTIME_REBIND_ENV = "RAVI_INTERNAL_UPDATE_RUNTIME_REBIND";
 /**
  * How long the CLI that started the supervisor waits for it, in ms. A CLI that
  * predates the stability window sets nothing, and its wait is short: 30 s up to
@@ -134,7 +182,8 @@ type ManagedRuntimeRebindRequest = {
    * 1: a rebind on the target (an update). 2: a rollback, and only a rollback: a supervisor from before
    * `ravi update --rollback` accepts schema 1 alone, so it refuses a rollback instead of reading it as a rebind.
    */
-  schemaVersion: 1 | 2;
+  schemaVersion: 1 | 2 | 3;
+  recoveryId?: string;
   target: ManagedRuntimeTarget;
   previousProcesses: ManagedRuntimeProcessSnapshot[];
   /** `ravi update --running-release`: the release the running daemon was started with, when it wrote no boot record. */
@@ -144,6 +193,8 @@ type ManagedRuntimeRebindRequest = {
 };
 
 type ManagedRuntimeRebindDependencies = {
+  /** Set only by the forward update supervisor under its exclusive lock. */
+  plannedUpdate?: boolean;
   stateDir?: string;
   run?: (command: string, args: string[], options?: RunOptions) => Promise<RunResult>;
   getProcesses?: () => Pm2Process[];
@@ -160,6 +211,8 @@ type ManagedRuntimeRebindDependencies = {
   preparedStateRelease?: () => string | null;
   /** Overrides `RAVI_UPDATE_STABILITY_WINDOW_MS` (default 30 s). */
   stabilityWindowMs?: number;
+  /** B5: the PATH move of a first hop (tests inject a failing one). */
+  relinkPath?: (stateDir: string) => "relinked" | "absent" | "changed";
   /** The window ends by this time (`now()` clock): the CLI waiting for the supervisor stops soon after. */
   stabilityDeadlineMs?: number;
   /** Whether this update can roll back (`resolveUpdateRollbackPlan`); null keeps it without a snapshot. */
@@ -168,7 +221,12 @@ type ManagedRuntimeRebindDependencies = {
     processes: Pm2Process[];
     stateDir: string;
   }) => UpdateRollbackPlan | null;
-  planSnapshot?: (input: { stateDir: string; stores: string[]; keep?: string | null }) => UpdateSnapshotPlan;
+  planSnapshot?: (input: {
+    stateDir: string;
+    stores: string[];
+    keep?: string | null;
+    retainPrevious?: boolean;
+  }) => UpdateSnapshotPlan;
   takeSnapshot?: typeof takeUpdateSnapshot;
   acquireOwnership?: (stateDir: string, stores: string[], timeoutMs: number) => { release(): void };
   rollBack?: (dependencies: UpdateRollbackDependencies) => Promise<UpdateRollbackOutcome>;
@@ -180,6 +238,8 @@ type ManagedRuntimeRebindDependencies = {
    * anyway, and the rollback is only proven by the window.
    */
   rollbackStabilityWindowMs?: number;
+  /** The pre-PM2 service files present (`legacyServiceFiles`; tests). */
+  legacyServices?: () => string[];
   /** The waypoint hop (`update-waypoint.ts`; tests). */
   hopThroughWaypoint?: (dependencies: WaypointHopDependencies) => Promise<WaypointHopOutcome>;
   /** Set on the update that follows a waypoint: a second waypoint means the first did not prepare the state. */
@@ -340,7 +400,7 @@ export function decodeManagedRuntimeRebindRequest(encoded: string): ManagedRunti
   if (!parsed || typeof parsed !== "object") throw new Error("Invalid managed runtime rebind request");
   const input = parsed as Partial<ManagedRuntimeRebindRequest>;
   if (
-    (input.schemaVersion !== 1 && input.schemaVersion !== 2) ||
+    (input.schemaVersion !== 1 && input.schemaVersion !== 2 && input.schemaVersion !== 3) ||
     !input.target ||
     !Array.isArray(input.previousProcesses)
   ) {
@@ -378,6 +438,17 @@ export function decodeManagedRuntimeRebindRequest(encoded: string): ManagedRunti
   if (declared !== undefined && (typeof declared !== "string" || !isRaviRelease(declared))) {
     throw new Error("Invalid managed runtime rebind request");
   }
+  if (input.schemaVersion === 3 || input.recoveryId !== undefined) {
+    check(
+      input.schemaVersion === 3 &&
+        typeof input.recoveryId === "string" &&
+        /^[a-f0-9]{64}$/.test(input.recoveryId) &&
+        !input.rollback &&
+        !declared,
+      "invalid recovery request",
+    );
+    return { schemaVersion: 3, target, previousProcesses, recoveryId: input.recoveryId };
+  }
   const rollback = input.rollback;
   // Schema 2 is a rollback and a rollback is schema 2: read as schema 1, it would be a rebind on the running release.
   if (
@@ -386,7 +457,7 @@ export function decodeManagedRuntimeRebindRequest(encoded: string): ManagedRunti
       (!rollback ||
         typeof rollback !== "object" ||
         typeof rollback.snapshotId !== "string" ||
-        !/^\d{8}T\d{6}Z-[0-9a-f]{6}$/.test(rollback.snapshotId)))
+        !SNAPSHOT_ID_PATTERN.test(rollback.snapshotId)))
   ) {
     throw new Error("Invalid managed runtime rebind request");
   }
@@ -399,13 +470,14 @@ async function waitForManagedRuntimeTarget(
   target: ManagedRuntimeTarget,
   getProcesses: () => Pm2Process[],
   timeoutMs = 10_000,
-): Promise<boolean> {
+): Promise<Pm2Process[] | null> {
   const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (managedRuntimeMatchesTarget(previousProcesses, getProcesses(), target)) return true;
+  for (;;) {
+    const sample = getProcesses();
+    if (managedRuntimeMatchesTarget(previousProcesses, sample, target)) return sample;
+    if (Date.now() >= deadline) return null;
     await delay(250);
   }
-  return managedRuntimeMatchesTarget(previousProcesses, getProcesses(), target);
 }
 
 /** The ready daemon consumes the intent and starts the runner; this waits for both. */
@@ -427,20 +499,32 @@ async function waitForChannelsAfterUpgrade(
   }
 }
 
+/** What the update removed of its predecessors, as its rollback's message says it (Portuguese, a full clause). */
+export function describeRemovedPredecessors(removed: readonly string[]): string {
+  const names = [
+    ...(removed.includes(PM2_PROCESS_NAME) ? ["daemon"] : []),
+    ...(removed.includes(CHANNELS_PM2_PROCESS_NAME) ? ["runner"] : []),
+  ];
+  // None confirmed (the predecessors left PM2 on their own after the last read, say): the update removed nothing.
+  return names.length > 0
+    ? `O update já tinha removido os processos anteriores do Ravi que estavam registrados no PM2 (${names.join(" e ")})`
+    : "O PM2 não confirmou nenhuma remoção de processo anterior do Ravi pelo update";
+}
+
 export async function rebindManagedRuntimeProcesses(
   previousProcesses: ManagedRuntimeProcessSnapshot[],
   target: ManagedRuntimeTarget,
   dependencies: ManagedRuntimeRebindDependencies = {},
 ): Promise<boolean> {
   const stateDir = dependencies.stateDir ?? getRaviStateDir();
+  requireIdle(stateDir);
   // Leftovers of an interrupted upgrade settle here, so the update reaches the daemon entry.
   settleThreadFenceLeftovers(stateDir);
   assertRuntimeMaintenanceInactive(stateDir);
   if (previousProcesses.length === 0) return true;
   const readiness = await (dependencies.assertPrepared ?? runtimeReplacementReadiness)();
-  // Before any stop: a pre-fence state the adoption cannot read needs a waypoint. The update takes it by itself
-  // when it can roll back to the release that wrote the state (below); otherwise it refuses here, with the
-  // running release still serving.
+  // Before any stop: a pre-fence state the adoption cannot read needs a waypoint. The update never takes it by
+  // itself (PR #1418): it refuses below, before PM2 is read, with the running release still serving.
   const preparedRelease =
     readiness === "adopt-on-start"
       ? (dependencies.preparedStateRelease ?? (() => readPreparedStateRelease(stateDir)))()
@@ -450,10 +534,19 @@ export async function rebindManagedRuntimeProcesses(
   const refuseWaypoint = (runningReleaseUnknown: { reason: string; askOperator: boolean } | null = null): never => {
     throw new UpdateWaypointRequiredError(preparedRelease, target.version, sourceCheckout, runningReleaseUnknown);
   };
-  // Refused at once, before PM2 is read: a checkout is switched by its operator, only a global install can be rolled
-  // back, and a second waypoint means the first did not prepare the state.
-  if (waypoint && (sourceCheckout || dependencies.afterWaypoint || !globalInstallMethodOf(target.cwd)))
-    refuseWaypoint();
+  // Refused at once, before PM2 is read: the update no longer goes through the waypoint by itself. A target that failed
+  // after it rolled back to the waypoint, not to the release running now (the incident of PR #1418); the operator
+  // takes the waypoint by hand, with the steps of the refusal.
+  const githubId = releaseId(stateDir, target.cwd);
+  if (githubId && waypoint) {
+    throw Object.assign(
+      new Error("This state requires a separately authorized waypoint before migration. Nothing stopped."),
+      {
+        code: UPDATE_WAYPOINT_REQUIRED,
+      },
+    );
+  }
+  if (waypoint) throw new UpdateWaypointRequiredError(preparedRelease, target.version, sourceCheckout, null, true);
   const run = dependencies.run ?? runCommand;
   const getProcesses = dependencies.getProcesses ?? (() => getPm2Processes({ strict: true }));
   const bunPath = dependencies.bunPath ?? process.execPath;
@@ -471,6 +564,9 @@ export async function rebindManagedRuntimeProcesses(
     processes: initial,
     stateDir,
   });
+  if (githubId || currentId(stateDir)) {
+    check(githubId && rollbackPlan?.distribution?.to === githubId, "missing authorized recovery plan");
+  }
   // Only on the first pass: after the waypoint, the flag has done its part and the waypoint's receipt decides.
   if (dependencies.declaredRunningRelease && rollbackPlan && !dependencies.afterWaypoint)
     console.error(
@@ -495,18 +591,26 @@ export async function rebindManagedRuntimeProcesses(
       );
     } else if (unreceipted) runningReleaseUnknown = unreceipted;
   }
+  // Not reached since PR #1418: a state that needs the waypoint is refused above, before PM2 is read. The hop below
+  // stays until its redesign (backlog), unchanged from before.
   // The waypoint is taken by the update only with a rollback to the release that wrote this state, and never as a
   // downgrade of that release.
   const hop =
     waypoint && rollbackPlan && compareRaviVersions(rollbackPlan.previousRelease, waypoint) < 0 ? waypoint : null;
   if (waypoint && !hop) refuseWaypoint(runningReleaseUnknown);
+  // A rollback starts the previous release through its own `ravi daemon start`, which stops and deletes a pre-PM2
+  // service: refused before any stop while one is there.
+  if (rollbackPlan) {
+    const legacy = (dependencies.legacyServices ?? legacyServiceFiles)();
+    if (legacy.length > 0) throw new UpdateLegacyServiceError(legacy);
+  }
   // The release a rollback would install again must be in the registry before any stop: found out after it (a
   // release that does not exist, a typo in --running-release), the host stays down. `ravi update --rollback` too.
   if (rollbackPlan) {
-    const available = await (dependencies.releaseAvailable ?? releaseInRegistry)(
-      rollbackPlan.previousRelease,
-      rollbackPlan.method,
-    );
+    const available =
+      rollbackPlan.method === "github"
+        ? { ok: true as const } // planTransition verified both on-disk releases under update.lock
+        : await (dependencies.releaseAvailable ?? releaseInRegistry)(rollbackPlan.previousRelease, rollbackPlan.method);
     if (!available.ok)
       throw new UpdatePreviousReleaseUnavailableError(
         {
@@ -537,6 +641,7 @@ export async function rebindManagedRuntimeProcesses(
         stateDir,
         stores,
         keep: dependencies.keptSnapshot?.id ?? null,
+        retainPrevious: Boolean(rollbackPlan.distribution),
       })
     : null;
   const gone = (pid: number): boolean =>
@@ -548,8 +653,18 @@ export async function rebindManagedRuntimeProcesses(
   // shell that ran the update, and a non-interactive one lacks the directories a login shell adds (~/.bun/bin).
   const predecessorPath = (name: string): string | null =>
     initial.find((process) => process.name === name)?.pathEnv ?? null;
+  const update =
+    dependencies.plannedUpdate && daemon?.status === "online" && daemon.pid > 0
+      ? planUpdateRestart(
+          stateDir,
+          daemon.pid,
+          initial.find((p) => p.name === PM2_PROCESS_NAME)?.startedAt ?? undefined,
+        )
+      : undefined;
   const runtimeEnv = buildPm2Env(
     {
+      [UPDATE_EPOCH_ENV]: update?.restartEpoch ?? "",
+      ...(rollbackPlan?.distribution && { RAVI_STATE_DIR: stateDir }),
       RAVI_BUNDLE: target.bundlePath,
       RAVI_DAEMON_CWD: target.cwd,
       RAVI_PM2_EXECUTABLE: bunPath,
@@ -565,12 +680,70 @@ export async function rebindManagedRuntimeProcesses(
     return result.success ? 0 : 1;
   };
   const save = () => execute(["save", "--force"]);
-  const remove = async (name: string): Promise<number> => {
-    for (const process of getProcesses().filter((entry) => entry.name === name)) {
-      if ((await execute(["delete", String(process.pm_id)])) !== 0) return 1;
+  const predecessor = initial.find((process) => process.name === PM2_PROCESS_NAME);
+  const sameOwner = (pmId: number) =>
+    predecessor &&
+    pmId === predecessor.pm_id &&
+    getProcesses().some(
+      (entry) =>
+        entry.name === PM2_PROCESS_NAME &&
+        entry.pm_id === pmId &&
+        entry.pid === predecessor.pid &&
+        entry.startedAt === predecessor.startedAt &&
+        entry.createdAt === predecessor.createdAt &&
+        entry.status === "online",
+    );
+  const prepareStop = () => {
+    if (!update) return true;
+    if (!predecessor || !sameOwner(predecessor.pm_id)) return false;
+    try {
+      update.beforeStop();
+      return true;
+    } catch (error) {
+      console.error("ravi update: cannot prepare daemon checkpoint", error);
+      return false;
+    }
+  };
+  // Every delete goes through the guarded PM2 delete (#1516). The planned update checkpoint (#1464)
+  // is cancelled when the daemon it was taken for is still the same live owner after a failed delete.
+  const deleteRegistration = async (pmId: number, name: string, replacingDaemon: boolean): Promise<number> => {
+    const checkpoint = replacingDaemon ? update : undefined;
+    if (checkpoint && !sameOwner(pmId)) {
+      checkpoint.cancelFailedStop();
+      return 1;
+    }
+    const removal = await guardedPm2Delete(
+      pmId,
+      name,
+      getProcesses,
+      async () => (await execute(["delete", String(pmId)])) === 0,
+    );
+    const result = removal.ok ? 0 : 1;
+    if (result !== 0 && checkpoint && sameOwner(pmId)) checkpoint.cancelFailedStop();
+    return result;
+  };
+  const remove = async (name: string, removed?: string[]): Promise<number> => {
+    const registrations = getProcesses().filter((entry) => entry.name === name);
+    if (update && name === PM2_PROCESS_NAME && registrations.length !== 1) {
+      update.cancelFailedStop();
+      return 1;
+    }
+    for (const process of registrations) {
+      if (rollbackPlan?.distribution && removed) {
+        const tx = pending(stateDir);
+        check(
+          tx && tx.removing.some((p) => p.pid === process.pid && p.name === process.name),
+          "unknown predecessor before removal",
+        );
+        removalEvidence([process], tx.removing);
+      }
+      if ((await deleteRegistration(process.pm_id, process.name, name === PM2_PROCESS_NAME)) !== 0) return 1;
+      if (removed && !removed.includes(name)) removed.push(name);
     }
     return 0;
   };
+  // The predecessors this update removed, each one only after PM2 confirmed its delete: what a later rollback says.
+  const removedPredecessors: string[] = [];
   const asManaged = (process: Pm2Process): ManagedDaemonProcess => ({
     name: process.name,
     pmId: process.pm_id,
@@ -578,7 +751,6 @@ export async function rebindManagedRuntimeProcesses(
     status: process.status,
     startedAt: process.startedAt ?? undefined,
   });
-  const predecessor = initial.find((process) => process.name === PM2_PROCESS_NAME);
   // A pre-fence database is adopted by the new daemon at its entry, which refuses while a
   // legacy writer runs: no overlap, the predecessors are removed before it starts.
   // An update that can roll back stops both first too: the snapshot needs a moment with no
@@ -607,24 +779,247 @@ export async function rebindManagedRuntimeProcesses(
     );
   };
 
+  // Checked again after the registry probe: a pre-PM2 service that appeared since the first check refuses here, with
+  // nothing stopped yet. Best effort: the PM2 reads of the removals below run after this check.
+  if (rollbackPlan) {
+    const legacy = (dependencies.legacyServices ?? legacyServiceFiles)();
+    if (legacy.length > 0) throw new UpdateLegacyServiceError(legacy);
+  }
   // Legacy owners do not hold the schema lock. They cannot coexist with a new
   // writer, even while PM2 reports both processes online.
   // On a pre-fence database the runner comes back through the ready daemon that adopted,
   // whichever start that is: the intent is written before its registration goes.
+  let intakeIntent: ReturnType<typeof recordChannelsStoppedForUpgrade> | undefined;
   const channelsViaDaemon = readiness === "adopt-on-start" && channels?.status === "online";
-  if (channelsViaDaemon) recordChannelsStoppedForUpgrade(stateDir, "update");
+  // Set before the runner's delete is attempted: an exception after PM2 removed it (a failed re-read) must still
+  // restore intake or keep a recovery intent, even though the removal was never confirmed (B30).
+  let intakeTouched = false;
+  const stopIntake = async (removed?: string[]) => {
+    if (!prepareStop()) return 1;
+    try {
+      if (channelsViaDaemon) intakeIntent = recordChannelsStoppedForUpgrade(stateDir, "update");
+      intakeTouched = true;
+      const result = await remove(CHANNELS_PM2_PROCESS_NAME, removed);
+      if (result !== 0) update?.cancelFailedStop();
+      return result;
+    } catch (error) {
+      update?.cancelFailedStop();
+      throw error;
+    }
+  };
+  // After a partial cut, never roll back the state or touch the replacement
+  // daemon. Only a single, verified owner can tell us which runner is compatible.
+  // `predecessorOnly`: after a refused cutover, only the preserved predecessor may take the runner back.
+  // A successor that never proved ready must not receive intake.
+  const restoreIntake = async (restoreOptions: { predecessorOnly?: boolean } = {}) => {
+    if (channels?.status !== "online" || (!intakeTouched && !removedPredecessors.includes(CHANNELS_PM2_PROCESS_NAME)))
+      return;
+    let restored = false;
+    try {
+      const current = getProcesses();
+      const owners = current.filter((p) => p.name === PM2_PROCESS_NAME);
+      const owner = owners[0] && { ...owners[0] };
+      if (owners.length !== 1 || !owner || owner.status !== "online") return;
+      const bundle = managedRuntimeBundlePath(owner);
+      const serving = resolveManagedRuntimeTargetFromBundle(bundle);
+      if (!serving || ![managedRuntimeBundlePath(predecessor), target.bundlePath].includes(serving.bundlePath)) return;
+      if (
+        restoreOptions.predecessorOnly &&
+        (!predecessor ||
+          owner.pm_id !== predecessor.pm_id ||
+          serving.bundlePath !== managedRuntimeBundlePath(predecessor))
+      )
+        return;
+      const verified = (entries: Pm2Process[]) => {
+        const active = entries.filter((p) => p.name === PM2_PROCESS_NAME);
+        const live = active[0];
+        if (
+          active.length !== 1 ||
+          !live ||
+          live.pm_id !== owner.pm_id ||
+          live.pid !== owner.pid ||
+          live.startedAt !== owner.startedAt ||
+          live.createdAt !== owner.createdAt ||
+          live.status !== "online"
+        )
+          return false;
+        const identity = buildManagedRuntimeIdentity(entries, serving.bundlePath, -1, { stateDir }).daemon;
+        return identity.matchesCli === true && identity.runningVersion === serving.version;
+      };
+      if (!verified(current)) return;
+      if (!current.some((p) => p.name === CHANNELS_PM2_PROCESS_NAME)) {
+        const args = buildChannelsPm2StartArgs({ bundlePath: serving.bundlePath, bunPath, processes: current });
+        const latest = getProcesses();
+        if (!verified(latest) || latest.some((p) => p.name === CHANNELS_PM2_PROCESS_NAME)) return;
+        if (
+          (await execute(
+            args,
+            buildPm2Env(
+              {
+                ...runtimeEnv,
+                ...runnerEnv,
+                [UPDATE_EPOCH_ENV]: "",
+                RAVI_BUNDLE: serving.bundlePath,
+                RAVI_DAEMON_CWD: serving.cwd,
+                RAVI_REPO: existsSync(join(serving.cwd, ".git")) ? serving.cwd : "",
+              },
+              { inheritPath: predecessorPath(CHANNELS_PM2_PROCESS_NAME) },
+            ),
+            serving.cwd,
+          )) !== 0
+        )
+          return;
+      }
+      const ready = await waitForManagedRuntimeTarget([channels], serving, getProcesses);
+      const runners = ready?.filter((p) => p.name === CHANNELS_PM2_PROCESS_NAME);
+      if (!runners || runners.length !== 1) return;
+      const { pm_id, pid, startedAt, createdAt } = runners[0]!;
+      // Validate both members in the last PM2 sample, including the runner
+      // receipt. A new registration with the same name is not the one we waited for.
+      const pairStillVerified = (sample: Pm2Process[]) => {
+        const sampleRunners = sample.filter((p) => p.name === CHANNELS_PM2_PROCESS_NAME);
+        const runner = sampleRunners[0];
+        return (
+          verified(sample) &&
+          sampleRunners.length === 1 &&
+          !!runner &&
+          runner.pm_id === pm_id &&
+          runner.pid === pid &&
+          runner.startedAt === startedAt &&
+          runner.createdAt === createdAt &&
+          managedRuntimeMatchesTarget([channels], sample, serving, { stateDir })
+        );
+      };
+      if (!pairStillVerified(getProcesses())) return;
+      if ((await save()) !== 0) return;
+      // A successful save does not show the verified pair is still online when it returns.
+      if (!pairStillVerified(getProcesses())) return;
+      if (intakeIntent) completeChannelsUpgradeIntent(stateDir, intakeIntent);
+      restored = true;
+    } catch (error) {
+      console.error("ravi update: could not verify intake restoration", error);
+    } finally {
+      if (!restored) {
+        try {
+          recordChannelsStoppedForUpgrade(stateDir, "update-refused", { onlyIfAbsent: true });
+        } catch (error) {
+          console.error("ravi update: could not record intake recovery intent", error);
+        }
+        console.error(
+          "ravi update: intake recovery unverified. Check daemon ownership and ravi-channels before retrying.",
+        );
+      }
+    }
+  };
+  if (rollbackPlan?.distribution) {
+    const store = new ReleaseStore(stateDir);
+    launchEnv(target, stateDir, bunPath, process.env);
+    requireRecoveryCapabilities(store, rollbackPlan.distribution, bunPath);
+    if (store.isLegacyHop(rollbackPlan.distribution)) {
+      // Before anything stops: the PATH link is this A's and replaceable (B5), and the broker the
+      // runner probe uses is this installation's (B9).
+      requireRecordedPathEligible(stateDir, store.legacy(rollbackPlan.distribution.from)!.root);
+      requireStateBroker(stateDir, process.env.NATS_URL);
+    }
+    if (rollbackPlan.distribution.active === null || migratedPredecessor(stateDir, rollbackPlan.distribution.from))
+      await legacyRunnerEvidence(stateDir, initial);
+    check(!changedManagedProcesses(previousProcesses, getProcesses()), "processes changed before stop");
+    store.reauthorize(rollbackPlan.distribution.from);
+    store.reauthorize(rollbackPlan.distribution.to, true);
+    agreedStores(stateDir, process.env, undefined, stores);
+    begin(
+      stateDir,
+      rollbackPlan.distribution,
+      previousProcesses,
+      initial,
+      undefined,
+      store.isLegacyHop(rollbackPlan.distribution),
+    );
+  }
+  // A distribution update (#1516) and a planned update checkpoint (#1464) share one stop: the intake
+  // goes first and records its intent, then the daemon. A distribution failure is recovered by the
+  // distribution journal, which owns both predecessors; any other failure restores the intake here.
   if (!coordinated) {
-    if ((await remove(CHANNELS_PM2_PROCESS_NAME)) !== 0) return false;
-    if ((await remove(PM2_PROCESS_NAME)) !== 0) return false;
+    if (rollbackPlan?.distribution) {
+      try {
+        updateTestCut(stateDir, "before-stop-a");
+        if (
+          (await stopIntake(removedPredecessors)) !== 0 ||
+          (await remove(PM2_PROCESS_NAME, removedPredecessors)) !== 0
+        )
+          throw new Error("PM2 removal failed");
+      } catch (cause) {
+        const remaining = getProcesses();
+        if (!changedManagedProcesses(previousProcesses, remaining)) {
+          finish(stateDir, rollbackPlan.distribution.active);
+        } else {
+          // Recover only provable predecessors. No snapshot or target writes exist yet.
+          const { recoverInterrupted } = await import("./distribution/recovery.js");
+          const outcome = await recoverInterrupted(
+            recoveryStoreFor(stateDir, rollbackPlan.distribution),
+            pending(stateDir)!,
+            {
+              getProcesses,
+              run,
+              bunPath,
+              pidAlive: (pid) => !gone(pid),
+              schemaPhase: phase,
+              env: { ...process.env, RAVI_STATE_DIR: stateDir },
+            },
+          );
+          if (!outcome.ok) throw new Error(outcome.message, { cause });
+        }
+        throw cause;
+      }
+    } else {
+      // A runner delete can take effect before its confirmation fails: restore intake (or keep its recovery
+      // intent) on a refused or thrown runner stop too, not only on a failed daemon stop (B30).
+      let intakeStopped: number;
+      try {
+        intakeStopped = await stopIntake(removedPredecessors);
+      } catch (error) {
+        await restoreIntake();
+        throw error;
+      }
+      if (intakeStopped !== 0) {
+        await restoreIntake();
+        return false;
+      }
+      let stopped = false;
+      try {
+        stopped = (await remove(PM2_PROCESS_NAME, removedPredecessors)) === 0;
+        if (!stopped) return false;
+      } catch (error) {
+        console.error("ravi update: could not verify daemon stop", error);
+        return false;
+      } finally {
+        if (!stopped) await restoreIntake();
+      }
+    }
   }
 
+  // From here A is stopped. Any failure before the target starts must still bring A back, so it is
+  // carried into the guarded block below (which rolls back) instead of escaping with A down.
+  let earlyFailure: unknown = null;
+  if (rollbackPlan?.distribution) {
+    try {
+      // PM2's saved list holds no Ravi while the stores are copied (the forward window): nothing it lists may
+      // be resurrected on a state whose snapshot is being taken.
+      check((await save()) === 0, "cannot persist stopped PM2 state before update");
+      checkSavedProcesses(stateDir, [], bunPath);
+      checkSavedTopology(stateDir, getProcesses(), false);
+      updateTestCut(stateDir, "after-stop-a");
+    } catch (cause) {
+      earlyFailure = cause;
+    }
+  }
   const warnings: string[] = [...(dependencies.carriedWarnings ?? [])];
   const stoppedPids = initial
     .filter((process) => process.name === PM2_PROCESS_NAME || process.name === CHANNELS_PM2_PROCESS_NAME)
     .map((process) => process.pid);
   // Nothing owns the state and the target has not started: the snapshot is the previous release's state.
   const snapshot =
-    rollbackPlan && snapshotPlan
+    !earlyFailure && rollbackPlan && snapshotPlan
       ? await snapshotStoppedState({
           stateDir,
           stores,
@@ -637,50 +1032,77 @@ export async function rebindManagedRuntimeProcesses(
           dependencies,
         })
       : null;
+  if (!earlyFailure && rollbackPlan?.distribution) {
+    try {
+      updateTestCut(stateDir, "after-snapshot");
+    } catch (cause) {
+      earlyFailure = cause;
+    }
+  }
 
   const replace = async (): Promise<boolean> => {
     const daemonStart = plan.find((step) => step.action === "start" && step.processName === PM2_PROCESS_NAME);
     if (daemonStart) {
-      const result = await performSupervisedDaemonRestart({
-        list: () =>
-          getProcesses()
-            .filter((process) => process.name === PM2_PROCESS_NAME)
-            .map(asManaged),
-        start: ({ force }) => {
-          const args = [...daemonStart.args];
-          if (force) args.splice(args.indexOf("--"), 0, "--force");
-          return execute(args, runtimeEnv, target.cwd);
-        },
-        deletePmId: (pmId) => execute(["delete", String(pmId)]),
-        save,
-        beforePredecessorStop: () => remove(CHANNELS_PM2_PROCESS_NAME),
-        pidAlive:
-          dependencies.pidAlive ??
-          ((pid) => {
-            try {
-              process.kill(pid, 0);
-              return true;
-            } catch {
-              // no-cause: A failed liveness probe cannot prove a supervised successor, so preserve the predecessor.
-              return false;
-            }
-          }),
-        schemaPhase: (candidate) => {
-          const current = getProcesses().find(
-            (process) => process.pm_id === candidate.pmId && process.pid === candidate.pid,
-          );
-          if (
-            !current ||
-            normalizeRuntimePath(managedRuntimeBundlePath(current)) !== normalizeRuntimePath(target.bundlePath)
-          )
-            return null;
-          return phase(candidate);
-        },
-        now: dependencies.now,
-        wait: dependencies.wait,
-        readyTimeoutMs: dependencies.readyTimeoutMs,
-      });
-      if (!result.ok || !result.readySuccessor) return false;
+      let result: Awaited<ReturnType<typeof performSupervisedDaemonRestart>>;
+      try {
+        result = await performSupervisedDaemonRestart({
+          list: () =>
+            getProcesses()
+              .filter((process) => process.name === PM2_PROCESS_NAME)
+              .map(asManaged),
+          start: ({ force }) => {
+            const args = [...daemonStart.args];
+            if (force) args.splice(args.indexOf("--"), 0, "--force");
+            const daemonStateDir = resolve(daemonPm2Cwd(target.bundlePath), stateDir);
+            return execute(args, buildPm2Env(runtimeEnv, { daemonStateDir }), target.cwd);
+          },
+          deletePmId: (pmId) =>
+            deleteRegistration(
+              pmId,
+              getProcesses().find((entry) => entry.pm_id === pmId)?.name ?? PM2_PROCESS_NAME,
+              pmId === predecessor?.pm_id,
+            ),
+          save,
+          beforePredecessorStop: () => stopIntake(removedPredecessors),
+          pidAlive:
+            dependencies.pidAlive ??
+            ((pid) => {
+              try {
+                process.kill(pid, 0);
+                return true;
+              } catch {
+                // no-cause: A failed liveness probe cannot prove a supervised successor, so preserve the predecessor.
+                return false;
+              }
+            }),
+          schemaPhase: (candidate) => {
+            const current = getProcesses().find(
+              (process) => process.pm_id === candidate.pmId && process.pid === candidate.pid,
+            );
+            if (
+              !current ||
+              normalizeRuntimePath(managedRuntimeBundlePath(current)) !== normalizeRuntimePath(target.bundlePath)
+            )
+              return null;
+            return phase(candidate);
+          },
+          now: dependencies.now,
+          wait: dependencies.wait,
+          readyTimeoutMs: dependencies.readyTimeoutMs,
+        });
+      } catch (error) {
+        // The supervisor threw, possibly after its intake stop removed the runner (B30): the same restoration as
+        // a refused cutover, under a single verified owner only, otherwise the recovery intent is kept.
+        await restoreIntake({ predecessorOnly: true });
+        throw error;
+      }
+      if (!result.ok) {
+        // A refused cutover can leave intake removed while a daemon still serves. Restore it
+        // only under a single verified owner; otherwise keep the recovery intent and report it.
+        await restoreIntake({ predecessorOnly: true });
+        return false;
+      }
+      if (!result.readySuccessor) return false;
       readyDaemon = result.readySuccessor;
       if (!daemonStillReady(getProcesses())) return false;
     }
@@ -692,7 +1114,10 @@ export async function rebindManagedRuntimeProcesses(
       channelStart &&
       (await execute(
         channelStart.args,
-        buildPm2Env({ ...runtimeEnv, ...runnerEnv }, { inheritPath: predecessorPath(CHANNELS_PM2_PROCESS_NAME) }),
+        buildPm2Env(
+          { ...runtimeEnv, ...runnerEnv, [UPDATE_EPOCH_ENV]: "" },
+          { inheritPath: predecessorPath(CHANNELS_PM2_PROCESS_NAME) },
+        ),
         target.cwd,
       )) !== 0
     )
@@ -700,21 +1125,49 @@ export async function rebindManagedRuntimeProcesses(
     if (!(await waitForManagedRuntimeTarget(previousProcesses, target, getProcesses))) return false;
     if (!daemonStillReady(getProcesses())) return false;
     if ((await save()) !== 0) return false;
+    if (rollbackPlan?.distribution) {
+      checkSavedProcesses(stateDir, getProcesses(), bunPath);
+      checkSavedTopology(stateDir, getProcesses(), true);
+      advance(stateDir, "saved");
+    }
     const converged = (processes: Pm2Process[]) =>
       daemonStillReady(processes) && managedRuntimeMatchesTarget(previousProcesses, processes, target);
     if (!converged(getProcesses())) return false;
+    if (rollbackPlan?.distribution) updateTestCut(stateDir, "after-start-b");
     const clock = dependencies.now ?? Date.now;
-    return observeStableManagedRuntime({
+    const windowMs = boundedStabilityWindowMs({
+      windowMs: resolveStabilityWindowMs(dependencies),
+      deadlineMs: dependencies.stabilityDeadlineMs,
+      now: clock(),
+    });
+    // B12: B is never confirmed on the first hop with a window below the floor (an env of 0 or a spent
+    // budget): that is a non-converged B, which goes back to A.
+    if (
+      dependencies.stabilityWindowMs === undefined &&
+      rollbackPlan?.distribution &&
+      legacyFirstHop(stateDir, rollbackPlan.distribution) &&
+      windowMs < FIRST_HOP_MINIMUM_STABILITY_WINDOW_MS
+    ) {
+      warnings.push(`the stability window left (${windowMs} ms) is below the first hop's floor`);
+      return false;
+    }
+    // B12: on the first hop the window must REALLY last (a monotonic clock), whatever the reads cost.
+    const firstHop =
+      dependencies.stabilityWindowMs === undefined &&
+      Boolean(rollbackPlan?.distribution && legacyFirstHop(stateDir, rollbackPlan.distribution));
+    const startedAt = performance.now();
+    const held = await observeStableManagedRuntime({
       getProcesses,
       isConverged: converged,
-      windowMs: boundedStabilityWindowMs({
-        windowMs: resolveStabilityWindowMs(dependencies),
-        deadlineMs: dependencies.stabilityDeadlineMs,
-        now: clock(),
-      }),
+      windowMs,
       now: clock,
       wait: dependencies.wait ?? ((ms: number) => delay(ms)),
     });
+    if (held && firstHop && performance.now() - startedAt < FIRST_HOP_MINIMUM_STABILITY_WINDOW_MS) {
+      warnings.push("the stability window did not really last the first hop's floor");
+      return false;
+    }
+    return held;
   };
 
   if (!rollbackPlan) return replace();
@@ -753,6 +1206,8 @@ export async function rebindManagedRuntimeProcesses(
     let outcome: UpdateRollbackOutcome;
     try {
       outcome = await (dependencies.rollBack ?? rollBackUpdate)({
+        // Its messages name only what this update removed: a runner PM2 never listed is not said to be removed.
+        updateStopped: describeRemovedPredecessors(removedPredecessors),
         stateDir,
         plan: rollbackPlan,
         manifest,
@@ -781,7 +1236,9 @@ export async function rebindManagedRuntimeProcesses(
         commands: snapshotDir
           ? ["ravi daemon status", "pm2 jlist", `cat ${join(snapshotDir, "restore.json")}`]
           : [
-              `${rollbackPlan.method} install -g ravi.bot@${rollbackPlan.previousRelease}`,
+              rollbackPlan.method === "github"
+                ? "Inspect the verified local recovery package before restarting."
+                : `${rollbackPlan.method} install -g ravi.bot@${rollbackPlan.previousRelease}`,
               "ravi daemon start",
               ...(rollbackPlan.channelsOnline ? ["ravi channels start"] : []),
               "ravi daemon status",
@@ -793,12 +1250,16 @@ export async function rebindManagedRuntimeProcesses(
     if (outcome.ok) {
       record(
         "rolled-back",
-        manifest
-          ? `${headline}. The update rolled back: Ravi ${rollbackPlan.previousRelease} ` +
+        manifest && !outcome.restoredAt
+          ? // N13: nothing was copied back (the stores were byte-identical to the snapshot): say so, no nulls.
+            `${headline}. The update rolled back: Ravi ${rollbackPlan.previousRelease} runs again on its own state; ` +
+              `Ravi ${target.version} never wrote it, so nothing was restored or set aside.`
+          : manifest
+            ? `${headline}. The update rolled back: Ravi ${rollbackPlan.previousRelease} ` +
               `runs again on its state as of ${manifest.createdAt}. What Ravi ${target.version} wrote between ` +
               `${manifest.createdAt} and ${outcome.restoredAt} is not in the live state; its files are kept in ` +
               `${outcome.candidateDir}.`
-          : `${headline}. Ravi ${rollbackPlan.previousRelease} runs again on its untouched state; nothing else ` +
+            : `${headline}. Ravi ${rollbackPlan.previousRelease} runs again on its untouched state; nothing else ` +
               "changed. Run the update again once the snapshot can be taken.",
         { restoredAt: outcome.restoredAt, candidateDir: outcome.candidateDir },
       );
@@ -820,13 +1281,14 @@ export async function rebindManagedRuntimeProcesses(
       null,
       (hop ? `The state needs the waypoint Ravi ${hop}, but no` : "No") +
         ` snapshot of Ravi ${rollbackPlan.previousRelease}'s state could be taken ` +
-        `(${warnings.join("; ") || "unknown reason"}), so ${hop ? "neither the waypoint nor " : ""}Ravi ` +
+        `(${warnings.join("; ") || (earlyFailure ? (earlyFailure as Error).message : "unknown reason")}), so ${hop ? "neither the waypoint nor " : ""}Ravi ` +
         `${target.version} was ${hop ? "" : "not "}started`,
     );
     return false;
   }
 
   if (hop) {
+    check(rollbackPlan.method !== "github", "manual waypoint required");
     let outcome: WaypointHopOutcome;
     try {
       outcome = await (dependencies.hopThroughWaypoint ?? hopThroughWaypoint)({
@@ -955,11 +1417,46 @@ export async function rebindManagedRuntimeProcesses(
   }
 
   let converged: boolean;
+  let pathPending: string | null = null;
   try {
+    if (earlyFailure) throw earlyFailure;
+    if (rollbackPlan.distribution) advance(stateDir, "switching", snapshot);
     converged = await replace();
+    if (converged && rollbackPlan.distribution) {
+      const pair = rollbackPlan.distribution;
+      const store = new ReleaseStore(stateDir);
+      rollbackPackage(store, pair, rollbackPlan.previousRelease, target.version);
+      advance(stateDir, "promoting");
+      store.activate(pair.to, pair.active, (bundle) => {
+        const processes = getProcesses();
+        return (
+          bundle === target.bundlePath &&
+          daemonStillReady(processes) &&
+          managedRuntimeMatchesTarget(previousProcesses, processes, target, { stateDir })
+        );
+      });
+      const confirmed = getProcesses();
+      check(
+        daemonStillReady(confirmed) && managedRuntimeMatchesTarget(previousProcesses, confirmed, target, { stateDir }),
+        "runtime lost readiness before receipt",
+      );
+      const closed = closeConfirmedHop(stateDir, pair, managedRuntimeSnapshot(confirmed), dependencies.relinkPath);
+      if (!closed.ok) pathPending = closed.reason;
+      else if (closed.pathChanged)
+        warnings.push("the ravi command on PATH was changed by the operator since the hop began; left as is");
+    }
   } catch (error) {
     await rollBack(`the rebind failed: ${(error as Error).message}`, snapshot);
     throw error;
+  }
+  if (pathPending) {
+    record(
+      "failed",
+      `Ravi ${target.version} is up and active, but the ravi command on PATH could not be moved to it (${pathPending}). ` +
+        "The update is NOT finished and nothing was rolled back. Fix the cause (disk space, permissions), then run: " +
+        "bun ravi-bootstrap.js --recover --execute",
+    );
+    return false;
   }
   if (converged) {
     record(
@@ -984,6 +1481,43 @@ export async function rebindManagedRuntimeProcesses(
  * snapshot that cannot be taken says why, and the update starts nothing new on
  * that state: the release that wrote it comes back on it, untouched.
  */
+/** B6: a first-hop recovery reads only local facts (never the catalog); any other update keeps the catalog store. */
+/**
+ * The supervisor's last step of a confirmed hop. First hop: the user's `ravi` moves to B BEFORE the journal
+ * closes (see legacy-path.ts); a move that fails leaves the hop pending with the mark (B5), never committed with
+ * `ravi` still running A, and R's repair finishes it (first-hop-repair.ts). Every other hop closes at once.
+ */
+export function closeConfirmedHop(
+  stateDir: string,
+  pair: Transition,
+  confirmed: ManagedRuntimeProcessSnapshot[],
+  relinkPath?: ManagedRuntimeRebindDependencies["relinkPath"],
+): { ok: true; pathChanged: boolean } | { ok: false; reason: string } {
+  const path = pair.active === null ? settleFirstHopPath(stateDir, relinkPath) : null;
+  if (path && !path.ok) {
+    markPathPending(stateDir);
+    return { ok: false, reason: path.reason };
+  }
+  finish(stateDir, pair.to, confirmed);
+  return { ok: true, pathChanged: Boolean(path?.ok && path.outcome === "changed") };
+}
+
+export function recoveryStoreFor(stateDir: string, pair: Transition): ReleaseStore {
+  return legacyFirstHop(stateDir, pair) ? ReleaseStore.recovery(stateDir) : new ReleaseStore(stateDir);
+}
+
+// The first hop from a recorded legacy global install (A outside the catalog, no managed pointer).
+// V4: once the journal exists, its record (written at `begin`) decides; the legacy record file is read
+// only before that, so it becoming unreadable mid-hop never switches the first hop's rules off.
+export function legacyFirstHop(stateDir: string, pair: Transition | undefined): boolean {
+  if (!pair || pair.active !== null) return false;
+  // B21: a read that fails is never "not a legacy hop" (that would switch the first hop's rules off
+  // mid-hop): the error goes up and the caller fails closed (refusal before stopping, or a return to A).
+  const recorded = journalLegacyHop(stateDir, pair);
+  if (recorded !== null) return recorded;
+  return ReleaseStore.recovery(stateDir).isLegacyHop(pair);
+}
+
 async function snapshotStoppedState(input: {
   stateDir: string;
   stores: string[];
@@ -1022,13 +1556,20 @@ async function snapshotStoppedState(input: {
     return null;
   }
   try {
+    if (input.rollbackPlan.distribution) {
+      const tx = pending(input.stateDir);
+      check(tx, "missing snapshot transaction");
+      agreedStores(input.stateDir, process.env, tx.storeHash, input.stores);
+    }
     const snapshot = (input.dependencies.takeSnapshot ?? takeUpdateSnapshot)({
       stateDir: input.stateDir,
       stores: input.stores,
       method: input.plan.method,
       previousRelease: input.rollbackPlan.previousRelease,
+      distribution: input.rollbackPlan.distribution,
       targetRelease: input.target.version,
       keep: input.dependencies.keptSnapshot?.id ?? null,
+      legacyHop: legacyFirstHop(input.stateDir, input.rollbackPlan.distribution),
     });
     console.error(
       `ravi update: snapshot ${snapshot.id} of Ravi ${input.rollbackPlan.previousRelease}'s state taken (${input.plan.method})`,
@@ -1046,27 +1587,42 @@ export function buildManagedRuntimeRebindSupervisorInvocation(
   target: ManagedRuntimeTarget,
   processes: Pm2Process[],
   baseEnv: NodeJS.ProcessEnv = process.env,
-  options: { declaredRunningRelease?: string | null; rollback?: { snapshotId: string } } = {},
+  options: { declaredRunningRelease?: string | null; rollback?: { snapshotId: string }; recoveryId?: string } = {},
 ): { command: string; args: string[]; cwd: string; env: Record<string, string> } {
   // A rollback goes as schema 2: a supervisor from before `ravi update --rollback` refuses it, stopping nothing.
-  const request: ManagedRuntimeRebindRequest = options.rollback
-    ? { schemaVersion: 2, target, previousProcesses: managedRuntimeSnapshot(processes), rollback: options.rollback }
-    : {
-        schemaVersion: 1,
-        target,
-        previousProcesses: managedRuntimeSnapshot(processes),
-        ...(options.declaredRunningRelease ? { declaredRunningRelease: options.declaredRunningRelease } : {}),
-      };
-  const env = buildPm2Env({
+  const request: ManagedRuntimeRebindRequest = options.recoveryId
+    ? { schemaVersion: 3, target, previousProcesses: managedRuntimeSnapshot(processes), recoveryId: options.recoveryId }
+    : options.rollback
+      ? { schemaVersion: 2, target, previousProcesses: managedRuntimeSnapshot(processes), rollback: options.rollback }
+      : {
+          schemaVersion: 1,
+          target,
+          previousProcesses: managedRuntimeSnapshot(processes),
+          ...(options.declaredRunningRelease ? { declaredRunningRelease: options.declaredRunningRelease } : {}),
+        };
+  // Resolve the caller's state before switching cwd. Pin Bun before composeRuntimeCliEnv derives PATH from it.
+  const stateDir = resolve(getRaviStateDir({ ...process.env, ...baseEnv }));
+  const githubId = releaseId(stateDir, target.cwd);
+  let env = composeRuntimeCliEnv({
     ...(baseEnv as Record<string, string>),
     RAVI_BUNDLE: target.bundlePath,
     RAVI_DAEMON_CWD: target.cwd,
+    ...(githubId && { RAVI_PM2_EXECUTABLE: process.execPath }),
   });
-  if (existsSync(join(target.cwd, ".git"))) env.RAVI_REPO = target.cwd;
-  else delete env.RAVI_REPO;
+  if (githubId) {
+    // Clean the merged environment before adding the new request. launchEnv drops any inherited request.
+    env = launchEnv(target, stateDir, process.execPath, env) as Record<string, string>;
+  } else {
+    if (existsSync(join(target.cwd, ".git"))) env.RAVI_REPO = target.cwd;
+    else delete env.RAVI_REPO;
+    if (env.RAVI_STATE_DIR) env.RAVI_STATE_DIR = stateDir;
+  }
   env[MANAGED_RUNTIME_REBIND_ENV] = encodeManagedRuntimeRebindRequest(request);
   env[MANAGED_RUNTIME_SUPERVISOR_BUDGET_ENV] = String(MANAGED_RUNTIME_REBIND_TIMEOUT_MS);
-  return { command: process.execPath, args: [target.bundlePath], cwd: target.cwd, env };
+  const args = githubId
+    ? ["--no-install", "--no-env-file", "--config=/dev/null", target.bundlePath]
+    : [target.bundlePath];
+  return { command: process.execPath, args, cwd: target.cwd, env };
 }
 
 export const UPDATE_SUPERVISOR_IN_DAEMON_TREE = "UPDATE_REFUSED_IN_DAEMON_TREE";
@@ -1148,6 +1704,43 @@ export function readSupervisorRefusal(sinceMs: number, stateDir: string = getRav
   }
 }
 
+/**
+ * The CLI starts the supervisor in the package directory of the release it installed (every release does, older ones
+ * included), which the waypoint's and the rollback's installs replace: on Linux the supervisor is then left in a
+ * deleted directory and every PM2 read and command after that fails. The CLI entry leaves it before the supervisor
+ * reads PM2 (`runUpdateSupervisorEntry`, from `cli/index.ts`).
+ */
+export function leaveReplaceableWorkingDirectory(
+  chdir: (directory: string) => void = (directory) => process.chdir(directory),
+): void {
+  const directory = stableWorkingDirectory();
+  try {
+    chdir(directory);
+  } catch (cause) {
+    // no-cause: The PM2 reads and installs pass their own working directory; this only covers the commands that do not.
+    console.error(`ravi update: could not change the working directory to ${directory}: ${(cause as Error).message}`);
+  }
+}
+
+/**
+ * The CLI entry of the update supervisor: it leaves the replaceable package directory before anything reads PM2, then
+ * runs the supervisor when the environment asks for one. Returns whether it ran.
+ */
+export async function runUpdateSupervisorEntry(
+  env: NodeJS.ProcessEnv = process.env,
+  leave: () => void = leaveReplaceableWorkingDirectory,
+  run: () => Promise<boolean> = () => maybeRunManagedRuntimeRebindFromEnv(),
+  startDirectory: string = process.cwd(),
+): Promise<boolean> {
+  if (env[MANAGED_RUNTIME_REBIND_ENV]) {
+    // A state directory a CLI passed as relative (an older one does) means the directory this supervisor started in:
+    // anchored before leaving it, so the lock, the log and the result stay the state that CLI chose.
+    if (env.RAVI_STATE_DIR) env.RAVI_STATE_DIR = resolve(startDirectory, env.RAVI_STATE_DIR);
+    leave();
+  }
+  return run();
+}
+
 export async function maybeRunManagedRuntimeRebindFromEnv(
   insideDaemonTree: () => boolean = () => isInsideDaemonProcessTree({ strict: true }),
   rebind: typeof rebindManagedRuntimeProcesses = rebindManagedRuntimeProcesses,
@@ -1163,6 +1756,27 @@ export async function maybeRunManagedRuntimeRebindFromEnv(
   const lock = acquireUpdateSupervisorLock();
   try {
     const request = decodeManagedRuntimeRebindRequest(encoded);
+    if (request.recoveryId) {
+      const { superviseRecovery } = await import("./distribution/recovery.js");
+      const { getRuntimeBootObservation } = await import("./runtime-process-identity.js");
+      const state = getRaviStateDir();
+      assertRuntimeMaintenanceInactive(state);
+      const outcome = await superviseRecovery(
+        new ReleaseStore(state),
+        request.recoveryId,
+        request.target,
+        getRuntimeBootObservation(),
+        {
+          getProcesses: () => getPm2Processes({ strict: true }),
+          run: runManagedRuntimeCommand,
+          bunPath: process.execPath,
+          env: process.env,
+          pidAlive: (pid) => processExitState(pid) !== "exited",
+        },
+      );
+      if (!outcome.ok) throw new Error("Offline recovery did not converge");
+      return true;
+    }
     if (request.rollback) {
       let rolledBack: boolean;
       try {
@@ -1180,8 +1794,9 @@ export async function maybeRunManagedRuntimeRebindFromEnv(
         });
       } catch (error) {
         // Refused under the lock, before any stop: the reason reaches the CLI.
-        if ((error as { code?: unknown } | null)?.code === UPDATE_ROLLBACK_UNAVAILABLE)
-          throw recordSupervisorRefusal(UPDATE_ROLLBACK_UNAVAILABLE, (error as Error).message);
+        const code = (error as { code?: unknown } | null)?.code;
+        if (code === UPDATE_ROLLBACK_UNAVAILABLE || code === UPDATE_LEGACY_SERVICE)
+          throw recordSupervisorRefusal(code, (error as Error).message);
         throw error;
       }
       if (!rolledBack) throw new Error("ravi update --rollback did not bring the previous release back");
@@ -1191,11 +1806,11 @@ export async function maybeRunManagedRuntimeRebindFromEnv(
     const plan = supervisorStabilityPlan(declaredBudget, Date.now() - process.uptime() * 1000);
     let converged: boolean;
     try {
-      converged = await rebind(
-        request.previousProcesses,
-        request.target,
-        request.declaredRunningRelease ? { ...plan, declaredRunningRelease: request.declaredRunningRelease } : plan,
-      );
+      converged = await rebind(request.previousProcesses, request.target, {
+        ...plan,
+        plannedUpdate: true,
+        ...(request.declaredRunningRelease ? { declaredRunningRelease: request.declaredRunningRelease } : {}),
+      });
     } catch (error) {
       // Refusals before any stop: the running release keeps serving, and the reason reaches the CLI.
       const code = (error as { code?: unknown } | null)?.code;
@@ -1203,7 +1818,8 @@ export async function maybeRunManagedRuntimeRebindFromEnv(
         code === UPDATE_WAYPOINT_REQUIRED ||
         code === UPDATE_SNAPSHOT_SPACE ||
         code === UPDATE_PREVIOUS_RELEASE_UNAVAILABLE ||
-        code === UPDATE_RUNTIME_CHANGED
+        code === UPDATE_RUNTIME_CHANGED ||
+        code === UPDATE_LEGACY_SERVICE
       ) {
         throw recordSupervisorRefusal(code, (error as Error).message);
       }
@@ -1325,12 +1941,15 @@ export async function runManagedRuntimeRebindSupervisor(
   options: {
     declaredRunningRelease?: string | null;
     rollback?: { snapshotId: string };
+    recoveryId?: string;
     env?: NodeJS.ProcessEnv;
   } = {},
 ): Promise<ManagedRuntimeSupervisorOutcome> {
   const startedAt = Date.now();
+  // Release routing can refuse the launch before the child takes ownership of the log.
+  const invocation = buildManagedRuntimeRebindSupervisorInvocation(target, processes, options.env, options);
   const log = openSupervisorLog(stateDir);
-  const converged = await superviseManagedRuntimeRebind(target, processes, log?.fd, options);
+  const converged = await superviseManagedRuntimeRebind(invocation, log?.fd);
   return {
     converged,
     // A refusal is recorded before any stop, so only an unconverged run can carry one.
@@ -1341,24 +1960,13 @@ export async function runManagedRuntimeRebindSupervisor(
 }
 
 function superviseManagedRuntimeRebind(
-  target: ManagedRuntimeTarget,
-  processes: Pm2Process[],
+  invocation: ReturnType<typeof buildManagedRuntimeRebindSupervisorInvocation>,
   logFd: number | undefined,
-  options: { declaredRunningRelease?: string | null; rollback?: { snapshotId: string }; env?: NodeJS.ProcessEnv },
 ): Promise<boolean> {
-  const invocation = buildManagedRuntimeRebindSupervisorInvocation(target, processes, options.env ?? process.env, {
-    declaredRunningRelease: options.declaredRunningRelease,
-    rollback: options.rollback,
-  });
   return new Promise((resolve) => {
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(invocation.command, invocation.args, {
-        cwd: invocation.cwd,
-        env: invocation.env,
-        detached: true,
-        stdio: logFd === undefined ? "ignore" : ["ignore", logFd, logFd],
-      });
+      child = spawnDetachedSupervisor(invocation, logFd);
     } catch (cause) {
       // no-cause: A supervisor that cannot start reaches the CLI as a run that did not converge; the update fails on that result.
       console.error(`ravi update: could not start the update supervisor: ${(cause as Error).message}`);

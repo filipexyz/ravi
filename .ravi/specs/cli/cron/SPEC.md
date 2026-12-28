@@ -60,6 +60,11 @@ with real side effects — so it is braked together with the destructive
 8. Without `--json`, error output keeps the legacy text path (exit 1), except
    usage errors which exit 2.
 
+## Last execution
+
+- `cron show` and `cron list` MUST expose the last agent turn and any response delivery separately from schedule enablement and current target resolution. JSON carries `lastTurnStatus`, `lastDeliveryStatus` and `lastDeliveryReason` when known. Both list arrays follow the same contract.
+- Until the aggregate outcome is known, `lastStatus` stays unset. A completed turn with a lost reply MUST show `lastStatus=error` and a stable delivery diagnostic in `lastError`. Human output shows a known turn even for silence. Show each known delivery state, including queued and delivered, under its job in the list and beside the turn in the detail. Include any delivery reason independently of the turn error.
+
 ## Write classification (brake decision per op)
 
 | op | class | brake |
@@ -106,3 +111,20 @@ CLI, so the brake never affects scheduled firings.
   tests (`hasContext is not a function`).
 - `--execute` MUST stay the LAST `@Option` parameter of `run`/`rm`; inserting
   options after it silently shifts positional test call sites.
+
+## One-shot time zone
+
+- `cron add --at <datetime>` MUST read a time without an offset in `--tz` when
+  `--tz` is given. Without `--tz` it reads the time in the timezone of the
+  process that runs the command, as before: the CLI machine for a local run,
+  the gateway host for a call through the gateway. The client does not send its
+  own timezone.
+- A time with an explicit offset (`Z`, `-03:00`) is absolute and MUST win over
+  `--tz`; the command MUST warn that `--tz` was ignored.
+- An unknown `--tz` MUST fail with `Invalid schedule: Invalid timezone: <tz>`
+  when the time is read in it (an `--at` without an offset). With an explicit
+  offset `--tz` is ignored, warned about, and not validated.
+- The `--tz` ignored warning MUST be part of the returned `warnings`, whether or
+  not the caller sets `--json`.
+- `cron show` (text and JSON `scheduleDescription`) MUST show a one-shot time in
+  the executor's local time and in UTC.

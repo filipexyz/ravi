@@ -1,0 +1,361 @@
+name: Standalone E2E
+
+# The proof that apps/console/deploy/standalone/install.sh brings up a working single-tenant Console WITH Pages on a clean
+# machine, from images built from this repository, and that Console, Pages and the object storage keep working with the
+# containers cut off from the internet: image -> installer -> health -> no egress -> sign-in with a forced password change ->
+# `ravi login` approved in the browser -> `ravi pages ship` -> the site answers on its own host, private -> `ravi pages read`.
+#
+# The Ravi CLI is the one of this checkout (`bun src/cli/index.ts`), not a release from npm: the installer runs with
+# --skip-ravi, so this run does not prove the daemon bring-up (the private repository's run of the same installer does).
+#
+# The address is 203.0.113.10 (TEST-NET-3): it is not on any interface of the runner, which is the situation of an EC2
+# instance behind its public IP. The installer must make it answer locally. Sites live under pages.ravi.internal, a private
+# name: the runner resolves the one site it opens through /etc/hosts, as an operator's DNS would.
+#
+# What "offline" covers here: after the install, DOCKER-USER drops every packet the containers send out of the runner's
+# external interface, and the run proves it from inside the Console and the Pages containers. The runner itself keeps its
+# network (it reports to GitHub), so the CLI on the host is not network-isolated; it talks only to the address.
+
+# ci.yml calls it (and its Quality Gate waits for it) when a change touches what the install depends on; see the
+# `standalone` output of its `changes` job. It can also be started by hand.
+on:
+  workflow_call:
+  workflow_dispatch:
+
+# No concurrency group here: when ci.yml calls this workflow, ci.yml's own group (split by event, so a manual run never
+# replaces the push run) is the one that applies, and a group keyed only by the ref would let a manual run cancel the
+# end-to-end run of a push and turn that commit's Quality Gate red.
+
+permissions:
+  contents: read
+
+env:
+  ADDRESS: 203.0.113.10
+  ROOT: /opt/ravi-standalone
+  OWNER_EMAIL: owner@example.com
+  PAGES_DOMAIN: pages.ravi.internal
+
+jobs:
+  checks:
+    name: Installer checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: Python checks
+        working-directory: apps/console
+        run: python3 -m unittest discover -s deploy/standalone -p 'test_*.py' -v
+      - name: Node checks
+        working-directory: apps/console
+        run: node --test deploy/standalone/scheduler.check.mjs
+      - name: Shell checks
+        working-directory: apps/console
+        run: shellcheck -x deploy/standalone/install.sh deploy/standalone/bundle.sh
+
+  e2e:
+    name: Standalone E2E with Pages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: docker/setup-buildx-action@v3
+        id: buildx
+
+      - name: Build the Console image
+        uses: docker/build-push-action@v6
+        with:
+          context: apps/console
+          builder: ${{ steps.buildx.outputs.name }}
+          file: apps/console/Dockerfile.selfhost
+          load: true
+          tags: ravi-console:e2e
+          cache-from: type=gha,scope=standalone-e2e-console
+          cache-to: type=gha,mode=max,scope=standalone-e2e-console
+
+      - name: Build the Pages image
+        uses: docker/build-push-action@v6
+        with:
+          context: apps/console
+          builder: ${{ steps.buildx.outputs.name }}
+          file: apps/console/workers/pages/Dockerfile
+          load: true
+          tags: ravi-pages:e2e
+          cache-from: type=gha,scope=standalone-e2e-pages
+          cache-to: type=gha,mode=max,scope=standalone-e2e-pages
+
+      - name: Release this job's build cache
+        env:
+          BUILDER: ${{ steps.buildx.outputs.name }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$BUILDER" || "$BUILDER" == default ]]; then echo "Expected a dedicated Buildx builder"; exit 1; fi
+          free_mib() { df -BM --output=avail / | tail -1 | tr -d ' M'; }
+          before="$(free_mib)"
+          docker buildx prune --builder "$BUILDER" --force
+          echo "::notice::Runner free space (MiB) before=$before after=$(free_mib)"
+
+      - name: Pack what the machine receives
+        run: |
+          set -euo pipefail
+          # The machine gets the bundle (bundle.sh, from HEAD) and two image archives, nothing else from this repository.
+          echo "MACHINE=$RUNNER_TEMP/machine" >> "$GITHUB_ENV"
+          MACHINE="$RUNNER_TEMP/machine"
+          (cd apps/console && deploy/standalone/bundle.sh "$RUNNER_TEMP/ravi-standalone.tar.gz")
+          docker save ravi-console:e2e | gzip >"$RUNNER_TEMP/console.tar.gz"
+          docker save ravi-pages:e2e | gzip >"$RUNNER_TEMP/pages.tar.gz"
+          docker rmi ravi-console:e2e ravi-pages:e2e
+          mkdir -p "$MACHINE"
+          tar -xzf "$RUNNER_TEMP/ravi-standalone.tar.gz" -C "$MACHINE"
+          ls -la "$RUNNER_TEMP"/*.tar.gz
+
+      - name: install
+        run: |
+          set -euo pipefail
+          sudo "$MACHINE/deploy/standalone/install.sh" \
+            --address "$ADDRESS" --image-tar "$RUNNER_TEMP/console.tar.gz" --root "$ROOT" --owner-email "$OWNER_EMAIL" \
+            --pages-domain "$PAGES_DOMAIN" --pages-image-tar "$RUNNER_TEMP/pages.tar.gz" --skip-ravi 2>&1 \
+            | tee "$RUNNER_TEMP/install.raw" | sed -E 's/^(  Password  ).*$/\1***/'
+          owner_password="$(sudo cat "$ROOT/secrets/owner-password")"
+          echo "::add-mask::$owner_password"
+          grep -q "Pages runs here: each site is https://<site>.${PAGES_DOMAIN}/" "$RUNNER_TEMP/install.raw"
+          rm -f "$RUNNER_TEMP/install.raw"
+          sudo cat "$ROOT/installation.json" | jq -e --arg d "$PAGES_DOMAIN" '.pages.domain == $d and (.pages.storage | endswith(":9443"))'
+
+      - name: health
+        run: |
+          set -euo pipefail
+          ca=/usr/local/share/ca-certificates/ravi-standalone.crt
+          compose() { sudo docker compose -p ravi-standalone -f "$ROOT/compose.json" "$@"; }
+          code="$(curl -sS -o /dev/null -w '%{http_code}' --cacert "$ca" "https://$ADDRESS/login")"
+          echo "console /login -> $code"
+          case "$code" in 200 | 302 | 303 | 307 | 308) ;; *) exit 1 ;; esac
+          issuer="$(curl -sS --cacert "$ca" "https://$ADDRESS:8443/realms/ravi/.well-known/openid-configuration" | jq -r .issuer)"
+          test "$issuer" = "https://$ADDRESS:8443/realms/ravi"
+          compose ps --format '{{.Service}} {{.State}} {{.Health}}' | tee /dev/stderr | awk '
+            { services++; if ($2 != "running" || $3 == "unhealthy") bad = 1 }
+            END { exit (bad || services != 9) }'
+
+      - name: pages-health
+        run: |
+          set -euo pipefail
+          ca=/usr/local/share/ca-certificates/ravi-standalone.crt
+          compose() { sudo docker compose -p ravi-standalone -f "$ROOT/compose.json" "$@"; }
+          # A site host that does not exist answers through the proxy and the Pages runtime with the installation's
+          # certificate (the wildcard name verifies against the CA).
+          probe="nothing-here.$PAGES_DOMAIN"
+          code="$(curl -sS -o /dev/null -w '%{http_code}' --cacert "$ca" --resolve "$probe:443:$ADDRESS" "https://$probe/")"
+          echo "pages $probe -> $code"
+          case "$code" in 2?? | 3?? | 4??) ;; *) exit 1 ;; esac
+          # The storage refuses an unsigned request.
+          code="$(curl -sS -o /dev/null -w '%{http_code}' --cacert "$ca" "https://$ADDRESS:9443/pages/")"
+          echo "storage unsigned -> $code"
+          test "$code" = 403
+          # Inside Docker every site name resolves to the proxy, and nothing outside the Pages domain resolves.
+          compose exec -T console node -e "require('dns').promises.lookup('any-site.$PAGES_DOMAIN').then((a) => { console.log(a.address); process.exit(a.address === '172.30.231.10' ? 0 : 1); }, (e) => { console.error(e.code); process.exit(1); })"
+          compose exec -T console node -e "require('dns').promises.lookup('example.com').then((a) => { console.error('resolved', a.address); process.exit(1); }, (e) => { console.log('example.com ->', e.code); process.exit(0); })"
+
+      - name: storage-isolation
+        run: |
+          set -euo pipefail
+          compose() { sudo docker compose -p ravi-standalone -f "$ROOT/compose.json" "$@"; }
+          # The store's master, volume and filer answer without credentials, so the store has a network of its own. A raw
+          # TCP connection, run in each container's own runtime, prints `reached` or `blocked <code>`.
+          tcp() {
+            local service="$1" runtime="$2" host="$3" port="$4"
+            compose exec -T "$service" "$runtime" -e "const s = require('net').connect($port, '$host'); s.setTimeout(5000); s.on('connect', () => { console.log('reached'); s.destroy(); }); s.on('timeout', () => { console.log('blocked timeout'); s.destroy(); }); s.on('error', (e) => console.log('blocked', e.code))"
+          }
+          # Positive control: the Pages runtime, which reads the store, reaches its S3 gateway and its filer.
+          for port in 8333 8888; do
+            out="$(tcp pages bun s3 "$port")"
+            echo "pages -> s3:$port: $out"
+            test "$out" = reached
+          done
+          # The capture browser has a network of its own: only the Pages runtime (positive control) and the proxy reach its
+          # port. Its browser server tells its path to anyone who reaches it (GET /json), so this is the boundary.
+          out="$(tcp pages bun capture 9223)"
+          echo "pages -> capture:9223: $out"
+          test "$out" = reached
+          for target in "console node" "scheduler node"; do
+            read -r service runtime <<<"$target"
+            out="$(tcp "$service" "$runtime" capture 9223)"
+            echo "$service -> capture:9223: $out"
+            case "$out" in "blocked "*) ;; *) echo "$service reaches the capture browser"; exit 1 ;; esac
+          done
+          # The Console and the capture browser do not reach the store at all (the name does not even resolve for them).
+          for target in "console node" "capture bun"; do
+            read -r service runtime <<<"$target"
+            for port in 8333 8888 9333; do
+              out="$(tcp "$service" "$runtime" s3 "$port")"
+              echo "$service -> s3:$port: $out"
+              case "$out" in "blocked "*) ;; *) echo "$service reaches the store on $port"; exit 1 ;; esac
+            done
+          done
+
+      - name: no-egress
+        run: |
+          set -euo pipefail
+          compose() { sudo docker compose -p ravi-standalone -f "$ROOT/compose.json" "$@"; }
+          # From here on, nothing a container sends leaves the runner. The host's own traffic is not touched.
+          # The probe opens a raw TCP connection to an address, so neither DNS (the resolver refuses every name outside the
+          # Pages domain) nor an HTTP client wrapper is what stops it. It runs in each container's own runtime (node in the
+          # Console, bun in the Pages runtime) and prints `reached` or `blocked <code>`, or fails on its own.
+          probe() {
+            local service="$1" runtime
+            case "$service" in console) runtime=node ;; pages | capture) runtime=bun ;; esac
+            compose exec -T "$service" "$runtime" -e "const s = require('net').connect(443, '1.1.1.1'); s.setTimeout(8000); s.on('connect', () => { console.log('reached'); s.destroy(); }); s.on('timeout', () => { console.log('blocked timeout'); s.destroy(); }); s.on('error', (e) => console.log('blocked', e.code))"
+          }
+          # Positive control: before the rule both reach it, so a probe that cannot run is never read as isolation.
+          for service in console pages; do
+            out="$(probe "$service")"
+            echo "$service before: $out"
+            test "$out" = reached
+          done
+          # The capture container is not on any network with a way out, even before the rule.
+          out="$(probe capture)"
+          echo "capture before: $out"
+          case "$out" in "blocked "*) ;; *) echo "capture reaches the internet"; exit 1 ;; esac
+          iface="$(ip -4 route show default | awk '{ print $5; exit }')"
+          test -n "$iface"
+          sudo iptables -I DOCKER-USER -o "$iface" -j DROP
+          sudo iptables -L DOCKER-USER -n -v | tee /dev/stderr | grep -q "DROP"
+          for service in console pages; do
+            out="$(probe "$service")"
+            echo "$service after: $out"
+            case "$out" in "blocked "*) ;; *) echo "$service still reaches the internet"; exit 1 ;; esac
+          done
+
+      - name: Tools for the CLI and the browser
+        run: |
+          set -euo pipefail
+          curl -fsSL https://bun.sh/install | bash -s "bun-v1.3.11" >/dev/null
+          echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.bun/bin:$PATH"
+          bun install --frozen-lockfile
+          mkdir -p "$RUNNER_TEMP/pw"
+          cd "$RUNNER_TEMP/pw"
+          bun add playwright@1.64.1
+          bunx playwright install --with-deps chromium
+          cp "$GITHUB_WORKSPACE/apps/console/deploy/standalone/e2e/flows.mjs" .
+
+      - name: onboarding-ui
+        run: |
+          set -euo pipefail
+          owner_password="$(sudo cat "$ROOT/secrets/owner-password")"
+          echo "::add-mask::$owner_password"
+          new_password="$(openssl rand -hex 16)Aa1"
+          echo "::add-mask::$new_password"
+          spki="$(openssl s_client -connect "$ADDRESS:443" </dev/null 2>/dev/null | openssl x509 -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | base64)"
+          cd "$RUNNER_TEMP/pw"
+          ORIGIN="https://$ADDRESS" OWNER_EMAIL="$OWNER_EMAIL" OWNER_PASSWORD="$owner_password" NEW_PASSWORD="$new_password" \
+            SPKI="$spki" OUT_DIR="$RUNNER_TEMP/evidence/browser" STORAGE_STATE="$RUNNER_TEMP/owner-session.json" \
+            node flows.mjs onboarding
+          echo "SPKI=$spki" >> "$GITHUB_ENV"
+
+      - name: pages-publish
+        run: |
+          set -euo pipefail
+          export NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/ravi-standalone.crt
+          export RAVI_STATE_DIR="$RUNNER_TEMP/ravi-state"
+          ravi() { bun "$GITHUB_WORKSPACE/src/cli/index.ts" "$@"; }
+          console="https://$ADDRESS"
+          mkdir -p "$RUNNER_TEMP/evidence"
+
+          login_out="$(mktemp "$RUNNER_TEMP/ravi-login.XXXXXX")"
+          trap 'rm -f "$login_out"' EXIT
+          ravi login --console "$console" --no-open >"$login_out" 2>&1 &
+          login_pid=$!
+          code=""
+          for _ in $(seq 1 90); do
+            code="$(sed -n 's/^Code: //p' "$login_out" | head -n 1)"
+            [ -n "$code" ] && break
+            kill -0 "$login_pid" 2>/dev/null || break
+            sleep 1
+          done
+          [ -n "$code" ] || { echo "ravi login printed no code"; sed -n '1,40p' "$login_out"; exit 1; }
+          (cd "$RUNNER_TEMP/pw" && ORIGIN="$console" SPKI="$SPKI" USER_CODE="$code" OUT_DIR="$RUNNER_TEMP/evidence/browser" \
+            STORAGE_STATE="$RUNNER_TEMP/owner-session.json" node flows.mjs approve)
+          wait "$login_pid"
+
+          ravi projects create standalone --name "Standalone" --console "$console" --execute --json
+          marker="ravi-standalone-pages-$(openssl rand -hex 6)"
+          printf '<!doctype html><title>E2E</title><h1>%s</h1>\n' "$marker" >"$RUNNER_TEMP/e2e.html"
+          if ! ravi pages ship --project standalone --title "E2E" --route /e2e --html "$RUNNER_TEMP/e2e.html" --console "$console" --json \
+            >"$RUNNER_TEMP/evidence/pages-ship.json"; then
+            cat "$RUNNER_TEMP/evidence/pages-ship.json"
+            # The CLI keeps the Console's refusal text out of its envelope on purpose. To see which request failed, run it
+            # once more with Bun's request trace: method, URL and status of each call, with credentials and cookies cut out.
+            BUN_CONFIG_VERBOSE_FETCH=curl ravi pages ship --project standalone --title "E2E" --route /e2e --html "$RUNNER_TEMP/e2e.html" \
+              --console "$console" --json 2>&1 | grep -v -i -E 'authorization|cookie|token|secret|x-amz-signature|signature=' \
+              | tee "$RUNNER_TEMP/evidence/pages-ship-trace.txt" || true
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/evidence/pages-ship.json"
+          url="$(jq -r '.url // .page.url // .result.url // empty' "$RUNNER_TEMP/evidence/pages-ship.json")"
+          test -n "$url"
+          host="$(node -e 'console.log(new URL(process.argv[1]).host)' "$url")"
+          case "$host" in *."$PAGES_DOMAIN") ;; *) echo "site host $host is not under $PAGES_DOMAIN"; exit 1 ;; esac
+          echo "PAGE_URL=$url" >> "$GITHUB_ENV"
+          echo "PAGE_HOST=$host" >> "$GITHUB_ENV"
+          echo "PAGE_MARKER=$marker" >> "$GITHUB_ENV"
+          # The operator's DNS, for this one site.
+          echo "$ADDRESS $host" | sudo tee -a /etc/hosts
+
+      - name: pages-open
+        run: |
+          set -euo pipefail
+          export NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/ravi-standalone.crt
+          export RAVI_STATE_DIR="$RUNNER_TEMP/ravi-state"
+          ravi() { bun "$GITHUB_WORKSPACE/src/cli/index.ts" "$@"; }
+          ca="$NODE_EXTRA_CA_CERTS"
+          # Someone with no session gets no content: the page is private.
+          body="$(curl -sS --cacert "$ca" -o - -w '\n%{http_code}' "$PAGE_URL")"
+          status="$(tail -n 1 <<<"$body")"
+          echo "anonymous $PAGE_URL -> $status"
+          if grep -q "$PAGE_MARKER" <<<"$body"; then echo "an anonymous request read the private page"; exit 1; fi
+          case "$status" in 30? | 401 | 403) ;; *) exit 1 ;; esac
+          # The owner reads it through the CLI: published files came back from the storage.
+          # The site host is not under ravi.page, so the CLI is told it is a custom Pages domain on purpose.
+          ravi pages read "$PAGE_URL" --custom-domain --console "https://$ADDRESS" --json | tee "$RUNNER_TEMP/evidence/pages-read.json"
+          grep -q "$PAGE_MARKER" "$RUNNER_TEMP/evidence/pages-read.json"
+
+      - name: pages-capture
+        run: |
+          set -euo pipefail
+          export NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/ravi-standalone.crt
+          export RAVI_STATE_DIR="$RUNNER_TEMP/ravi-state"
+          site="${PAGE_HOST%%.*}"
+          # A thumbnail of the published page: the Console calls the site's internal capture endpoint, the Pages runtime
+          # hands it to the browser of the capture container (its own seccomp profile, no route out, no store), which opens
+          # the page through the proxy with the owner's session and returns the image. No CLI command does this yet, so the
+          # call goes through the CLI's own Console client, with the owner's stored login.
+          CONSOLE="https://$ADDRESS" SITE="$site" bun -e '
+            import { createAuthenticatedPagesContext } from "./src/pages/client.ts";
+            const context = await createAuthenticatedPagesContext({ console: process.env.CONSOLE });
+            const result = await context.client.requestJson("POST", "/api/cli/projects/standalone/pages/captures",
+              { siteRef: process.env.SITE, path: "/e2e", idempotencyKey: `e2e-${process.pid}` }, context.accessToken);
+            console.log(JSON.stringify(result));
+          ' | tee "$RUNNER_TEMP/evidence/pages-capture.json"
+          jq -e '(.capture.status == "ready") and ((.capture.images // []) | length >= 1)' "$RUNNER_TEMP/evidence/pages-capture.json"
+
+      - name: Collect evidence
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/evidence/logs"
+          docker ps -a >"$RUNNER_TEMP/evidence/docker-ps.txt" 2>&1 || true
+          for service in postgres keycloak console scheduler proxy pages capture s3 resolver; do
+            sudo docker compose -p ravi-standalone -f "$ROOT/compose.json" logs --no-color --tail 400 "$service" 2>&1 \
+              | tee "$RUNNER_TEMP/evidence/logs/$service.log" >/dev/null || true
+          done
+          sudo cp -r "$ROOT/logs/." "$RUNNER_TEMP/evidence/logs/" 2>/dev/null || true
+          sudo cp "$ROOT/installation.json" "$RUNNER_TEMP/evidence/" 2>/dev/null || true
+          sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/evidence" || true
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: standalone-e2e-evidence
+          path: ${{ runner.temp }}/evidence
+          if-no-files-found: warn
+          retention-days: 14

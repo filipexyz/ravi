@@ -30,7 +30,7 @@ A person copies the session they are in into a new chat with a name they choose:
 
 ## Commands
 
-- `ravi sessions clone <name> [--session <origin>] [-n <count>] [--invite <ids>] [--execute] [--json]`: dry-run by default (exit 3 with the plan); `--execute` creates the chat, the session and delivers the seed.
+- `ravi sessions clone <name> [--session <origin>] [-n <count>] [--invite <ids>] [--execute] [--json]`: dry-run by default (exit 3 with the plan); `--execute` creates the chat and the session, then attempts to publish the seed; `clone.seedDelivered` is true only when the publisher confirmed it.
 - `/ravi clone <name>` (chat command): runs the same runner with `--execute`, inviting the person who typed it.
 
 ## Rules
@@ -48,7 +48,9 @@ A person copies the session they are in into a new chat with a name they choose:
 - `--invite` MUST be refused from a turn (`CLONE_INVITE_REQUIRES_OPERATOR`); only the operator's terminal names other people. `/ravi clone` invites only the verified person who asked.
 - No grant of the origin chat is copied. The new chat starts with none, so a person turn there gets the minimum (#953) and the asker acts with their own grants.
 - `/ravi clone` MUST ask the person for access to the origin session AND for the mutating capability `sessions clone` declares (read from the CLI metadata, as `close` and `stop` do); without that metadata, or with a non-mutating one, it MUST be refused.
-- A failure after the chat exists MUST say so (chat id and session name) instead of looking like nothing happened.
+- The Slack provisioner MUST refuse with `CLONE_PROVISION_FAILED` when Slack returns no channel id, when the channel is not routed to the agent (naming the channel) and when its route is not visible to the router yet; recovering from those is not part of this contract.
+- The seed is published only after the session store returned the clone's session; a failure to create it is not turned into a clone (no lookup by name: another session may hold that name), and no recap is published.
+- Once the chat and the session exist, a seed that could not be published MUST NOT refuse the clone: the result is `status: "cloned"` with `clone.seedDelivered: false`. The Slack reply and the CLI's text output are only where the clone went and "Não consegui confirmar que o resumo chegou; confira o canal." (`CLONE_SEED_UNCONFIRMED_TEXT`), plus the invite line when the invite failed: no message count, no "as context", never asking to clone or paste again.
 
 ## Slack
 

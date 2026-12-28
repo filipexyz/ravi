@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Read-only HTTP checks for a running installation. Run in a second operator terminal.
+set -euo pipefail
+case "$*" in
+  --with-ui) ui=true ;;
+  --without-ui) ui=false ;;
+  *) echo 'Usage: smoke --with-ui | --without-ui' >&2; exit 2 ;;
+esac
+root="$HOME/.local/share/ravi-os"
+socket="$root/run/os.sock"
+[[ -S $socket && $(stat -c %a "$root") == 700 ]]
+base=http://127.0.0.1:17413
+request() { curl -q -sS --noproxy '*' --max-time 5 --unix-socket "$socket" "$@"; }
+expect_status() {
+  local expected=$1 status
+  shift
+  status=$(request -o /dev/null -w '%{http_code}' "$@")
+  [[ $expected == "$status" ]] || { echo "Expected $expected, got $status" >&2; exit 1; }
+}
+info=$(request --fail "$base/installation")
+id=$(printf '%s' "$info" | sed -n 's/.*"runtimeId":"\([a-f0-9-]\{36\}\)".*/\1/p')
+[[ -n $id && $info == "{\"runtimeId\":\"$id\",\"ui\":$ui,\"chat\":false}" ]] ||
+  { echo "Expected installation with ui=$ui and chat disabled" >&2; exit 1; }
+grep -qF "$id" "$root/public.json"
+if [[ $ui == true ]]; then
+  expect_status 200 "$base/"
+else
+  response=$(request -w '%{http_code}' "$base/")
+  [[ $response == '{"reason":"UI_REQUIRED"}503' ]] ||
+    { echo 'Expected 503 UI_REQUIRED' >&2; exit 1; }
+fi
+expect_status 403 -H 'Host: example.invalid' "$base/installation"
+expect_status 403 -H 'Origin: https://example.invalid' "$base/installation"
+expect_status 403 -H 'Origin: null' "$base/installation"
+expect_status 403 -X POST "$base/api/v1/sessions/conversations/send"
+expect_status 404 "$base/public.json"
+expect_status 404 "$base/state/human-bridge/identity.json"
+echo "PASS: matching installation, ui=$ui, origin, private files and chat denial"

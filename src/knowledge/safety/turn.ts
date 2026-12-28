@@ -20,7 +20,7 @@ import {
 import { dbListRoutesBySessionName, dbListSessionChatSubscriptions } from "../../router/router-db.js";
 import { parseSessionKey } from "../../router/session-key.js";
 import { resolveSession } from "../../router/sessions.js";
-import { dbListTriggers } from "../../triggers/triggers-db.js";
+import { dbListTriggersBySession } from "../../triggers/triggers-db.js";
 import type { KnowledgeTurn } from "../types.js";
 
 export type KnowledgeTurnVerdict =
@@ -143,7 +143,9 @@ export function isOperatorPrivateSession(
       if (!isOwnersDirectChat(subscription.chatId, null, deps)) return false;
     }
     const targets = new Set([sessionKey, name].filter((value): value is string => Boolean(value)));
-    return !dbListTriggers({ enabledOnly: true }).some((trigger) => targets.has(trigger.session));
+    return !dbListTriggersBySession([...targets], { enabledOnly: true }).some((trigger) =>
+      targets.has(trigger.session),
+    );
   } catch {
     return false;
   }

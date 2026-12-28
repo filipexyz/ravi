@@ -4,7 +4,7 @@ import { CliExpectedError } from "../cli/expected-error.js";
 import { canAccessSession, canModifySession, getScopeContext, isScopeEnforced } from "../permissions/scope.js";
 import { assertNoUserOverlayAutomationWrite } from "../permissions/user-overlay-automation.js";
 import { resolveSession } from "../router/sessions.js";
-import { hasRuntimeInvocationContext } from "../cli/context.js";
+import { getContext, hasRuntimeInvocationContext } from "../cli/context.js";
 import { readSpawnedAutomationPrincipal } from "../runtime/turn-origin.js";
 import {
   dbFindChat,
@@ -15,8 +15,8 @@ import {
   dbListSessionChatSubscriptions,
   getDb,
 } from "../router/router-db.js";
-import { acknowledgeHandoffsForDecision, type Handoff } from "../handoffs/store.js";
-import { publishHandoffEvent } from "../handoffs/events.js";
+import { acknowledgeHandoffsForDecision, type Handoff, openHandoff } from "../handoffs/store.js";
+import { publishHandoffEvent, publishOpenedHandoff } from "../handoffs/events.js";
 import { findContactsByTag } from "../contacts.js";
 import { OWNER_CONTACT_TAG } from "../knowledge/owner.js";
 import {
@@ -36,6 +36,7 @@ import { isInstallationOwner } from "./org-tag.js";
 import {
   askDecisionRecord,
   answerDecisionRecord,
+  decisionModelName,
   decisionWrite,
   getDecision,
   listDecisions,
@@ -43,6 +44,7 @@ import {
   settleAnsweredDecisionScope,
   supersedeDecisionRecord,
 } from "./store.js";
+import { decisionOptionNeedsConfirmation, type DecisionChoice, type DecisionChoiceOption } from "./question.js";
 import type { Decision, DecisionAsk, DecisionOrigin, DecisionScope } from "./types.js";
 
 function notFound(): never {
@@ -99,7 +101,7 @@ export function assertDecisionOriginAuthorized(
 }
 
 /** Rechecked before every delivery; never resolve a saved display name to new work. */
-export function requireDecisionThread(origin: DecisionOrigin) {
+export function resolveDecisionThread(origin: DecisionOrigin) {
   const record = getSlackThreadLifecycle(origin.id);
   const child = origin.sessionKey ? resolveSession(origin.sessionKey) : null;
   const chat = origin.chatId ? dbGetChat(origin.chatId) : null;
@@ -116,9 +118,16 @@ export function requireDecisionThread(origin: DecisionOrigin) {
     chat.platformChatId !== `${record.platformChatId}#${record.providerThreadId}` ||
     !dbListSessionChatSubscriptions(child.sessionKey).some((s) => s.chatId === chat.id)
   ) {
-    throw new DecisionError("DECISION_ORIGIN_MISMATCH", "The decision's waiting session or chat binding changed.");
+    return null;
   }
   return { record, child, chat };
+}
+
+export function requireDecisionThread(origin: DecisionOrigin) {
+  const binding = resolveDecisionThread(origin);
+  if (!binding)
+    throw new DecisionError("DECISION_ORIGIN_MISMATCH", "The decision's waiting session or chat binding changed.");
+  return binding;
 }
 
 export function requireVisibleDecision(id: string): Decision {
@@ -141,10 +150,14 @@ export function visibleDecisions(origin?: DecisionOrigin, openOnly = true): Deci
 
 function actor() {
   const ctx = getScopeContext();
+  // With an issued context, its own session is the identity recorded; the environment's RAVI_SESSION_* never is.
+  const session = ctx?.context
+    ? (ctx.context.sessionName ?? ctx.context.sessionKey)
+    : (ctx?.sessionName ?? ctx?.sessionKey);
   return {
-    actor: ctx?.sessionName ?? ctx?.sessionKey ?? "operator",
+    actor: session ?? "operator",
     agentId: ctx?.agentId,
-    sessionName: ctx?.sessionName ?? ctx?.sessionKey,
+    sessionName: session,
   };
 }
 
@@ -183,11 +196,72 @@ function assertNotWaitingWorker(origin: DecisionOrigin): void {
   }
 }
 
-export async function askDecision(origin: DecisionOrigin, input: DecisionAsk) {
+/**
+ * In which role the caller answers a decision. Reaching the waiting session (a broad agent may modify every session)
+ * is not authority over its questions: a thread's decision is answered by its parent session (which may cite the
+ * owner's message as source), by its own human owner on the card, or by the local operator. The owner's message is
+ * evidence the authorized side carries, never a pass for a third session (a broad session can read and quote any DM
+ * of the owner). A free-text `--by` label is provenance only.
+ * A task's decision keeps the task's own authorization.
+ */
+export type DecisionAnswererRole = "parent" | "owner_card" | "operator" | "task";
+
+function callerIsThreadParent(decision: Decision): boolean {
+  const record = getSlackThreadLifecycle(decision.origin.id);
+  if (!record?.parentSessionKey) return false;
+  const ctx = getScopeContext();
+  // The verified session KEY against the parent key the thread recorded at creation: names are mutable and a
+  // context keeps the name it was issued with, so a name never identifies the parent. With an issued context, its
+  // own session is the identity; the environment's RAVI_SESSION_* never stands in for it.
+  const sessionKey = ctx?.context ? ctx.context.sessionKey : ctx?.sessionKey;
+  if (!sessionKey) return false;
+  return sessionKey === record.parentSessionKey;
+}
+
+function notDecisionAnswerer(decision: Decision): never {
+  const record = getSlackThreadLifecycle(decision.origin.id);
+  const parent = record?.parentSessionKey ? resolveSession(record.parentSessionKey) : null;
+  const parentName = parent?.name ?? record?.parentSessionName ?? record?.parentSessionKey ?? "unknown";
+  const thread = decision.origin.sessionKey
+    ? (resolveSession(decision.origin.sessionKey)?.name ?? decision.origin.sessionKey)
+    : decision.origin.id;
+  const owner = decision.ownerType === "human" && decision.ownerId ? `contact ${decision.ownerId}` : decision.ownerType;
+  throw new DecisionError(
+    "DECISION_ANSWERER_NOT_OWNER",
+    `Decision ${decision.id} belongs to thread ${thread}, opened from session ${parentName} (owner: ${owner}). A thread's decision is answered by its parent session (which may cite the owner's --source-message), by the owner on the verified card, or by the legacy internal role of the local operator with no context; the terminal on the default credential is refused; the source alone authorizes nobody.`,
+    {
+      exitCode: 2,
+      suggestedAction: `Ask session ${parentName} (it may cite the owner's --source-message) or the owner on the verified card to answer it.`,
+    },
+  );
+}
+
+export function decisionAnswererRole(decision: Decision): DecisionAnswererRole {
+  if (decision.origin.type === "task") return "task";
+  // The waiting worker is refused with its own, more specific code.
+  assertNotWaitingWorker(decision.origin);
+  if (isLocalOperatorCaller()) return "operator";
+  if (callerIsThreadParent(decision)) return "parent";
+  return notDecisionAnswerer(decision);
+}
+
+export async function askDecision(
+  origin: DecisionOrigin,
+  input: DecisionAsk,
+  /** Runs in the same write, after the question is recorded: what it throws rolls the question back. */
+  inSameWrite?: (decision: Decision) => void,
+) {
+  // A task keeps its own decision projection; structured choices are a thread question's (card v2) for now.
+  if (origin.type === "task" && input.choice)
+    throw new DecisionError("DECISION_INVALID_ASK", "A task decision takes no structured choice in this version.", {
+      exitCode: 2,
+    });
   const result = decisionWrite(() => {
     validateDecisionMutation(origin, "ask");
     if (origin.type === "task") return decideTask(origin.id, { ...input, ...actor() });
-    return askDecisionRecord(origin, { ...input, ...actor() });
+    const recorded = askDecisionRecord(origin, { ...input, ...actor() });
+    inSameWrite?.(recorded.decision);
+    return recorded;
   });
   if ("event" in result) await emitTaskEvent(result.task, result.event);
   return { decision: getDecision(result.decision.id)!, created: result.created };
@@ -216,7 +290,15 @@ export function chatMessageTime(message: Pick<ChatMessageRecord, "providerTimest
 }
 
 const SOURCE_EXCERPT_MAX = 500;
-const SOURCE_QUOTE_MIN = 2;
+/**
+ * The shortest passage a quote may be. A thread's decision is answered by its parent session citing the owner, so
+ * its quote must be a real passage (three characters); a task's decision keeps the owner's own short answers
+ * ("ok", "1x") that the task's authorization already admitted, so its minimum stays two.
+ */
+const THREAD_SOURCE_QUOTE_MIN = 3;
+const TASK_SOURCE_QUOTE_MIN = 2;
+const sourceQuoteMin = (decision: Decision): number =>
+  decision.origin.type === "thread" ? THREAD_SOURCE_QUOTE_MIN : TASK_SOURCE_QUOTE_MIN;
 
 function normalizeForQuote(text: string): string {
   return text.replace(/\s+/g, " ").trim().toLowerCase();
@@ -326,7 +408,7 @@ export function resolveDecisionAnswerSource(
   const cited = quote?.replace(/\s+/g, " ").trim() ?? "";
   let excerpt: string;
   if (cited) {
-    if (cited.length < SOURCE_QUOTE_MIN || !normalizeForQuote(text).includes(normalizeForQuote(cited)))
+    if (cited.length < sourceQuoteMin(decision) || !normalizeForQuote(text).includes(normalizeForQuote(cited)))
       return refuseOwn("DECISION_SOURCE_NO_MATCH", "The owner's message does not contain the quoted passage.");
     excerpt = cited;
   } else {
@@ -346,7 +428,16 @@ export function resolveDecisionAnswerSource(
   };
 }
 
-/** The local operator at the terminal: no agent, no runtime context, and the operator's own authority. */
+/**
+ * The local operator at the terminal: no agent, no runtime context, and the operator's own authority.
+ *
+ * Known restriction: the terminal that resolves the local default credential (`~/.ravi/credentials.json`, an
+ * admin-bootstrap key bound to `bootstrap`) carries an agent id and a context id, so it is NOT recognized here. A
+ * "default credential plus a TTY" rule was tried and dropped: the CLI also marks a runtime credential as the default
+ * and a TTY is only a probe, so the rule could not tell the installation's bootstrap from an agent's credential.
+ * Recognizing the operator by the credential's ISSUED origin in the daemon's registry (admin-bootstrap), never by
+ * default/TTY, is the correct direction and a separate change.
+ */
 export function isLocalOperatorCaller(): boolean {
   const ctx = getScopeContext();
   // Same bar as delivery recovery: a runtime invocation or a daemon-spawned automation (shell cron or trigger
@@ -455,7 +546,16 @@ export function assertSupersedeAuthority(
   if (old.scope.type === "origin") {
     assertDecisionOriginAuthorized(old.origin, "answer", old);
     assertNotWaitingWorker(old.origin);
+    // Replacing an answer takes the same authority as giving it: the parent, the operator, or the owner's word.
+    if (old.origin.type === "thread") decisionAnswererRole(old);
     return;
+  }
+  // A thread's decision settled wider is still that thread's: only its parent or the operator replaces it. The
+  // origin's own authorization comes first, as in the branch above: a caller who cannot read the thread is told
+  // "not found", never whose decision it is (its owner and its parent).
+  if (old.origin.type === "thread") {
+    assertDecisionOriginAuthorized(old.origin, "answer", old);
+    decisionAnswererRole(old);
   }
   if (isLocalOperatorCaller()) return;
   if (replacement.ownerSourced && (replacement.scope.type === "org" || sameDecisionScope(replacement.scope, old.scope)))
@@ -486,6 +586,65 @@ export interface DecisionAnswerOptions {
    * the source message and never falls back to the local operator's authority.
    */
   verifiedOwner?: VerifiedOwnerAnswer;
+  /**
+   * The option the answer chose, by id, from the choice of the revision being answered. The recorded text is that
+   * option's full text, derived here; any text passed with it must be empty or that same full text.
+   */
+  chosen?: string;
+  /** The person confirmed the full effect of a chosen option whose risk is not `none`. */
+  riskConfirmed?: boolean;
+  /**
+   * The revision whose options were shown when the option was chosen. Required with `chosen`: a question asked again
+   * since (even with the same option ids) refuses the answer as stale, so nobody confirms an effect they did not read.
+   */
+  chosenRevision?: number;
+}
+
+/**
+ * The answer an option records: its full text, and its id. Refuses an id the question does not offer, a text that is
+ * not that option's, and an option with a risk the person did not confirm. Null when no option was chosen.
+ */
+export function resolveChosenAnswer(
+  decision: Decision,
+  text: string | undefined,
+  options: Pick<DecisionAnswerOptions, "chosen" | "riskConfirmed" | "chosenRevision">,
+): { option: DecisionChoiceOption; text: string } | null {
+  if (options.chosen === undefined) return null;
+  if (!Number.isInteger(options.chosenRevision) || (options.chosenRevision as number) < 1)
+    throw new DecisionError(
+      "DECISION_INVALID_ANSWER",
+      "A chosen option names the revision whose options were read (--revision <n> from decisions show).",
+      { exitCode: 2 },
+    );
+  if (decision.revision !== options.chosenRevision)
+    throw new DecisionError(
+      "DECISION_STALE_CARD",
+      `The question changed since revision ${options.chosenRevision} (now ${decision.revision}); read it again before choosing.`,
+      { exitCode: 2 },
+    );
+  const chosen = options.chosen.trim();
+  const option = decision.choice?.options.find((entry) => entry.id === chosen);
+  if (!option)
+    throw new DecisionError(
+      "DECISION_INVALID_ANSWER",
+      decision.choice
+        ? `This question has no option ${JSON.stringify(chosen)}; its options are ${decision.choice.options.map((entry) => entry.id).join(", ")}.`
+        : "This question has no options to choose from; answer with --text.",
+      { exitCode: 2 },
+    );
+  if (text !== undefined && text.trim() && text.trim() !== option.fullText)
+    throw new DecisionError(
+      "DECISION_INVALID_ANSWER",
+      "A chosen option records its own full text; pass --chosen or --text, not both.",
+      { exitCode: 2 },
+    );
+  if (decisionOptionNeedsConfirmation(option) && !options.riskConfirmed)
+    throw new DecisionError(
+      "DECISION_RISK_NOT_CONFIRMED",
+      `Option ${option.id} has risk "${option.risk}": confirm its full effect before recording it. Effect: ${option.fullText}`,
+      { exitCode: 2, suggestedAction: "Read the option's full text, then answer again with --confirm-risk." },
+    );
+  return { option, text: option.fullText };
 }
 
 export interface VerifiedOwnerAnswer {
@@ -506,13 +665,36 @@ export function checkDecisionAnswer(
   sourceMessage: string | undefined,
   options: DecisionAnswerOptions = {},
   text?: string,
-): { source: DecisionAnswerSource | null; scope: DecisionScope; replaced: Decision | null } {
+): {
+  source: DecisionAnswerSource | null;
+  scope: DecisionScope;
+  replaced: Decision | null;
+  role: DecisionAnswererRole;
+} {
   if (options.verifiedOwner) return checkVerifiedOwnerAnswer(decision, sourceMessage, options, text);
+  // Who answers is checked first, so the preview fails the same way and an outsider learns nothing about the
+  // owner's messages from the source checks below.
+  const role = decisionAnswererRole(decision);
   // A supplied source must resolve, even when blank: absence is valid, an unusable source is not.
   const source =
     sourceMessage !== undefined ? resolveDecisionAnswerSource(decision, sourceMessage, options.sourceQuote) : null;
+  // A message that does not name the decision binds only an answer it contains: a quote alone (any passage of any
+  // DM of the owner) never carries an unrelated answer.
   const scope = options.scope ?? decision.scope;
   assertDecisionScopeAuthority(scope, source, decision.id, text);
+  // The recorded outcome is what the owner wrote: the source message must contain it (whitespace and case ignored),
+  // whether or not it names the decision. A source authenticates the owner; it must also carry this answer.
+  // Only a thread's parent carries the owner's words into the record; a task's recorder keeps the rule it always had.
+  if (
+    decision.origin.type === "thread" &&
+    source &&
+    text !== undefined &&
+    !normalizeForQuote(source.text).includes(normalizeForQuote(text))
+  )
+    throw new DecisionError("DECISION_SOURCE_NO_MATCH", "The owner's message does not contain the recorded answer.", {
+      exitCode: 2,
+      suggestedAction: "Record the answer in the owner's own words, as written in the cited message.",
+    });
   if (scope.type !== "origin" && text !== undefined && text.trim().length > WIDE_DECISION_ANSWER_MAX)
     throw new DecisionError(
       "DECISION_INVALID_ANSWER",
@@ -531,7 +713,7 @@ export function checkDecisionAnswer(
       answeredAt: Date.now(),
     });
   }
-  return { source, scope, replaced };
+  return { source, scope, replaced, role };
 }
 
 /**
@@ -545,7 +727,7 @@ function checkVerifiedOwnerAnswer(
   sourceMessage: string | undefined,
   options: DecisionAnswerOptions,
   text?: string,
-): { source: null; scope: DecisionScope; replaced: null } {
+): { source: null; scope: DecisionScope; replaced: null; role: DecisionAnswererRole } {
   const owner = options.verifiedOwner!;
   if (sourceMessage !== undefined || options.sourceQuote !== undefined || options.supersedes !== undefined)
     throw new DecisionError("DECISION_INVALID_ANSWER", "A card answer carries no source message nor replacement.", {
@@ -574,8 +756,14 @@ function checkVerifiedOwnerAnswer(
       `An answer beyond its thread or task must fit ${WIDE_DECISION_ANSWER_MAX} characters: every turn in scope carries it whole.`,
       { exitCode: 2 },
     );
-  return { source: null, scope, replaced: null };
+  return { source: null, scope, replaced: null, role: "owner_card" };
 }
+
+/**
+ * Test seam: runs between the answer's first read and the transaction that records it, where another process may
+ * ask the question again. Null outside tests; it grants nothing and sees only the decision id.
+ */
+export const answerRaceProbe: { beforeWrite: ((decisionId: string) => void) | null } = { beforeWrite: null };
 
 export async function answerDecision(
   id: string,
@@ -585,19 +773,26 @@ export async function answerDecision(
   options: DecisionAnswerOptions = {},
 ) {
   const decision = requireVisibleDecision(id);
+  const chosenBefore = resolveChosenAnswer(decision, text, options);
+  if (chosenBefore) text = chosenBefore.text;
   // A card answer is the owner's own: named by the verified contact, never as whoever runs the consumer.
   const who = options.verifiedOwner
     ? { actor: `card:${options.verifiedOwner.contactId}`, agentId: undefined, sessionName: undefined }
     : actor();
+  // Origin authorization first (an unauthorized caller learns nothing), then who answers, source and scope.
+  if (!options.verifiedOwner) validateDecisionMutation(decision.origin, "answer", decision);
   checkDecisionAnswer(decision, sourceMessage, options, text);
   const label = answerLabel(by);
   let closedWaits: Handoff[] = [];
   const now = Date.now();
+  answerRaceProbe.beforeWrite?.(id);
   const result = decisionWrite((db) => {
     const current = requireVisibleDecision(id);
     validateDecisionMutation(current.origin, "answer", current);
+    // Resolved again against the decision this transaction commits: a re-ask since the read refuses it as stale.
+    const chosen = resolveChosenAnswer(current, text, options);
     // Rechecked against the decision this transaction commits: its owner or scope may have changed since.
-    const { source, scope, replaced } = checkDecisionAnswer(current, sourceMessage, options, text);
+    const { source, scope, replaced, role } = checkDecisionAnswer(current, sourceMessage, options, text);
     const owner = options.verifiedOwner;
     const subject = [
       label ? `for ${label}` : null,
@@ -606,7 +801,9 @@ export async function answerDecision(
     ]
       .filter(Boolean)
       .join(" ");
-    const provenance = subject ? `${who.actor} (${subject})` : who.actor;
+    // The role is computed from the verified caller, never from text; a `--by` label cannot carry brackets.
+    const answerer = role === "task" ? who.actor : `${who.actor} [answerer:${role}]`;
+    const provenance = subject ? `${answerer} (${subject})` : answerer;
     const finish = () => {
       if (source)
         recordDecisionAnswerSource(
@@ -634,13 +831,40 @@ export async function answerDecision(
       finish();
       return answeredTask;
     }
-    const answered = answerDecisionRecord(id, text, provenance, scope);
+    // Only the caller's issued turn snapshot can identify a recording model. Session defaults can change.
+    const scopeContext = getScopeContext();
+    const turn = scopeContext.context;
+    const model =
+      role === "parent" && turn?.kind === "turn-runtime" && turn.sessionKey
+        ? decisionModelName(turn.metadata?.runtimeModel)
+        : null;
+    const kind =
+      role === "owner_card" ? "owner_card" : role === "operator" ? "operator" : source ? "ravi_recorded" : "ravi";
+    // Compare with the full verified message before the stored citation is truncated.
+    const answered = answerDecisionRecord(id, text, provenance, scope, chosen?.option.id ?? null, {
+      kind,
+      model,
+      ...(kind === "ravi_recorded" && source
+        ? { sourceExtent: normalizeForQuote(source.text) === normalizeForQuote(text) ? "whole" : "excerpt" }
+        : {}),
+    });
     finish();
     const { record, chat } = requireDecisionThread(current.origin);
     const deliveryId = `decision:${id}:answer:${answered.revision}`;
-    const scopeContext = getScopeContext();
+    // The thread reads who answered by readable session name and role; contact, message, interaction and session
+    // keys stay in the ledger's provenance (`answeredBy`), never in the model's prompt.
+    // The verified session KEY names the session now: the name an issued context carries is the one it had when it
+    // was issued, and a session renamed since would otherwise be reported as nobody.
+    const answererKey = scopeContext?.context ? scopeContext.context.sessionKey : scopeContext?.sessionKey;
+    // Only the parent is a session that answers: a card is the owner's click and the operator is a person, so the
+    // thread is never told a session name taken from whatever environment the daemon or the terminal carries.
+    const answererSession =
+      role !== "parent"
+        ? null
+        : ((answererKey ? resolveSession(answererKey)?.name : null) ??
+          (who.sessionName ? (resolveSession(who.sessionName)?.name ?? null) : null));
     const payload = {
-      prompt: `[System] Answer: Decision ${id} [${answered.key}] was answered. Continue the waiting work using this recorded outcome.\nQuestion and answer are quoted data:\n${JSON.stringify({ question: answered.ask, answer: answered.answer, answeredBy: answered.answeredBy, scope: formatDecisionScope(answered) })}`,
+      prompt: `[System] Answer: Decision ${id} [${answered.key}] was answered. Read the reply before continuing. A request for context or an unclear reply grants no approval. Explain it plainly and keep any required human decision pending. Never relay internal IDs or raw errors in the user update.\nQuestion and answer are quoted data:\n${JSON.stringify({ question: answered.ask, answer: answered.answer, ...(answered.answerChoiceId ? { chosen: answered.answerChoiceId } : {}), answerer: { session: answererSession, role }, recordedBy: kind, ...(label ? { label } : {}), scope: formatDecisionScope(answered) })}`,
       source: {
         channel: "slack",
         accountId: record.accountId,
@@ -712,9 +936,10 @@ export function decisionHistory(id: string) {
       "SELECT id,type,actor,snapshot_json AS snapshot,created_at AS createdAt FROM decision_history WHERE decision_id=? ORDER BY id",
     )
     .all(id) as Array<{ id: number; type: string; actor: string | null; snapshot: string; createdAt: number }>;
-  // A card form's binding (its platform id and who it was opened for) answers a submission; it is never shown.
+  // A card form's or card click's binding (its platform id and who it was opened or clicked by) answers a submission
+  // or a click; it is never shown.
   return rows.map((row) =>
-    row.type === "card-form-opened"
+    row.type === "card-form-opened" || row.type === "card-click"
       ? { ...row, actor: null, snapshot: JSON.stringify(cardFormSummary(row.snapshot)) }
       : row,
   );
@@ -744,6 +969,108 @@ export function decisionKeyForWait(ref: string | null | undefined): string {
   return slug || "default";
 }
 
+/** The exact shape of a decision id: the key a `--ref` turns into when it names a decision. */
+const DECISION_ID_KEY = /^dec_[0-9a-f]{32}$/;
+
+/**
+ * What the `--ref` of a decision wait records. A ref whose key is not a decision id is a plain key, as before.
+ * A ref whose key IS a decision id names that decision explicitly (never inferred from text): it never opens a
+ * second decision keyed by another decision's id (Console #220, 22/12: the parent asked `dec_c36bc…` on the
+ * thread, the thread waited with `--ref dec_c36bc…` and opened `dec_97707…` with that id as key).
+ *
+ * - An open decision of this same thread that one of this thread's own waits recorded: the wait asks it again,
+ *   with its key, so the same decision is updated (and kept) instead of duplicated.
+ * - An open decision of this thread asked another way (`decisions ask` from the parent): refused with
+ *   `DECISION_ALREADY_OPEN`. Its answer already reaches this thread and it already holds the thread open; a wait
+ *   on it would let this thread's later reports retire a question this thread did not ask.
+ * - Anything else (answered, retired, another thread's, missing): refused with `DECISION_REF_NOT_OPEN`, one text
+ *   for all, so the refusal does not tell whether a decision of another thread exists.
+ */
+export function resolveDecisionWaitRef(
+  childSessionKey: string,
+  ref: string | null | undefined,
+  knownOrigin?: DecisionOrigin,
+): { key: string; decisionId: string | null } {
+  const key = decisionKeyForWait(ref);
+  // A plain key needs nothing else: the origin is resolved only when the ref names a decision, so a report whose
+  // thread cannot record a decision keeps today's path (the wait opens with `decisionError`).
+  if (!DECISION_ID_KEY.test(key)) return { key, decisionId: null };
+  const origin = knownOrigin ?? resolveDecisionOrigin(undefined, childSessionKey);
+  const named = getDecision(key);
+  if (named && named.origin.type === origin.type && named.origin.id === origin.id && named.status === "open") {
+    const ownWait = getDb()
+      .query("SELECT 1 FROM session_handoffs WHERE decision_id = ? AND child_session_key = ? LIMIT 1")
+      .get(named.id, childSessionKey);
+    if (ownWait) return { key: named.key, decisionId: named.id };
+    throw new DecisionError(
+      "DECISION_ALREADY_OPEN",
+      `Decision ${named.id} is already open on this thread and its answer comes back here; a wait does not ask it again.`,
+      {
+        exitCode: 2,
+        suggestedAction:
+          "Report without --awaiting decision (the open decision keeps the thread open), or use a --ref that is not a decision id to ask a different question.",
+      },
+    );
+  }
+  throw new DecisionError(
+    "DECISION_REF_NOT_OPEN",
+    `--ref names ${key}, which is not an open decision of this thread.`,
+    {
+      exitCode: 2,
+      suggestedAction:
+        "Read the decision with ravi decisions show, or use a --ref that is not a decision id to ask a new question.",
+    },
+  );
+}
+
+/**
+ * `handoff-ack <wait> --redundant-with <decision>`: the parent closes a decision wait whose question another
+ * decision of the SAME thread already carries. The runtime proves only the structure (both are decisions of this
+ * thread, the wait's is still open, the other is open or answered); that they ask the same thing is the parent's
+ * claim, recorded as such. Nothing is answered and nothing is sent to the thread: the wait's decision is retired
+ * (`acknowledged`) with the fixed reason `redundant with <id>`, and the other decision is untouched. Runs inside the
+ * write that closes the wait.
+ */
+export function assertRedundantDecisionWait(
+  wait: { kind: string; decisionId: string | null; parentSessionKey: string },
+  otherId: string,
+): { waitDecisionId: string; otherDecisionId: string } {
+  // Only the wait's parent claims that two of its thread's questions are the same (#1529 review B2): reaching the parent
+  // session (a grant to modify it) is not being it. The identity is the session key of the issued context only: an environment fallback (RAVI_SESSION_*) or a call without an issued context (the
+  // terminal on the default credential has no session) never stands in, so there is no operator exception. Checked
+  // first, so a caller that is not the parent learns nothing else.
+  const callerKey = getContext()?.context?.sessionKey;
+  if (!callerKey || callerKey !== wait.parentSessionKey)
+    throw new DecisionError(
+      "DECISION_REDUNDANT_NOT_PARENT",
+      "--redundant-with is the parent session's claim: only the session this thread reports to can close its wait as redundant.",
+      { exitCode: 1, suggestedAction: "Run it from the parent session, or ask the parent to." },
+    );
+  const other = otherId.trim();
+  const invalid = () =>
+    new DecisionError(
+      "DECISION_REDUNDANT_REF_INVALID",
+      "--redundant-with must name another open or answered decision of the same thread as this decision wait.",
+      {
+        exitCode: 2,
+        suggestedAction: "List the thread's decisions with ravi decisions list --thread <session> --all.",
+      },
+    );
+  if (wait.kind !== "decision" || !wait.decisionId) throw invalid();
+  const own = getDecision(wait.decisionId);
+  if (!own || own.status !== "open") throw invalid();
+  if (!DECISION_ID_KEY.test(other) || other === own.id) throw invalid();
+  const named = getDecision(other);
+  if (
+    !named ||
+    named.origin.type !== own.origin.type ||
+    named.origin.id !== own.origin.id ||
+    (named.status !== "open" && named.status !== "answered")
+  )
+    throw invalid();
+  return { waitDecisionId: own.id, otherDecisionId: named.id };
+}
+
 /**
  * `sessions report --awaiting decision` from a thread: record the question as a decision of that thread, owned
  * by the installation's owner (the single `permission-owner` contact) when there is exactly one. Asked again
@@ -753,19 +1080,106 @@ export async function askDecisionForWait(
   childSessionKey: string,
   ref: string | null | undefined,
   question: string,
-  deps: { ownerContactIds?: () => string[] } = {},
+  deps: {
+    ownerContactIds?: () => string[];
+    choice?: DecisionChoice | null;
+    /** Runs in the write that records the question (see `recordDecisionWait`). */
+    inSameWrite?: (decision: Decision) => void;
+  } = {},
 ): Promise<Decision> {
   const origin = resolveDecisionOrigin(undefined, childSessionKey);
+  // Checked again here, at the write: a decision answered or asked between the report's check and this call is
+  // refused, and the report keeps its wait without a decision (`decisionError`).
+  const { key, decisionId } = resolveDecisionWaitRef(childSessionKey, ref, origin);
   const owners = [...new Set((deps.ownerContactIds ?? defaultOwnerContactIds)())];
   const owner =
     owners.length === 1 ? { ownerType: "human" as const, ownerId: owners[0]! } : { ownerType: "unassigned" as const };
-  const { decision } = await askDecision(origin, {
-    key: decisionKeyForWait(ref),
-    ask: question,
-    blocks: true,
-    ...owner,
-  });
+  const { decision } = await askDecision(
+    origin,
+    {
+      key,
+      ...(decisionId ? { expectDecisionId: decisionId } : {}),
+      ask: question,
+      choice: ownerConfirmsEveryOption(deps.choice ?? null),
+      blocks: true,
+      ...owner,
+    },
+    deps.inSameWrite,
+  );
   return decision;
+}
+
+/**
+ * A decision a thread opens by waiting on it never offers a one-click option: whatever the report carried (`--options`
+ * or `--choice-json`), an option with risk `none` is recorded as `unknown`, so the owner confirms on the form before
+ * anything is recorded. `irreversible` stays (it also asks for confirmation, and marks the text). Only the risk changes,
+ * so the question text the choice generates is the same.
+ */
+export function ownerConfirmsEveryOption(choice: DecisionChoice | null): DecisionChoice | null {
+  if (!choice) return null;
+  return {
+    ...choice,
+    options: choice.options.map((option) => (option.risk === "none" ? { ...option, risk: "unknown" } : option)),
+  };
+}
+
+/**
+ * Records the question a decision wait settled before publishing (`decisionWaitQuestion`): its text and, when the
+ * asker gave choices, those choices as data, kept together so the owner's card offers one button per choice.
+ */
+export async function askDecisionForSettledWait(
+  childSessionKey: string,
+  ref: string | null | undefined,
+  settled: { text: string; choice: DecisionChoice | null },
+  deps: { ownerContactIds?: () => string[]; inSameWrite?: (decision: Decision) => void } = {},
+): Promise<Decision> {
+  return askDecisionForWait(childSessionKey, ref, settled.text, { ...deps, choice: settled.choice });
+}
+
+/** The wait's write failed (`cause`): the question it was recorded with was rolled back with it, nothing changed. */
+export class DecisionWaitNotRecorded extends Error {
+  /** The wait's own code (`HANDOFF_REPLACED_CONCURRENTLY` when a newer wait took its place). */
+  readonly code: string;
+  constructor(readonly cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause));
+    this.name = "DecisionWaitNotRecorded";
+    const code = (cause as { code?: unknown } | null)?.code;
+    this.code = typeof code === "string" ? code : "HANDOFF_NOT_RECORDED";
+  }
+}
+
+/**
+ * `sessions report --awaiting decision`, once the report is published: the question (a decision of the thread) and its
+ * wait are written in ONE transaction (#1529 review B1). A report that started before another report of the same thread
+ * opened a newer wait is refused there (`HANDOFF_REPLACED_CONCURRENTLY`, from `wait.observedOpen`), and its question,
+ * which may have been about to update the newer wait's decision under the same key, is rolled back with it: the newer
+ * wait and its decision stay exactly as they were (text, revision, history, deliveries). Errors:
+ * - `DecisionWaitNotRecorded` when the wait's write failed: nothing was written, the caller returns `handoffError`.
+ * - anything else (a `DecisionError` of the question, refused before the wait): nothing was written either, and the
+ *   caller may still record the wait without a decision (`decisionError`), under the same `observedOpen` guard.
+ */
+export async function recordDecisionWait(
+  wait: Omit<Parameters<typeof openHandoff>[0], "decisionId">,
+  settled: { text: string; choice: DecisionChoice | null },
+  deps: { ownerContactIds?: () => string[] } = {},
+): Promise<Handoff> {
+  let opened: ReturnType<typeof openHandoff> | null = null;
+  let waitStarted = false;
+  try {
+    await askDecisionForSettledWait(wait.childSessionKey, wait.ref, settled, {
+      ...deps,
+      inSameWrite: (decision) => {
+        waitStarted = true;
+        opened = openHandoff({ ...wait, decisionId: decision.id });
+      },
+    });
+  } catch (error) {
+    if (waitStarted) throw new DecisionWaitNotRecorded(error);
+    throw error;
+  }
+  // A child session's decision is always a thread decision, so the wait was written; never reached otherwise.
+  if (!opened) throw new DecisionWaitNotRecorded(new Error("The question was not recorded as a thread decision."));
+  return publishOpenedHandoff(opened, wait.now);
 }
 
 function defaultOwnerContactIds(): string[] {

@@ -3,7 +3,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync } from "n
 import { runWithContext } from "../cli/context.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ConsoleApiClient } from "../cloud-auth/client.js";
+import { ConsoleApiClient } from "../cloud-auth/client.js";
+import { cloudErrorToContractError } from "../cli/cloud-error-contract.js";
+import { FetchTimeoutError } from "../utils/paths.js";
 import { CloudAuthError } from "../cloud-auth/errors.js";
 import type { CloudCredentials } from "../cloud-auth/types.js";
 import {
@@ -279,6 +281,37 @@ describe("pageReadTurnBlock on real turn contexts", () => {
 });
 
 describe("readPage", () => {
+  it("a read that times out (a query sent as POST) says nothing ran and is repeatable", async () => {
+    const client = new ConsoleApiClient({
+      consoleUrl: "https://console.example",
+      actorContact: () => null,
+      fetch: async (url) => {
+        if (new URL(url).pathname === "/api/cli/me") {
+          return Response.json({ user: { email: "alice@example.com" }, organization: { id: "org_1" } });
+        }
+        throw new FetchTimeoutError(30_000);
+      },
+    });
+
+    const error = await readPage(
+      { url: "acme.ravi.page/weekly" },
+      { client, readCredentials: () => makeCredentials(), publicOnly: true },
+    ).then(
+      () => null,
+      (e: unknown) => e,
+    );
+
+    expect(error).toMatchObject({
+      code: "CONSOLE_REQUEST_TIMEOUT",
+      method: "POST",
+      mayHaveRun: false,
+      retryable: true,
+    });
+    const envelope = cloudErrorToContractError("pages read", error as never).envelope();
+    expect(envelope.error).toMatchObject({ transient: true, mayHaveRun: false, retryable: true });
+    expect(String(envelope.error.suggestedAction)).toContain("only read data");
+  });
+
   it("POSTs the URL with publicOnly and returns the normalized page", async () => {
     const calls: Array<{ method: string; path: string; body: unknown; accessToken: string }> = [];
     const client = makeClient(async (method, path, body, accessToken) => {

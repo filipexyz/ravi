@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
 import { getCommandAccessMetadata } from "../../cli/decorators.js";
-import { slackCommandChannel } from "./slash-command-handler.js";
+import { cloneOutcomeFromPlan, slackCommandChannel } from "./slash-command-handler.js";
 import { renderSlackCommandResult } from "./slash-command-render.js";
 import { slackCommandHelpMessage } from "./slash-commands.js";
 
@@ -37,6 +37,7 @@ describe("/ravi clone in Slack", () => {
         messages: 12,
         redacted: true,
         inviteFailed: true,
+        seedDelivered: true,
       },
       "/ravi",
     );
@@ -45,6 +46,58 @@ describe("/ravi clone in Slack", () => {
     expect(message.text).toContain("12 messages");
     expect(message.text).toContain("secrets masked");
     expect(message.text).toContain("join the channel yourself");
+    expect(message.text).not.toContain("confira o canal");
+  });
+
+  it("an unconfirmed seed still links the new channel and asks to check it, never to clone or paste again", () => {
+    const message = renderSlackCommandResult(
+      {
+        kind: "cloned",
+        sessionName: "main",
+        cloneName: "ravi-music",
+        chatId: "C0CS87TG708",
+        messages: 20,
+        redacted: false,
+        inviteFailed: false,
+        seedDelivered: false,
+      },
+      "/ravi",
+    );
+    expect(message.text).toBe(
+      [
+        "Cloned `main` into <#C0CS87TG708> (session `ravi-music`).",
+        "Não consegui confirmar que o resumo chegou; confira o canal.",
+      ].join("\n"),
+    );
+  });
+
+  it("/ravi clone carries seedDelivered from the runner's plan to the reply, for both values", () => {
+    for (const seedDelivered of [true, false]) {
+      const outcome = cloneOutcomeFromPlan({
+        status: "cloned",
+        name: "ravi-music",
+        origin: { sessionKey: "agent:main:main", sessionName: "main", channel: "slack" },
+        agentId: "main",
+        seed: { messages: 20, redacted: false, truncated: false },
+        clone: {
+          chatId: "C0CS87TG708",
+          sessionKey: "agent:main:slack:group:C0CS87TG708",
+          sessionName: "ravi-music",
+          invited: 1,
+          inviteFailed: false,
+          seedDelivered,
+        },
+      });
+      expect(outcome).toEqual({
+        kind: "cloned",
+        sessionName: "ravi-music",
+        chatId: "C0CS87TG708",
+        messages: 20,
+        redacted: false,
+        inviteFailed: false,
+        seedDelivered,
+      });
+    }
   });
 
   it("words the refusals a person can fix", () => {

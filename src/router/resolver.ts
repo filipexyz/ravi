@@ -236,6 +236,19 @@ export class RouteSessionAgentConflictError extends Error {
 }
 
 /**
+ * A caller that prepared something from the agent a route would choose (a command's prompt) asked the commit to
+ * make sure it still chooses that agent. It does not: nothing was written.
+ */
+export class RouteAgentExpectationError extends Error {
+  readonly code = "ROUTE_AGENT_EXPECTATION_FAILED";
+
+  constructor(readonly details: { expectedAgentId: string; agentId: string; sessionKey: string }) {
+    super(`The route resolved to agent ${details.agentId}, not the expected ${details.expectedAgentId}`);
+    this.name = "RouteAgentExpectationError";
+  }
+}
+
+/**
  * Commit a previously matched route to the DB: ensures the session row
  * exists (idempotent) and assigns or reuses a canonical sessionName.
  *
@@ -257,6 +270,14 @@ export function commitMatchedRoute(
     threadId?: string;
     peerKind?: string;
   },
+  options: {
+    /**
+     * Refuse, before any session is created or touched, when the agent this commit would choose is not this one.
+     * For a caller that prepared something from an agent read earlier (without committing) and must not send it to
+     * another.
+     */
+    expectedAgentId?: string;
+  } = {},
 ): ResolvedRoute {
   const { dmScope, sessionKey, route } = matched;
   let { agentId, agent } = matched;
@@ -281,6 +302,13 @@ export function commitMatchedRoute(
           matchedAgentId: agentId,
           matchedSessionKey: sessionKey,
           ...(route?.pattern ? { routePattern: route.pattern } : {}),
+        });
+      }
+      if (options.expectedAgentId && agentId !== options.expectedAgentId) {
+        throw new RouteAgentExpectationError({
+          expectedAgentId: options.expectedAgentId,
+          agentId,
+          sessionKey: target.sessionKey,
         });
       }
       log.info("Route redirecting to existing session", {
@@ -321,6 +349,13 @@ export function commitMatchedRoute(
       agent = chosen;
       sessionAgentCwd = expandHome(chosen.cwd);
     }
+  }
+  if (options.expectedAgentId && agentId !== options.expectedAgentId) {
+    throw new RouteAgentExpectationError({
+      expectedAgentId: options.expectedAgentId,
+      agentId,
+      sessionKey: effectiveSessionKey,
+    });
   }
   const createdSession = !getSession(effectiveSessionKey);
   const existing = getOrCreateSession(effectiveSessionKey, agentId, sessionAgentCwd, {

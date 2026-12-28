@@ -9,7 +9,6 @@ import {
 } from "./console-client.js";
 import { WatchApiError } from "./errors.js";
 import { deleteWatch, getWatch, listWatches, updateWatchStatus, upsertWatch } from "./watch-db.js";
-import { clearLocalWatchSnapshot } from "./local-state.js";
 import type {
   ConsoleWatch,
   WatchCapabilities,
@@ -29,6 +28,7 @@ export interface WatchCreateResult {
 
 export function listWatchRecords(input: {
   provider?: string | null;
+  resourceRef?: string;
   status?: WatchStatus | "all" | null;
   limit?: number;
   offset?: number;
@@ -142,12 +142,8 @@ export async function removeWatch(id: string): Promise<boolean> {
   if (existing.placement === "console") {
     await deleteConsoleWatch(id);
   }
-  const removed = deleteWatch(id);
-  // O snapshot do poller local não tem outra dona: se o watch sai, o estado dele
-  // sai junto. Como o id do watch local é determinístico, deixar o arquivo pra trás
-  // faria um watch recriado herdar a leitura de um período que ninguém lembra.
-  if (removed) clearLocalWatchSnapshot(id);
-  return removed;
+  // A soft-deleted generation is unreachable. Keep its files as historical evidence.
+  return deleteWatch(id);
 }
 
 function normalizePlacement(placement: WatchPlacement): WatchPlacement {

@@ -19,6 +19,18 @@ Use these checks before considering the Slack CLI implemented or changed.
 - Public commands exposed through SDK/OpenAPI MUST declare typed return
   schemas or be explicitly marked CLI-only when not representable.
 
+- `ravi slack files-read` MUST appear in the unbraked table of `SPEC.md` and
+  be covered by the "files-read" block of `src/cli/commands/slack.test.ts` and
+  by `src/channels/slack/file-read.test.ts`: link parsing (accepted and
+  refused hosts), canvas HTML to text (table cells), binary and oversize not
+  downloaded, `--max-bytes` validated and capped, sign-in page refused,
+  `missing_scope` and `file_not_found` explained; and by the "file download
+  read by reference" block of `src/channels/slack/client.test.ts`: token kept on
+  `files.slack.com`, redirects checked per hop with `redirect: "manual"` and no
+  credential on any hop, at most 3 redirects, an HTTP error typed without
+  reading its body, body cancelled at the byte limit with or without
+  `Content-Length`.
+
 ## Behavioral Checks
 
 ```bash

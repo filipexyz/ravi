@@ -6,7 +6,7 @@
 
 /**
  * Whether a turn is a person held below the agent's break-glass. Read from
- * the capabilities (`deny_admin:system:*` / `deny_execute:executable:*`), not
+ * the capabilities (`deny_admin:system:*` / `deny_execute:executable:*` / `deny_use:tool:Bash`), not
  * only from the `actorBreakGlassWithheld` metadata, so derived contexts that
  * inherit the capabilities (context issue --inherit, app-runtime) keep the
  * limit even when the metadata is not copied. Pure: no storage imports.
@@ -25,7 +25,9 @@ export function isActorBreakGlassLimitedContext(context: ActorLimitContextLike |
       (capability.permission === "deny_admin" && capability.objectType === "system" && capability.objectId === "*") ||
       (capability.permission === "deny_execute" &&
         capability.objectType === "executable" &&
-        capability.objectId === "*"),
+        capability.objectId === "*") ||
+      // The withheld shell (`SHELL_TOOL_CAPABILITY`): a person's turn in an agent without break-glass.
+      (capability.permission === "deny_use" && capability.objectType === "tool" && capability.objectId === "Bash"),
   );
 }
 
@@ -65,6 +67,19 @@ export const RAVI_TURN_OWNER_AUTHORITY_ENV = "RAVI_TURN_OWNER_AUTHORITY";
 export function isTurnHeldBelowAgent(context: ActorLimitContextLike | null | undefined): boolean {
   if (!context) return false;
   return isActorBreakGlassLimitedContext(context) || isRelayHeldBelowAgent(context.metadata);
+}
+
+/** `USER_OVERLAY_AUTHORIZATION_MODE` of the contact-policy provider (no imports here); pinned by test. */
+export const CHAT_GRANTS_AUTHORIZATION_MODE = "user-overlay";
+
+/**
+ * Whether a turn reads and writes only in the session workspace (and the session's own temp directory) and has no
+ * shell: a person held below the agent, a held relay, or a person narrowed to their chat grants. A grant to read or
+ * write a file never covers the operator's files; break-glass, checked by each denial itself, does.
+ */
+export function confinedToSessionWorkspace(context: ActorLimitContextLike | null | undefined): boolean {
+  if (!context) return false;
+  return isTurnHeldBelowAgent(context) || context.metadata?.actorAuthorizationMode === CHAT_GRANTS_AUTHORIZATION_MODE;
 }
 
 /**

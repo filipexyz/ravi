@@ -27,9 +27,25 @@ title: "ravi link checks"
 
 - `already_linked` MUST write the cache, update context metadata and send no
   message.
-- `pending` MUST send exactly one private message to the author (Slack user
-  id, unfurl off) and record the local request with the chat the message
-  landed in.
+- `pending` MUST send exactly one private message to the author and record
+  the local request with the chat the message landed in. Slack asked in a
+  shared chat: an ephemeral card in that chat and thread whose `user` is the
+  author, the URL only in the button and never in the text, falling back to
+  the author's DM; the recorded private chat is never the shared chat. Slack
+  asked in a DM: the author's user id, unfurl off.
+- The DM fallback MUST run when the broker refuses `chat.postEphemeral`, and
+  MUST be authorized on `chat.postMessage` before it is posted; a refusal of
+  that method MUST post nothing.
+- When neither the ephemeral card nor the DM is accepted, nothing MUST be
+  posted to the shared chat, the log MUST carry one sanitized cause per path
+  and the link MUST fail `LINK_DM_FAILED`.
+- No source under `src/identity-link/` MAY import a `channels/slack/` module
+  or name a channel's private-delivery mechanics (ephemeral, DM fallback,
+  Block Kit, a DM-id rule, link syntax). The adapter answers with one typed
+  result (`delivered`, `refused`, `unavailable`); anything but `delivered`
+  MUST cancel the Console request and fail `LINK_DM_FAILED`.
+- A click on the link button MUST be acknowledged and dropped by the Socket
+  Mode adapter: no interaction is published.
 - A failed private message MUST cancel the Console request, record nothing and
   fail `LINK_DM_FAILED` without ids.
 - A second `ravi link` while pending MUST leave only the newest local request
@@ -55,7 +71,8 @@ title: "ravi link checks"
 - A Console refusal (`ACTOR_NOT_LINKED`) for a named contact MUST start the
   person's link, and its error MUST carry `details.linkFlow`, word the
   refusal locally (CLI envelope and gateway relay) with exit 3 and a
-  `chatLinePt`.
+  `chatLinePt`. No `chatLinePt` MAY contain an error code (`[A-Z_]{4,}`), a
+  `ravi` command or a URL.
 
 ## Watcher
 

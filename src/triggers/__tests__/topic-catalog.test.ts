@@ -30,6 +30,14 @@ describe("trigger topic catalog", () => {
     expect(paths).not.toContain("plan");
   });
 
+  it("registers ravi.chats.created for groups, rooms and channels independent of group policy", () => {
+    const entry = findTriggerTopicCatalogEntry("ravi.chats.created");
+    expect(entry).toMatchObject({ id: "chats.created", pattern: "ravi.chats.created" });
+    const paths = entry?.schema?.fields.map((field) => field.path) ?? [];
+    expect(paths).toEqual(expect.arrayContaining(["chatId", "channel", "instanceId", "platformChatId", "chatType"]));
+    expect(entry?.description).toContain("any channel");
+  });
+
   it("registers the canonical inbound reaction subject", () => {
     expect(getTriggerTopicCatalog()).toContainEqual(
       expect.objectContaining({

@@ -49,7 +49,7 @@ import {
 import { dbFindChat } from "../../router/router-db.js";
 import type { RouterConfig, SessionEntry } from "../../router/types.js";
 import { logger } from "../../utils/logger.js";
-import { SESSION_CLONE_DEFAULT_MESSAGES, SessionCloneError } from "../../sessions/clone.js";
+import { SESSION_CLONE_DEFAULT_MESSAGES, SessionCloneError, type SessionClonePlan } from "../../sessions/clone.js";
 import { resolveSubscriptionPrecedence } from "../subscription-precedence.js";
 import { resolveSlackInstanceAliases } from "./instance-alias.js";
 import { respondToSlackInteraction } from "./interactions.js";
@@ -265,6 +265,20 @@ function refusedClone(cause: SessionCloneError): ChatCommandCloneOutcome {
   return { kind: "refused", code: cause.code, message: cause.message };
 }
 
+/** What `/ravi clone` reports from the runner's plan. */
+export function cloneOutcomeFromPlan(plan: SessionClonePlan): ChatCommandCloneOutcome {
+  if (!plan.clone) return { kind: "refused", code: "CLONE_PROVISION_FAILED", message: "The clone was not created." };
+  return {
+    kind: "cloned",
+    sessionName: plan.clone.sessionName,
+    chatId: plan.clone.chatId,
+    messages: plan.seed.messages,
+    redacted: plan.seed.redacted,
+    inviteFailed: plan.clone.inviteFailed,
+    seedDelivered: plan.clone.seedDelivered,
+  };
+}
+
 /** `/ravi clone <name>`: the same runner as `ravi sessions clone --execute`, inviting the person who asked. */
 async function defaultCloneFromCommand(input: ChatCommandCloneInput): Promise<ChatCommandCloneOutcome> {
   const { runSessionCloneFromCli } = await import("../../cli/commands/sessions.js");
@@ -276,15 +290,7 @@ async function defaultCloneFromCommand(input: ChatCommandCloneInput): Promise<Ch
       execute: true,
       principal: { type: "automation", id: `chat-command:contact:${input.contactId}` },
     });
-    if (!plan.clone) return { kind: "refused", code: "CLONE_PROVISION_FAILED", message: "The clone was not created." };
-    return {
-      kind: "cloned",
-      sessionName: plan.clone.sessionName,
-      chatId: plan.clone.chatId,
-      messages: plan.seed.messages,
-      redacted: plan.seed.redacted,
-      inviteFailed: plan.clone.inviteFailed,
-    };
+    return cloneOutcomeFromPlan(plan);
   } catch (error) {
     if (error instanceof SessionCloneError) return refusedClone(error);
     throw error;

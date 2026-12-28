@@ -429,6 +429,34 @@ export function openApprovalRequestTypesForCaller(callerContextId: string, now: 
 
 const APPROVAL_CALLER_ANCESTRY_LIMIT = 8;
 
+/** A dead runtime has no in-memory caller key. Walk only pending requests
+ * back to the session's turn slot, including callers in derived sessions.
+ * UNION makes a repeated context id terminate the walk. Detached questions
+ * have no caller and retain their independent lifecycle. */
+export function hasOpenTurnApprovalForSession(
+  sessionKey: string,
+  now: number,
+  observedAt = Number.MAX_SAFE_INTEGER,
+): boolean {
+  ensureApprovalRequestTable();
+  return Boolean(
+    getDb()
+      .query(`
+    WITH RECURSIVE callers(id) AS (
+      SELECT caller_context_id FROM approval_requests
+        WHERE status='pending' AND expires_at > ? AND created_at<=? AND caller_context_id IS NOT NULL
+          AND (type!='elicitation' OR ${CALLER_LIVE_AT_WRITE})
+      UNION
+      SELECT json_extract(c.metadata_json, '$.parentContextId')
+        FROM contexts c JOIN callers ON c.context_id=callers.id
+    )
+    SELECT 1 FROM callers JOIN contexts c ON c.context_id=callers.id
+      WHERE c.session_key=? AND c.kind IN ('turn-runtime','agent-runtime') LIMIT 1
+  `)
+      .get(now, observedAt, sessionKey),
+  );
+}
+
 /** Open requests of any type for one chat of one channel, newest first. */
 export function listOpenApprovalRequestsForChannelChat(
   channel: string,

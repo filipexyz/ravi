@@ -45,7 +45,9 @@ for mode in ['read']:
   'permission':('execute' if mode == 'write' else 'use') + ':app:omie-orders',
   'description':'Protected host transport; real runtime identity and channel membership required.'}
 # Delegation requests, never grants. Live caller and executor must already hold each capability.
-required=['execute:group:apps','use:app:omie-orders',
+# `apps run` access in its narrow form: the router never passes execute:group:apps (it also opens apps delete,
+# scaffold and import-cli), so a caller granted only mutate:apps:run could not receive a wider delegation.
+required=['mutate:apps:run','use:app:omie-orders',
           'use:credential:omie:'+scope['connection'],
           ]+CHANNEL_CAPABILITIES[scope['channelType']](scope)
 operations=json.loads((Path(__file__).parents[2]/'src/apps/omie-orders/operations.json').read_text())

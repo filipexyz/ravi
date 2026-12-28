@@ -26,7 +26,19 @@ export function handoffEventPayload(type: HandoffEventType, handoff: Handoff, no
   };
 }
 
+type HandoffEventPublisher = (subject: string, payload: Record<string, unknown>) => Promise<void>;
+let publisherOverride: HandoffEventPublisher | null = null;
+
+/** Tests replace the publisher so a test never sends events to the host's NATS (review of #1435, N2). */
+export function setHandoffEventPublisherForTest(publisher: HandoffEventPublisher | null): void {
+  publisherOverride = publisher;
+}
+
 export async function publishHandoffEvent(type: HandoffEventType, handoff: Handoff, now: number): Promise<void> {
+  if (publisherOverride) {
+    await publisherOverride(`ravi.handoff.${type}`, handoffEventPayload(type, handoff, now));
+    return;
+  }
   try {
     const { publish } = await import("../nats.js");
     await publish(`ravi.handoff.${type}`, handoffEventPayload(type, handoff, now), { quietConnect: true });
@@ -37,4 +49,15 @@ export async function publishHandoffEvent(type: HandoffEventType, handoff: Hando
       error: error instanceof Error ? error.message : String(error),
     });
   }
+}
+
+/** The events of a wait `openHandoff` recorded, published after its commit. */
+export async function publishOpenedHandoff(
+  { handoff, superseded }: { handoff: Handoff; superseded: Handoff[] },
+  now: number,
+): Promise<Handoff> {
+  for (const old of superseded) await publishHandoffEvent("acknowledged", { ...old, ackReason: "superseded" }, now);
+  // A wait recorded already closed never was pending: one event, not a pending that vanishes.
+  await publishHandoffEvent(handoff.status === "open" ? "pending" : "acknowledged", handoff, now);
+  return handoff;
 }

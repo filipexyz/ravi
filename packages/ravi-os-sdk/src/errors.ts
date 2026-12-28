@@ -63,6 +63,8 @@ export interface RaviContractErrorPayload {
   context?: RaviDiagnosticContext;
   retryable: boolean;
   suggestedAction?: string;
+  /** Where the refusal happened, e.g. `terminal_only`: no grant changes that one, the operator runs it in a terminal. */
+  stage?: string;
   suggestions?: string[];
   acceptedFlags?: string[];
   acceptedPositionals?: string[];
@@ -253,6 +255,8 @@ export function isRaviContractErrorBody(body: RaviGatewayErrorBody | null): body
 }
 
 const CONTRACT_DETAIL_STRING_KEYS = ["suggestedAction", "usage"] as const;
+/** Denial stage identifier (e.g. `terminal_only`); anything else is dropped, never echoed. */
+const CONTRACT_STAGE_PATTERN = /^[a-z][a-z0-9_]{0,63}$/;
 const CONTRACT_DETAIL_STRING_LIST_KEYS = [
   "suggestions",
   "acceptedFlags",
@@ -324,6 +328,7 @@ function projectContractErrorBody(body: RaviContractErrorBody, command: string |
     const value = remote[key];
     if (typeof value === "string") error[key] = sanitizeContractString(value);
   }
+  if (typeof remote.stage === "string" && CONTRACT_STAGE_PATTERN.test(remote.stage)) error.stage = remote.stage;
   for (const key of CONTRACT_DETAIL_STRING_LIST_KEYS) {
     const value = boundedContractStringList(remote[key]);
     if (value) error[key] = value;

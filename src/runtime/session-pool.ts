@@ -2,7 +2,7 @@ import { getSession, getSessionByName } from "../router/index.js";
 import type { RuntimeHostStreamingSession } from "./host-session.js";
 import type { RuntimeLaunchPrompt } from "./message-types.js";
 import { resolveRuntimeTurnOrigin } from "./turn-origin.js";
-import { classifyTurnProvenance } from "./turn-provenance.js";
+import { CLOUD_RESULT_PROVENANCE_REASON, classifyTurnProvenance } from "./turn-provenance.js";
 
 export const RUNTIME_SESSION_POOL_MAX_ENV = "RAVI_RUNTIME_SESSION_POOL_MAX";
 export const LEGACY_RUNTIME_SESSION_POOL_MAX_ENV = "RAVI_STREAMING_POOL_MAX";
@@ -207,6 +207,17 @@ function isInteractiveChannelIntro(prompt?: RuntimeLaunchPrompt | null): boolean
   return origin?.producer === "channel" && origin.action === "session.bootstrap";
 }
 
+/**
+ * A turn a person waits for in real time on a surface with no chat (an adapter marks it with `_interactiveWait`).
+ * Honoured only on the session-relay `send` origin the adapter gives it, so the field is not a way into the
+ * interactive lane for automations, observers or tasks, and the core never reads the adapter's own data.
+ */
+export function isInteractiveWait(prompt?: RuntimeLaunchPrompt | null): boolean {
+  if (prompt?._interactiveWait !== true) return false;
+  const origin = resolveRuntimeTurnOrigin(prompt?._turnOrigin);
+  return origin?.producer === "session-relay" && origin.action === "send";
+}
+
 export function classifyRuntimeSessionStartLane(
   sessionName?: string | null,
   prompt?: RuntimeLaunchPrompt | null,
@@ -217,10 +228,21 @@ export function classifyRuntimeSessionStartLane(
   if (sessionName && isTaskSessionName(sessionName)) {
     return "background";
   }
+  // Automatic recovery can carry the original person's source or bootstrap
+  // marker. It must still leave the interactive reserve for fresh requests.
+  if (prompt?._daemonRestartResume || prompt?._resumeStashedMessages) return "background";
   if (isInteractiveChannelIntro(prompt)) {
     return "interactive";
   }
-  if (classifyTurnProvenance({ prompt }).background) {
+  if (isInteractiveWait(prompt)) {
+    return "interactive";
+  }
+  const provenance = classifyTurnProvenance({ prompt });
+  // A cloud result someone may be waiting on keeps the lane it had before it was marked system.
+  if (provenance.reason === CLOUD_RESULT_PROVENANCE_REASON) {
+    return "interactive";
+  }
+  if (provenance.background) {
     return "background";
   }
   const actorType = prompt?.source?.actorType ?? prompt?.context?.actorType;

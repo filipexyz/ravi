@@ -67,6 +67,122 @@ describe("ravi update inside the daemon process tree", () => {
     RAVI_SESSION_NAME: "main",
   });
 
+  const releaseBundle = (state: string) =>
+    join(state, "distribution", "releases", "a".repeat(64), "package", "dist", "bundle", "index.js");
+
+  for (const selector of ["--stable", "--next"]) {
+    it(`starts both GitHub handoff processes with offline Bun settings for ${selector}`, async () => {
+      const relative = "state ' $-";
+      const state = join(stateDir, relative);
+      const bundle = releaseBundle(state);
+      const execPath = join(stateDir, "tools with spaces", "bun");
+      const cwd = join(stateDir, "caller");
+      const calls: SpawnCall[] = [];
+      const record = recordingSpawn(calls);
+      const spawnDetached: DetachedSpawn = (command, args, options) => {
+        expect(options.detached).toBe(true);
+        expect(options.stdio[0]).toBe("ignore");
+        return record(command, args, options);
+      };
+      const inherited = {
+        BUN_OPTIONS: "old",
+        BUN_CONFIG_PRELOAD: "old",
+        NODE_OPTIONS: "old",
+        NODE_PATH: "old",
+        RAVI_CONTEXT_KEY: "old",
+        RAVI_SESSION_KEY: "old",
+        RAVI_GATEWAY_URL: "old",
+        RAVI_INTERNAL_UPDATE_RUNTIME_REBIND: "old",
+        RAVI_REPO: "old",
+      };
+      const dirty = { ...inherited, BUN_CONFIG_INSTALL_AUTO: "auto" };
+      const request = ["update", selector, "--json"];
+      const flags = ["--no-install", "--no-env-file", "--config=/dev/null"];
+      const options = { stable: selector === "--stable", next: selector === "--next", json: true };
+      const deps = { execPath, cwd, insideDaemonTree: () => true, spawnDetached };
+      const result = (await runUpdate(options, {
+        ...deps,
+        daemonCwd: stateDir,
+        env: { ...baseEnv(), ...dirty, RAVI_STATE_DIR: relative },
+        argv: [execPath, bundle, ...request],
+      })) as RaviUpdateHandoff;
+      expect(result.mode).toBe("handoff");
+      const paths = updateRunPaths(result.runId, state);
+      expect(JSON.parse(readFileSync(paths.request, "utf8")).args).toEqual(request);
+      expect(calls).toHaveLength(1);
+      expect(calls[0]!.args).toEqual([...flags, bundle, ...request]);
+      expect(calls[0]!.env[UPDATE_HANDOFF_WORKER_ENV]).toBeUndefined();
+
+      // Bun consumes its flags. Model settings reintroduced between the two launches.
+      await expect(
+        runUpdate(options, {
+          ...deps,
+          argv: [execPath, ...calls[0]!.args.slice(flags.length)],
+          env: { ...calls[0]!.env, ...dirty },
+          exit: (code) => {
+            throw new ExitSignal(code);
+          },
+        }),
+      ).rejects.toMatchObject({ code: 0 });
+      expect(calls).toHaveLength(2);
+      expect(calls[1]!.env[UPDATE_HANDOFF_WORKER_ENV]).toBe("1");
+      for (const call of calls) {
+        expect(call.command).toBe(execPath);
+        expect(call.cwd).toBe(cwd);
+        expect(call.args).toEqual([...flags, bundle, ...request]);
+        expect(call.env.RAVI_STATE_DIR).toBe(state);
+        expect(call.env[UPDATE_HANDOFF_ENV]).toBe("1");
+        expect(call.env[UPDATE_RUN_ID_ENV]).toBe(result.runId);
+        expect(call.env.BUN_CONFIG_INSTALL_AUTO).toBe("disable");
+        for (const key of [...Object.keys(inherited), "RAVI_BUNDLE", "RAVI_PM2_EXECUTABLE", "RAVI_DAEMON_CWD"]) {
+          expect(call.env).not.toHaveProperty(key);
+        }
+      }
+      expect(existsSync(paths.result)).toBe(false);
+    });
+  }
+
+  it("refuses a release from a different state without spawning the child", async () => {
+    const calls: SpawnCall[] = [];
+    await expect(
+      runUpdate(
+        { next: true, json: true },
+        {
+          env: baseEnv(),
+          argv: ["/fixture/bun", releaseBundle(join(stateDir, "other")), "update", "--next", "--json"],
+          insideDaemonTree: () => true,
+          spawnDetached: recordingSpawn(calls),
+        },
+      ),
+    ).rejects.toMatchObject({ code: "UPDATE_DETACH_FAILED" });
+    expect(calls).toHaveLength(0);
+  });
+
+  it("records a failed worker launch if the state starts overriding release routing", async () => {
+    const calls: SpawnCall[] = [];
+    writeFileSync(join(stateDir, ".env"), "RAVI_DAEMON_CMD=other\n");
+    await expect(
+      runUpdate(
+        { next: true, json: true },
+        {
+          env: { ...baseEnv(), [UPDATE_HANDOFF_ENV]: "1", [UPDATE_RUN_ID_ENV]: RUN_ID },
+          argv: ["/fixture/bun", releaseBundle(stateDir), "update", "--next", "--json"],
+          insideDaemonTree: () => true,
+          spawnDetached: recordingSpawn(calls),
+          exit: (code) => {
+            throw new ExitSignal(code);
+          },
+        },
+      ),
+    ).rejects.toMatchObject({ code: 1 });
+    expect(calls).toHaveLength(0);
+    expect(JSON.parse(readFileSync(updateRunPaths(RUN_ID, stateDir).result, "utf8"))).toMatchObject({
+      runId: RUN_ID,
+      status: "failed",
+      code: "UPDATE_DETACH_FAILED",
+    });
+  });
+
   it("hands --running-release to the detached child, and refuses it with --rollback or as anything but a release", async () => {
     expect(updateCommandArgs({ next: true, runningRelease: "3.261101.3" })).toEqual([
       "update",
@@ -90,7 +206,7 @@ describe("ravi update inside the daemon process tree", () => {
     const result = (await runUpdate(
       { next: true, json: true },
       {
-        env: baseEnv(),
+        env: { ...baseEnv(), BUN_CONFIG_INSTALL_AUTO: "auto" },
         argv: ["/usr/bin/bun", SCRIPT, "update", "--next", "--json"],
         execPath: "/usr/bin/bun",
         cwd: "/work",
@@ -107,6 +223,7 @@ describe("ravi update inside the daemon process tree", () => {
     expect(calls[0]!.command).toBe("/usr/bin/bun");
     expect(calls[0]!.args).toEqual([SCRIPT, "update", "--next", "--json"]);
     expect(calls[0]!.cwd).toBe("/work");
+    expect(calls[0]!.env.BUN_CONFIG_INSTALL_AUTO).toBe("auto");
     expect(calls[0]!.env[UPDATE_HANDOFF_ENV]).toBe("1");
     expect(calls[0]!.env[UPDATE_RUN_ID_ENV]).toBe(result.runId);
     expect(calls[0]!.env[UPDATE_HANDOFF_WORKER_ENV]).toBeUndefined();

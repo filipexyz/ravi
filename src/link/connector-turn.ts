@@ -50,6 +50,8 @@ import { carriesRaviRuntimeEnvMarker, readSpawnedAutomationPrincipal } from "../
 import { readTurnReplyTarget } from "../runtime/turn-reply-target.js";
 import { resolveHumanRequestCaller } from "../runtime/human-request.js";
 import { resolveThreadCronRequester, resolveThreadInheritedRequester } from "../runtime/thread-requester.js";
+import { explainRelayHandoff } from "../runtime/handoff-diagnosis.js";
+import type { RelayHandoffMiss } from "../cloud-auth/turn-refusal.js";
 import { resolveTaskTurnRequester } from "../runtime/delegated-requester.js";
 import { resolveRuntimeTurnOrigin } from "../runtime/turn-origin.js";
 import { parseTriggerSessionKey, readTriggerRunAuthority } from "../triggers/authority.js";
@@ -120,6 +122,12 @@ export type ConnectorTurnResult =
       triggerOwner?: TriggerTurnOwner;
       /** The turn (or the turn it was projected from) already ended. */
       ended?: boolean;
+      /**
+       * An agent's relay that inherited nobody: the first check the thread
+       * requester rule failed. Diagnosis for the refusal copy only; it never
+       * changes who acts.
+       */
+      handoffMiss?: RelayHandoffMiss;
     };
 
 export interface TriggerTurnOwner {
@@ -195,6 +203,8 @@ export interface ConnectorTurnDeps {
   getThreadCronRequester?: typeof resolveThreadCronRequester;
   /** The requester a task dispatch turn carries (default: `resolveTaskTurnRequester`). */
   getTaskRequester?: typeof resolveTaskTurnRequester;
+  /** Which evidence a refused relay was missing (default: `explainRelayHandoff`). Copy only. */
+  explainRelayHandoff?: typeof explainRelayHandoff;
 }
 
 export interface PrivateDirectSessionInput {
@@ -851,7 +861,7 @@ function withDelegatedRequester(
     turnOrigin: metadata.turnOrigin,
     relayAgentId: input.relayAgentId,
   });
-  if (!cron) return refusal;
+  if (!cron) return withHandoffMiss(refusal, input, input.relayAgentId);
   const ownerContactId = cron.ownerPrincipal.startsWith("contact:")
     ? cron.ownerPrincipal.slice("contact:".length).trim()
     : "";
@@ -863,6 +873,32 @@ function withDelegatedRequester(
     return delegated(refusal, input, { kind: "owner" });
   }
   return ownerContactId ? delegated(refusal, input, { kind: "contact", contactId: ownerContactId }) : refusal;
+}
+
+/**
+ * Adds which evidence an agent's relay was missing, after the refusal is
+ * final. A failed diagnosis leaves the refusal exactly as it is.
+ */
+function withHandoffMiss(
+  refusal: Extract<ConnectorTurnResult, { ok: false }>,
+  input: {
+    deps: ConnectorTurnDeps;
+    metadata: Record<string, unknown> | null;
+    turnSession: TurnSession;
+  },
+  relayAgentId: string,
+): ConnectorTurnResult {
+  try {
+    const handoffMiss = (input.deps.explainRelayHandoff ?? explainRelayHandoff)({
+      sessionKey: input.turnSession.key,
+      turnOrigin: input.metadata?.turnOrigin,
+      relayAgentId,
+    });
+    return handoffMiss ? { ...refusal, handoffMiss } : refusal;
+  } catch {
+    // no-cause: the diagnosis only picks the refusal copy; the refusal itself stands unchanged when it cannot be read
+    return refusal;
+  }
 }
 
 function delegated(
@@ -986,6 +1022,48 @@ export function cronOwnerActsAsOperator(ownerPrincipal: string | null, deps: Con
     return cronOwnerIsOperator(ownerPrincipal, resolveOwner(deps, deps.env ?? process.env), deps);
   } catch {
     return false;
+  }
+}
+
+/**
+ * What can be shown about whether a cron job's owner acts as the operator.
+ * `unproven` is not a "no": the evidence needed to say yes or no could not be
+ * read right now (no active login, or no readable binding for the contact: a
+ * cache that expired or a read that failed under load). Only a readable
+ * binding that names another Console user, or an owner that is not a contact,
+ * proves a "no".
+ */
+export type CronOwnerOperatorVerdict =
+  | { kind: "operator" }
+  | { kind: "not-operator" }
+  | {
+      kind: "unproven";
+      reason: "active_login_unreadable" | "binding_unreadable_or_expired" | "resolution_error";
+      cause?: string;
+    };
+
+export function cronOwnerOperatorVerdict(
+  ownerPrincipal: string | null,
+  deps: ConnectorTurnDeps = {},
+): CronOwnerOperatorVerdict {
+  if (ownerPrincipal === null) return { kind: "not-operator" };
+  if (ownerPrincipal === CRON_OPERATOR_OWNER) return { kind: "operator" };
+  if (!ownerPrincipal.startsWith("contact:")) return { kind: "not-operator" };
+  try {
+    const owner = resolveOwner(deps, deps.env ?? process.env);
+    if (!owner.userId) return { kind: "unproven", reason: "active_login_unreadable" };
+    const identity = (deps.getContactBinding ?? readContactBinding)(ownerPrincipal.slice("contact:".length));
+    const consoleUserId = cleanString(identity?.consoleUserId);
+    if (!consoleUserId) return { kind: "unproven", reason: "binding_unreadable_or_expired" };
+    return isOwnerUser(owner, consoleUserId, cleanString(identity?.consoleOrgId))
+      ? { kind: "operator" }
+      : { kind: "not-operator" };
+  } catch (error) {
+    return {
+      kind: "unproven",
+      reason: "resolution_error",
+      cause: error instanceof Error ? error.message : String(error),
+    };
   }
 }
 

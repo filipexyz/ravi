@@ -1,3 +1,5 @@
+import { beginQuotaEpisode, quotaEpisode, claimQuotaSwitch } from "./credential-episode.js";
+import { bootstrapBinding, CancelledBootstrapInput } from "./message-types.js";
 import { capabilitySetHash } from "../permissions/source/canonical.js";
 import { resolveRuntimeContext } from "./context-registry.js";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
@@ -7,7 +9,11 @@ import { join } from "node:path";
 import { getRecentHistory, saveMessage, getChatDbPath } from "../db.js";
 import { Database } from "bun:sqlite";
 import { nats } from "../nats.js";
-import { DEFAULT_PRICING_CATALOG_URL } from "../costs/pricing-catalog.js";
+import * as requestBuilder from "./runtime-request-builder.js";
+import { startRuntimeSession } from "./session-launcher.js";
+import { RuntimeCredentialUnavailableError } from "./credential-unavailable.js";
+import { failureNoticeSource } from "./failure-notice.js";
+import { observeFailureNoticeDelivery, trackFailureRecovery } from "./failure-notice.js";
 import {
   attachChatToSession,
   detachChatFromSession,
@@ -32,7 +38,7 @@ import {
 } from "../router/index.js";
 import { getSessionTurnUsageSummary } from "../router/sessions.js";
 import { dbCreateAgent, dbDeleteAgent, dbGetContext, dbSetSetting, dbUpsertChat, getDb } from "../router/router-db.js";
-import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
+import { cleanupIsolatedRuntimeState, createIsolatedRuntimeState } from "../test/runtime-state.js";
 import { listSessionEventsForTest } from "../test/session-trace-events.js";
 import { getSessionTraceBlob, getSessionTurn } from "../session-trace/session-trace-db.js";
 import { recordAdapterRequestTrace } from "../session-trace/runtime-trace.js";
@@ -64,18 +70,12 @@ import {
 import {
   canReleaseRuntimeDeliveryBarrier,
   createQueuedRuntimeUserMessage,
+  isCurrentBootstrapInput,
   createRuntimeMessageGenerator,
   pickRuntimeTurnAuthorityEnvelope,
 } from "./delivery-queue.js";
 import type { RuntimeHostStreamingSession, RuntimeMessageTarget, RuntimeUserMessage } from "./host-session.js";
-import {
-  classifyUserFacingRuntimeLimitFailure,
-  MAX_INACTIVITY_RECOVERIES,
-  resetInactivityRecoveryBudget,
-  resetUserFacingRuntimeLimitSuppressionsForTest,
-  runRuntimeEventLoop,
-  shouldSuppressUserFacingRuntimeLimitFailure,
-} from "./host-event-loop.js";
+import { MAX_INACTIVITY_RECOVERIES, resetInactivityRecoveryBudget, runRuntimeEventLoop } from "./host-event-loop.js";
 import type { ModelBrokerAttemptFeedback } from "./model-broker.js";
 import { registerModelBroker, unregisterModelBroker } from "./model-broker-registry.js";
 import {
@@ -102,7 +102,11 @@ import { RuntimeSessionDispatcher } from "./session-dispatcher.js";
 import { resolveSessionOutputTarget } from "./session-output-target.js";
 import { loadedSkillMatchesGate } from "./skill-gate.js";
 import { markLoadedFromSkillGate, readSkillVisibilityFromParams } from "./skill-visibility.js";
-import { buildSessionRelayTurnOrigin } from "./turn-origin.js";
+import { markLocalInboxItem, recordLocalInboxSystemEvent } from "../inbox/local-db.js";
+import { preserveRejectedRuntimeStart } from "./start-admission-inbox.js";
+import { buildDaemonRestartResumePrompt } from "./daemon-restart-resume.js";
+import { dbRecordDaemonRestartSessionSnapshot, dbUpsertDaemonRestartEpoch } from "../router/router-db.js";
+import { buildChannelTurnOrigin, buildSessionRelayTurnOrigin } from "./turn-origin.js";
 import type {
   RuntimeCapabilities,
   RuntimeEvent,
@@ -506,7 +510,7 @@ function seedAdapterTrace(streaming: RuntimeHostStreamingSession, turnId = "turn
   streaming.currentTraceSystemPromptSha256 = trace.systemPromptSha256;
   streaming.currentTraceRequestBlobSha256 = trace.requestBlobSha256;
   streaming.currentTraceTurnTerminalRecorded = false;
-  const provenance = classifyTurnProvenance({ source: streaming.currentSource });
+  const provenance = streaming.currentTurnProvenance ?? classifyTurnProvenance({ source: streaming.currentSource });
   const attempt = crashRecovery.startTurnAttempt({
     turnId: trace.turnId,
     runId: streaming.traceRunId ?? "run-1",
@@ -593,22 +597,27 @@ describe("runtime session trace instrumentation", () => {
   let natsEmitSpy: ReturnType<typeof spyOn> | undefined;
 
   beforeEach(async () => {
-    stateDir = await createIsolatedRaviState("ravi-runtime-trace-test-");
+    stateDir = await createIsolatedRuntimeState("ravi-runtime-trace-test-", {
+      [MODEL]: {
+        input_cost_per_token: 0.000001,
+        output_cost_per_token: 0.000002,
+        cache_read_input_token_cost: 0.0000005,
+        cache_creation_input_token_cost: 0.00000125,
+      },
+    });
     getOrCreateSession(SESSION_KEY, AGENT_ID, stateDir ?? "/tmp");
     crashRecovery = new RuntimeCrashRecoveryCoordinator({ instanceId: "trace-test" });
     crashRecovery.start();
-    resetUserFacingRuntimeLimitSuppressionsForTest();
     natsEmitSpy = spyOn(nats, "emit").mockImplementation(async () => {});
   });
 
   afterEach(async () => {
     natsEmitSpy?.mockRestore();
     natsEmitSpy = undefined;
-    resetUserFacingRuntimeLimitSuppressionsForTest();
     if (crashRecovery.acceptingDeliveries) {
       crashRecovery.stopGracefully("test_cleanup");
     }
-    await cleanupIsolatedRaviState(stateDir);
+    await cleanupIsolatedRuntimeState(stateDir);
     stateDir = null;
   });
 
@@ -670,25 +679,6 @@ describe("runtime session trace instrumentation", () => {
     const closeReplacement = runtimeRaceLatch();
     const feedback: ModelBrokerAttemptFeedback[] = [];
     updateSessionName(SESSION_KEY, SESSION_NAME);
-    const pricingDir = join(stateDir!, "pricing");
-    mkdirSync(pricingDir, { recursive: true });
-    writeFileSync(
-      join(pricingDir, "model_prices_and_context_window.json"),
-      JSON.stringify({
-        source: "test",
-        sourceUrl: DEFAULT_PRICING_CATALOG_URL,
-        sourceVersion: "ownership-race-fixture",
-        fetchedAt: Date.now(),
-        entries: {
-          [MODEL]: {
-            input_cost_per_token: 0.000001,
-            output_cost_per_token: 0.000002,
-            cache_read_input_token_cost: 0.0000005,
-            cache_creation_input_token_cost: 0.00000125,
-          },
-        },
-      }),
-    );
     registerModelBroker(brokerId, () => ({
       id: brokerId,
       async resolveRoute() {
@@ -957,8 +947,73 @@ describe("runtime session trace instrumentation", () => {
     }
   });
 
+  it("the idle timer of the host does not evict a session someone is on a call with, and evicts once the call ends", async () => {
+    const previousTtl = process.env.RAVI_RUNTIME_IDLE_SESSION_TTL_MS;
+    process.env.RAVI_RUNTIME_IDLE_SESSION_TTL_MS = "10";
+    getOrCreateSession(SESSION_KEY, AGENT_ID, stateDir!, { name: SESSION_NAME });
+    updateSessionName(SESSION_KEY, SESSION_NAME);
+    const runtime = makeRuntimeSessionThenHang([
+      {
+        type: "turn.complete",
+        providerSessionId: "held-provider-session",
+        session: { displayId: "held-provider-session", params: {} },
+        usage: { inputTokens: 1, outputTokens: 1 },
+      },
+    ]);
+    const streaming = makeStreamingSession({ queryHandle: runtime });
+    const doneAtEachCheck: boolean[] = [];
+    try {
+      await runTraceLoop(streaming, runtime, {
+        isRuntimeSessionHeld: () => {
+          doneAtEachCheck.push(streaming.done);
+          // Three timer firings with the call open, then it ends.
+          return doneAtEachCheck.length <= 3;
+        },
+      });
+      // Held: the handle stayed up at every firing. The fourth firing, with no call, evicted it.
+      expect(doneAtEachCheck).toEqual([false, false, false, false]);
+      expect(
+        listSessionEventsForTest(SESSION_KEY).filter((event) => event.eventType === "session.idle_evicted"),
+      ).toHaveLength(1);
+    } finally {
+      streaming.abortController.abort();
+      if (previousTtl === undefined) delete process.env.RAVI_RUNTIME_IDLE_SESSION_TTL_MS;
+      else process.env.RAVI_RUNTIME_IDLE_SESSION_TTL_MS = previousTtl;
+    }
+  });
+
+  it("a hold check that throws does not keep the idle timer from evicting", async () => {
+    const previousTtl = process.env.RAVI_RUNTIME_IDLE_SESSION_TTL_MS;
+    process.env.RAVI_RUNTIME_IDLE_SESSION_TTL_MS = "10";
+    getOrCreateSession(SESSION_KEY, AGENT_ID, stateDir!, { name: SESSION_NAME });
+    updateSessionName(SESSION_KEY, SESSION_NAME);
+    const runtime = makeRuntimeSessionThenHang([
+      {
+        type: "turn.complete",
+        providerSessionId: "held-provider-session",
+        session: { displayId: "held-provider-session", params: {} },
+        usage: { inputTokens: 1, outputTokens: 1 },
+      },
+    ]);
+    const streaming = makeStreamingSession({ queryHandle: runtime });
+    try {
+      await runTraceLoop(streaming, runtime, {
+        isRuntimeSessionHeld: () => {
+          throw new Error("voice store unavailable");
+        },
+      });
+      expect(
+        listSessionEventsForTest(SESSION_KEY).filter((event) => event.eventType === "session.idle_evicted"),
+      ).toHaveLength(1);
+    } finally {
+      streaming.abortController.abort();
+      if (previousTtl === undefined) delete process.env.RAVI_RUNTIME_IDLE_SESSION_TTL_MS;
+      else process.env.RAVI_RUNTIME_IDLE_SESSION_TTL_MS = previousTtl;
+    }
+  });
+
   for (const child of [false, true]) {
-    for (const gate of ["compatible", "skill", "credential", "reset", "missing", "provider"] as const) {
+    for (const gate of ["compatible", "skill", "credential", "quota", "reset", "missing", "provider"] as const) {
       it(`cold start after idle eviction preserves context (${child ? "child" : "root"}, ${gate})`, async () => {
         const sessionKey = child ? `${SESSION_KEY}:thread:continuity` : SESSION_KEY;
         const sessionName = child ? "cold-child" : SESSION_NAME;
@@ -973,7 +1028,7 @@ describe("runtime session trace instrumentation", () => {
         const params = {
           sessionId: "previous-provider-session",
           skillVisibility: gate === "skill" ? makeSkillVisibility("advertised") : makeRaviTaskSkillVisibility(),
-          ...(gate === "credential"
+          ...(gate === "credential" || gate === "quota"
             ? {
                 runtimeCredential: {
                   credentialId: "previous-account",
@@ -1007,6 +1062,35 @@ describe("runtime session trace instrumentation", () => {
           expect(live.has(sessionName)).toBe(false);
           expect(getSession(sessionKey)?.providerSessionId).toBe("previous-provider-session");
 
+          if (gate === "quota") {
+            seedRuntimeCredentialAttempt("previous-account");
+            recordRuntimeCredentialFailure("previous-account", {
+              runtimeProvider: PROVIDER,
+              kind: "quota_exhausted",
+              scope: "account",
+              confidence: "high",
+              retryableByCredential: true,
+              source: "sdk-error",
+              resetAt: Date.now() + 60_000,
+            });
+            createRuntimeCredential({
+              id: "peer",
+              label: "Peer",
+              runtimeProvider: PROVIDER,
+              agentAllowlist: [AGENT_ID],
+              modelAllowlist: [MODEL],
+              bindings: [
+                {
+                  sourceKind: "provider-profile",
+                  targetKind: "auth-profile",
+                  targetName: "profile",
+                  secretRef: "file:/fixture",
+                  sensitive: true,
+                  remoteForward: false,
+                },
+              ],
+            });
+          }
           if (gate === "reset") resetSession(sessionKey);
           if (gate === "missing") clearProviderSession(sessionKey);
           const prompt = { prompt: "pode implementar" };
@@ -1064,6 +1148,7 @@ describe("runtime session trace instrumentation", () => {
             expect(content).toContain("pode implementar");
             expect(content).not.toContain("NEVER IMPORT OTHER SESSION CONTEXT");
             expect(runtimeRequest.forkSession).toBeUndefined();
+            if (gate === "quota") expect(streaming.quotaEpisodeId).toBeTruthy();
             if (gate === "compatible") {
               expect(runtimeRequest.resume).toBe("previous-provider-session");
               expect(content).not.toContain("Runtime Context Recovery");
@@ -1087,6 +1172,7 @@ describe("runtime session trace instrumentation", () => {
                 reason: {
                   skill: "skill_visibility_changed",
                   credential: "credential_changed",
+                  quota: "credential_changed",
                   missing: "missing_provider_session",
                   provider: "provider_mismatch",
                 }[gate],
@@ -2924,7 +3010,9 @@ describe("runtime session trace instrumentation", () => {
     expect(error.outage.since).toBe(failedAt);
     expect(error.outage.nextRecheckAt).toBe(resetAt);
     // Chat text: Portuguese, the reason and when it comes back, never the label.
-    expect(error.publicMessage).toBe("Atingi o limite de uso do serviço de IA. Volto a responder em cerca de 3 dias.");
+    expect(error.publicMessage).toBe(
+      "Atingi o limite de uso do serviço de IA. O limite deve ser renovado em cerca de 3 dias.",
+    );
     expect(error.publicMessage).not.toContain("trace-secret-label");
   });
 
@@ -3449,12 +3537,12 @@ describe("runtime session trace instrumentation", () => {
       });
   }
 
-  function attachSpeakingOutputChat(): RuntimeMessageTarget {
+  function attachSpeakingOutputChat(group = false): RuntimeMessageTarget {
     const outputChat = dbUpsertChat({
       channel: "whatsapp",
       instanceId: "main",
-      platformChatId: "compaction-gate@s.whatsapp.net",
-      chatType: "dm",
+      platformChatId: group ? "100001234567@g.us" : "compaction-gate@s.whatsapp.net",
+      chatType: group ? "group" : "dm",
       title: "compaction-gate",
     });
     attachChatToSession({ sessionKey: SESSION_KEY, chatId: outputChat.id, setOutputTarget: true });
@@ -3579,6 +3667,60 @@ describe("runtime session trace instrumentation", () => {
     }
   });
 
+  it("clears a failed job's generated image before the next human turn in the same stream", async () => {
+    const human = attachSpeakingOutputChat();
+    const streaming = makeStreamingSession({
+      agentMode: "active",
+      currentSource: source,
+      failureNoticeSource: null,
+      currentTurnProvenance: classifyTurnProvenance({ prompt: { _cron: true } }),
+    });
+    seedAdapterTrace(streaming, "job-image");
+    const responses: Record<string, unknown>[] = [];
+    const emit = spyOn(nats, "emit").mockImplementation(async (topic: string, data: Record<string, unknown>) => {
+      if (topic.endsWith(".response")) responses.push(data);
+    });
+    const events = async function* (): AsyncGenerator<RuntimeEvent> {
+      yield { type: "tool.started", toolUse: { id: "gen", name: "image_gen.imagegen", input: { prompt: "tiny" } } };
+      yield {
+        type: "tool.completed",
+        toolUseId: "gen",
+        toolName: "image_gen.imagegen",
+        content: {
+          id: "job-image",
+          result: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=",
+        },
+        metadata: {
+          provider: "codex",
+          nativeEvent: "item.completed",
+          item: { id: "job-image", type: "imageGeneration", status: "completed" },
+        },
+      };
+      yield { type: "turn.failed", error: "HTTP 503 Service unavailable", recoverable: false };
+      streaming.currentSource = human;
+      streaming.currentReplyTarget = human;
+      streaming.failureNoticeSource = human;
+      streaming.currentTurnProvenance = classifyTurnProvenance({ source: human });
+      streaming.turnActive = true;
+      seedAdapterTrace(streaming, "human-after-job");
+      yield { type: "assistant.message", text: "Hello" };
+      yield makeClaudeTurnComplete("human-answer");
+    };
+    try {
+      await runTraceLoop(streaming, { ...makeRuntimeSession([]), provider: "codex", events: events() });
+      const trace = listSessionEventsForTest(SESSION_KEY);
+      expect(trace.find((e) => e.eventType === "tool.end")?.payloadJson).toMatchObject({
+        output: { type: "generated_image", materialized: true },
+      });
+      expect(trace.some((e) => e.eventType === "turn.failed")).toBe(true);
+      expect(responses.map((r) => r.response)).toEqual(["Hello"]);
+      expect(JSON.stringify(responses)).not.toContain("runtime.generated_media");
+      expect(JSON.stringify(responses)).not.toContain("job-image");
+    } finally {
+      emit.mockRestore();
+    }
+  });
+
   it("does not emit external compaction announcements by default for a human/channel turn", async () => {
     const attachedSource = attachSpeakingOutputChat();
     const streaming = makeStreamingSession({
@@ -3675,6 +3817,610 @@ describe("runtime session trace instrumentation", () => {
       }
     });
   }
+
+  it("registers and publishes generated cron media without text before the terminal", async () => {
+    const { dbCreateCronJob } = await import("../cron/cron-db.js");
+    const { admitCronRun, getCronRun } = await import("../cron/run-db.js");
+    updateSessionName(SESSION_KEY, SESSION_NAME);
+    const job = dbCreateCronJob({
+      name: "image",
+      schedule: { type: "every", every: 60_000 },
+      message: "image",
+      agentId: AGENT_ID,
+    });
+    const runId = "media-only";
+    admitCronRun(runId, job, SESSION_NAME, Date.now());
+    const prompt = { _cron: true, _jobId: job.id, _cronRunId: runId };
+    const target = attachSpeakingOutputChat();
+    const streaming = makeStreamingSession({
+      agentMode: "active",
+      currentSource: target,
+      currentReplyTarget: target,
+      currentTurnProvenance: classifyTurnProvenance({ prompt }),
+    });
+    seedAdapterTrace(streaming, runId);
+    const attemptId = streaming.currentCrashRecoveryAttemptId!;
+    const order: unknown[] = [];
+    let path: string | undefined;
+    natsEmitSpy?.mockImplementation(async (topic: string, data: unknown) => {
+      if (!topic.endsWith(".response")) return;
+      const reply = data as import("./message-types.js").ResponseMessage;
+      const part = reply.content?.[0];
+      if (part?.type === "media") path = part.media.filePath;
+      order.push({
+        attempt: getRuntimeTurnAttempt(attemptId),
+        text: reply.response,
+        ref: reply._cronDelivery,
+        registered: JSON.parse(getCronRun(runId)?.pending_emits ?? "[]").includes(reply._emitId),
+        media: part?.type,
+      });
+    });
+    try {
+      await runTraceLoop(
+        streaming,
+        {
+          ...makeRuntimeSession([
+            { type: "tool.started", toolUse: { id: "gen", name: "image_gen.imagegen", input: { prompt: "tiny" } } },
+            {
+              type: "tool.completed",
+              toolUseId: "gen",
+              toolName: "image_gen.imagegen",
+              content: {
+                id: "image",
+                result: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=",
+              },
+              metadata: {
+                provider: "codex",
+                nativeEvent: "item.completed",
+                item: { id: "image", type: "imageGeneration", status: "completed" },
+              },
+            },
+            { type: "turn.complete", providerSessionId: "after", usage: { inputTokens: 1, outputTokens: 1 } },
+          ]),
+          provider: "codex",
+        },
+        {
+          safeEmit: async (topic, data) => {
+            if (topic.endsWith(".runtime") && (data as { type: string }).type === "turn.complete")
+              order.push("terminal");
+          },
+        },
+      );
+      expect(order).toEqual([
+        {
+          attempt: expect.objectContaining({ status: "complete", materializedOutput: true }),
+          text: "",
+          ref: { jobId: job.id, runId },
+          registered: true,
+          media: "media",
+        },
+        "terminal",
+      ]);
+    } finally {
+      if (path) rmSync(path, { force: true });
+    }
+  });
+
+  function attachThreadOutput(): RuntimeMessageTarget {
+    const threadId = "1234567890.123456";
+    const chat = dbUpsertChat({
+      channel: "slack",
+      instanceId: "main",
+      platformChatId: `C123#${threadId}`,
+      chatType: "group",
+    });
+    attachChatToSession({ sessionKey: SESSION_KEY, chatId: chat.id, setOutputTarget: true });
+    return {
+      channel: "slack",
+      accountId: "main",
+      instanceId: "main",
+      chatId: "C123",
+      canonicalChatId: chat.id,
+      threadId,
+    };
+  }
+
+  it.each([
+    "missing",
+    "silent",
+    "valid",
+    "default",
+    "isolated",
+    "same-output",
+    "reattached",
+    "reselected",
+    "isolated-silent",
+    "isolated-silent-unbound",
+    "group-alias",
+    "bare-id",
+    "expired",
+    "other-account-channel",
+    "slack-thread",
+    "changed-thread",
+    "other-input",
+    "new-generation",
+    "new-agent",
+    "new-subscription",
+    "remapped",
+    "disabled",
+    "changed-account",
+    "changed-channel",
+    "changed-instance",
+    "changed-canonical",
+    "changed-output",
+    "wrong-account",
+    "wrong-thread",
+    "old-run",
+    "detached",
+    "changed-source",
+  ] as const)("resolves the dispatched cron destination before using a main chat (%s)", async (mode) => {
+    const stream = await import("../omni/session-stream.js");
+    const { dbCreateCronJob, dbGetCronJob } = await import("../cron/cron-db.js");
+    const { getCronRun, admittedIsolatedReply, recordCronDelivery, reconcileCronDelivery } = await import(
+      "../cron/run-db.js"
+    );
+    const { CronRunner } = await import("../cron/runner.js");
+    updateSessionName(SESSION_KEY, SESSION_NAME);
+    const isolated = !["missing", "silent", "valid", "default"].includes(mode);
+    const threaded = mode === "slack-thread" || mode === "changed-thread";
+    const silent = mode === "silent" || mode === "isolated-silent" || mode === "isolated-silent-unbound";
+    const delivers = ["valid", "default", "isolated", "same-output", "slack-thread", "group-alias"].includes(mode);
+    const target = threaded ? attachThreadOutput() : attachSpeakingOutputChat(isolated);
+    expect(resolveSessionOutputTarget({ sessionKey: SESSION_KEY, fallback: undefined }).target?.canonicalChatId).toBe(
+      target.canonicalChatId,
+    );
+    const { closeRouterDb, dbListSessionChatSubscriptions, dbUpsertInstance, dbGetSessionOutputAttachment } =
+      await import("../router/router-db.js");
+    const { closeSessionStore, updateSessionThreadId, setSessionEphemeral } = await import("../router/sessions.js");
+    if (isolated) {
+      dbUpsertInstance({ name: "group-account", instanceId: "main", channel: target.channel });
+      if (threaded) updateSessionThreadId(SESSION_KEY, target.threadId!);
+      if (mode === "other-input") {
+        const input = dbUpsertChat({
+          channel: "whatsapp",
+          instanceId: "main",
+          platformChatId: "input@g.us",
+          chatType: "group",
+        });
+        attachChatToSession({ sessionKey: SESSION_KEY, chatId: input.id, setOutputTarget: false });
+      }
+      updateSessionSource(SESSION_KEY, {
+        channel: threaded ? "slack" : "whatsapp-baileys",
+        accountId: "group-account",
+        chatId: mode === "other-input" ? "input@g.us" : mode === "group-alias" ? "group:100001234567" : target.chatId,
+      });
+      if (mode === "wrong-thread") updateSessionThreadId(SESSION_KEY, "not-the-parent");
+    }
+    const job = dbCreateCronJob({
+      name: "destination",
+      schedule: { type: "at", at: Date.now() + 60_000 },
+      message: "check",
+      agentId: AGENT_ID,
+      ownerPrincipal: "operator",
+      sessionTarget: isolated ? "isolated" : "main",
+      accountId: mode === "wrong-account" ? "other" : undefined,
+      replySession:
+        mode === "default" ? undefined : isolated ? SESSION_KEY : mode === "valid" ? SESSION_NAME : "vanished-session",
+    });
+    const runner = new CronRunner();
+    const launch = spyOn(stream, "publishSessionPrompt").mockImplementation(async () => {});
+    const prompt = await (async () => {
+      try {
+        await runner.triggerJob(job.id);
+        expect(launch).toHaveBeenCalledTimes(1);
+        if (!isolated) expect(launch.mock.calls[0]![0]).toBe(SESSION_NAME);
+        else expect(launch.mock.calls[0]![0]).not.toBe(SESSION_NAME);
+        return JSON.parse(JSON.stringify(launch.mock.calls[0]![1])) as import("./message-types.js").RuntimeLaunchPrompt;
+      } finally {
+        launch.mockRestore();
+      }
+    })();
+    expect(prompt.deliveryBarrier).toBe("after_response");
+    const sessionKey = isolated ? `agent:${AGENT_ID}:cron:${job.id}` : SESSION_KEY;
+    if (isolated) {
+      // Reopen the persisted admission with no cached source or execution attachment.
+      closeSessionStore();
+      closeRouterDb();
+      expect(dbListSessionChatSubscriptions(sessionKey)).toHaveLength(0);
+      const run = getCronRun(prompt._cronRunId!)!;
+      const pin = admittedIsolatedReply(run.id, job.id, run.session_name);
+      if (mode === "isolated") {
+        expect(admittedIsolatedReply(run.id, "other-job", run.session_name)).toBeUndefined();
+        expect(admittedIsolatedReply(run.id, job.id, "other-worker")).toBeUndefined();
+      }
+      if (["other-input", "wrong-thread", "wrong-account"].includes(mode)) {
+        expect(pin).toBeUndefined();
+      } else {
+        expect(pin?.chatId).toBe(target.canonicalChatId);
+      }
+      const selection = { sessionKey: SESSION_KEY, chatId: target.canonicalChatId!, setOutputTarget: true };
+      if (mode === "same-output" || mode === "reattached") {
+        // Inbound sync reselects the existing output. Make the time difference
+        // deterministic and exercise same-tick row reuse on actual reattachment.
+        const clock = spyOn(Date, "now").mockReturnValue(pin!.outputAt! + (mode === "same-output" ? 500 : 0));
+        try {
+          if (mode === "reattached") detachChatFromSession(SESSION_KEY, selection.chatId);
+          const result = attachChatToSession(selection);
+          expect(result.subscription.id).toBe(pin!.subscriptionId);
+          if (mode === "same-output") {
+            expect(result.created).toBe(false);
+            expect(result.subscription.outputAttachedAt).toBe(pin!.outputAt);
+          } else {
+            expect(result.subscription.outputAttachedAt).toBeGreaterThan(pin!.outputAt!);
+          }
+        } finally {
+          clock.mockRestore();
+        }
+      }
+      if (mode === "expired") setSessionEphemeral(SESSION_KEY, -1000);
+      if (mode === "bare-id") prompt.source!.chatId = "100001234567";
+      if (mode === "new-generation") {
+        // Keep the subscription intact to isolate the session-generation check.
+        getDb().query("UPDATE sessions SET created_at = created_at + 1 WHERE session_key = ?").run(SESSION_KEY);
+      }
+      if (mode === "new-agent") {
+        dbCreateAgent({ id: "replacement", cwd: stateDir! });
+        getOrCreateSession(SESSION_KEY, "replacement", stateDir!);
+      }
+      if (mode === "new-subscription") {
+        getDb().query("UPDATE session_chat_subscriptions SET id = id + 1000 WHERE id = ?").run(pin!.subscriptionId);
+      }
+      if (mode === "remapped" || mode === "disabled" || mode === "other-account-channel") {
+        dbUpsertInstance({
+          name: "group-account",
+          instanceId: mode === "remapped" ? "other" : "main",
+          channel: mode === "other-account-channel" ? "slack" : "whatsapp",
+          enabled: mode !== "disabled",
+        });
+      }
+      if (mode === "changed-source") prompt.source!.chatId = "different@g.us";
+      if (mode === "changed-account") prompt.source!.accountId = "other";
+      if (mode === "changed-channel") prompt.source!.channel = "slack";
+      if (mode === "changed-instance") prompt.source!.instanceId = "other";
+      if (mode === "changed-canonical") prompt.source!.canonicalChatId = "another-chat";
+      if (mode === "changed-thread") prompt.source!.threadId = "different";
+      if (mode === "detached") {
+        detachChatFromSession(SESSION_KEY, target.canonicalChatId!);
+        // Even the same chat now attached to the worker cannot resurrect the binding.
+        attachChatToSession({ sessionKey, chatId: target.canonicalChatId!, setOutputTarget: true });
+      }
+      if (mode === "old-run" || mode === "isolated-silent-unbound") {
+        getDb()
+          .query(
+            "UPDATE cron_runs SET notification_json = json_remove(notification_json, '$.isolatedReply') WHERE id = ?",
+          )
+          .run(prompt._cronRunId!);
+      }
+      if (mode === "changed-output" || mode === "reselected") {
+        const other = dbUpsertChat({
+          channel: "whatsapp",
+          instanceId: "main",
+          platformChatId: "another@g.us",
+          chatType: "group",
+        });
+        attachChatToSession({ sessionKey: SESSION_KEY, chatId: other.id, setOutputTarget: true });
+        if (mode === "reselected") {
+          attachChatToSession(selection);
+          expect(dbGetSessionOutputAttachment(SESSION_KEY)?.id).toBe(pin!.subscriptionId);
+        }
+      }
+    }
+    const publications: unknown[] = [];
+    natsEmitSpy?.mockImplementation(async (topic: string, data: unknown) => {
+      if (topic.endsWith(".response")) publications.push(data);
+    });
+    const dispatched = JSON.stringify(prompt);
+    const missing = !delivers && mode !== "isolated-silent";
+    const playTurn = async (replay = false) => {
+      const prompt = JSON.parse(dispatched) as import("./message-types.js").RuntimeLaunchPrompt;
+      const runId = replay ? "run-2" : "run-1";
+      const session = isolated ? getSession(sessionKey)! : makeSession();
+      const sessionName = session.name!;
+      const streamingSessions = new Map<string, RuntimeHostStreamingSession>();
+      const streaming = makeStreamingSession({
+        agentMode: "active",
+        turnActive: false,
+        sessionKey,
+        lastBoundReplyTarget: isolated ? source : target,
+        pendingMessages: [createQueuedRuntimeUserMessage(prompt)],
+      });
+      streamingSessions.set(sessionName, streaming);
+      const { runtimeRequest } = await buildRuntimeStartRequest({
+        runId,
+        sessionName,
+        prompt,
+        session,
+        agent: makeAgent(),
+        runtimeProviderId: PROVIDER,
+        runtimeProvider: {
+          id: PROVIDER,
+          getCapabilities: () => capabilities,
+          startSession: () => makeRuntimeSession([]),
+        },
+        runtimeCapabilities: capabilities,
+        sessionCwd: stateDir!,
+        dbSessionKey: sessionKey,
+        model: MODEL,
+        runtimeResolution: {
+          options: { model: MODEL },
+          sources: { model: "agent_default", effort: null, thinking: null },
+          hasTaskRuntimeContext: false,
+        },
+        storedRuntimeSessionParams: undefined,
+        canResumeStoredSession: false,
+        resolvedSource: resolveRuntimePromptSource(prompt, session),
+        streamingSession: streaming,
+        stashedMessages: new Map(),
+        defaultRuntimeProviderId: "claude",
+        crashRecovery,
+      });
+      try {
+        expect((await runtimeRequest.prompt.next()).done).toBe(false);
+        if (missing || replay) {
+          expect(streaming.currentSource).toBeUndefined();
+          expect(streaming.currentReplyTarget).toBeNull();
+        }
+        await runTraceLoop(
+          streaming,
+          makeRuntimeSession([
+            { type: "assistant.message", text: silent ? "@@SILENT@@" : "fixture result" },
+            { type: "turn.complete", providerSessionId: "provider-after", usage: { inputTokens: 1, outputTokens: 1 } },
+          ]),
+          {
+            runId,
+            sessionName,
+            session,
+            streamingSessions,
+            safeEmit: async (topic, data) => {
+              if (topic.endsWith(".runtime")) await runner.handleRuntimeEvent({ topic, data });
+            },
+          },
+        );
+      } finally {
+        streaming.done = true;
+        streaming.onTurnComplete?.();
+        await runtimeRequest.prompt.return?.(undefined);
+      }
+    };
+    await playTurn();
+    const sessionName = getSession(sessionKey)!.name!;
+    expect(publications).toHaveLength(delivers ? 1 : 0);
+    const run = getCronRun(prompt._cronRunId!);
+    if (isolated) expect(dbListSessionChatSubscriptions(sessionKey)).toHaveLength(mode === "detached" ? 1 : 0);
+    if (missing && !silent) {
+      expect(run).toMatchObject({
+        turn_status: "ok",
+        status: "error",
+        delivery_status: "dropped",
+        delivery_reason: "missing_target",
+      });
+      expect(dbGetCronJob(job.id)).toMatchObject({ lastStatus: "error", lastDeliveryReason: "missing_target" });
+      expect(dbGetCronJob(job.id)?.nextRunAt).toBeUndefined();
+    } else if (silent) {
+      expect(run).toMatchObject({ turn_status: "ok", status: "ok", delivery_status: null });
+    } else {
+      expect(publications[0]).toMatchObject({
+        target: {
+          channel: target.channel,
+          canonicalChatId: target.canonicalChatId,
+          chatId: target.chatId,
+          instanceId: "main",
+          ...(threaded ? { threadId: target.threadId } : {}),
+        },
+        _cronDelivery: { runId: prompt._cronRunId, jobId: job.id },
+      });
+      if (mode === "same-output") {
+        const { claimChannelOutboundReceipt, recordChannelOutboundSent } = await import(
+          "../channels/outbound-receipts.js"
+        );
+        const reply = publications[0] as import("./message-types.js").ResponseMessage;
+        const ref = reply._cronDelivery!;
+        expect(run).toMatchObject({ turn_status: "ok", status: "pending", delivery_status: "pending" });
+        expect(JSON.parse(run!.pending_emits!)).toEqual([reply._emitId]);
+        expect(admittedIsolatedReply(ref.runId, job.id, sessionName)).toBeUndefined();
+        const claim = {
+          idempotencyKey: "fixture-key",
+          requestFingerprint: "fixture-hash",
+          owner: "sender",
+          jobId: "outgoing",
+          requestId: "request",
+          sessionName,
+          provider: "fixture",
+        };
+        recordCronDelivery(ref, sessionName, reply._emitId!, { status: "queued" }, [claim.jobId]);
+        claimChannelOutboundReceipt(claim);
+        expect(reconcileCronDelivery(ref.runId, 0)).toBeNull();
+        recordChannelOutboundSent({ ...claim, sentAt: Date.now() });
+        expect(reconcileCronDelivery(ref.runId, 0)).toMatchObject({ status: "ok", delivery_status: "delivered" });
+        expect(recordCronDelivery(ref, sessionName, reply._emitId!, { status: "delivered" })).toBeNull();
+        expect(reconcileCronDelivery(ref.runId, 0)).toBeNull();
+        // Replay the serialized prompt on a fresh worker after the terminal.
+        await playTurn(true);
+        expect(publications).toHaveLength(1);
+        expect(getCronRun(ref.runId)).toMatchObject({ status: "ok", delivery_status: "delivered" });
+      }
+    }
+  });
+
+  it("registers the exact cron reply before publication and never waits for deliberate silence", async () => {
+    const { dbCreateCronJob } = await import("../cron/cron-db.js");
+    const { admitCronRun, getCronRun } = await import("../cron/run-db.js");
+    updateSessionName(SESSION_KEY, SESSION_NAME);
+    const job = dbCreateCronJob({
+      name: "fixture",
+      schedule: { type: "every", every: 60_000 },
+      message: "check",
+      agentId: AGENT_ID,
+    });
+    const target = attachSpeakingOutputChat();
+    const publications: unknown[] = [];
+    for (const [runId, text] of [
+      ["quiet", "@@SILENT@@"],
+      ["visible", "fixture result"],
+    ] as const) {
+      admitCronRun(runId, job, SESSION_NAME, Date.now());
+      const prompt = { _cron: true, _jobId: job.id, _cronRunId: runId };
+      const streaming = makeStreamingSession({
+        agentMode: "active",
+        currentSource: target,
+        currentReplyTarget: target,
+        currentTurnProvenance: classifyTurnProvenance({ prompt }),
+      });
+      seedAdapterTrace(streaming, `turn-${runId}`);
+      natsEmitSpy?.mockImplementation(async (topic: string, data: unknown) => {
+        if (!topic.endsWith(".response")) return;
+        const reply = data as import("./message-types.js").ResponseMessage;
+        publications.push({
+          ref: reply._cronDelivery,
+          registered: JSON.parse(getCronRun(runId)?.pending_emits ?? "[]").includes(reply._emitId),
+        });
+      });
+      await runTraceLoop(
+        streaming,
+        makeRuntimeSession([
+          { type: "assistant.message", text },
+          { type: "turn.complete", providerSessionId: "provider-after", usage: { inputTokens: 1, outputTokens: 1 } },
+        ]),
+      );
+    }
+    expect(getCronRun("quiet")?.delivery_status).toBeNull();
+    expect(publications).toEqual([{ ref: { jobId: job.id, runId: "visible" }, registered: true }]);
+  });
+
+  it.each(["live", "recovered"] as const)(
+    "publishes once on a refused cron registration and never settles it as success (%s)",
+    async (path) => {
+      const { dbCreateCronJob, dbGetCronJob } = await import("../cron/cron-db.js");
+      const { admitCronRun, getCronRun, pendingCronTerminals } = await import("../cron/run-db.js");
+      const { CronRunner } = await import("../cron/runner.js");
+      updateSessionName(SESSION_KEY, SESSION_NAME);
+      const job = dbCreateCronJob({
+        name: "registration",
+        schedule: { type: "at", at: Date.now() },
+        message: "check",
+        agentId: AGENT_ID,
+        ownerPrincipal: "unknown",
+      });
+      const runId = "registration-refused";
+      admitCronRun(runId, job, SESSION_NAME, Date.now());
+      const target = attachSpeakingOutputChat();
+      const prompt = { _cron: true, _jobId: job.id, _cronRunId: runId };
+      const streaming = makeStreamingSession({
+        agentMode: "active",
+        currentSource: target,
+        currentReplyTarget: target,
+        currentTurnProvenance: classifyTurnProvenance({ prompt }),
+      });
+      seedAdapterTrace(streaming);
+      const publications: unknown[] = [];
+      const events: Array<{ topic: string; data: Record<string, unknown> }> = [];
+      natsEmitSpy?.mockImplementation(async (topic: string, data: unknown) => {
+        if (topic.endsWith(".response")) publications.push(data);
+      });
+      getDb().exec(`CREATE TEMP TRIGGER refuse_registration BEFORE UPDATE OF pending_emits ON cron_runs
+        WHEN NEW.pending_emits IS NOT NULL BEGIN SELECT RAISE(ABORT, 'simulated registration failure'); END`);
+      try {
+        await runTraceLoop(
+          streaming,
+          makeRuntimeSession([
+            { type: "assistant.message", text: "authorized fixture" },
+            { type: "turn.complete", providerSessionId: "provider-after", usage: { inputTokens: 1, outputTokens: 1 } },
+          ]),
+          {
+            safeEmit: async (topic, data) => {
+              if (topic.endsWith(".runtime") && data.type === "turn.complete") events.push({ topic, data });
+            },
+          },
+        );
+      } finally {
+        getDb().exec("DROP TRIGGER refuse_registration");
+      }
+      expect(publications).toHaveLength(1);
+      expect(publications[0]).toMatchObject({ response: "authorized fixture", target, _emitId: expect.any(String) });
+      expect(publications[0]).not.toHaveProperty("_cronDelivery");
+      expect(getCronRun(runId)?.pending_emits).toBeNull();
+      expect(events).toHaveLength(1);
+      expect(events[0]!.data._cronDeliveryIssue).toBe("unconfirmed");
+      expect(pendingCronTerminals()).toEqual([
+        expect.objectContaining({ runId, kind: "complete", deliveryIssue: "unconfirmed" }),
+      ]);
+      const runner = new CronRunner();
+      if (path === "recovered") {
+        // Run only the recovery pass. No scheduler, subscriptions or dispatch.
+        runner["running"] = true;
+        await runner["reconcileTurnOutcomes"]();
+        runner["running"] = false;
+      } else {
+        await runner.handleRuntimeEvent(events[0]!);
+      }
+      expect(getCronRun(runId)).toMatchObject({
+        turn_status: "ok",
+        delivery_status: "unknown",
+        delivery_reason: "unconfirmed",
+        status: "error",
+      });
+      await runner.handleRuntimeEvent(events[0]!);
+      expect(dbGetCronJob(job.id)).toMatchObject({
+        lastStatus: "error",
+        lastError: "Response delivery unknown (unconfirmed)",
+      });
+      expect(dbGetCronJob(job.id)?.nextRunAt).toBeUndefined();
+      expect(publications).toHaveLength(1);
+    },
+  );
+
+  it.each(["source", "declared", "headless", "suppressed", "silent"] as const)(
+    "distinguishes an unresolved cron destination from intentional absence of a reply (%s)",
+    async (mode) => {
+      const { dbCreateCronJob } = await import("../cron/cron-db.js");
+      const { admitCronRun, getCronRun } = await import("../cron/run-db.js");
+      const { CronRunner } = await import("../cron/runner.js");
+      updateSessionName(SESSION_KEY, SESSION_NAME);
+      const job = dbCreateCronJob({
+        name: "destination",
+        schedule: { type: "every", every: 60_000 },
+        message: "check",
+        agentId: AGENT_ID,
+        ownerPrincipal: "unknown",
+      });
+      const runId = "destination";
+      admitCronRun(runId, job, SESSION_NAME, Date.now());
+      const prompt = { _cron: true, _jobId: job.id, _cronRunId: runId, _cronReplyExpected: mode === "declared" };
+      const streaming = makeStreamingSession({
+        agentMode: "active",
+        currentSource: mode === "headless" || mode === "declared" ? undefined : source,
+        suppressChatEmit: mode === "suppressed",
+        currentTurnAuthority: pickRuntimeTurnAuthorityEnvelope(prompt),
+        currentTurnProvenance: classifyTurnProvenance({ prompt }),
+      });
+      seedAdapterTrace(streaming);
+      const runner = new CronRunner();
+      const publications: unknown[] = [];
+      natsEmitSpy?.mockImplementation(async (topic: string, data: unknown) => {
+        if (topic.endsWith(".response")) publications.push(data);
+      });
+      await runTraceLoop(
+        streaming,
+        makeRuntimeSession([
+          { type: "assistant.message", text: mode === "silent" ? "@@SILENT@@" : "fixture result" },
+          { type: "turn.complete", providerSessionId: "provider-after", usage: { inputTokens: 1, outputTokens: 1 } },
+        ]),
+        {
+          safeEmit: async (topic, data) => {
+            if (topic.endsWith(".runtime")) await runner.handleRuntimeEvent({ topic, data });
+          },
+        },
+      );
+      expect(publications).toHaveLength(0);
+      const lost = mode === "source" || mode === "declared";
+      expect(getCronRun(runId)).toMatchObject({
+        turn_status: "ok",
+        status: lost ? "error" : "ok",
+        delivery_status: lost ? "dropped" : null,
+        delivery_reason: lost ? "missing_target" : null,
+      });
+    },
+  );
 
   it("keeps the turn-start reply target when subscriptions change mid-turn", async () => {
     const attachedSource = attachSpeakingOutputChat();
@@ -4979,6 +5725,96 @@ describe("runtime session trace instrumentation", () => {
     expect(listSessionEventsForTest(SESSION_KEY).some((event) => event.eventType === "turn.failed")).toBe(false);
   });
 
+  it.each([false, true])(
+    "B7 preserves watchdog notice origin through credential hold beside a human (inherited task=%s)",
+    async (inherited) => {
+      resetInactivityRecoveryBudget(SESSION_NAME);
+      const previous = process.env.RAVI_RUNTIME_PROVIDER_INACTIVITY_MS;
+      process.env.RAVI_RUNTIME_PROVIDER_INACTIVITY_MS = "1000";
+      const result = inherited
+        ? { prompt: "human reply", source }
+        : { prompt: "background result", deliveryBarrier: "after_response" as const };
+      const fallback = resolveRuntimePromptSource(result, {
+        ...makeSession(),
+        lastChannel: source.channel,
+        lastAccountId: source.accountId,
+        lastTo: source.chatId,
+      });
+      expect(fallback?.chatId).toBe(source.chatId);
+      const streaming = makeStreamingSession({
+        agentMode: "active",
+        currentSource: fallback,
+        currentTaskBarrierTaskId: inherited ? "active-task" : undefined,
+        failureNoticeSource: failureNoticeSource(result) ?? null,
+      });
+      seedAdapterTrace(streaming, "watchdog-internal-result");
+      const stash = new Map<string, RuntimeUserMessage[]>();
+      try {
+        await runTraceLoop(
+          streaming,
+          makeRuntimeSessionThenHang([
+            { type: "tool.started", toolUse: { id: "internal-call", name: "lookup", input: {} } },
+            { type: "tool.completed", toolUseId: "internal-call", toolName: "lookup", content: "ok" },
+          ]),
+          { stashedMessages: stash },
+        );
+      } finally {
+        if (previous === undefined) delete process.env.RAVI_RUNTIME_PROVIDER_INACTIVITY_MS;
+        else process.env.RAVI_RUNTIME_PROVIDER_INACTIVITY_MS = previous;
+      }
+      const continuation = stash.get(SESSION_NAME)![0]!;
+      expect(continuation.message.content).toContain("Inatividade");
+      const person = { ...source, chatId: "other-conversation" };
+      const targets: unknown[] = [];
+      natsEmitSpy?.mockImplementation(async (topic: string, data: unknown) => {
+        if (topic.endsWith(".response")) targets.push((data as { target: unknown }).target);
+      });
+      configStore.refresh();
+      const cfg = configStore.getConfig();
+      const config = spyOn(configStore, "getConfig").mockReturnValue({
+        ...cfg,
+        defaultAgent: "main",
+        agents: { main: makeAgent({ provider: "claude", model: "sonnet" }) },
+      });
+      const build = spyOn(requestBuilder, "buildRuntimeStartRequest").mockImplementation(async () => {
+        throw new RuntimeCredentialUnavailableError({
+          message: "No usable credential",
+          selection: { runtimeProvider: "claude", model: "sonnet", agentId: "main" },
+          outage: { kind: "usage_limit" },
+          now: Date.now(),
+        });
+      });
+      let held = false;
+      try {
+        await startRuntimeSession({
+          sessionName: "main",
+          prompt: { prompt: "restart", _resumeStashedMessages: true, _agentId: "main" },
+          configModel: "sonnet",
+          instanceId: "test",
+          streamingSessions: new Map(),
+          stashedMessages: new Map([
+            ["main", [continuation, createQueuedRuntimeUserMessage({ prompt: "hello", source: person })]],
+          ]),
+          safeEmit: async () => {},
+          drainPendingStarts: () => {},
+          holdForRuntimeCredential: () => {
+            held = true;
+            return true;
+          },
+          crashRecovery,
+        });
+        expect(held).toBe(true);
+        expect(targets).toHaveLength(inherited ? 2 : 1);
+        expect(targets).toContainEqual(expect.objectContaining(person));
+        expect(failureNoticeSource(continuation.launchPrompt!)).toEqual(inherited ? source : undefined);
+      } finally {
+        build.mockRestore();
+        config.mockRestore();
+      }
+    },
+    15000,
+  );
+
   it("stops retrying and says so once inactivity recovery is exhausted", async () => {
     const previousTimeout = process.env.RAVI_RUNTIME_PROVIDER_INACTIVITY_MS;
     process.env.RAVI_RUNTIME_PROVIDER_INACTIVITY_MS = "1000";
@@ -6247,6 +7083,121 @@ describe("runtime session trace instrumentation", () => {
     });
   });
 
+  it("settles an interrupted cron once when the response after completed tools throws", async () => {
+    const { dbCreateCronJob } = await import("../cron/cron-db.js");
+    const { admitCronRun, getCronRun, pendingCronTerminals, settleCronRun } = await import("../cron/run-db.js");
+    const { CronRunner } = await import("../cron/runner.js");
+    updateSessionName(SESSION_KEY, SESSION_NAME);
+    const job = dbCreateCronJob({
+      name: "interrupted",
+      schedule: { type: "every", every: 60_000 },
+      message: "cron input",
+      agentId: AGENT_ID,
+    });
+    const runId = "interrupted-admission";
+    admitCronRun(runId, job, SESSION_NAME, Date.now());
+    const prompt = { prompt: job.message, source, _agentId: AGENT_ID, _cron: true, _jobId: job.id, _cronRunId: runId };
+    const active = createQueuedRuntimeUserMessage(prompt);
+    const successor = createQueuedRuntimeUserMessage({ prompt: "next", source, _agentId: AGENT_ID });
+    const streaming = makeStreamingSession({
+      agentMode: "active",
+      currentReplyTarget: source,
+      currentTurnProvenance: classifyTurnProvenance({ prompt }),
+      currentTurnPendingIds: [active.pendingId!],
+      pendingMessages: [active, successor],
+    });
+    seedAdapterTrace(streaming, "turn-cron-response-failure");
+    const failure = new Error("response transport unavailable");
+    natsEmitSpy?.mockImplementation(async (topic: string) => {
+      if (topic === `ravi.session.${SESSION_NAME}.response`) throw failure;
+    });
+    const runtime = makeRuntimeSession([
+      { type: "tool.started", toolUse: { id: "read", name: "Read", input: { path: "README.md" } } },
+      { type: "tool.completed", toolUseId: "read", toolName: "Read", content: "ok" },
+      { type: "turn.interrupted" },
+    ]);
+    const stash = new Map<string, RuntimeUserMessage[]>();
+    const events: Array<{ topic: string; data: Record<string, unknown> }> = [];
+    await expect(
+      runTraceLoop(streaming, runtime, {
+        stashedMessages: stash,
+        restartStashedSession: async () => {},
+        safeEmit: async (topic, data) => {
+          if (topic.endsWith(".runtime") && data.type === "turn.interrupted") events.push({ topic, data });
+        },
+      }),
+    ).rejects.toThrow(failure);
+    expect(stash.get(SESSION_NAME)?.map((item) => item.pendingId)).toEqual([successor.pendingId]);
+    expect(events).toHaveLength(1);
+    expect(events[0]!.data.turnReplayed).not.toBe(true);
+    expect(pendingCronTerminals()).toEqual([
+      expect.objectContaining({ runId, jobId: job.id, sessionName: SESSION_NAME, kind: "interrupted" }),
+    ]);
+    await new CronRunner().handleRuntimeEvent(events[0]!);
+    expect(getCronRun(runId)?.status).toBe("error");
+    expect(pendingCronTerminals()).toEqual([]);
+    expect(settleCronRun(runId, SESSION_NAME, { lastStatus: "ok" })).toBeNull();
+    expect(getCronRun(runId)?.status).toBe("error");
+  });
+
+  it.each(["stream", "provider", "transport", "successor-only"] as const)(
+    "settles an interrupted cron only when its own input will not continue (%s)",
+    async (path) => {
+      const message = (prompt: string) =>
+        createQueuedRuntimeUserMessage({
+          prompt,
+          deliveryBarrier: "after_tool",
+          source,
+          _agentId: AGENT_ID,
+        });
+      const original = message("cron input");
+      const successor = message("independent input");
+      const replay = path !== "successor-only";
+      const streaming = makeStreamingSession({
+        currentTurnProvenance: classifyTurnProvenance({
+          prompt: { _cron: true, _jobId: "job", _cronRunId: "admission" },
+        }),
+        currentTurnPendingIds: [original.pendingId!],
+        pendingMessages: [original, successor],
+        currentTurnToolStarted: !replay,
+        toolRunning: false,
+      });
+      seedAdapterTrace(streaming, "turn-cron-interrupt");
+      const runtime =
+        path === "provider"
+          ? makeRuntimeSession([{ type: "turn.interrupted" }])
+          : path === "transport"
+            ? makeRuntimeSession([
+                {
+                  type: "turn.failed",
+                  error: "Codex CLI exited without a terminal event (code 0)",
+                  recoverable: true,
+                  failureKind: "transport",
+                },
+              ])
+            : makeRuntimeSession([]);
+      const replayed: boolean[] = [];
+      const stash = new Map<string, RuntimeUserMessage[]>();
+      await runTraceLoop(streaming, runtime, {
+        stashedMessages: stash,
+        restartStashedSession: async () => {},
+        safeEmit: async (topic, data) => {
+          if (topic.endsWith(".runtime") && data.type === "turn.interrupted") replayed.push(data.turnReplayed === true);
+        },
+      });
+      expect(replayed).toEqual([replay]);
+      const receipts = listSessionEventsForTest(SESSION_KEY).filter(
+        (event) => event.eventType === "cron.turn_terminal",
+      );
+      expect(receipts.map((event) => event.status)).toEqual(replay ? [] : ["interrupted"]);
+      if (path !== "provider") {
+        expect(stash.get(SESSION_NAME)?.map((item) => item.pendingId)).toEqual(
+          replay ? [original.pendingId, successor.pendingId] : [successor.pendingId],
+        );
+      }
+    },
+  );
+
   it("replays a pending user turn when the provider stream closes without a terminal event before tools", async () => {
     const queued = createQueuedRuntimeUserMessage({
       prompt: "received from slack",
@@ -6594,6 +7545,7 @@ describe("runtime session trace instrumentation", () => {
     await runTraceLoop(streaming, makeRuntimeSession([]), {
       stashedMessages,
       restartStashedSession: async (input) => {
+        expect(input.cutProvider).toBe(PROVIDER);
         restartRequests.push({ sessionName: input.sessionName, reason: input.reason });
       },
     });
@@ -6673,70 +7625,143 @@ describe("runtime session trace instrumentation", () => {
     expect(restartRequests).toEqual([{ sessionName: SESSION_NAME, reason: "runtime_event_loop_closed" }]);
   });
 
-  it("records exhausted recovery and publishes only a generic user-facing notice", async () => {
-    const alerts: RuntimeRecoveryExhaustedAlertInput[] = [];
-    const runtimeEvents: Array<{ topic: string; data: Record<string, unknown> }> = [];
-    const responses: Array<{ topic: string; data: Record<string, unknown> }> = [];
-    const emitSpy = spyOn(nats, "emit").mockImplementation(async (topic: string, data: Record<string, unknown>) => {
-      if (topic.endsWith(".response")) responses.push({ topic, data });
-    });
-    const dispatcher = new RuntimeSessionDispatcher({
-      instanceId: "trace-test",
-      maxConcurrentSessions: 10,
-      interactiveReservedSessions: 0,
-      safeEmit: async (topic, data) => {
-        runtimeEvents.push({ topic, data });
-      },
-      notifyRuntimeRecoveryExhausted: async (input) => {
-        alerts.push(input);
-      },
-      getConfigModel: () => MODEL,
-      crashRecovery,
-    });
-    dispatcher.stashedMessages.set(SESSION_KEY, [
-      createQueuedRuntimeUserMessage({
-        prompt: "retry this turn",
-        source,
-        _agentId: AGENT_ID,
-        _runtimeProviderId: PROVIDER,
-      }),
-    ]);
+  it.each([true, false])(
+    "records exhausted recovery and notifies only original human requests (human=%s)",
+    async (human) => {
+      const alerts: RuntimeRecoveryExhaustedAlertInput[] = [];
+      const runtimeEvents: Array<{ topic: string; data: Record<string, unknown> }> = [];
+      const responses: Array<{ topic: string; data: Record<string, unknown> }> = [];
+      const emitSpy = spyOn(nats, "emit").mockImplementation(async (topic: string, data: Record<string, unknown>) => {
+        if (topic.endsWith(".response")) responses.push({ topic, data });
+      });
+      const dispatcher = new RuntimeSessionDispatcher({
+        instanceId: "trace-test",
+        maxConcurrentSessions: 10,
+        interactiveReservedSessions: 0,
+        safeEmit: async (topic, data) => {
+          runtimeEvents.push({ topic, data });
+        },
+        notifyRuntimeRecoveryExhausted: async (input) => {
+          alerts.push(input);
+        },
+        getConfigModel: () => MODEL,
+        crashRecovery,
+      });
+      dispatcher.stashedMessages.set(SESSION_KEY, [
+        createQueuedRuntimeUserMessage({
+          prompt: "retry this turn",
+          ...(!human ? { _jobOutcome: { jobId: "job", status: "done" } } : {}),
+          source,
+          _agentId: AGENT_ID,
+          _runtimeProviderId: PROVIDER,
+        }),
+      ]);
 
-    let starts = 0;
-    dispatcher.startStreamingSession = async () => {
-      starts++;
-    };
-    const recovery = dispatcher as unknown as {
-      restartStashedSession(sessionName: string, reason: string): Promise<void>;
-    };
+      let starts = 0;
+      dispatcher.startStreamingSession = async () => {
+        starts++;
+      };
+      const recovery = dispatcher as unknown as {
+        restartStashedSession(sessionName: string, reason: string): Promise<void>;
+      };
 
+      try {
+        await recovery.restartStashedSession(SESSION_KEY, "runtime_event_loop_closed");
+        await recovery.restartStashedSession(SESSION_KEY, "runtime_event_loop_closed");
+        await recovery.restartStashedSession(SESSION_KEY, "runtime_event_loop_closed");
+      } finally {
+        emitSpy.mockRestore();
+      }
+
+      const suppression = listSessionEventsForTest(SESSION_KEY).find(
+        (event) => event.eventType === "dispatch.restart_suppressed",
+      );
+      expect(starts).toBe(2);
+      expect(responses).toHaveLength(human ? 1 : 0);
+      if (human)
+        expect(responses[0]?.data.response).toBe(
+          `${PERSON_FAILURE_PREFIX}${PERSON_FAILURE_SENTENCES.recoveryExhausted}`,
+        );
+      expect(dispatcher.stashedMessages.has(SESSION_KEY)).toBe(true);
+      expect(alerts).toHaveLength(1);
+      expect(runtimeEvents).toHaveLength(1);
+      expect(suppression).toMatchObject({
+        status: "blocked",
+        payloadJson: {
+          reason: "runtime_event_loop_closed",
+          restartAttempts: 2,
+          stashedQueueSize: 1,
+          resumeStashedMessages: true,
+          userResponseSuppressed: true,
+        },
+      });
+    },
+  );
+
+  it.each([true, false])("renews exhausted recovery only after a visible answer (bound provider=%s)", async (bound) => {
+    const target = attachSpeakingOutputChat();
+    const responses: Record<string, unknown>[] = [];
+    const emit = spyOn(nats, "emit").mockImplementation(async (topic: string, data: Record<string, unknown>) => {
+      if (topic.endsWith(".response")) responses.push(data);
+    });
+    const exhaust = async (prompt: string) => {
+      const dispatcher = new RuntimeSessionDispatcher({
+        instanceId: "trace-test",
+        maxConcurrentSessions: 10,
+        interactiveReservedSessions: 0,
+        safeEmit: async () => {},
+        notifyRuntimeRecoveryExhausted: async () => {},
+        getConfigModel: () => MODEL,
+        crashRecovery,
+      });
+      const input = createQueuedRuntimeUserMessage({ prompt, source: target, _agentId: AGENT_ID });
+      expect(input.launchPrompt?._runtimeProviderId).toBeUndefined();
+      dispatcher.stashedMessages.set(SESSION_KEY, [input]);
+      dispatcher.startStreamingSession = async () => {};
+      const recovery = dispatcher as unknown as {
+        restartStashedSession(sessionName: string, reason: string, options: { cutProvider?: string }): Promise<void>;
+      };
+      for (let i = 0; i < 3; i++) {
+        await recovery.restartStashedSession(
+          SESSION_KEY,
+          "runtime_event_loop_closed",
+          bound ? { cutProvider: PROVIDER } : {},
+        );
+      }
+      expect(dispatcher.stashedMessages.get(SESSION_KEY)).toContain(input);
+    };
+    const warning = PERSON_FAILURE_PREFIX + PERSON_FAILURE_SENTENCES.recoveryExhausted;
     try {
-      await recovery.restartStashedSession(SESSION_KEY, "runtime_event_loop_closed");
-      await recovery.restartStashedSession(SESSION_KEY, "runtime_event_loop_closed");
-      await recovery.restartStashedSession(SESSION_KEY, "runtime_event_loop_closed");
-    } finally {
-      emitSpy.mockRestore();
-    }
+      await exhaust("first");
+      expect(responses.map((r) => r.response)).toEqual([warning]);
+      expect(responses[0]?._emitId).toBeString();
+      observeFailureNoticeDelivery({ emitId: responses[0]?._emitId, status: "delivered" });
+      expect(trackFailureRecovery(PROVIDER, { ...target, accountId: "another" }, "other-account", true)).toBe(false);
+      expect(trackFailureRecovery(PROVIDER, { ...target, threadId: "another" }, "other-thread", true)).toBe(false);
+      if (bound) expect(trackFailureRecovery("different-provider", target, "other-provider", true)).toBe(false);
+      await exhaust("same outage");
+      expect(responses).toHaveLength(1);
 
-    const suppression = listSessionEventsForTest(SESSION_KEY).find(
-      (event) => event.eventType === "dispatch.restart_suppressed",
-    );
-    expect(starts).toBe(2);
-    expect(responses).toHaveLength(1);
-    expect(responses[0]?.data.response).toBe(`${PERSON_FAILURE_PREFIX}${PERSON_FAILURE_SENTENCES.recoveryExhausted}`);
-    expect(dispatcher.stashedMessages.has(SESSION_KEY)).toBe(true);
-    expect(alerts).toHaveLength(1);
-    expect(runtimeEvents).toHaveLength(1);
-    expect(suppression).toMatchObject({
-      status: "blocked",
-      payloadJson: {
-        reason: "runtime_event_loop_closed",
-        restartAttempts: 2,
-        stashedQueueSize: 1,
-        resumeStashedMessages: true,
-        userResponseSuppressed: true,
-      },
-    });
+      const streaming = makeStreamingSession({
+        agentMode: "active",
+        currentSource: target,
+        failureNoticeSource: target,
+      });
+      seedAdapterTrace(streaming, "answer-between-outages");
+      await runTraceLoop(
+        streaming,
+        makeRuntimeSession([{ type: "assistant.message", text: "Resolved" }, makeClaudeTurnComplete("answered")]),
+      );
+      expect(responses.map((r) => r.response)).toEqual([warning, "Resolved"]);
+      await exhaust("before delivery");
+      expect(responses).toHaveLength(2);
+      observeFailureNoticeDelivery({ emitId: responses[1]?._emitId, status: "delivered", target });
+      await exhaust("new outage");
+      expect(responses.map((r) => r.response)).toEqual([warning, "Resolved", warning]);
+      expect(responses[2]?._emitId).not.toBe(responses[0]?._emitId);
+    } finally {
+      emit.mockRestore();
+    }
   });
 
   it("closes the provider handle and event iterator when the host session is aborted", async () => {
@@ -7121,107 +8146,78 @@ describe("runtime session trace instrumentation", () => {
     expect(responses).toEqual([operator ? `${sentence}\nCausa: ${rawError}\nTurno: turn-operator-failure` : sentence]);
   });
 
-  it("deduplicates user-facing provider session limit failures within the same reset window", () => {
-    const now = new Date("2026-06-16T15:56:00-03:00").getTime();
-    const scope = "codex:whatsapp:main:120363424772797713@g.us";
-    const error = "You've hit your session limit - resets 4:20pm (America/Sao_Paulo)";
-
-    const classified = classifyUserFacingRuntimeLimitFailure(error, now);
-    expect(classified?.kind).toBe("session_limit");
-    expect(classified?.windowKey).toContain("4:20pm");
-    expect(classified?.expiresAt ?? 0).toBeGreaterThan(now);
-
-    expect(shouldSuppressUserFacingRuntimeLimitFailure({ error, scope, now }).suppressed).toBe(false);
-    expect(shouldSuppressUserFacingRuntimeLimitFailure({ error, scope, now: now + 1_000 }).suppressed).toBe(true);
-    expect(
-      shouldSuppressUserFacingRuntimeLimitFailure({
-        error: "You've hit your session limit - resets 5:20pm (America/Sao_Paulo)",
-        scope,
-        now: now + 2_000,
-      }).suppressed,
-    ).toBe(false);
-    expect(
-      shouldSuppressUserFacingRuntimeLimitFailure({
-        error,
-        scope: "codex:whatsapp:main:other-chat",
-        now: now + 3_000,
-      }).suppressed,
-    ).toBe(false);
+  it("keeps an outage active after a silent turn and a failed answer delivery", async () => {
+    const target = attachSpeakingOutputChat();
+    const responses: Record<string, unknown>[] = [];
+    const emit = spyOn(nats, "emit").mockImplementation(async (topic: string, data: Record<string, unknown>) => {
+      if (topic.endsWith(".response")) responses.push(data);
+    });
+    const run = async (id: string, events: RuntimeEvent[]) => {
+      const streaming = makeStreamingSession({
+        agentMode: "active",
+        currentSource: target,
+        failureNoticeSource: target,
+      });
+      seedAdapterTrace(streaming, id);
+      await runTraceLoop(streaming, makeRuntimeSession(events));
+    };
+    const fail = (id: string) =>
+      run(id, [{ type: "turn.failed", error: "HTTP 503 Service unavailable", recoverable: false }]);
+    try {
+      await fail("start");
+      observeFailureNoticeDelivery({ emitId: responses[0]?._emitId, status: "delivered", target });
+      await run("silent", [{ type: "assistant.message", text: "@@SILENT@@" }, makeClaudeTurnComplete("silent")]);
+      await fail("still-down");
+      expect(responses).toHaveLength(1);
+      await run("lost", [{ type: "assistant.message", text: "lost" }, makeClaudeTurnComplete("lost")]);
+      expect(responses[1]?.response).toBe("lost");
+      observeFailureNoticeDelivery({ emitId: responses[1]?._emitId, status: "failed", target });
+      await fail("again");
+      expect(responses).toHaveLength(2);
+    } finally {
+      emit.mockRestore();
+    }
   });
 
-  it("does not deduplicate ordinary provider failures that mention limits", () => {
-    const scope = "codex:whatsapp:main:120363424772797713@g.us";
-    const error = "Tool output exceeded the size limit.";
-
-    expect(classifyUserFacingRuntimeLimitFailure(error)).toBeUndefined();
-    expect(shouldSuppressUserFacingRuntimeLimitFailure({ error, scope }).suppressed).toBe(false);
-    expect(shouldSuppressUserFacingRuntimeLimitFailure({ error, scope }).suppressed).toBe(false);
-  });
-
-  it("deduplicates provider transport failures inside their own 15 minute window", () => {
-    const now = new Date("2026-10-27T10:36:00-03:00").getTime();
-    const scope = "pi:slack:ravi-hil:C123";
-    const error = "Error: Connection error.";
-
-    const classified = classifyUserFacingRuntimeLimitFailure(error, now);
-    expect(classified?.kind).toBe("transport");
-    expect(classified?.expiresAt).toBe(now + 15 * 60_000);
-
-    expect(shouldSuppressUserFacingRuntimeLimitFailure({ error, scope, now }).suppressed).toBe(false);
-    expect(shouldSuppressUserFacingRuntimeLimitFailure({ error, scope, now: now + 60_000 }).suppressed).toBe(true);
-    expect(shouldSuppressUserFacingRuntimeLimitFailure({ error, scope, now: now + 16 * 60_000 }).suppressed).toBe(
-      false,
-    );
-    expect(
-      shouldSuppressUserFacingRuntimeLimitFailure({
-        error,
-        scope: "pi:slack:ravi-hil:C999",
-        now: now + 1_000,
-      }).suppressed,
-    ).toBe(false);
-  });
-
-  it("deduplicates transport failures that differ only in endpoint details", () => {
-    const now = new Date("2026-10-27T10:36:00-03:00").getTime();
-    const scope = "pi:slack:ravi-hil:C123";
-
-    expect(
-      shouldSuppressUserFacingRuntimeLimitFailure({
-        error: "Error: connect ECONNREFUSED 127.0.0.1:443",
-        scope,
-        now,
-      }).suppressed,
-    ).toBe(false);
-    // Same outage, different port/endpoint text: still one unavailable notice.
-    expect(
-      shouldSuppressUserFacingRuntimeLimitFailure({
-        error: "Error: connect ECONNREFUSED 127.0.0.1:8443",
-        scope,
-        now: now + 60_000,
-      }).suppressed,
-    ).toBe(true);
-  });
-
-  it("keeps the session-limit window separate from the transport window", () => {
-    const now = new Date("2026-10-27T10:36:00-03:00").getTime();
-    const scope = "pi:slack:ravi-hil:C123";
-
-    const limit = classifyUserFacingRuntimeLimitFailure("You've hit your session limit - resets 4:20pm", now);
-    const transport = classifyUserFacingRuntimeLimitFailure("Error: Connection error.", now);
-
-    expect(limit?.kind).toBe("session_limit");
-    expect(transport?.kind).toBe("transport");
-    expect(transport?.expiresAt ?? 0).toBeLessThan(limit?.expiresAt ?? 0);
-    expect(
-      shouldSuppressUserFacingRuntimeLimitFailure({ error: "Error: Connection error.", scope, now }).suppressed,
-    ).toBe(false);
-    expect(
-      shouldSuppressUserFacingRuntimeLimitFailure({
-        error: "You've hit your session limit - resets 4:20pm",
-        scope,
-        now: now + 1_000,
-      }).suppressed,
-    ).toBe(false);
+  it("never leaks internal failures through the bound chat and never filters genuine assistant text", async () => {
+    const currentSource = attachSpeakingOutputChat();
+    const responses: unknown[] = [];
+    const emit = spyOn(nats, "emit").mockImplementation(async (topic: string, data: Record<string, unknown>) => {
+      if (topic.endsWith(".response")) {
+        responses.push(data.response);
+        observeFailureNoticeDelivery({ emitId: data._emitId, status: "delivered", target: currentSource });
+      }
+    });
+    const error = "HTTP 503 Service unavailable";
+    try {
+      for (const [index, origin] of [null, currentSource, currentSource, null].entries()) {
+        const streaming = makeStreamingSession({ agentMode: "active", currentSource, failureNoticeSource: origin });
+        seedAdapterTrace(streaming, "incident-" + index);
+        await runTraceLoop(streaming, makeRuntimeSession([{ type: "turn.failed", error, recoverable: false }]));
+      }
+      expect(responses).toHaveLength(1);
+      expect(listSessionEventsForTest(SESSION_KEY).filter((e) => e.eventType === "turn.failed")).toHaveLength(4);
+      const streaming = makeStreamingSession({
+        agentMode: "active",
+        currentSource,
+        failureNoticeSource: currentSource,
+      });
+      seedAdapterTrace(streaming, "incident-success");
+      await runTraceLoop(
+        streaming,
+        makeRuntimeSession([
+          { type: "assistant.message", text: String(responses[0]) },
+          makeClaudeTurnComplete("incident-ok"),
+        ]),
+      );
+      expect(responses).toHaveLength(2);
+      const next = makeStreamingSession({ agentMode: "active", currentSource, failureNoticeSource: currentSource });
+      seedAdapterTrace(next, "incident-next");
+      await runTraceLoop(next, makeRuntimeSession([{ type: "turn.failed", error, recoverable: false }]));
+      expect(responses).toHaveLength(3);
+    } finally {
+      emit.mockRestore();
+    }
   });
 
   it("times out active provider turns that stop emitting runtime events", async () => {
@@ -7464,15 +8460,33 @@ describe("runtime session trace instrumentation", () => {
     expect(terminal?.payloadJson).toMatchObject({ autoRecovered: false });
   });
 
-  it.each([{ capacity: true }, { capacity: false }])(
-    "retains cold-start recovery only for the same capacity request (capacity=$capacity)",
-    async ({ capacity }) => {
+  it.each([
+    { capacity: true, cancel: false },
+    { capacity: false, cancel: false },
+    { capacity: false, cancel: true },
+  ])(
+    "retains cold-start recovery until handoff and only retries the same capacity request (capacity=$capacity, cancel=$cancel)",
+    async ({ capacity, cancel }) => {
       const historyText = "Decided: status endpoint only, no deployment.";
       saveMessage(SESSION_NAME, "assistant", historyText);
       const prompt = { prompt: "implement status", source };
       const queued = createQueuedRuntimeUserMessage(prompt);
       const successor = createQueuedRuntimeUserMessage({ prompt: "next request", source });
       const streaming = makeStreamingSession({ pendingMessages: [queued] });
+      if (cancel) {
+        const discarded = createQueuedRuntimeUserMessage({
+          prompt: "cancel before yield",
+          source,
+          [bootstrapBinding]: {
+            original: prompt,
+            validate: () => {
+              if (streaming.currentCrashRecoveryAttemptId) throw new CancelledBootstrapInput("closed in preparation");
+            },
+          },
+        });
+        discarded.retainedSupplement = true;
+        streaming.pendingMessages.unshift(discarded);
+      }
       const { runtimeRequest } = await buildRuntimeStartRequest({
         runId: "run-capacity-recovery",
         sessionName: SESSION_NAME,
@@ -7505,6 +8519,12 @@ describe("runtime session trace instrumentation", () => {
         const first = await runtimeRequest.prompt.next();
         expect(first.value!.message.content).toContain(historyText);
         expect(first.value!.message.content).toContain("# Current Request\nimplement status");
+        if (cancel) {
+          expect(first.value!.message.content).not.toContain("cancel before yield");
+          expect(listSessionEventsForTest(SESSION_KEY).some((event) => event.eventType === "turn.interrupted")).toBe(
+            true,
+          );
+        }
         if (capacity) queued.providerCapacityRetry = { startedAt: Date.now(), retries: 1 };
         streaming.pendingMessages.push(successor);
         streaming.interrupted = true;
@@ -7537,6 +8557,7 @@ describe("runtime session trace instrumentation", () => {
 
   async function runCapacityScenario(
     options: {
+      restoredInput?: RuntimeUserMessage;
       failures?: number;
       beforeFailure?: RuntimeEvent[];
       failureEffectAttempt?: number;
@@ -7549,8 +8570,13 @@ describe("runtime session trace instrumentation", () => {
       wait?: (delayMs: number, signal: AbortSignal, streaming: RuntimeHostStreamingSession) => Promise<void>;
     } = {},
   ) {
-    const queued = createQueuedRuntimeUserMessage({ prompt: "capacity request", source, _agentId: AGENT_ID });
+    const queued =
+      options.restoredInput ??
+      createQueuedRuntimeUserMessage({ prompt: "capacity request", source, _agentId: AGENT_ID });
     const streaming = makeStreamingSession({
+      // A restored after_response input starts on an idle host. The generator
+      // marks the turn active when it actually begins its first pull.
+      ...(options.restoredInput ? { turnActive: false } : {}),
       pendingMessages: [queued],
       toolEffectFence: "provider_event_only",
       agentMode: "sentinel",
@@ -7613,7 +8639,9 @@ describe("runtime session trace instrumentation", () => {
         }
       })(),
     };
+    const stash = new Map<string, RuntimeUserMessage[]>();
     await runTraceLoop(streaming, handle, {
+      stashedMessages: stash,
       capacityRetryRuntime: {
         now: () => now,
         random: () => 0,
@@ -7627,7 +8655,7 @@ describe("runtime session trace instrumentation", () => {
         emitted.push({ topic, data });
       },
     });
-    return { attempts, waits, emitted, inputs, streaming, queued };
+    return { attempts, waits, emitted, inputs, streaming, queued, stash };
   }
 
   it("retries structured capacity once in the same session and completes the logical request", async () => {
@@ -7642,6 +8670,153 @@ describe("runtime session trace instrumentation", () => {
     ).toHaveLength(1);
     expect(getSession(SESSION_KEY)?.providerSessionId).toBe("capacity-thread");
   });
+
+  it.each(["alone", "successor", "after tool", "fatal tool"])(
+    "checks retry eligibility and duplicates for a restored continuation after structured refusal, %s",
+    async (mode) => {
+      updateSessionName(SESSION_KEY, SESSION_NAME);
+      const root = {
+        prompt: "first",
+        _turnOrigin: buildChannelTurnOrigin("session.bootstrap", { type: "agent", id: AGENT_ID }, "root-context"),
+      };
+      const receipt = preserveRejectedRuntimeStart({ key: "trace-root", sessionName: SESSION_NAME, prompt: root }).item
+        .id;
+      markLocalInboxItem(receipt, "done", { eventType: "resume_resumed", payload: { bootstrapPendingId: receipt } });
+      recordLocalInboxSystemEvent(receipt, "bootstrap_yielded", {
+        sessionKey: SESSION_KEY,
+        runId: "first",
+        pendingId: receipt,
+      });
+      const restartEpoch = "trace-capacity";
+      const now = Date.now();
+      dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: now });
+      dbRecordDaemonRestartSessionSnapshot({
+        restartEpoch,
+        sessionName: SESSION_NAME,
+        sessionKey: SESSION_KEY,
+        activity: "running",
+        nonIdle: true,
+        stoppedAt: now,
+        lastActivityAt: now,
+        metadata: { currentTurnPendingIds: [receipt] },
+        pendingMessages: [],
+      });
+      const wake = {
+        ...buildDaemonRestartResumePrompt({
+          restartEpoch,
+          sessionKey: SESSION_KEY,
+          reason: "test",
+          mode: "verify_continue",
+        }),
+        _turnOrigin: root._turnOrigin,
+        _agentId: AGENT_ID,
+      };
+      const dispatcher = new RuntimeSessionDispatcher({
+        instanceId: "trace-test",
+        maxConcurrentSessions: 10,
+        interactiveReservedSessions: 0,
+        safeEmit: async () => {},
+        notifyRuntimeRecoveryExhausted: async () => {},
+        getConfigModel: () => MODEL,
+        crashRecovery,
+        bootstrapState: () => "active",
+      });
+      const restore = () => dispatcher["prepareDaemonRestartResumePrompt"](SESSION_NAME, wake, getSession(SESSION_KEY));
+      try {
+        const restored = restore()!;
+        expect(restored.messages).toHaveLength(1);
+        const restoredInput = restored.messages[0]!;
+        if (mode === "fatal tool") {
+          const result = await runCapacityScenario({
+            restoredInput,
+            beforeFailure: [
+              { type: "tool.started", toolUse: { id: "bash-oom", name: "Bash", input: {} } },
+              {
+                type: "tool.completed",
+                toolUseId: "bash-oom",
+                toolName: "Bash",
+                content: "Command failed with exit code 137\nKilled",
+                isError: true,
+              },
+            ],
+          });
+          expect(result.emitted.some((entry) => entry.data.type === "tool.fatal")).toBe(true);
+          expect(result.inputs).toEqual([wake.prompt]);
+          expect(result.waits).toEqual([]);
+          expect(result.stash.get(SESSION_NAME) ?? []).toEqual([]);
+          expect(restore()).toBeNull();
+          return;
+        }
+        if (mode === "after tool") {
+          const result = await runCapacityScenario({
+            restoredInput,
+            beforeFailure: [{ type: "tool.started", toolUse: { id: "already-ran", name: "Read", input: {} } }],
+          });
+          expect(result.inputs).toEqual([wake.prompt]);
+          expect(result.waits).toEqual([]);
+          expect(result.emitted.find((entry) => entry.data.type === "turn.failed")?.data.error).toBe(
+            PROVIDER_CAPACITY_UNSAFE_MESSAGE,
+          );
+          expect(restore()).toBeNull();
+          expect(
+            getRecentHistory(SESSION_NAME, 20).filter((e) => e.role === "user" && e.content === wake.prompt),
+          ).toHaveLength(1);
+          return;
+        }
+        // A second copy might already be prepared when the winner reaches the adapter.
+        const concurrent = restore()!.messages[0]!;
+        const successor = createQueuedRuntimeUserMessage({
+          prompt: "independent successor",
+          deliveryBarrier: "after_response",
+        });
+        const withSuccessor = mode === "successor";
+        const result = await runCapacityScenario({
+          restoredInput,
+          successes: withSuccessor ? 2 : 1,
+          wait: async (_delay, _signal, streaming) => {
+            expect(restore()).toBeNull();
+            // Race a pre-prepared copy against the host's next pull.
+            streaming.pendingMessages.push(concurrent);
+            if (withSuccessor) streaming.pendingMessages.push(successor);
+            expect(isCurrentBootstrapInput(concurrent)).toBe(false);
+            expect(isCurrentBootstrapInput(restoredInput)).toBe(true);
+          },
+        });
+        expect(result.inputs).toEqual([
+          wake.prompt,
+          wake.prompt,
+          ...(withSuccessor ? [successor.message.content] : []),
+        ]);
+        expect(successor.providerCapacityRetry).toBeUndefined();
+        const dropped = listSessionEventsForTest(SESSION_KEY).filter(
+          (event) => event.eventType === "dispatch.bound_input_dropped",
+        );
+        expect(dropped).toHaveLength(1);
+        expect(dropped[0]?.payloadJson).toMatchObject({
+          pendingId: concurrent.pendingId,
+          dependency: receipt,
+          reason: "restart_input_already_delivered",
+        });
+        expect(result.waits).toEqual([500]);
+        expect(result.queued.providerCapacityRetry?.retries).toBe(1);
+        expect(result.emitted.filter((e) => e.data.type === "turn.complete")).toHaveLength(withSuccessor ? 2 : 1);
+        expect(
+          getRecentHistory(SESSION_NAME, 20).filter((e) => e.role === "user" && e.content === wake.prompt),
+        ).toHaveLength(1);
+        expect(restore()).toBeNull();
+        const row = getDb()
+          .prepare(
+            "SELECT COUNT(*) AS n FROM inbox_item_events WHERE item_id = ? AND event_type = 'bootstrap_restart_yielded'",
+          )
+          .get(receipt);
+        expect(row).toEqual({ n: 1 });
+        markLocalInboxItem(receipt, "archived");
+        expect(isCurrentBootstrapInput(restoredInput)).toBe(false);
+      } finally {
+        dispatcher.stopPoolReclaimer();
+      }
+    },
+  );
 
   it("bounds persistent capacity to three retries and preserves the failed provider session", async () => {
     const result = await runCapacityScenario({ failures: 20 });
@@ -7949,6 +9124,89 @@ describe("runtime session trace instrumentation", () => {
     expect(stashedMessages.size).toBe(0);
     expect(restarts).toEqual([]);
   });
+
+  it("ends the episode on an owned turn success and permits a fresh notice on the next rejection", async () => {
+    const prior = seedRuntimeCredentialAttempt("rcred_first");
+    const owner = { sessionKey: SESSION_KEY, agentId: AGENT_ID, runtimeProvider: PROVIDER, model: MODEL };
+    const reject = (turn: string) => {
+      recordRuntimeCredentialFailure(prior.credentialId, {
+        runtimeProvider: PROVIDER,
+        scope: "account",
+        source: "sdk-error",
+        kind: "quota_exhausted",
+        retryableByCredential: true,
+        confidence: "high",
+        resetAt: Date.now() + 60_000,
+      });
+      return beginQuotaEpisode(owner, prior.credentialId, turn)!;
+    };
+    const first = reject("first");
+    const peer = seedRuntimeCredentialAttempt("rcred_second");
+    expect(claimQuotaSwitch(first.episode, peer.credentialId)).toBe(true);
+    const streaming = makeStreamingSession({ quotaEpisodeId: first.episode, currentRuntimeCredential: peer });
+    seedAdapterTrace(streaming, "resumed");
+    await runTraceLoop(
+      streaming,
+      makeRuntimeSession([{ type: "assistant.message", text: "Resolved" }, makeClaudeTurnComplete("answered")]),
+    );
+    expect(getSessionTurn("resumed")?.status).toBe("complete");
+    expect(quotaEpisode(owner)).toBeNull();
+    expect(streaming.quotaEpisodeId).toBeUndefined();
+    const next = reject("second");
+    expect(next.episode).not.toBe(first.episode);
+    expect(claimQuotaSwitch(next.episode, peer.credentialId)).toBe(true);
+  });
+
+  it.each(["safe", "model change", "tool", "mutated", "uncertain"] as const)(
+    "account quota restarts only the safe cohort (%s)",
+    async (mode) => {
+      const messages = ["original", "successor"].map((prompt) =>
+        createQueuedRuntimeUserMessage({ prompt, deliveryBarrier: "after_response", source, _agentId: AGENT_ID }),
+      );
+      const streaming = makeStreamingSession({
+        pendingMessages: messages,
+        currentTurnPendingIds: [messages[0]!.pendingId!],
+        currentRuntimeCredential: seedRuntimeCredentialAttempt("rcred_quota_recovery"),
+        toolEffectFence: mode === "uncertain" ? "provider_event_only" : "host_write_ahead",
+      });
+      seedAdapterTrace(streaming, "quota-turn");
+      if (mode === "model change") streaming.currentModel = "other-model";
+      streaming.currentTurnToolStarted = mode === "tool";
+      streaming.currentTurnInputMutated = mode === "mutated";
+      const stash = new Map<string, RuntimeUserMessage[]>();
+      const restarts: string[] = [];
+      await runTraceLoop(
+        streaming,
+        makeRuntimeSession([
+          { type: "turn.failed", error: "account exhausted", rawEvent: { status: 429, code: "insufficient_quota" } },
+        ]),
+        {
+          stashedMessages: stash,
+          restartStashedSession: async ({ reason }) => {
+            restarts.push(reason);
+          },
+        },
+      );
+      if (mode === "safe" || mode === "model change") {
+        const owner = {
+          sessionKey: SESSION_KEY,
+          agentId: AGENT_ID,
+          runtimeProvider: PROVIDER,
+          model: streaming.currentModel,
+        };
+        expect(quotaEpisode(owner)?.turn_id).toBe("quota-turn");
+        if (mode === "model change") expect(quotaEpisode({ ...owner, model: MODEL })).toBeNull();
+        expect(restarts).toEqual(["runtime_credential_quota_exhausted"]);
+        expect(stash.get(SESSION_NAME)?.map((m) => [m.message.content, m.retainsInputCohort])).toEqual([
+          ["original", true],
+          ["successor", undefined],
+        ]);
+      } else {
+        expect(restarts).not.toContain("runtime_credential_quota_exhausted");
+        expect(stash.get(SESSION_NAME)?.some((m) => m.message.content === "original") ?? false).toBe(false);
+      }
+    },
+  );
 
   it("stashes the current turn and restarts after authentication failure before tools", async () => {
     const queued = createQueuedRuntimeUserMessage({
@@ -8500,19 +9758,26 @@ describe("runtime session trace instrumentation", () => {
     );
   });
 
-  it("does not auto-replay retryable credential failures after a tool started", async () => {
+  it.each([0, 1, 3])("emits the cron failure after a tool with %i queued successors", async (count) => {
     const queued = createQueuedRuntimeUserMessage({
       prompt: "do not replay after tool",
       deliveryBarrier: "after_tool",
       source,
       _agentId: AGENT_ID,
     });
+    const successors = Array.from({ length: count }, (_, i) =>
+      createQueuedRuntimeUserMessage({ prompt: "next " + i, deliveryBarrier: "after_response", _agentId: AGENT_ID }),
+    );
+    const provenance = classifyTurnProvenance({ prompt: { _cron: true, _jobId: "job", _cronRunId: "admission" } });
+    const emitted: unknown[] = [];
     const streaming = makeStreamingSession({
-      pendingMessages: [queued],
+      currentTurnProvenance: provenance,
+      pendingMessages: [queued, ...successors],
       currentTurnPendingIds: queued.pendingId ? [queued.pendingId] : [],
       currentRuntimeCredential: seedRuntimeCredentialAttempt("rcred_retry_after_tool"),
     });
     seedAdapterTrace(streaming, "turn-credential-no-replay");
+    const attemptId = streaming.currentCrashRecoveryAttemptId;
     const stashedMessages = new Map<string, RuntimeUserMessage[]>();
     const restartRequests: Array<{ sessionName: string; reason: string }> = [];
 
@@ -8531,11 +9796,11 @@ describe("runtime session trace instrumentation", () => {
         },
         {
           type: "turn.failed",
-          error: "rate limited",
+          error: count === 1 ? "authentication failed" : "rate limited",
           recoverable: true,
           rawEvent: {
             type: "error",
-            status: 429,
+            status: count === 1 ? 401 : 429,
             headers: {
               "retry-after": "2",
               "x-request-id": "req_after_tool",
@@ -8544,6 +9809,9 @@ describe("runtime session trace instrumentation", () => {
         },
       ]),
       {
+        safeEmit: async (topic, data) => {
+          if (topic.endsWith(".runtime") && data.type === "turn.failed") emitted.push(data._turnProvenance);
+        },
         stashedMessages,
         restartStashedSession: async (input) => {
           restartRequests.push({ sessionName: input.sessionName, reason: input.reason });
@@ -8551,8 +9819,14 @@ describe("runtime session trace instrumentation", () => {
       },
     );
 
-    expect(stashedMessages.get(SESSION_NAME)).toBeUndefined();
-    expect(restartRequests).toEqual([]);
+    expect(emitted).toEqual([provenance]);
+    const receipts = listSessionEventsForTest(SESSION_KEY).filter((event) => event.eventType === "cron.turn_terminal");
+    expect(receipts).toMatchObject([{ status: "failed", payloadJson: { attemptId } }]);
+    // The stream closes after failure. Only the independent successors restart.
+    expect(stashedMessages.get(SESSION_NAME)?.map((message) => message.pendingId) ?? []).toEqual(
+      successors.map((message) => message.pendingId),
+    );
+    expect(restartRequests).toEqual(count ? [{ sessionName: SESSION_NAME, reason: "runtime_event_loop_closed" }] : []);
     expect(getRuntimeCredentialHealth("rcred_retry_after_tool")?.lastRequestId).toBe("req_after_tool");
     const attempt = getDb()
       .prepare("SELECT status, completed_at FROM runtime_credential_attempts WHERE credential_id = ?")

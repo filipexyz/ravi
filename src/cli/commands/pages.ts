@@ -120,6 +120,7 @@ import {
   selectProjectDefaultHost,
   SHIP_LIVE_DATA_REFUSAL_LINES,
   SHIP_MEMBERS_BEST_EFFORT_FLAG,
+  type ShipLiveDataCheck,
   validateShipSourceInput,
   PAGES_UPLOAD_REMOTE_TIMEOUT_MS,
 } from "../../pages/ship.js";
@@ -138,7 +139,7 @@ import { sanitizePayloadInvalidMessage } from "../payload-error-message.js";
 import { readConfirmedSecret, type ConfirmedSecretInputOptions } from "../secret-input.js";
 import { artifactPublishReturnSchema, declareCommandReturns } from "./operational-return-schemas.js";
 
-export interface PagesCommandDeps extends PagesClientDeps, Pick<ArtifactPublishDeps, "fetch"> {
+export interface PagesCommandDeps extends PagesClientDeps, Pick<ArtifactPublishDeps, "fetch" | "nowMs"> {
   client?: ConsoleApiClient;
   getContext?: ConsoleScopeResolverDeps["getContext"];
   listProjects?: ConsoleScopeResolverDeps["listProjects"];
@@ -182,6 +183,10 @@ Theme and widgets (page kit):
   message) and nothing is uploaded. An older Console without the kit ships the
   HTML unchanged with warning KIT_UNAVAILABLE.
   ravi pages outdated lists routes shipped with an older theme or widget.
+
+Salas (ravi.salas.* in --uses):
+  Use private (default) or protected_link to require Pages sign-in.
+  --members-best-effort applies only to Bases.
 
 Live data (ravi.bases.* in --uses):
   Works only for signed-in org members on private or protected_link routes.
@@ -667,6 +672,7 @@ export class PagesCommands {
     execute?: boolean,
   ) {
     return runPagesCommand("pages ship", asJson, async () => {
+      const commandStartedAt = (this.deps.nowMs ?? Date.now)();
       const parsed = parseShipArgs(args, projectOption);
       const title = requireShipTitle(titleOption);
       const resolvedRoute = stringValue(route) ?? "/";
@@ -681,14 +687,13 @@ export class PagesCommands {
           `Host slug "${legacySlug}" is reserved. Prefixes ravi and ravi-* cannot be created from pages ship. Publish a route on the project default host instead.`,
         );
       }
-      // Refuse before any Console call: a public route never gets the Pages
-      // session that ravi.bases.* connectors require.
+      // Check declared ids before any Console call.
       const liveData = checkShipLiveData({
         membersBestEffort,
         uses: normalizedUses,
         visibility: normalizedVisibility,
       });
-      if (liveData.status === "refused") failShipLiveDataOnPublicRoute(liveData.basesUses, asJson);
+      if (liveData.status === "refused") failShipLiveData(liveData, asJson);
       const warnings = liveData.status === "overridden" ? [liveData.warning] : [];
       // Ship is the agent happy path and executes immediately. --execute stays
       // accepted so callers that still pass it keep working.
@@ -736,14 +741,13 @@ export class PagesCommands {
         // when the kit did not, it gets the pt-BR fallback.
         await ensureShipBodyLang(source, resolvedEntrypoint);
         const shipUses = mergePageUses(normalizedUses, kit.uses);
-        // Tags can add ravi.bases.* ids, so the public-route refusal runs again
-        // on the merged list, still before any upload.
+        // The kit can add ids. Check the merged list before upload.
         const kitLiveData = checkShipLiveData({
           membersBestEffort,
           uses: shipUses,
           visibility: normalizedVisibility,
         });
-        if (kitLiveData.status === "refused") failShipLiveDataOnPublicRoute(kitLiveData.basesUses, asJson);
+        if (kitLiveData.status === "refused") failShipLiveData(kitLiveData, asJson);
         if (kitLiveData.status === "overridden" && !warnings.includes(kitLiveData.warning)) {
           warnings.push(kitLiveData.warning);
         }
@@ -759,6 +763,8 @@ export class PagesCommands {
             ...(kit.presentation ? { presentation: kit.presentation } : {}),
             project: resolved.projectRef,
             publishToPages: true,
+            externalBudgetMs: PAGES_UPLOAD_REMOTE_TIMEOUT_MS,
+            externalBudgetStartedAt: commandStartedAt,
             route: resolvedRoute,
             site: slug,
             tool: "ravi pages ship",
@@ -851,6 +857,7 @@ export class PagesCommands {
     execute?: boolean,
   ) {
     return runPagesCommand("pages publish", asJson, async () => {
+      const commandStartedAt = (this.deps.nowMs ?? Date.now)();
       const parsed = parsePublishArgs(args, projectOption, siteOption);
       const normalizedVisibility = normalizePageVisibility(visibility);
       const parsedArtifactVersion = artifactVersion ? parseInteger(artifactVersion, "--artifact-version") : undefined;
@@ -900,6 +907,8 @@ export class PagesCommands {
           console: consoleUrl,
           tool: "ravi pages publish",
           publishToPages: true,
+          externalBudgetMs: PAGES_UPLOAD_REMOTE_TIMEOUT_MS,
+          externalBudgetStartedAt: commandStartedAt,
           json: asJson,
         },
         this.deps,
@@ -2443,6 +2452,8 @@ function artifactInputToCloudError(error: unknown): unknown {
  * CloudAuthError funnel untouched.
  */
 function failPagesNotFoundFromConsole(op: string, error: CloudAuthError, asJson?: boolean): void {
+  // A Console 402 is a plan, payment or project limit: its own typed error, never read for a "not found" shape.
+  if (error.code === "CONSOLE_PAYMENT_REQUIRED") return;
   const message = error.message;
   const diagnostic = errorDiagnostic(error, { operation: op });
   // Pages lookup failures may name private hosts/routes. Keep the provider's
@@ -2685,29 +2696,31 @@ async function resolveShipHost(
   return { site: created.site, slug: convention };
 }
 
-/**
- * Exit 2 with the cause, the members fix, the outsiders fix and the override.
- * Every line is an issue: text output prints them under the headline, and the
- * remote CLI gateway keeps issues where it would replace a long message.
- */
-function failShipLiveDataOnPublicRoute(basesUses: string[], asJson: boolean | undefined): never {
-  const [headline] = SHIP_LIVE_DATA_REFUSAL_LINES;
-  contractFail("pages ship", "LIVE_DATA_PUBLIC_ROUTE", headline, {
-    ...{
-      asJson,
-      exitCode: CONTRACT_EXIT_USAGE,
-      details: {
-        retryable: false,
-        suggestedAction: `Drop --visibility to keep the route private for members, or ship a snapshot without ravi.bases.* in --uses for outsiders. Pass ${SHIP_MEMBERS_BEST_EFFORT_FLAG} only when every reader is an org member already signed in`,
-        basesUses,
+/** Keep each line short so the remote gateway preserves the reason and the remedy. */
+function failShipLiveData(refusal: Extract<ShipLiveDataCheck, { status: "refused" }>, asJson?: boolean): never {
+  const salas = "connector" in refusal;
+  const lines = salas
+    ? ([
+        "Refusing to ship: ravi.salas.* requires a signed-in Pages session. Nothing was uploaded or published.",
+        "Drop --visibility to keep the route private, or use --visibility protected_link.",
+      ] as const)
+    : SHIP_LIVE_DATA_REFUSAL_LINES;
+  const [headline, remedy] = lines;
+  const details = salas
+    ? { visibility: refusal.visibility, suggestedAction: remedy }
+    : {
+        basesUses: refusal.basesUses,
         visibility: "public",
         override: SHIP_MEMBERS_BEST_EFFORT_FLAG,
-        issues: SHIP_LIVE_DATA_REFUSAL_LINES.map((line) => ({
-          path: [],
-          code: "LIVE_DATA_PUBLIC_ROUTE",
-          message: line,
-        })),
-      },
+        suggestedAction: `Drop --visibility to keep the route private for members, or ship a snapshot without ravi.bases.* in --uses for outsiders. Pass ${SHIP_MEMBERS_BEST_EFFORT_FLAG} only when every reader is an org member already signed in`,
+      };
+  contractFail("pages ship", "LIVE_DATA_PUBLIC_ROUTE", headline, {
+    asJson,
+    exitCode: CONTRACT_EXIT_USAGE,
+    details: {
+      ...details,
+      retryable: false,
+      issues: lines.map((message) => ({ path: [], code: "LIVE_DATA_PUBLIC_ROUTE", message })),
     },
     diagnostic: errorDiagnostic(headline, { operation: "pages ship" }),
   });

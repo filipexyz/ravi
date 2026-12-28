@@ -10,15 +10,46 @@ normative: true
 
 # Regression checks
 
+In the descriptions below, prefix every ordinary `bun test` example with `python3 scripts/supervise-tests.py` as in the commands here. The two retained-evidence scripts have their own lifecycle.
+
 ```bash
-bun test src/db/schema-owner.test.ts src/router/state-boundary.test.ts src/test/ravi-state.test.ts
-bun test src/channels/outbound-publish-outbox.test.ts src/channels/slack/automatic-output-circuit.test.ts
-bun test src/cloud-agents/chat-routing.test.ts
-bun test src/channels/runner-state-boundary.test.ts
-bun test src/runtime/session-dispatcher.test.ts -t 'runtime recovery'
+# Disposable CI only. Review sessions use the static policy in CONTRIBUTING.md.
+# Shard 1: the storage fixture restores the outer directory and backend (also empty or absent).
+# Revocation and stale credentials report to a local spy under private file state.
+python3 scripts/supervise-tests.py bun --no-env-file test src/cloud-auth/storage.test.ts src/cloud-auth/client.test.ts
+# Shard 1: a failing test still restores the enclosing state (the check sits in afterAll, outside the expected failure).
+python3 scripts/supervise-tests.py bun --no-env-file test src/cloud-auth/fixture-cleanup.test.ts src/cloud-agents/client.test.ts
+# Shard 1: task documents use an explicit profile snapshot, so the default profile, plugin and workspace discovery are not read.
+python3 scripts/supervise-tests.py bun --no-env-file test src/tasks/task-doc.test.ts
+# Shard 3: the refresh lock sits under the isolated state while the mocked refresh runs.
+python3 scripts/supervise-tests.py bun --no-env-file test src/library/client-credentials.test.ts src/knowledge/client.test.ts
+# Shard 6
+python3 scripts/supervise-tests.py bun --no-env-file test src/cli/commands/tasks-profiles.test.ts
+# Shard 5
+python3 scripts/supervise-tests.py bun --no-env-file test src/nats-target.test.ts
+# Shard 4
+python3 scripts/supervise-tests.py bun --no-env-file test src/test/state-isolation.test.ts
+# Reject ordinary Bun tests without a supervisor in package scripts and CI.
+python3 scripts/supervise-tests.py bun test src/ci/test-discovery.test.ts
+# Inherited SIGCHLD ignored must preserve exit 17 and SIGKILL. Deep cleanup failure must preserve status.
+# Cancel both before and after leader exit. A helper must read its file on TERM and exit on escalation.
+# Also check two temporary roots, a group survivor without cancellation and a detached survivor on cancellation.
+# The survivor must read its file after supervisor exit. Unsupported platforms must diagnose retention.
+python3 scripts/check-test-supervisor.py
+# Linux proves SIGKILL cleanup. Two workers using different TMPDIRs must serialize shared schema access.
+python3 scripts/supervise-tests.py bun test src/db/schema-owner.test.ts src/db/schema-lock.test.ts src/router/state-boundary.test.ts src/test/ravi-state.test.ts
+python3 scripts/supervise-tests.py bun test src/channels/outbound-publish-outbox.test.ts src/channels/slack/automatic-output-circuit.test.ts
+python3 scripts/supervise-tests.py bun test src/cloud-agents/chat-routing.test.ts
+python3 scripts/supervise-tests.py bun test src/channels/runner-state-boundary.test.ts
+python3 scripts/supervise-tests.py bun test src/runtime/session-dispatcher.test.ts -t 'runtime recovery'
 RAVI_STATE_DIR="$(mktemp -d)" GITHUB_BASE_REF=dev bun src/ci/run-quality-gate.ts
 ```
 
+- The refresh lock lives under the isolated state while a simulated refresh runs, and is gone before that state is removed. `installRefreshLockProbe` (`src/test/cloud-auth-state.ts`) checks the inner lock exists and the outer one does not, inside the mocked `fetch` of `src/cloud-auth/client.test.ts`, `src/cloud-agents/client.test.ts`, `src/knowledge/client.test.ts` and `src/library/client-credentials.test.ts`, then verifies release before cleanup and that the outer sentinel survives.
+- `src/tasks/task-doc.test.ts` and `src/cli/commands/tasks-profiles.test.ts` restore the enclosing `RAVI_STATE_DIR` and backend through the shared hook. `task-doc.test.ts` also passes the profile snapshot explicitly when it writes TASK.md, so no discovery runs. `tasks-profiles.test.ts` writes no TASK.md: it isolates profile discovery with mocked plugins and a temporary working directory.
+- In `src/test/ravi-state.test.ts`, release an injected cold response after removing its disposable state. Repeat host prewarm and accounting with isolated snapshots under both observed directory prefixes. Verify zero fallback fetches, distinct prices and no directory after settlement. Reopen the same path after cleanup and require one injected fetch.
+- Force temporary directory creation to fail after acquisition, reacquire immediately, and verify null and mismatched cleanup leave the owner intact.
+- Run `bun scripts/test-direct-interrupted-retention.ts` in disposable CI. Require `networkDenied: []` even when every test passes.
 - Fake-home cleanup -> missing state -> `getSessionByName` fails before the guard and passes after it, without touching any real data. PR #768's fixture restoration remains integrated.
 - A subprocess representing the installed daemon opens fixture real state with no new env/confirmation flag when its actual PID/entrypoint match the fixture PM2 registry. Missing/mismatching identity refuses actionably.
 - `bun test src/daemon-stdin.test.ts` starts a private real PM2, removes only
@@ -52,6 +83,7 @@ RAVI_STATE_DIR="$(mktemp -d)" GITHUB_BASE_REF=dev bun src/ci/run-quality-gate.ts
 - Source/worktree opens through BridgeStore and the PR publication journal refuse the fake production path before file creation or directory preparation.
 - Two isolated handles initialized sequentially for the same component both complete successfully and publish one ready marker. This check does not establish exclusive ownership across concurrent daemon processes; that limitation remains accepted.
 - The daemon-to-channel snapshot exercises automatic-output reservation and outbox read/summary/retention APIs. Schema, schema version and markers remain identical; runtime configuration revision, trace-turn identity, thread health and terminal manifest tables remain usable after integration.
+- Run `bun test src/channels/queue-load.test.ts src/channels/outbound-publish-outbox.test.ts`. Check the pending count and oldest timestamp, the latest publication across statuses and indexed plans over 33,000 completed publications with and without optional local indexes.
 - With a ready router but either lazy component marker absent, channel startup refuses before NATS. Direct circuit and outbox APIs also refuse without creating or rebuilding tables.
 - Cached statement APIs switch between isolated states without cross-state reads/writes and refuse after state selection is removed.
 - Hardlinked legacy database, WAL and SHM sources each refuse before any file moves; all source bytes remain intact.
@@ -88,3 +120,7 @@ RAVI_STATE_DIR="$(mktemp -d)" GITHUB_BASE_REF=dev bun src/ci/run-quality-gate.ts
 - Run `bun test src/isolation/execution-plane.test.ts src/cli/remote-gateway.test.ts`: the host gateway probe retries, a missing socket is not retried, `EAGAIN`/`EWOULDBLOCK`, `ENOENT` with the path still present, and timeouts keep the gateway for a context key (and not for the installed operator), `refused` and `missing` stay `GATEWAY_REQUIRED` with the cause and `attempts`/`elapsedMs` in the message.
 - Run `RAVI_REQUIRE_PM2_TEST=1 bun test src/daemon-stdin.test.ts -t "earlier release"` with real PM2: a daemon registered with the earlier `ravi-pm2-stdin` wrapper under a `.bun` path runs in PM2's Bun container and is refused (`REAL_STATE_ACCESS_REFUSED`, `argv[1]` is not the bundle); `pm2 start` with the official arguments keeps the old entry and adds a second `ravi` beside it, which the removal leaves alone; `removeStaleDaemonRegistration` removes the stale entry by its `pm_id` while an operator app in a namespace called `ravi` survives; the official `/bin/sh` registration starts the bundle as `[bun, <bundle>, daemon, run]` and opens the fixture database; after `pm2 save`, `pm2 kill` and `pm2 resurrect` the official registration comes back, not the old one. A second case runs `ravi daemon start` itself over a pre-fence database with an earlier release's daemon and runner online: it fails naming the upgrade restart and both processes keep their pids. Run `bun test src/pm2.test.ts src/cli/commands/daemon.test.ts`: only `/bin/sh` is current, the wrapper is recreated even while its file exists, a snapshot without an interpreter is not judged, removal is by `pm_id`, more than one `ravi` entry removes nothing, a caller that may not remove (inside the daemon, pre-fence state) changes nothing, an entry that changed before the removal or a process named or namespaced as the id removes nothing, and a process that disappears with the removal is reported; `ravi daemon start` deletes an online wrapper registration by id before starting the official one with the predecessor's PATH, saves the PM2 list after the start, keeps a copy without the environment (directory 0700, file 0600), starts nothing when PM2 refuses the removal, removes nothing from inside the daemon tree or over a pre-fence database, and leaves an online `/bin/sh` registration alone.
 - `bun test src/router/state-boundary.test.ts` shows each refused runtime-role check with its reason and the re-registration (wrapper launch, PM2's Bun container from an old `ravi-pm2-stdin` registration, hand-made registration, wrong arguments, not listed, listed under another PID), a missing `pm2` named as `missing`, the registered daemon still accepted, and a non-runtime process keeping the plain refusal; a `daemon run` whose parent is not the PM2 manager gets the conditional hint and the warning against `pm2 delete` from agents; code outside an installed package gets no re-registration hint; malformed `args` still raise `REAL_STATE_ACCESS_REFUSED` with `(unreadable)`; no other `pm2_env` field, PATH or PM2_HOME appears; arguments are cut at 120 characters and six entries; removing the reason, dropping it from the message or treating ENOENT as `failed` fails the test.
+
+- `src/test/state-isolation.test.ts` uses an independent inventory for the default preload. Each marker alone, empty and populated, MUST prevent a synthetic child from entering the test even with explicit isolated state. The separate pre-launch check exercises a synthetic entry with all eight allowed names and rejects extra names. Include synthetic capability and broker configuration names.
+- Shard 4 runs `src/test/state-isolation.test.ts` against the real bunfig preload with one file and two distinct files in one process. For each marker alone, empty and synthetic, verify exit 1, the refusal on stderr, no marker name or value in output and no module or test-body writes from either file. In the same selections without markers, require exit 0, the chosen isolated state and exactly one module and test-body event per file, independent of file order.
+- In disposable CI, `src/nats-target.test.ts` invokes the preloaded launcher in test, CLI and helper modes against separate synthetic Git targets. Each entry must reach its own live JetStream, ignore target Bun configuration and leave no fixture state. Verify refusal before entry without preload, with turn context, a mismatched SHA, overlapping tools, an escaped path or a modified file. Exercise the source CLI with a synthetic contact and the follow broker test on a separate checkout of the CI commit. These CI contracts exercise candidate tooling. Reviewer execution still requires trusted base tooling.

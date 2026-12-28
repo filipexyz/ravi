@@ -156,7 +156,10 @@ This baseline is not enough for message edits or arbitrary prompt-history forks.
   usage, but MUST NOT overwrite a replacement's native state or context snapshot.
 - A turn that may still be re-run (a credential retry, the recovery of a turn
   that never ended) MUST be stashed together with every message queued behind
-  it, in queue order, so the restart around the retry reads the whole queue: a
+  it, in queue order. When the first input has `retainsInputCohort`, only
+  the leading retained cohort supplies the restart text, destination, actor,
+  approval and delivery barrier. This applies to all retained retries, including
+  credentials. Keep later inputs in the stash under their own authority. A
   `thread-send` instruction or an `after_response` follow-up that was already
   waiting is not lost. A superseded turn, and a turn that cannot be re-run,
   stash only their successors, with one exception: on the restart after a

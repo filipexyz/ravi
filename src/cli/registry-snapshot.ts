@@ -195,6 +195,7 @@ export function buildRegistry(classes: CommandClass[]): RegistrySnapshot {
       });
 
       const options: OptionRegistryEntry[] = optionsMeta
+        .filter((opt) => !opt.localOnly)
         .map((opt) => {
           const inferred = inferOptionSchema(opt);
           return {

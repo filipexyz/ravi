@@ -344,6 +344,7 @@ export function useNats(sessionName: string): UseNatsResult {
     (text: string) => {
       publishSessionPrompt(sessionName, {
         prompt: text,
+        _suppressFailureNotice: true,
         source: { channel: "tui", accountId: "", chatId: "" },
       }).catch(() => {
         // publish failed silently

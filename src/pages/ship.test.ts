@@ -203,6 +203,24 @@ describe("pages ship helpers", () => {
     }
   });
 
+  it("requires an authenticated route for Salas even with the Bases override", () => {
+    const salasUses = ["ravi.salas.agents.list", "ravi.salas.future.operation"];
+    const uses = ["ravi.bases.views.query", ...salasUses];
+    for (const visibility of ["public", "password", "unknown", ""]) {
+      for (const membersBestEffort of [false, true]) {
+        expect(checkShipLiveData({ uses, visibility, membersBestEffort })).toEqual({
+          status: "refused",
+          connector: "salas",
+          visibility,
+        });
+      }
+    }
+    for (const visibility of ["private", "protected_link"]) {
+      expect(checkShipLiveData({ uses, visibility })).toEqual({ status: "ok" });
+    }
+    expect(checkShipLiveData({ uses: ["ravi.salasx.list"], visibility: "public" })).toEqual({ status: "ok" });
+  });
+
   it("refuses ravi.bases.* uses on a public route and lets --members-best-effort override it", () => {
     const uses = ["ravi.identity.assertion", "ravi.bases.views.describe", "ravi.bases.views.query"];
 

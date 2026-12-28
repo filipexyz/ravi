@@ -1,3 +1,17 @@
+import { getUnexpiredSession } from "../router/sessions.js";
+import { getSessionByName } from "../router/index.js";
+import { claimQuotaSwitch, markQuotaHeld } from "./credential-episode.js";
+import { isCurrentTaskDispatch } from "../tasks/dispatch-validity.js";
+import {
+  PendingRestartTransfer,
+  holdPausedAtom,
+  holdPausedInput,
+  scheduleWorkSuccessors,
+  sessionKeyForWork,
+  isReleasedContact,
+  ReleasedContactRejected,
+  retainReleasedInput,
+} from "./work-pause.js";
 import { runWithContext } from "../cli/context.js";
 import { saveMessage } from "../db.js";
 import { nats } from "../nats.js";
@@ -31,21 +45,28 @@ import {
 } from "./capacity-retry-exhaustion.js";
 import { resolvePersistedUserText } from "./session-surface-hint.js";
 import { normalizePromptTaskBarrierTaskId } from "./host-env.js";
-import { runRuntimeEventLoop, type RuntimeSafeEmit } from "./host-event-loop.js";
+import { runRuntimeEventLoop, type RunRuntimeEventLoopOptions, type RuntimeSafeEmit } from "./host-event-loop.js";
 import { getRuntimeToolAccessMode } from "./host-services.js";
 import {
+  matchesRestoredOwner,
+  takeOwnedStash,
+  type RuntimeQueueOwner,
   createPendingRuntimeHandle,
+  bindQueueOwner,
   resolveRuntimeToolEffectFence,
   type RuntimeHostStreamingSession,
   type RuntimeUserMessage,
 } from "./host-session.js";
-import { isThreadAttentionPrompt, type RuntimeLaunchPrompt } from "./message-types.js";
+import { acceptsRunInput } from "../automation/run-admission.js";
+import { bootstrapBinding, isThreadAttentionPrompt, type RuntimeLaunchPrompt } from "./message-types.js";
 import type { RuntimeSessionStartLane } from "./session-pool.js";
 import { shouldUseTurnScopedAuthorityForPrompt } from "./runtime-request-context.js";
 import { buildRuntimeStartRequest, resolveRuntimePromptSource } from "./runtime-request-builder.js";
-import { resolveRuntimeSession, resolveRuntimeSessionIdentity } from "./session-resolver.js";
+import { RecoveryTargetChanged } from "./start-admission.js";
+import { assertRecoveryTarget } from "./debounce-store.js";
+import { restartDestinationMatches, resolveRuntimeSession, resolveRuntimeSessionIdentity } from "./session-resolver.js";
 import { markRuntimeTaskAcceptedForPrompt, resolveRuntimeForPrompt } from "./task-runtime-context.js";
-import { updateRuntimeLiveState } from "./live-state.js";
+import { markRuntimeLiveIdle, updateRuntimeLiveState } from "./live-state.js";
 import { applyProviderModelRule } from "./model-catalog.js";
 import { ensureObserverBindingsForSession } from "./observation-plane.js";
 import {
@@ -61,6 +82,7 @@ import {
 import { RETAINED_REQUEST_TTL_MS } from "./retained-request-expiry.js";
 import { reportRuntimePromptIntakeFailure } from "./intake-failure.js";
 import { isSessionRelayTurn } from "./turn-origin.js";
+import { createFailureNotice, failureNoticeSource, publishFailureNotice } from "./failure-notice.js";
 import { classifyTurnProvenance } from "./turn-provenance.js";
 import { mintRuntimeTree, type RuntimeTreeMark } from "./runtime-tree.js";
 
@@ -77,6 +99,13 @@ export interface PendingRuntimeSessionStart {
   timeout?: ReturnType<typeof setTimeout>;
 }
 
+export interface FailedSuccessorTransfer {
+  key: string;
+  createdAt: number;
+  messages: RuntimeUserMessage[];
+  attempted?: Set<string>;
+}
+
 export interface StartRuntimeSessionOptions {
   sessionName: string;
   prompt: RuntimeLaunchPrompt;
@@ -84,28 +113,26 @@ export interface StartRuntimeSessionOptions {
   instanceId: string;
   streamingSessions: Map<string, RuntimeHostStreamingSession>;
   stashedMessages: Map<string, RuntimeUserMessage[]>;
+  /** These atoms belong to this launch alone, never to a reusable session name. */
+  restartMessages?: RuntimeUserMessage[];
+  beforeStashPull?: () => void;
+  judgeFirstPull?: (messages: RuntimeUserMessage[]) => RuntimeUserMessage[];
   /** Notices of restarts that cut a turn; the new runtime's generator delivers and consumes them. */
   restartNotices?: RuntimeRestartNotices;
   safeEmit: RuntimeSafeEmit;
-  drainPendingStarts(): void;
-  restartStashedSession?(input: {
-    sessionName: string;
-    reason: string;
-    /** The surface of the turn the runtime cut, so the restart notice reaches only that surface. */
-    cutSource?: RuntimeLaunchPrompt["source"];
-    /** The tool that was running when the runtime cut the turn. */
-    cutToolName?: string;
-  }): void | Promise<void>;
+  /** From registration onward, even a later exception cannot prove no handoff occurred. */
+  onRuntimeRegistered?(): void;
+  deferAbandonment?(attemptId: string, reason: string): void;
+  holdPausedRecovery?(key: string): boolean;
+  drainPendingStarts(failedTransfer?: FailedSuccessorTransfer): void;
+  /** Same predicate as the dispatcher's: a held session's idle eviction timer waits instead of evicting. */
+  isRuntimeSessionHeld?: RunRuntimeEventLoopOptions["isRuntimeSessionHeld"];
+  restartStashedSession?: RunRuntimeEventLoopOptions["restartStashedSession"];
   onToolBarrierReleased?(sessionName: string): void | Promise<void>;
   /**
    * Hold the session until its credential pool has a usable credential again.
-   * Returns whether the chat should be told (see RuntimeCredentialWaiter.arm).
    */
-  holdForRuntimeCredential?(input: {
-    sessionName: string;
-    selection: RuntimeCredentialWaitSelection;
-    userPrompt: boolean;
-  }): boolean;
+  holdForRuntimeCredential?(input: { sessionName: string; selection: RuntimeCredentialWaitSelection }): void;
   crashRecovery: RuntimeCrashRecoveryCoordinator;
 }
 
@@ -127,7 +154,6 @@ function isCredentialWaitReplayablePrompt(prompt: RuntimeLaunchPrompt): boolean 
 
 export interface RuntimeCredentialStartHold {
   held: boolean;
-  notify: boolean;
 }
 
 /**
@@ -141,27 +167,55 @@ export function holdStartForRuntimeCredential(
   options: Pick<StartRuntimeSessionOptions, "sessionName" | "prompt" | "stashedMessages" | "holdForRuntimeCredential">,
   queued: readonly RuntimeUserMessage[],
   selection: RuntimeCredentialWaitSelection,
+  owner?: RuntimeQueueOwner,
 ): RuntimeCredentialStartHold {
-  const { sessionName, prompt, stashedMessages } = options;
-  if (!options.holdForRuntimeCredential) return { held: false, notify: true };
-  const resumedFromHeld = prompt._resumeStashedMessages === true;
+  const { sessionName, stashedMessages } = options;
+  if (!options.holdForRuntimeCredential) return { held: false };
+  const held = stashedMessages.get(sessionName) ?? [];
+  const eligible = (message: RuntimeUserMessage) => !owner || matchesRestoredOwner(message, owner);
   const carried = queued.filter(
-    (message) => !message.launchPrompt || isCredentialWaitReplayablePrompt(message.launchPrompt),
+    (message) => eligible(message) && (!message.launchPrompt || isCredentialWaitReplayablePrompt(message.launchPrompt)),
   );
-  if (carried.length > 0) {
-    const held = stashedMessages.get(sessionName) ?? [];
-    const heldIds = new Set(held.map((message) => message.pendingId).filter(Boolean));
-    for (const message of carried) {
-      if (message.pendingId && heldIds.has(message.pendingId)) continue;
-      held.push(message);
-    }
-    stashedMessages.set(sessionName, held);
+  const ids = new Set(
+    held
+      .filter(eligible)
+      .map((m) => m.pendingId)
+      .filter(Boolean),
+  );
+  for (const message of carried) {
+    if (message.pendingId && ids.has(message.pendingId)) continue;
+    held.push(message);
+    if (message.pendingId) ids.add(message.pendingId);
   }
-  if ((stashedMessages.get(sessionName)?.length ?? 0) === 0) return { held: false, notify: true };
-  // A message someone sent (the launch prompt or one that arrived during the start) is always answered.
-  const userPrompt = !resumedFromHeld || carried.length > 0;
-  const notify = options.holdForRuntimeCredential({ sessionName, selection, userPrompt });
-  return { held: true, notify };
+  if (!held.some(eligible)) return { held: false };
+  const now = Date.now();
+  stashedMessages.set(
+    sessionName,
+    held.map((message) => {
+      // A new credential wait is judged by the clock for every held atom, any owner (FU-8).
+      const { credentialAdmittedAt: _admitted, ...unjudged } = message;
+      // Nor may an atom rebuilt later from its prompt recover the earlier confirmation of the pause record (B25 of
+      // c4f0ee1, Codex).
+      if (message.launchPrompt?._workOriginal) delete message.launchPrompt._workOriginal.credentialAdmittedAt;
+      if (!eligible(message)) return unjudged;
+      // The credential deadline travels with the atom, so any later admission can enforce it.
+      // A new wait never resets it: the original queued time stays.
+      const marked =
+        unjudged.credentialHeld && unjudged.queuedAt !== undefined
+          ? unjudged
+          : { ...unjudged, credentialHeld: true as const, queuedAt: unjudged.queuedAt ?? now };
+      // An ordinary input a restart restored carries that restart only as `restartEpoch`, which the next delivery
+      // overwrites. Held now, it keeps that restart as the one it was restored for, so its expiry can give that
+      // restart's task report back (B26.3).
+      const restored =
+        marked.restartEpoch && !marked.restoredRestartEpoch
+          ? { ...marked, restoredRestartEpoch: marked.restartEpoch }
+          : marked;
+      return owner && !restored.restoredFor ? { ...restored, restoredFor: owner } : restored;
+    }),
+  );
+  options.holdForRuntimeCredential({ sessionName, selection });
+  return { held: true };
 }
 
 export function updateRuntimeSessionMetadata(sessionKey: string, prompt: RuntimeLaunchPrompt): void {
@@ -192,9 +246,9 @@ function isThreadOriginReturn(prompt: RuntimeLaunchPrompt): boolean {
 }
 
 function intakeNoticeTargetKey(prompt: RuntimeLaunchPrompt): string | undefined {
-  const source = prompt.source;
+  const source = failureNoticeSource(prompt);
   if (!source) return undefined;
-  return [source.channel, source.accountId, source.chatId, source.threadId ?? ""].join(":");
+  return JSON.stringify([source.channel, source.accountId, source.instanceId, source.chatId, source.threadId]);
 }
 
 /**
@@ -205,8 +259,7 @@ function intakeNoticeTargetKey(prompt: RuntimeLaunchPrompt): string | undefined 
  * stash, so only the stashed originals are reported in that case.
  */
 function reportLaunchIntakeFailure(options: StartRuntimeSessionOptions): void {
-  const held = options.stashedMessages.get(options.sessionName) ?? [];
-  options.stashedMessages.delete(options.sessionName);
+  const held = takeOwnedStash(options.stashedMessages, options.sessionName, getSessionByName(options.sessionName));
 
   const prompts: RuntimeLaunchPrompt[] = [];
   if (!(options.prompt._resumeStashedMessages === true && held.length > 0)) {
@@ -256,6 +309,11 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
   const runId = createSessionTraceRunId();
   const resumeStashedMessages = prompt._resumeStashedMessages === true;
 
+  if (retainReleasedInput(prompt)) return;
+  const rejectReleasedContact = () => {
+    if (isReleasedContact(prompt)) throw new ReleasedContactRejected("Contact admission refused during launch");
+  };
+  if (!acceptsRunInput(sessionKeyForWork(sessionName), prompt)) return rejectReleasedContact();
   const sessionIdentity = resolveRuntimeSessionIdentity({ sessionName, prompt });
   if (!sessionIdentity) {
     // The agent disappeared between dispatch and launch. Permanent, so record
@@ -263,6 +321,13 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     reportLaunchIntakeFailure(options);
     return;
   }
+  if (
+    resumeStashedMessages &&
+    !options.restartMessages &&
+    stashedMessages.get(sessionName)?.length &&
+    !stashedMessages.get(sessionName)?.some((message) => matchesRestoredOwner(message, sessionIdentity.session))
+  )
+    throw new Error("Stashed restart destination changed before runtime launch");
   let modelBrokerPlanClaim: ClaimedRuntimeModelBrokerPlan | undefined;
   if (prompt._modelBrokerTurnId) {
     const selection = resolveRequiredRuntimeModelBrokerSelection(
@@ -292,9 +357,18 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
   }
   let resolvedSession;
   try {
+    if (!acceptsRunInput(sessionIdentity.dbSessionKey, prompt)) {
+      // A thrown refusal releases the plan in the catch below.
+      rejectReleasedContact();
+      if (modelBrokerPlanClaim)
+        await abandonClaimedRuntimeModelBrokerPlan(modelBrokerPlanClaim, "provider_resolution_failed");
+      return;
+    }
     // A broker cache miss can yield after identity resolution. An attention
     // receipt still belongs to the exact parent and executor captured upstream.
-    if (isThreadAttentionPrompt(prompt)) resolveRuntimeSessionIdentity({ sessionName, prompt });
+    assertRecoveryTarget(prompt, sessionName, sessionIdentity.dbSessionKey);
+    if (isThreadAttentionPrompt(prompt) || prompt._daemonRestartResume)
+      resolveRuntimeSessionIdentity({ sessionName, prompt });
     resolvedSession = resolveRuntimeSession({
       sessionName,
       prompt,
@@ -340,7 +414,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
   const approvalSource = prompt._approvalSource;
 
   updateRuntimeSessionMetadata(dbSessionKey, prompt);
-  if (!resumeStashedMessages) {
+  if (!resumeStashedMessages && !prompt[bootstrapBinding]) {
     saveMessage(
       sessionName,
       "user",
@@ -406,13 +480,32 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
   }
   const abortController = new AbortController();
   let runtimeCredentialAttempt: Awaited<ReturnType<typeof buildRuntimeStartRequest>>["runtimeCredentialAttempt"];
+  const abandonOrDefer = async (errorMessage: string) => {
+    try {
+      await abandonRuntimeStartAttempt(runtimeCredentialAttempt, errorMessage);
+    } catch (error) {
+      // Accounting must never replace the launch refusal or strand the slot.
+      const attemptId = runtimeCredentialAttempt?.attemptId;
+      if (runtimeCredentialAttempt?.authMethod === "model-broker") {
+        log.warn("Failed to abandon model-broker attempt after runtime start failure", { error });
+        return;
+      }
+      if (attemptId) options.deferAbandonment?.(attemptId, errorMessage);
+      log.error("Start attempt requires reconciliation", { attemptRef: attemptId && logRef(attemptId), error });
+    }
+  };
   let modelBrokerPlanHandedToBuilder = false;
   // Liveness mark for the commands this runtime's tools start (runtime-tree.ts):
   // released when the runtime ends, so the jobs wrapper ends its tool calls.
   let runtimeTree: RuntimeTreeMark | null = null;
+  let providerInvoked = false;
 
+  const launchAtom =
+    resumeStashedMessages || options.restartMessages ? undefined : createQueuedRuntimeUserMessage(prompt);
   const streamingSession: RuntimeHostStreamingSession = {
     sessionKey: dbSessionKey,
+    sessionCreatedAt: session.createdAt,
+    sessionAgentId: session.agentId,
     agentId: agent.id,
     queryHandle: createPendingRuntimeHandle(runtimeProviderId),
     runtimeProviderConfigRevision: session.runtimeProviderConfigRevision ?? 0,
@@ -420,8 +513,9 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     abortController,
     pushMessage: null,
     pendingWake: false,
-    pendingMessages: resumeStashedMessages ? [] : [createQueuedRuntimeUserMessage(prompt)],
+    pendingMessages: options.restartMessages ?? (launchAtom ? [launchAtom] : []),
     currentSource: resolvedSource,
+    failureNoticeSource: failureNoticeSource(prompt) ?? null,
     currentModel: model,
     currentEffort: runtimeResolution.options.effort,
     currentThinking: runtimeResolution.options.thinking,
@@ -440,7 +534,19 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     traceRunId: runId,
     toolEffectFence: resolveRuntimeToolEffectFence(runtimeProviderId, runtimeCapabilities.tools.permissionMode),
   };
+  bindQueueOwner(streamingSession, streamingSession.pendingMessages);
+  const ownsDestination = () => {
+    if (streamingSessions.get(sessionName) !== streamingSession) return false;
+    const owner = getUnexpiredSession(dbSessionKey);
+    if (!owner || owner.agentId !== session.agentId || (owner.name ?? owner.sessionKey) !== sessionName) return false;
+    const named = getSessionByName(sessionName);
+    return (
+      (!named || named.sessionKey === dbSessionKey) &&
+      (!prompt._daemonRestartResume || restartDestinationMatches(sessionName, prompt))
+    );
+  };
   streamingSessions.set(sessionName, streamingSession);
+  options.onRuntimeRegistered?.();
   updateRuntimeLiveState(sessionName, {
     activity: "thinking",
     summary: "starting runtime",
@@ -540,6 +646,8 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
       approvalSource,
       streamingSession,
       stashedMessages,
+      beforeStashPull: options.beforeStashPull,
+      judgeFirstPull: options.judgeFirstPull,
       restartNotices: options.restartNotices,
       defaultRuntimeProviderId: DEFAULT_RUNTIME_PROVIDER_ID,
       crashRecovery,
@@ -550,10 +658,51 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     runtimeCredentialAttempt = builtRuntimeRequest.runtimeCredentialAttempt;
     const { runtimeRequest, toolContext } = builtRuntimeRequest;
 
+    // Request preparation can outlive the name binding. Never transfer
+    // a stale attempt to a pause or call the provider on its behalf.
+    assertRecoveryTarget(prompt, sessionName, dbSessionKey);
+    if ((prompt._daemonRestartResume || resumeStashedMessages) && !ownsDestination())
+      throw new Error("Restart destination changed during runtime preparation");
+    const staleTask = !isCurrentTaskDispatch(dbSessionKey, prompt);
+    const staleRun = !acceptsRunInput(dbSessionKey, prompt);
+    if (
+      staleRun ||
+      staleTask ||
+      retainReleasedInput(prompt) ||
+      (launchAtom
+        ? holdPausedAtom(dbSessionKey, launchAtom)
+        : options.holdPausedRecovery?.(dbSessionKey) || holdPausedInput(dbSessionKey, prompt, { admitted: true }))
+    ) {
+      const pending = streamingSession.pendingMessages.filter(
+        (message) => message !== launchAtom && acceptsRunInput(dbSessionKey, message.launchPrompt),
+      );
+      scheduleWorkSuccessors(dbSessionKey, pending);
+      streamingSession.pendingMessages = [];
+      streamingSession.done = true;
+      if (streamingSessions.get(sessionName) === streamingSession) {
+        markRuntimeLiveIdle(sessionName);
+        streamingSessions.delete(sessionName);
+      }
+      runtimeTree?.release("runtime_start_failed");
+      await abandonOrDefer(
+        staleRun
+          ? "automation run closed before start"
+          : staleTask
+            ? "task assignment expired before start"
+            : "work paused before start",
+      );
+      if (staleRun || staleTask) rejectReleasedContact();
+      return;
+    }
+    prompt[bootstrapBinding]?.validate?.();
+    const original = resumeStashedMessages ? stashedMessages.get(sessionName)?.[0]?.launchPrompt : prompt;
+    assertRecoveryTarget(prompt, sessionName, dbSessionKey);
+    providerInvoked = true;
     const runtimeSession = runtimeProvider.startSession(runtimeRequest);
     markRuntimeCredentialAttemptStarted(runtimeCredentialAttempt?.attemptId);
     streamingSession.currentRuntimeCredential = runtimeCredentialAttempt;
-    const persistedRuntimeProviderSessionId = canResumeStoredSession ? storedProviderSessionId : undefined;
+    const persistedRuntimeProviderSessionId =
+      canResumeStoredSession && !streamingSession.quotaEpisodeId ? storedProviderSessionId : undefined;
     // Do not stamp last-used `runtimeProvider` until a successful authenticated
     // turn. A failed Claude `/login` stub used to overwrite Codex here.
     if (canResumeStoredSession && persistedRuntimeProviderSessionId) {
@@ -567,6 +716,35 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
 
     streamingSession.queryHandle = runtimeSession;
     streamingSession.starting = false;
+    // Only an admitted human input can address this notice. Never use a session fallback.
+    const target = original && failureNoticeSource(original);
+    if (
+      streamingSession.quotaEpisodeId &&
+      runtimeCredentialAttempt &&
+      target &&
+      agent.mode !== "sentinel" &&
+      streamingSessions.get(sessionName) === streamingSession &&
+      !streamingSession.done
+    ) {
+      try {
+        if (claimQuotaSwitch(streamingSession.quotaEpisodeId, runtimeCredentialAttempt.credentialId)) {
+          void nats
+            .emit(`ravi.session.${sessionName}.response`, {
+              response: original?._operatorPrivateReader
+                ? "Retomei seu pedido no mesmo modelo com outra conta autorizada após atingir o limite de uso."
+                : "Retomei seu pedido no mesmo modelo após atingir o limite de uso.",
+              target,
+              _emitId: streamingSession.quotaEpisodeId,
+              _instanceId: instanceId,
+              _pid: process.pid,
+              _v: 2,
+            })
+            .catch((error) => log.warn("Failed to publish credential recovery notice", { sessionName, error }));
+        }
+      } catch (error) {
+        log.warn("Could not claim credential recovery notice", { sessionName, error });
+      }
+    }
 
     runWithContext(toolContext, () =>
       runRuntimeEventLoop({
@@ -585,6 +763,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
         restartNotices: options.restartNotices,
         safeEmit,
         drainPendingStarts,
+        isRuntimeSessionHeld: options.isRuntimeSessionHeld,
         restartStashedSession,
         onToolBarrierReleased,
         crashRecovery,
@@ -606,6 +785,8 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
         runtimeTree?.release("runtime_ended");
       });
   } catch (err) {
+    // Stale starts have already released the runtime and attempt above.
+    if (err instanceof ReleasedContactRejected) throw err;
     if (modelBrokerPlanClaim && !modelBrokerPlanHandedToBuilder) {
       await abandonClaimedRuntimeModelBrokerPlan(modelBrokerPlanClaim, "runtime_preparation_failed").catch(
         () => undefined,
@@ -613,10 +794,52 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     }
     runtimeTree?.release("runtime_start_failed");
     const errorMessage = err instanceof Error ? err.message : String(err);
-    await abandonRuntimeStartAttempt(runtimeCredentialAttempt, errorMessage);
-    const credentialHold = isRuntimeCredentialUnavailableError(err)
-      ? holdStartForRuntimeCredential(options, streamingSession.pendingMessages.splice(0), err.selection)
-      : undefined;
+    await abandonOrDefer(errorMessage);
+    if (!providerInvoked && (err instanceof RecoveryTargetChanged || err instanceof PendingRestartTransfer)) {
+      // The original receipt still owns launchAtom. Only separately queued
+      // successors need to be released. Do not signal failure to the new owner.
+      streamingSession.done = true;
+      streamingSession.starting = false;
+      streamingSession.abortController.abort();
+      if (streamingSessions.get(sessionName) === streamingSession) streamingSessions.delete(sessionName);
+      const successors = streamingSession.pendingMessages.filter((atom) => atom !== launchAtom);
+      let failedTransfer: FailedSuccessorTransfer | undefined;
+      try {
+        scheduleWorkSuccessors(dbSessionKey, successors, undefined, session.createdAt);
+      } catch (error) {
+        // The transaction rolled back. Keep the batch outside the live slot
+        // and preserve the original typed refusal for the admission owner.
+        failedTransfer = { key: dbSessionKey, createdAt: session.createdAt, messages: successors };
+        log.error("Could not persist accepted successors after a refused start", {
+          sessionRef: logRef(dbSessionKey),
+          count: successors.length,
+          error,
+        });
+      }
+      drainPendingStarts(failedTransfer);
+      throw err;
+    }
+    // Snapshot both queues before hold mutates the stash and drain can start another owner.
+    const queuedAtFailure = streamingSession.pendingMessages.slice();
+    const alreadyStashed = [...(stashedMessages.get(sessionName) ?? [])];
+    // Abandonment may have yielded the name or handle to another start.
+    // The stale builder owns only its own resources, never the new wait.
+    const current = ownsDestination();
+    const credentialHold =
+      current && isRuntimeCredentialUnavailableError(err)
+        ? holdStartForRuntimeCredential(options, streamingSession.pendingMessages.splice(0), err.selection, {
+            sessionKey: dbSessionKey,
+            agentId: session.agentId,
+          })
+        : undefined;
+
+    if (credentialHold?.held && streamingSession.quotaEpisodeId && isRuntimeCredentialUnavailableError(err)) {
+      try {
+        markQuotaHeld(streamingSession.quotaEpisodeId, err.outage.providerResetAt);
+      } catch (error) {
+        log.warn("Could not record the quota notice for an existing hold", { sessionName, error });
+      }
+    }
 
     log.error("Failed to start streaming session", {
       sessionName,
@@ -629,8 +852,10 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     if (!streamingSession.abortController.signal.aborted) {
       streamingSession.abortController.abort();
     }
-    streamingSessions.delete(sessionName);
+    const stillOwnsHandle = streamingSessions.get(sessionName) === streamingSession;
+    if (stillOwnsHandle) streamingSessions.delete(sessionName);
     drainPendingStarts();
+    if (!current || !stillOwnsHandle) return;
     updateRuntimeLiveState(sessionName, {
       activity: "blocked",
       // The live state is read by agents and the operator (`ravi sessions`): the cause, not the chat sentence.
@@ -657,11 +882,13 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
       payloadJson: {
         provider: runtimeProviderId,
         recoverable: false,
-        ...(credentialHold
+        ...(credentialHold && isRuntimeCredentialUnavailableError(err)
           ? {
               credentialHold: credentialHold.held,
-              credentialOutage: isRuntimeCredentialUnavailableError(err) ? err.outage : null,
-              userNotified: credentialHold.notify,
+              credentialFailureKind: err.outage.kind,
+              credentialAgentRestricted: err.agentRestricted,
+              credentialQuotaExhausted: err.quotaExhausted,
+              credentialRecheck: resumeStashedMessages,
             }
           : {}),
       },
@@ -678,24 +905,38 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
       ...(resolvedSource ? { _source: resolvedSource } : {}),
     });
 
-    if (resolvedSource && agent.mode !== "sentinel" && credentialHold?.notify !== false) {
-      // What the person reads comes first (the sentence, and the wait notice when the message is
-      // held); the operator alone, in their own direct chat, also reads the cause under it.
-      const personNotice = formatUserFacingTurnFailure(err);
-      const failureText = appendOperatorFailureNote(
-        credentialHold?.held
-          ? `${personNotice} ${formatRuntimeCredentialWaitNotice(RETAINED_REQUEST_TTL_MS)}`
-          : personNotice,
-        prompt._operatorPrivateReader ? { cause: operatorRuntimeFailureDetail(err) } : undefined,
-      );
-      await nats.emit(`ravi.session.${sessionName}.response`, {
-        response: failureText,
-        target: resolvedSource,
-        _emitId: Math.random().toString(36).slice(2, 8),
-        _instanceId: instanceId,
-        _pid: process.pid,
-        _v: 2,
-      });
+    if (agent.mode === "sentinel") return;
+    // A start can carry several people and internal work. The session fallback is never a recipient.
+    const candidates = queuedAtFailure.flatMap((message) => (message.launchPrompt ? [message.launchPrompt] : []));
+    if (!candidates.length && !resumeStashedMessages) candidates.push(prompt);
+    // Only the originals which this start actually holds can claim a queue notice.
+    if (credentialHold?.held || resumeStashedMessages) {
+      // Another owner's held atoms never claim this start's notice.
+      const owner = { sessionKey: dbSessionKey, agentId: session.agentId };
+      for (const message of alreadyStashed)
+        if (message.launchPrompt && matchesRestoredOwner(message, owner)) candidates.push(message.launchPrompt);
+    }
+    for (const candidate of candidates) {
+      const source = failureNoticeSource(candidate);
+      if (!source) continue;
+      const held = credentialHold?.held === true && isCredentialWaitReplayablePrompt(candidate);
+      await publishFailureNotice(createFailureNotice(source, runtimeProviderId, err, held), async (emitId) => {
+        const personNotice = formatUserFacingTurnFailure(err);
+        const failureText = appendOperatorFailureNote(
+          held && isRuntimeCredentialUnavailableError(err) && err.outage
+            ? formatRuntimeCredentialWaitNotice(RETAINED_REQUEST_TTL_MS, err.outage)
+            : personNotice,
+          candidate._operatorPrivateReader ? { cause: operatorRuntimeFailureDetail(err) } : undefined,
+        );
+        await nats.emit(`ravi.session.${sessionName}.response`, {
+          response: failureText,
+          target: source,
+          _emitId: emitId,
+          _instanceId: instanceId,
+          _pid: process.pid,
+          _v: 2,
+        });
+      }).catch((error) => log.warn("Failed to publish start failure notice", { sessionName, error }));
     }
   }
 }
@@ -721,19 +962,15 @@ async function abandonRuntimeStartAttempt(
   ) {
     return;
   }
-  try {
-    await reportRuntimeModelBrokerAttempt(createModelBroker(binding.modelBrokerId), {
-      attemptId: binding.attemptId,
-      turnId: binding.modelBrokerTurnId,
-      leaseId: binding.modelBrokerLeaseId,
-      runtimeId: binding.modelBrokerRuntimeId,
-      sessionKey: binding.modelBrokerSessionKey,
-      outcome: "abandoned",
-      effectState: "none",
-      failureKind: "runtime_start_failed",
-    });
-    binding.modelBrokerAttemptTerminal = true;
-  } catch (error) {
-    log.warn("Failed to abandon model-broker attempt after runtime start failure", { error });
-  }
+  await reportRuntimeModelBrokerAttempt(createModelBroker(binding.modelBrokerId), {
+    attemptId: binding.attemptId,
+    turnId: binding.modelBrokerTurnId,
+    leaseId: binding.modelBrokerLeaseId,
+    runtimeId: binding.modelBrokerRuntimeId,
+    sessionKey: binding.modelBrokerSessionKey,
+    outcome: "abandoned",
+    effectState: "none",
+    failureKind: "runtime_start_failed",
+  });
+  binding.modelBrokerAttemptTerminal = true;
 }

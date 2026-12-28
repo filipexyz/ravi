@@ -1,3 +1,4 @@
+import { getLatestSessionTurn, getSessionTraceBlob, sha256Text } from "../session-trace/session-trace-db.js";
 import { RUNTIME_TREE_ENV } from "./runtime-tree.js";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { getOrCreateSession, type AgentConfig, type SessionEntry } from "../router/index.js";
@@ -200,7 +201,20 @@ describe("runtime request first-turn context key", () => {
 
   it("does not revoke the published key when the first turn starts after request build", async () => {
     const sessionCwd = stateDir!;
+    const source = {
+      channel: "slack",
+      accountId: "one",
+      chatId: "room",
+      canonicalChatId: "chat-one",
+      sourceMessageId: "inbound",
+      actorType: "contact" as const,
+      contactId: "person",
+      platformIdentityId: "identity",
+      identityConfidence: 1,
+    };
     const streaming = streamingSession("ravi agents list");
+    streaming.currentSource = source;
+    streaming.pendingMessages = [createQueuedRuntimeUserMessage({ prompt: "ravi agents list", source })];
     const runtimeProvider: SessionRuntimeProvider = {
       id: PROVIDER_ID,
       getCapabilities: () => capabilities,
@@ -241,6 +255,14 @@ describe("runtime request first-turn context key", () => {
 
     await expect(runtimeRequest.prompt.next()).resolves.toMatchObject({ done: false });
 
+    const first = getLatestSessionTurn(SESSION_KEY)!;
+    expect(getSessionTraceBlob(first.requestBlobSha256!)?.contentJson).toMatchObject({
+      context_id: resolveRuntimeContext(publishedKey, { touch: false })?.contextId,
+      journal_sha256: sha256Text("ravi agents list"),
+      queued_message_count: 1,
+      source,
+      turn_provenance: { origin: "human" },
+    });
     expect(runtimeEnv.RAVI_CONTEXT_KEY).toBe(publishedKey);
     expect(streaming.currentRuntimeContextKey).toBe(publishedKey);
     expect(toolSpawnEnv.RAVI_CONTEXT_KEY).toBe(publishedKey);
@@ -251,12 +273,18 @@ describe("runtime request first-turn context key", () => {
       ),
     ).toHaveLength(1);
 
-    streaming.pendingMessages.push(createQueuedRuntimeUserMessage({ prompt: "second turn", source }));
+    streaming.pendingMessages.push({
+      ...createQueuedRuntimeUserMessage({ prompt: "second turn", source }),
+      replay: true,
+    });
     streaming.onTurnComplete?.();
     // Terminal settlement revokes immediately, even while the generator is suspended at yield.
     expect(resolveRuntimeContext(publishedKey, { touch: false })).toBeNull();
     await expect(runtimeRequest.prompt.next()).resolves.toMatchObject({ done: false });
 
+    const replay = getLatestSessionTurn(SESSION_KEY)!;
+    expect(replay.turnId).not.toBe(first.turnId);
+    expect(getSessionTraceBlob(replay.requestBlobSha256!)?.contentJson).not.toHaveProperty("journal_sha256");
     expect(runtimeEnv.RAVI_CONTEXT_KEY).not.toBe(publishedKey);
     expect(streaming.currentRuntimeContextKey).toBe(runtimeEnv.RAVI_CONTEXT_KEY);
     expect(resolveRuntimeContext(publishedKey, { touch: false })).toBeNull();
@@ -266,6 +294,69 @@ describe("runtime request first-turn context key", () => {
     streaming.onTurnComplete?.();
     expect(resolveRuntimeContext(runtimeEnv.RAVI_CONTEXT_KEY, { touch: false })).toBeNull();
     await runtimeRequest.prompt.return(undefined);
+  });
+});
+
+describe("runtime request first-pull judgment", () => {
+  let stateDir: string | null = null;
+
+  beforeEach(async () => {
+    stateDir = await createIsolatedRaviState("ravi-runtime-request-first-pull-");
+    getOrCreateSession(SESSION_KEY, AGENT_ID, stateDir);
+  });
+
+  afterEach(async () => {
+    await cleanupIsolatedRaviState(stateDir);
+    stateDir = null;
+  });
+
+  // N1 of c4f0ee1: the start's generator judges its queued inputs with the judgment the launcher hands the builder.
+  it("hands the launcher's first-pull judgment to the start's generator", async () => {
+    const sessionCwd = stateDir!;
+    const streaming = streamingSession("first pull");
+    const judged: string[][] = [];
+    const runtimeProvider: SessionRuntimeProvider = {
+      id: PROVIDER_ID,
+      getCapabilities: () => capabilities,
+      startSession: () => emptyRuntimeSession(),
+    };
+    const { runtimeRequest } = await buildRuntimeStartRequest({
+      runId: "run-first-pull",
+      sessionName: SESSION_NAME,
+      prompt: { prompt: "first pull", source },
+      session: session(sessionCwd),
+      agent: agent(sessionCwd),
+      runtimeProviderId: PROVIDER_ID,
+      runtimeProvider,
+      runtimeCapabilities: capabilities,
+      sessionCwd,
+      dbSessionKey: SESSION_KEY,
+      model: MODEL,
+      runtimeResolution: {
+        options: { model: MODEL },
+        sources: { model: "agent_default", effort: null, thinking: null },
+        hasTaskRuntimeContext: false,
+      },
+      storedRuntimeSessionParams: undefined,
+      canResumeStoredSession: false,
+      resolvedSource: source,
+      streamingSession: streaming,
+      stashedMessages: new Map(),
+      defaultRuntimeProviderId: "claude",
+      crashRecovery: crashRecovery(),
+      judgeFirstPull: (messages) => {
+        judged.push(messages.map((message) => message.message.content));
+        return messages;
+      },
+    });
+    try {
+      await expect(runtimeRequest.prompt.next()).resolves.toMatchObject({ done: false });
+      expect(judged).toEqual([["first pull"]]);
+    } finally {
+      streaming.done = true;
+      streaming.onTurnComplete?.();
+      await runtimeRequest.prompt.return(undefined);
+    }
   });
 });
 

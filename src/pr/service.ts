@@ -3,7 +3,7 @@ import { ContractError } from "../cli/agent-contract.js";
 import { CliExpectedError } from "../cli/expected-error.js";
 import { isAutomationHoldCause } from "../permissions/source/hold.js";
 import { logger } from "../utils/logger.js";
-import { publishGhPr, type GhPrPublicationDeps } from "../hooks/gh-pr-publish.js";
+import { assertPublicationProducer, publishGhPr, type GhPrPublicationDeps } from "../hooks/gh-pr-publish.js";
 import type { GhWatchFollowContext } from "../hooks/gh-watch.js";
 import { publicationBudgetMs, publicationTimeoutError } from "./budget.js";
 import { planSchema, prError, REPO, SHA, type PublicationPhase } from "./contracts.js";
@@ -146,7 +146,10 @@ export async function executePublication(
     authorize: () => void;
     provenance: Record<string, string | null>;
     journal?: (plan: PreparedPublication["plan"], provenance: Record<string, string | null>) => PublicationJournal;
-    publication?: Omit<GhPrPublicationDeps, "request" | "phase" | "onPr" | "beforeFollow" | "afterFollow">;
+    publication?: Omit<
+      GhPrPublicationDeps,
+      "request" | "phase" | "onPr" | "onPrObserved" | "knownReady" | "beforeFollow" | "afterFollow"
+    >;
   },
 ) {
   const { input, plan, git, objects } = prepared;
@@ -278,6 +281,12 @@ export async function executePublication(
         phase: (phase) => {
           partial.phase = phase;
         },
+        // A PR the plan already saw ready: a later draft is a person's decision, not a draft to promote.
+        knownReady: plan.prAction === "reuse",
+        // The PR is known before its head converges, so an exhausted wait still names it.
+        onPrObserved: (pr) => {
+          partial.prNumber = pr.number;
+        },
         onPr: (pr) => {
           partial.prNumber = pr.number;
           journal.record("pr", "confirmed", { prNumber: pr.number });
@@ -301,6 +310,7 @@ export async function executePublication(
     if ((await git.text(["rev-parse", "HEAD"])) !== plan.localSha)
       throw prError("LOCAL_HEAD_CHANGED", "Local HEAD changed during final verification.");
     const followContext = resolvePublicationFollowContext(input.context);
+    assertPublicationProducer(plan.repo, published.follow, options.publication?.follow?.listWatches);
     journal.record("complete", "confirmed", {
       prNumber: published.number,
       sha: plan.localSha,
@@ -319,7 +329,13 @@ export async function executePublication(
       localSha: plan.localSha,
       remoteSha: plan.localSha,
       treeSha: plan.treeSha,
-      pr: { number: published.number, url: published.url, reused: published.reused, ready: true as const },
+      pr: {
+        number: published.number,
+        url: published.url,
+        reused: published.reused,
+        ready: true as const,
+        bodyHead: published.bodyHead,
+      },
       follow: {
         watchId: published.follow.watchId!,
         ciWatchId: published.follow.ciWatchId!,
@@ -358,6 +374,12 @@ export async function executePublication(
     } catch {
       /* The durable intent remains uncertain; never invent a successful result. */
     }
+    // Carry only the typed pause signal into this attempt's verified progress.
+    const paused = z.object({ localPollingPaused: z.literal(true) }).safeParse(failure.details?.partial);
+    if (failure.code === "PR_PUBLICATION_INCOMPLETE" && paused.success) Object.assign(partial, paused.data);
+    // Same for a ready PR a person put back to draft: the typed flag crosses the gateway, the remote text does not.
+    const refused = z.object({ draftRefused: z.literal(true) }).safeParse(failure.details?.partial);
+    if (failure.code === "PR_PUBLICATION_INCOMPLETE" && refused.success) Object.assign(partial, refused.data);
     throw prError(failure.code, failure.message, { ...failure.details, partial }, failure.exitCode);
   } finally {
     journal.close();
