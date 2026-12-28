@@ -44,6 +44,7 @@ fail() { printf 'renew-tls.sh: %s\n' "$*" >&2; exit 1; }
 [ "$(id -u)" -eq 0 ] || fail "run as root (sudo ./deploy/standalone/renew-tls.sh ...)"
 [ "$(uname -s)" = Linux ] || fail "Linux only"
 case "$ROOT" in /*) ;; *) fail "--root must be an absolute path" ;; esac
+while [ "${#ROOT}" -gt 1 ] && [ "${ROOT%/}" != "$ROOT" ]; do ROOT="${ROOT%/}"; done
 case "$WITHIN_DAYS" in '' | *[!0-9]*) fail "--within-days must be a whole number of days" ;; esac
 [ -e "$ROOT/installed.json" ] || fail "$ROOT holds no finished installation. Nothing was changed."
 if [ -e "$HOST_RECORD" ] && [ "$(cat "$HOST_RECORD")" != "$ROOT" ]; then
@@ -54,12 +55,17 @@ for file in ca.crt ca.key server.crt server.key openssl.cnf; do
   [ -f "$TLS/$file" ] || fail "$TLS/$file is missing. Nothing was changed."
 done
 
-ADDRESS="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["address"])' "$ROOT/installed.json")"
+# -I: as root, never import a module planted in the current directory.
+ADDRESS="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["address"])' "$ROOT/installed.json")"
 
 if [ "$FORCE" -eq 0 ] && openssl x509 -checkend "$((WITHIN_DAYS * 86400))" -noout -in "$TLS/server.crt" >/dev/null; then
   log "the server certificate is valid for more than $WITHIN_DAYS days ($(openssl x509 -enddate -noout -in "$TLS/server.crt")); nothing to do"
   exit 0
 fi
+
+# One renewal at a time: a scheduled run and a manual one must not swap the certificate under each other.
+exec 9>"$TLS/.renew.lock"
+flock -n 9 || fail "another renew-tls.sh is running for $ROOT. Nothing was changed."
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT

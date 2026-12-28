@@ -266,7 +266,10 @@ These are facts about today, not promises.
   installed at any address. The image is the open one (`Dockerfile.selfhost` builds the open distribution by default).
 - **TLS** is a private CA: a 10-year CA and a 397-day server certificate. `sudo ./deploy/standalone/renew-tls.sh` signs a
   new server certificate (same key, same names) when fewer than 30 days are left (`--within-days`, `--force`) and restarts
-  the proxy; nothing runs it on a schedule yet, so put it in root's crontab, for example daily. The CA itself is not renewed. The CA is
+  the proxy. Nothing runs it on a schedule yet. To schedule it, first copy it to a path only root can change, then schedule
+  the copy, never the file in the unpacked bundle (its owner could edit what root runs):
+  `install -o root -g root -m 0755 deploy/standalone/renew-tls.sh /usr/local/sbin/ravi-standalone-renew-tls`, and in root's
+  crontab, for example daily, `/usr/local/sbin/ravi-standalone-renew-tls`. The CA itself is not renewed. The CA is
   constrained (a critical name constraint) to no DNS name that exists (with Pages: none outside the Pages domain), so a
   browser that trusts it, and this machine, would reject a certificate the CA key signed for any other site with a name.
   It is not constrained to the address:
