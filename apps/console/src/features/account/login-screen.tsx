@@ -5,6 +5,7 @@ import { AlertTriangle, Settings2 } from "lucide-react";
 import { RaviMark } from "@/features/shell/app-shell";
 import { Button } from "@/ui/button";
 import { Notice } from "@/ui/states";
+import { OPERATOR_ADDS_PEOPLE_SIGN_IN_TEXT, OPERATOR_ADDS_PEOPLE_TITLE } from "@/lib/auth/operator-adds-people";
 import { StandaloneFrame } from "./standalone-frame";
 import { StandaloneCard } from "./state-card";
 
@@ -52,9 +53,15 @@ export function LoginScreen({
           </Notice>
         ) : null}
         {notice === "access-denied" && !nothingConfigured ? (
-          <Notice className="mt-6 text-left" icon={AlertTriangle} title="Access isn't enabled for this account" tone="warn">
-            Your account has no active access to this installation. Ask its administrator to check your access, or sign in with another account.
-          </Notice>
+          managedOidc ? (
+            <Notice className="mt-6 text-left" icon={AlertTriangle} title={OPERATOR_ADDS_PEOPLE_TITLE} tone="warn">
+              {OPERATOR_ADDS_PEOPLE_SIGN_IN_TEXT}
+            </Notice>
+          ) : (
+            <Notice className="mt-6 text-left" icon={AlertTriangle} title="Access isn't enabled for this account" tone="warn">
+              Your account has no active access to this installation. Ask its administrator to check your access, or sign in with another account.
+            </Notice>
+          )
         ) : null}
         {notice === "signed-out" ? <p className="mt-6 text-sm text-ink-2">You have signed out of this Console.</p> : null}
         {notice === "missing-config" && !nothingConfigured ? (

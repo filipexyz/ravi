@@ -1,6 +1,8 @@
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { oidcModeEnabled } from "@/lib/auth/oidc-config";
+import { MEMBERS_MANAGED_BY_OPERATOR } from "@/lib/auth/operator-adds-people";
 import type { SettingsData } from "@/features/console/types";
 import { revokeRemovedMemberConnectorAccess } from "@/server/connectors/member-removal";
 import { publishUserRevoked } from "@/server/console/pages/live-events";
@@ -291,6 +293,9 @@ async function findOrCreateUser(
 ): Promise<{ created: boolean; user: UserRecord }> {
   const existing = await findUser(tx, input.email);
   if (existing) return { created: false, user: existing };
+  // Single-tenant OIDC: a person signs in only with an identity the operator provisioned by issuer and subject, so a
+  // user made here from an email could never sign in. The operator adds people (`scripts/add-single-tenant-member.ts`).
+  if (oidcModeEnabled()) throw new ConsoleApiError(409, { error: MEMBERS_MANAGED_BY_OPERATOR });
 
   const [created] = await tx
     .insert(schema.users)
