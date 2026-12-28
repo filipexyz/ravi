@@ -716,13 +716,33 @@ const PI_DYNAMIC_TOOL_FAILURE_REASON_MAX_CHARS = 600;
  * (`isError`) puts the cause in the result content, not in `reason`; the Pi bridge only reads
  * `reason`, so without this the model saw "Ravi host tool failed" and nothing else.
  */
+/**
+ * A command failure reaches the result text as the canonical envelope
+ * `{success:false, op, error:{code, message, ...}}`. Show its code and message, not the raw JSON: the logger
+ * redacts a nested envelope as an opaque body, and the model reads a code and a sentence better than a payload.
+ */
+function projectFailureEnvelope(text: string): string | undefined {
+  if (!text.startsWith("{")) return undefined;
+  try {
+    const parsed = JSON.parse(text) as { success?: unknown; error?: { code?: unknown; message?: unknown } };
+    if (parsed?.success !== false || !parsed.error || typeof parsed.error !== "object") return undefined;
+    const code = typeof parsed.error.code === "string" ? parsed.error.code.trim() : "";
+    const message = typeof parsed.error.message === "string" ? parsed.error.message.trim() : "";
+    if (code && message) return `${code}: ${message}`;
+    return code || message || undefined;
+  } catch {
+    // no-cause: text that only looks like JSON is shown as plain text
+    return undefined;
+  }
+}
+
 export function piDynamicToolFailureReason(result: RuntimeDynamicToolCallResult): string | undefined {
   if (result.success) return undefined;
   const explicit = result.reason?.trim();
   if (explicit) return explicit.slice(0, PI_DYNAMIC_TOOL_FAILURE_REASON_MAX_CHARS);
   for (const item of result.contentItems ?? []) {
     const text = typeof (item as { text?: unknown })?.text === "string" ? (item as { text: string }).text.trim() : "";
-    if (text) return text.slice(0, PI_DYNAMIC_TOOL_FAILURE_REASON_MAX_CHARS);
+    if (text) return (projectFailureEnvelope(text) ?? text).slice(0, PI_DYNAMIC_TOOL_FAILURE_REASON_MAX_CHARS);
   }
   return undefined;
 }

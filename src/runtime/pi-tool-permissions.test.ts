@@ -951,6 +951,34 @@ describe("pi dynamic tool bridge", () => {
       ).toBeUndefined();
     });
 
+    it("shows the code and message of a canonical failure envelope, not the raw JSON", () => {
+      const envelope = JSON.stringify({
+        success: false,
+        op: "sessions inform",
+        error: { code: "PERMISSION_DENIED", message: "Missing capability execute:group:sessions", retryable: false },
+      });
+      expect(
+        piDynamicToolFailureReason({ success: false, contentItems: [{ type: "inputText", text: envelope }] }),
+      ).toBe("PERMISSION_DENIED: Missing capability execute:group:sessions");
+      const decoded = decode(
+        formatPiDynamicToolUiResponse(request, {
+          success: false,
+          contentItems: [{ type: "inputText", text: envelope }],
+        }),
+      );
+      expect(decoded.reason).toBe("PERMISSION_DENIED: Missing capability execute:group:sessions");
+    });
+
+    it("keeps readable text for JSON that is not a failure envelope", () => {
+      const notAnEnvelope = '{"success":true,"error":{"code":"X","message":"y"}}';
+      expect(
+        piDynamicToolFailureReason({ success: false, contentItems: [{ type: "inputText", text: notAnEnvelope }] }),
+      ).toBe(notAnEnvelope);
+      expect(
+        piDynamicToolFailureReason({ success: false, contentItems: [{ type: "inputText", text: "{ not json" }] }),
+      ).toBe("{ not json");
+    });
+
     it("bounds a long failure text", () => {
       const reason = piDynamicToolFailureReason({
         success: false,
