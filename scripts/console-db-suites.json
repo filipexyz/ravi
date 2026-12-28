@@ -53,6 +53,10 @@
     "cases": 6,
     "casesWithoutQueries": []
   },
+  "apps/console/src/server/console/access/member-sessions.db.test.ts": {
+    "cases": 4,
+    "casesWithoutQueries": []
+  },
   "apps/console/src/server/console/access/oidc-single-tenant.db.test.ts": {
     "cases": 3,
     "casesWithoutQueries": []

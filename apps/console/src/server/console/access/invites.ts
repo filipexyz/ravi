@@ -4,6 +4,7 @@ import { z } from "zod";
 
 import { hashToken } from "@/server/cli/tokens";
 import { ConsoleApiError } from "@/server/console/api-error";
+import { revokeMemberSignInSessions } from "@/server/console/members";
 import { db, schema } from "@/server/db";
 import {
   type AccessActor,
@@ -452,6 +453,10 @@ export async function acceptOrganizationInvite({
       })
       .returning();
     if (!membership) throw new Error("Failed to add the invited member.");
+    // Coming back from removed (or any status that is not active): nothing issued before this moment signs them in.
+    const signInSessions = before
+      ? await revokeMemberSignInSessions(tx, { organizationId: organization.id, userId: viewer.userId, now })
+      : null;
 
     await tx.insert(schema.auditEvents).values({
       action: "organization_member.added",
@@ -459,7 +464,12 @@ export async function acceptOrganizationInvite({
       actorType: viewer.actorType,
       beforeJson: before ? { membership: { id: before.id, roleId: before.roleId, status: before.status } } : null,
       afterJson: { membership: { id: membership.id, roleId: membership.roleId, role: roleKey, status: membership.status } },
-      metadataJson: { inviteId: invite.id, invitedByUserId: invite.invitedByUserId, source: SOURCE },
+      metadataJson: {
+        inviteId: invite.id,
+        invitedByUserId: invite.invitedByUserId,
+        ...(signInSessions ? { signInSessions } : {}),
+        source: SOURCE,
+      },
       organizationId: organization.id,
       requestId,
       targetId: membership.id,
