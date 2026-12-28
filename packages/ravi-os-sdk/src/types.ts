@@ -13745,7 +13745,6 @@ export type DaemonUninstallReturn = {
 
 /** Input shape for `daemon.update`. */
 export type DaemonUpdateInput = {
-  expectedIntegrity?: string;
   next?: boolean;
   runningRelease?: string;
   stable?: boolean;

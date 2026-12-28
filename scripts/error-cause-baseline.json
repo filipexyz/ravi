@@ -1424,13 +1424,6 @@
       "count": 1
     },
     {
-      "id": "src/cli/commands/update.ts:9e93198754850aea4173871b",
-      "file": "src/cli/commands/update.ts",
-      "boundary": "cli",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
       "id": "src/cli/commands/update.ts:c3087cc8cd175cfa03f6a954",
       "file": "src/cli/commands/update.ts",
       "boundary": "cli",
@@ -5527,7 +5520,7 @@
     }
   ],
   "totals": {
-    "violations": 826,
+    "violations": 825,
     "byDirectory": {
       "src/access": 2,
       "src/adapters": 2,
@@ -5546,7 +5539,7 @@
       "src/channels/slack": 14,
       "src/ci": 1,
       "src/cli": 32,
-      "src/cli/commands": 136,
+      "src/cli/commands": 135,
       "src/cloud-agents": 30,
       "src/cloud-auth": 10,
       "src/console-scope": 5,

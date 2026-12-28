@@ -72399,10 +72399,6 @@ export const DaemonUninstallReturnSchema = {
 export const DaemonUpdateInputSchema = {
   "additionalProperties": false,
   "properties": {
-    "expectedIntegrity": {
-      "description": "Require the npm sha512 SRI for an exact release",
-      "type": "string"
-    },
     "next": {
       "description": "Switch to dev builds (npm @next tag)",
       "type": "boolean"

@@ -76,7 +76,6 @@ export interface RaviUpdateOptions {
   next?: boolean;
   stable?: boolean;
   version?: string;
-  expectedIntegrity?: string;
   json?: boolean;
   /** Back to the release before the last update, with its state (preview unless `execute`). */
   rollback?: boolean;
@@ -228,7 +227,6 @@ interface UpdateReporter {
 const PACKAGE_NAME = "ravi.bot";
 const LOCAL_BIN = join(homedir(), ".local", "bin");
 const EXACT_VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?$/;
-const SRI_PATTERN = /^sha512-[A-Za-z0-9+/]+={0,2}$/;
 
 export { findRaviPackageRoot as findPackageRoot };
 
@@ -411,15 +409,6 @@ export function packageTagForVersion(version: string): string {
   return `${PACKAGE_NAME}@${normalizeExactVersion(version)}`;
 }
 
-export function validateExpectedIntegrity(value: string): string {
-  const integrity = value.trim();
-  const digest = integrity.slice("sha512-".length);
-  if (!SRI_PATTERN.test(integrity) || Buffer.from(digest, "base64").byteLength !== 64) {
-    fail("Expected integrity must be a valid sha512 SRI.", "USAGE_ERROR", CONTRACT_EXIT_USAGE);
-  }
-  return integrity;
-}
-
 function whichRavi(): string | null {
   const which = runCommandSilent("which", ["ravi"]);
   if (!which.success) return null;
@@ -553,29 +542,6 @@ function readManagedProcesses(): Pm2Process[] {
       1,
       { cause },
     );
-  }
-}
-
-async function verifyRegistryIntegrity(version: string, expectedIntegrity: string): Promise<void> {
-  let response: Response;
-  try {
-    response = await fetch(`https://registry.npmjs.org/${PACKAGE_NAME}/${encodeURIComponent(version)}`, {
-      signal: AbortSignal.timeout(15_000),
-    });
-  } catch {
-    fail("The requested version could not be verified with the npm registry.", "REGISTRY_UNAVAILABLE");
-  }
-  if (!response.ok) {
-    fail(
-      response.status === 404
-        ? `Version ${version} does not exist in the npm registry.`
-        : "The requested version could not be verified with the npm registry.",
-      response.status === 404 ? "VERSION_NOT_FOUND" : "REGISTRY_UNAVAILABLE",
-    );
-  }
-  const metadata = (await response.json()) as { dist?: { integrity?: unknown } };
-  if (metadata.dist?.integrity !== expectedIntegrity) {
-    fail("Published integrity does not match the authorized release.", "INTEGRITY_MISMATCH");
   }
 }
 
@@ -836,7 +802,7 @@ function reportSourceUpdate(
 }
 
 function assertUpdateSelectors(options: RaviUpdateOptions): void {
-  if (options.rollback && (options.next || options.stable || options.version || options.expectedIntegrity)) {
+  if (options.rollback && (options.next || options.stable || options.version)) {
     fail(
       "--rollback goes back to the release before the last update; it takes no release selector.",
       "USAGE_ERROR",
@@ -863,18 +829,13 @@ function assertUpdateSelectors(options: RaviUpdateOptions): void {
   if (selectorCount > 1) {
     fail("Use only one update selector: --version, --next, or --stable.", "USAGE_ERROR", CONTRACT_EXIT_USAGE);
   }
-  if (options.expectedIntegrity && !options.version) {
-    fail("--expected-integrity requires --version.", "USAGE_ERROR", CONTRACT_EXIT_USAGE);
-  }
   if (options.version) normalizeExactVersion(options.version);
-  if (options.expectedIntegrity) validateExpectedIntegrity(options.expectedIntegrity);
 }
 
 /** The same request, for the detached worker. Always JSON: the worker's output is the run log. */
 export function updateCommandArgs(options: RaviUpdateOptions): string[] {
   const args = ["update"];
   if (options.version) args.push("--version", options.version);
-  if (options.expectedIntegrity) args.push("--expected-integrity", options.expectedIntegrity);
   if (options.next) args.push("--next");
   if (options.stable) args.push("--stable");
   if (options.runningRelease) args.push("--running-release", options.runningRelease);
@@ -886,7 +847,6 @@ export function updateCommandArgs(options: RaviUpdateOptions): string[] {
 export function daemonUpdateArgs(options: RaviUpdateOptions): string[] {
   const args: string[] = [];
   if (options.version) args.push("--version", options.version);
-  if (options.expectedIntegrity) args.push("--expected-integrity", options.expectedIntegrity);
   if (options.next) args.push("--next");
   if (options.stable) args.push("--stable");
   if (options.runningRelease) args.push("--running-release", options.runningRelease);
@@ -1219,13 +1179,10 @@ async function performUpdate(options: RaviUpdateOptions, reporter: UpdateReporte
   }
 
   const exactVersion = options.version ? normalizeExactVersion(options.version) : null;
-  const expectedIntegrity = options.expectedIntegrity ? validateExpectedIntegrity(options.expectedIntegrity) : null;
   const channel = exactVersion ? null : resolveUpdateChannel(options);
   const requested = exactVersion ?? (channel as UpdateChannel);
   const packageTag = exactVersion ? packageTagForVersion(exactVersion) : packageTagForChannel(channel as UpdateChannel);
   const label = exactVersion ?? (channel as UpdateChannel);
-
-  if (exactVersion && expectedIntegrity) await verifyRegistryIntegrity(exactVersion, expectedIntegrity);
 
   const previousProcesses = readManagedProcesses();
   const installType = detectInstallationType();
@@ -1238,7 +1195,7 @@ async function performUpdate(options: RaviUpdateOptions, reporter: UpdateReporte
   reporter.line("-----------");
   reporter.line(
     exactVersion
-      ? `Version: ${exactVersion}${expectedIntegrity ? " (integrity verified)" : ""}`
+      ? `Version: ${exactVersion}`
       : `Channel: ${channel}${channel === "next" ? " (dev builds)" : " (stable)"}`,
   );
   reporter.line(`Install: ${installType}${sourceRoot ? ` (${sourceRoot})` : ""}\n`);
@@ -1375,7 +1332,7 @@ async function performUpdate(options: RaviUpdateOptions, reporter: UpdateReporte
     currentVersion: target.version,
     installMethod: primary,
     restarted,
-    integrityVerified: Boolean(expectedIntegrity),
+    integrityVerified: false,
     updated: { kind: "global", methods },
     cliUpdated: pathCli?.updated ?? false,
     pathCli,

@@ -979,8 +979,6 @@ export class DaemonCommands {
   @Returns(daemonUpdateReturnSchema)
   async update(
     @Option({ flags: "--version <version>", description: "Install one exact Ravi release" }) version?: string,
-    @Option({ flags: "--expected-integrity <sri>", description: "Require the npm sha512 SRI for an exact release" })
-    expectedIntegrity?: string,
     @Option({ flags: "--next", description: "Switch to dev builds (npm @next tag)" }) next?: boolean,
     @Option({ flags: "--stable", description: "Switch to stable releases (npm @latest tag)" }) stable?: boolean,
     @Option({
@@ -1002,7 +1000,7 @@ export class DaemonCommands {
     }
     // Who asked comes first: a contact, a routine or another agent never starts an install.
     const handoff = await startUpdateFromTurn(
-      { version, expectedIntegrity, next, stable, runningRelease, json: true },
+      { version, next, stable, runningRelease, json: true },
       { handOff: (options, origin) => handOffUpdateFromTurn(options, origin) },
     );
     const payload = { ...handoff, action: "update" as const, changed: true as const };
@@ -1657,7 +1655,7 @@ ANTHROPIC_API_KEY=
       fail(
         options.build
           ? "Could not resolve source build target. Set RAVI_REPO or run from the Ravi source repo after building."
-          : "Could not resolve Ravi runtime bundle. Reinstall ravi.bot or set RAVI_BUNDLE.",
+          : "Could not resolve Ravi runtime bundle. Reinstall Ravi from a signed GitHub release (docs/start/install) or set RAVI_BUNDLE.",
       );
     }
     return target;
