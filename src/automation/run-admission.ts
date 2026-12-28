@@ -173,25 +173,18 @@ export function interruptedContactAtClose(key: string, epoch: string, id?: strin
  * A native task outcome names the automation execution that ran when the task started (B2 of #1500). The
  * check is on the origin's key, separately from the destination: the origin must still hold that very
  * execution (a pruned or replaced run fences the outcome), and an origin with no execution (`null`) must not
- * have gained one since. Returns the execution the destination expects (only when it is the origin itself),
- * `undefined` when the wake carries no origin, and `false` to refuse.
+ * have gained one since. The destination keeps its own rules; a wake without origin keeps the old ones.
  */
-function nativeTaskOriginRun(
-  key: string,
-  prompt: Partial<RuntimeLaunchPrompt> | undefined,
-  run: Run | null,
-): string | undefined | false {
+function nativeTaskOriginHolds(key: string, prompt: Partial<RuntimeLaunchPrompt> | undefined, run: Run | null) {
   const wake = prompt?._backgroundTask;
-  if (!wake || wake.originAutomationRunId === undefined) return undefined;
+  if (!wake || wake.originAutomationRunId === undefined) return true;
   const originKey = wake.originSessionKey ?? key;
   const originRun = originKey === key ? run : runAtKey(originKey);
   const origin = wake.originAutomationRunId;
-  if (origin === null) return originRun ? false : undefined;
+  if (origin === null) return !originRun;
   if (typeof origin !== "string" || originRun?.id !== origin) return false;
-  if (originKey !== key) return undefined;
-  // The producer field and the origin are the same fact; two different executions prove neither.
-  if (prompt?._automationChildRunId !== undefined && prompt._automationChildRunId !== origin) return false;
-  return origin;
+  // On its own key the producer field and the origin are the same fact; two different executions prove neither.
+  return originKey !== key || prompt?._automationChildRunId === undefined || prompt._automationChildRunId === origin;
 }
 
 export function acceptsRunInput(key: string, prompt?: Partial<RuntimeLaunchPrompt>): boolean {
@@ -212,12 +205,11 @@ export function acceptsRunInput(key: string, prompt?: Partial<RuntimeLaunchPromp
   )
     return false;
   const jobId = prompt?._jobOutcome?.jobId;
-  const nativeOrigin = nativeTaskOriginRun(key, prompt, run);
-  if (nativeOrigin === false) return false;
+  if (!nativeTaskOriginHolds(key, prompt, run)) return false;
   const expected =
     prompt?._automationChildRunId === undefined && typeof jobId === "string"
       ? dbJobExecutionId(jobId)
-      : (prompt?._automationChildRunId ?? nativeOrigin);
+      : prompt?._automationChildRunId;
   const restart = prompt?._daemonRestartResume;
   if (
     restart?.sessionKey &&

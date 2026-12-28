@@ -621,6 +621,54 @@ describe("runtime session trace instrumentation", () => {
     stateDir = null;
   });
 
+  it("fixes the owner and execution of a native task at its start and wakes that owner (B2 and B5 of #1500)", async () => {
+    // The owner is absent: the default executor runs in its place, under the owner's persisted session.
+    getDb().query("UPDATE sessions SET name=?, agent_id='owner-x' WHERE session_key=?").run(SESSION_NAME, SESSION_KEY);
+    const stream = await import("../omni/session-stream.js");
+    const published: Array<{ name: string; payload: Record<string, unknown> }> = [];
+    const publish = spyOn(stream, "publishSessionPrompt").mockImplementation(async (name, payload) => {
+      published.push({ name, payload: payload as Record<string, unknown> });
+    });
+    const streaming = makeStreamingSession({ sessionAgentId: "owner-x" });
+    seedAdapterTrace(streaming, "turn-native-origin");
+    const rawTerminal = { type: "result", subtype: "success" };
+    try {
+      await runTraceLoop(
+        streaming,
+        makeRuntimeSession([
+          { type: "provider.raw", rawEvent: { type: "system", subtype: "task_started", task_id: "nt-1" } },
+          { type: "provider.raw", rawEvent: rawTerminal },
+          {
+            type: "turn.complete",
+            providerSessionId: "provider-after",
+            usage: { inputTokens: 1, outputTokens: 1 },
+            rawEvent: rawTerminal,
+          },
+          {
+            type: "provider.raw",
+            rawEvent: { type: "system", subtype: "task_notification", task_id: "nt-1", status: "completed" },
+          },
+        ]),
+      );
+      for (let i = 0; i < 50 && published.length === 0; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+    } finally {
+      publish.mockRestore();
+    }
+    const started = listSessionEventsForTest(SESSION_KEY).find(
+      (event) => event.eventType === "background_task.started",
+    );
+    expect(started?.payloadJson).toMatchObject({ taskId: "nt-1", ownerAgentId: "owner-x", automationRunId: null });
+    expect(published).toHaveLength(1);
+    expect(published[0]!.name).toBe(SESSION_NAME);
+    expect(published[0]!.payload._backgroundTask).toEqual({
+      kind: "native_task_finished",
+      taskIds: ["nt-1"],
+      originSessionKey: SESSION_KEY,
+      originAgentId: "owner-x",
+      originAutomationRunId: null,
+    });
+  });
+
   it("only records provider activity for the current runtime owner", async () => {
     const old = makeStreamingSession();
     seedAdapterTrace(old, "turn-old-signal");

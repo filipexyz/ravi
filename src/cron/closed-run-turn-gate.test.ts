@@ -3840,6 +3840,9 @@ describe("native task outcomes keep the execution of their origin (B2 and B5 of 
     });
     await dispatcher.handlePrompt(name, stale as never);
     expect(starts).not.toHaveBeenCalled();
+    // Naming the new execution as producer does not launder the old origin.
+    const { acceptsRunInput } = await import("../automation/run-admission.js");
+    expect(acceptsRunInput(key, { ...(stale as object), _automationChildRunId: next.id } as never)).toBeFalse();
 
     // A task of the new execution reaches it, with its own execution and nobody else's.
     const own = await (await nativeTask(key, "task-c")).finish();
