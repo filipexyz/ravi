@@ -10201,7 +10201,13 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
         eventType: "background_task.started",
         eventGroup: "session",
         timestamp: Date.now() - 1,
-        payloadJson: { taskId: "lost-1", description: "secret of A", ownerAgentId: "main", automationRunId: null },
+        payloadJson: {
+          taskId: "lost-1",
+          description: "secret of A",
+          sessionCreatedAt: getSession(sessionKey)!.createdAt,
+          ownerAgentId: "main",
+          automationRunId: null,
+        },
       });
       recordSessionEvent({
         sessionKey,
@@ -10428,7 +10434,12 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
           eventType: "background_task.started",
           eventGroup: "session",
           timestamp: Date.now() - 1,
-          payloadJson: { taskId: "lost-1", ownerAgentId: "main", automationRunId: null },
+          payloadJson: {
+            taskId: "lost-1",
+            sessionCreatedAt: getSession(sessionKey)!.createdAt,
+            ownerAgentId: "main",
+            automationRunId: null,
+          },
         });
         recordSessionEvent({
           sessionKey,
