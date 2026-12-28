@@ -53,6 +53,10 @@
     "cases": 6,
     "casesWithoutQueries": []
   },
+  "apps/console/src/server/console/access/member-sessions.db.test.ts": {
+    "cases": 2,
+    "casesWithoutQueries": []
+  },
   "apps/console/src/server/console/access/requests.db.test.ts": {
     "cases": 3,
     "casesWithoutQueries": []
