@@ -14,7 +14,7 @@ You need a macOS machine, or a Linux machine with glibc, with:
 - **Node.js 18 or newer.** Ravi runs its processes under PM2, and PM2 requires Node.js 18 or newer.
 - **The GitHub CLI (`gh`)**, signed in, with `gh attestation verify` (the release runbook checks its flags on `gh` 2.70.0).
 - **A model credential.** For Claude: a Claude Code OAuth token (`sk-ant-oat01-...`, printed by `claude setup-token` in Claude Code) or an Anthropic API key. For Codex: the `codex` CLI on your `PATH`.
-- **PostgreSQL for Omni.** Ravi needs a NATS server with JetStream, and `omni install` starts one; Omni also bridges WhatsApp. Omni keeps its data in PostgreSQL. `omni install` (checked on `@automagik/omni` 2.261225.2) uses autopg when it is on your `PATH`, or the URL you pass with `--database-url`; with neither, it stops with an error before it sets up NATS. Either install autopg (below), or have your own PostgreSQL and pass its URL in [Install PM2 and Omni](#install). Neither path has been run on a clean machine yet:
+- **PostgreSQL for Omni.** Ravi needs a NATS server with JetStream, and `omni install` starts one; Omni also bridges WhatsApp. Omni keeps its data in PostgreSQL. `omni install` (checked on `@automagik/omni` 2.261225.2) uses autopg when it is on your `PATH`, or the URL you pass with `--database-url`. A PostgreSQL running on localhost is not enough on its own. Either install autopg (below), or have your own PostgreSQL and pass its URL in [Install PM2 and Omni](#install). Neither path has been run on a clean machine yet:
 
   ```bash
   curl -fsSL https://raw.githubusercontent.com/automagik-dev/autopg/main/install.sh -o autopg-install.sh
