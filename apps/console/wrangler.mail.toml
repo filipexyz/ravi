@@ -1,0 +1,53 @@
+name = "ravi-mail"
+main = "workers/mail/src/index.ts"
+compatibility_date = "2026-05-11"
+# account_id comes from CLOUDFLARE_ACCOUNT_ID in the deploy environment (not stored in the repo).
+workers_dev = true
+
+routes = [
+  { pattern = "mail.ravi.bot/internal/*", zone_name = "ravi.bot" }
+]
+
+[[r2_buckets]]
+binding = "RAVI_MAIL_OBJECTS"
+bucket_name = "ravi-mail-objects"
+preview_bucket_name = "ravi-mail-objects-preview"
+
+[[queues.producers]]
+binding = "RAVI_MAIL_PARSE_QUEUE"
+queue = "ravi-mail-parse"
+
+[[queues.producers]]
+binding = "RAVI_MAIL_USAGE_AUDIT_QUEUE"
+queue = "ravi-mail-usage-audit"
+
+[[queues.consumers]]
+queue = "ravi-mail-parse"
+max_batch_size = 10
+max_batch_timeout = 30
+max_retries = 5
+
+# Optional outbound binding. Sender/domain policy remains enforced by Ravi Mail.
+[[send_email]]
+name = "RAVI_MAIL_SEND_EMAIL"
+
+[vars]
+RAVI_CONSOLE_API_URL = "https://console.ravi.bot"
+RAVI_MAIL_ROUTE_RESOLVE_PATH = "/api/internal/mail/routes/resolve"
+RAVI_MAIL_INGEST_PATH = "/api/internal/mail/messages/ingest"
+RAVI_MAIL_KEY_VERSION = "1"
+
+# Required Cloudflare resources before deploying this config:
+#   bunx wrangler r2 bucket create ravi-mail-objects --config wrangler.mail.toml
+#   bunx wrangler r2 bucket create ravi-mail-objects-preview --config wrangler.mail.toml
+#   bunx wrangler queues create ravi-mail-parse --config wrangler.mail.toml
+#   bunx wrangler queues create ravi-mail-usage-audit --config wrangler.mail.toml
+#   bunx wrangler queues create ravi-mail-parse-dlq --config wrangler.mail.toml
+#   bunx wrangler queues create ravi-mail-usage-audit-dlq --config wrangler.mail.toml
+#
+# Required Worker secrets; set with:
+#   bunx wrangler secret put RAVI_MAIL_CONTROL_TOKEN --config wrangler.mail.toml
+#   bunx wrangler secret put RAVI_MAIL_ROOT_KEY_BASE64 --config wrangler.mail.toml
+
+[observability]
+enabled = true

@@ -21,7 +21,18 @@
     "mcp:worker:start-check": "bun scripts/mcp-worker-start-check.ts",
     "modules:check": "bun scripts/modules/generate.ts --distribution oss --check",
     "modules:generate": "bun scripts/modules/generate.ts --distribution oss",
-    "modules:prune": "bun scripts/modules/prune.ts"
+    "modules:prune": "bun scripts/modules/prune.ts",
+    "pages:worker:dev": "wrangler dev --config wrangler.pages.toml",
+    "pages:worker:deploy": "wrangler deploy --config wrangler.pages.toml",
+    "pages:worker:dry-run": "wrangler deploy --config wrangler.pages.toml --dry-run",
+    "pages:worker:types": "wrangler types --config wrangler.pages.toml workers/pages/worker-configuration.d.ts",
+    "connectors:worker:dev": "wrangler dev --config wrangler.connectors.toml",
+    "connectors:worker:deploy": "wrangler deploy --config wrangler.connectors.toml",
+    "connectors:worker:dry-run": "wrangler deploy --config wrangler.connectors.toml --dry-run",
+    "mcp:worker:deploy": "wrangler deploy --config wrangler.mcp.toml",
+    "mcp:worker:dry-run": "wrangler deploy --config wrangler.mcp.toml --dry-run",
+    "mail:worker:deploy": "wrangler deploy --config wrangler.mail.toml",
+    "mail:worker:dry-run": "wrangler deploy --config wrangler.mail.toml --dry-run"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "0.135.0",
