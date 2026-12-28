@@ -48,8 +48,20 @@
   agent turn, through `permissions allow --to agent` or `tags set ... metadata`,
   and the owner's turn MUST write it (`permissions.test.ts`, "refuses
   redefining a profile a contact holds"; `tags.test.ts`, "refuses tags set
-  metadata"); every writer of the authority store MUST go through the one
-  decision (`contact-authority-writers.test.ts`). The held mark MUST travel
+  metadata"); a write that changes the capabilities of a profile that reaches
+  the shell before or after it (one more executable, such as
+  `execute:executable:bun`) MUST be refused from an agent turn and written from
+  the owner's turn or the terminal, and a write that leaves them unchanged
+  MUST NOT be refused (`permissions.test.ts`, "refuses adding an executable to
+  a profile that already reaches the shell"; `tags.test.ts`, "adds an
+  executable to a shell profile"; `contact-authority-writers.test.ts`, "refuses
+  any change to a profile that already reaches the shell"); a new chat binding
+  of a tag that scopes a chat grant conferring the shell or break-glass MUST be
+  refused from an agent turn, and a tag rule MUST NOT add it
+  (`contact-authority-writers.test.ts`, "refuses tagging a chat with a tag that
+  scopes a shell chat grant"; `engine.test.ts`, "never adds to a chat a tag
+  that scopes a shell chat grant"); every writer of the authority store MUST go
+  through the one decision (`contact-authority-writers.test.ts`). The held mark MUST travel
   through a relay and MUST NOT revoke a turn on renewal, also when the person
   gains the shell mid-turn, and a turn that becomes held mid-turn MUST be
   revoked (`relay-caller.test.ts`, `runtime-request-context-lifetime.test.ts`).

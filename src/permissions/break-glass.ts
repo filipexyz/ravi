@@ -178,8 +178,8 @@ export function breakGlassOnlyReasons(reasons: readonly string[]): string[] {
 
 /**
  * THE decision on a write that widens a contact's authority (review of #1565): break-glass power, and the shell. Every
- * writer asks it: the storage sinks (a new contact tag binding, a new chat grant, a permission profile definition that
- * newly reaches the shell), the command guards that give the good error first (`permissions allow`/`resolve`,
+ * writer asks it: the storage sinks (a new contact tag binding, a new chat binding of a grant scope tag, a new chat
+ * grant, any change to a profile that reaches the shell before or after it), the command guards that give the good error first (`permissions allow`/`resolve`,
  * `contacts tag`, the contact changes that activate or re-identify a contact). Refused from an agent turn or a Console
  * invocation, outside an owner-approved grant. The operator terminal is never refused. The shell alone may also come
  * from the verified owner's own turn (rule of the operator, 28/12: whoever the owner gives the shell keeps it); break-glass
@@ -204,6 +204,54 @@ export function definitionShellReasons(definition: TagDefinition | null | undefi
   return isPermissionProfileDefinition(definition) && definition
     ? shellGrantReasons(definitionCapabilities(definition))
     : [];
+}
+
+/** A definition's capabilities when it is a permission profile; null when it is absent or not a profile. */
+function profileCapabilitiesOf(definition: TagDefinition | null | undefined): CapabilityLike[] | null {
+  return definition && isPermissionProfileDefinition(definition) ? definitionCapabilities(definition) : null;
+}
+
+function capabilityKeys(capabilities: readonly CapabilityLike[]): string {
+  return [
+    ...new Set(
+      capabilities.map(
+        (capability) =>
+          `${capability.permission.trim().toLowerCase()}:${capability.objectType.trim().toLowerCase()}:${capability.objectId.trim()}`,
+      ),
+    ),
+  ]
+    .sort()
+    .join("\n");
+}
+
+/**
+ * THE predicate on a write to a permission profile (round 4 of the review of #1565, B1): a write that changes what a
+ * profile confers (its capabilities, or whether it is a profile at all) while the profile reaches the shell before OR
+ * after the write. Every contact holding the profile gets the change, so the write asks `contactAuthorityWriteRefused`:
+ * adding an executable (`execute:executable:bun`) to a shell profile widens the shell as much as granting the shell.
+ * `null` is "no profile" (absent, or a tag that is not a permission profile). Empty when nothing the shell reaches moves.
+ */
+export function profileShellWriteReasons(
+  before: readonly CapabilityLike[] | null,
+  after: readonly CapabilityLike[] | null,
+): string[] {
+  const reach = [...new Set([...shellGrantReasons(before ?? []), ...shellGrantReasons(after ?? [])])];
+  if (reach.length === 0) return [];
+  if (before && after && capabilityKeys(before) === capabilityKeys(after)) return [];
+  return reach;
+}
+
+/** `profileShellWriteReasons` over two stored definitions (the storage sink of `tag_definitions`). */
+export function definitionWriteShellReasons(
+  before: TagDefinition | null | undefined,
+  after: TagDefinition | null | undefined,
+): string[] {
+  return profileShellWriteReasons(profileCapabilitiesOf(before), profileCapabilitiesOf(after));
+}
+
+/** A profile's capabilities as the provider reads them, for the command guard. */
+export function permissionProfileCapabilities(definition: TagDefinition | null | undefined): CapabilityLike[] | null {
+  return profileCapabilitiesOf(definition);
 }
 
 export function breakGlassCapabilities(capabilities: readonly CapabilityLike[]): string[] {
@@ -472,7 +520,7 @@ export function assertBreakGlassStoreWrite(action: string, reasons: readonly str
   if (!contactAuthorityWriteRefused(reasons)) return;
   if (breakGlassOnlyReasons(reasons).length === 0) {
     throw new CliExpectedError(
-      `${action}: writing ${SHELL_GRANT_REASON} gives a contact the shell, with the agent's executables; only the owner gives it.`,
+      `${action}: this write reaches ${SHELL_GRANT_REASON}, so whoever holds it gets the agent's executables; only the owner writes it.`,
       "FULL_ACCESS_APPROVAL_REQUIRED",
       3,
       "Nothing was written. The owner gives the shell from their own turn or from the operator terminal; no other agent turn can.",

@@ -3,7 +3,16 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { runWithContext, type ToolContext } from "../cli/context.js";
 import { CliExpectedError } from "../cli/expected-error.js";
-import { dbCreateTagDefinition, dbGetTagDefinition, dbUpdateTagDefinition } from "../tags/index.js";
+import {
+  dbCreateTagDefinition,
+  dbFindTagBindings,
+  dbGetTagDefinition,
+  dbUpdateTagDefinition,
+  dbUpsertTagBinding,
+} from "../tags/index.js";
+import { withConsoleInvocation } from "../sdk/gateway/console-context.js";
+import { dbEnsureContactChatGrant } from "./contact-chat-grants.js";
+import { CHAT_GRANTS_AUTHORIZATION_MODE } from "./source/hold.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { contactAuthorityWriteRefused, runApprovedBreakGlassGrant, SHELL_GRANT_REASON } from "./break-glass.js";
 
@@ -17,7 +26,7 @@ const repo = join(import.meta.dir, "..", "..");
 const AUTHORITY_TABLES =
   /\b(INSERT|UPDATE|REPLACE)\b[^;`]{0,80}\b(tag_definitions|tag_bindings|permission_contact_chat_grants|contact_policies)\b/i;
 const WRITERS: Record<string, number> = {
-  // dbCreateTagDefinition, dbUpdateTagDefinition, the new contact tag binding.
+  // dbCreateTagDefinition, dbUpdateTagDefinition, the new contact or chat tag binding.
   "src/tags/tag-db.ts": 3,
   // the new chat grant.
   "src/permissions/contact-chat-grants.ts": 1,
@@ -118,6 +127,95 @@ describe("writers of a contact's authority", () => {
     profile("permission-b", ["use:tool:Bash"]);
     expect(dbGetTagDefinition("permission-a")).not.toBeNull();
     expect(dbGetTagDefinition("permission-b")).not.toBeNull();
+  });
+
+  it("refuses any change to a profile that already reaches the shell from an agent turn (round 4, B1)", () => {
+    const narrowShell = { permissions: { capabilities: ["use:tool:Bash", "execute:executable:ravi"] } };
+    const widerShell = {
+      permissions: { capabilities: ["use:tool:Bash", "execute:executable:ravi", "execute:executable:bun"] },
+    };
+    dbCreateTagDefinition({
+      slug: "permission-media",
+      label: "Media",
+      kind: "system",
+      source: "permissions",
+      metadata: narrowShell,
+    });
+    // One more executable on a profile that already reaches the shell widens every holder's shell: refused.
+    const widen = refusal(() =>
+      runWithContext(agentTurn, () => dbUpdateTagDefinition({ slug: "permission-media", metadata: widerShell })),
+    );
+    expect(widen.code).toBe("FULL_ACCESS_APPROVAL_REQUIRED");
+    expect(JSON.stringify(dbGetTagDefinition("permission-media")?.metadata)).not.toContain("bun");
+    // A write that leaves the capabilities as they are (label only) is not a change of authority.
+    runWithContext(agentTurn, () => dbUpdateTagDefinition({ slug: "permission-media", label: "Media files" }));
+    expect(dbGetTagDefinition("permission-media")?.label).toBe("Media files");
+    // The owner's own turn and the operator terminal write it.
+    runWithContext(ownerTurn("owner-3"), () =>
+      dbUpdateTagDefinition({ slug: "permission-media", metadata: widerShell }),
+    );
+    expect(JSON.stringify(dbGetTagDefinition("permission-media")?.metadata)).toContain("bun");
+    dbUpdateTagDefinition({ slug: "permission-media", metadata: narrowShell });
+    expect(JSON.stringify(dbGetTagDefinition("permission-media")?.metadata)).not.toContain("bun");
+  });
+
+  it("refuses tagging a chat with a tag that scopes a shell chat grant from an agent turn (round 4, N2)", () => {
+    dbCreateTagDefinition({
+      slug: "permission-media",
+      label: "Media",
+      kind: "system",
+      source: "permissions",
+      metadata: { permissions: { capabilities: ["use:tool:Bash", "execute:executable:ravi"] } },
+    });
+    dbCreateTagDefinition({ slug: "media-rooms", label: "Media rooms", kind: "user" });
+    dbCreateTagDefinition({ slug: "plain", label: "Plain", kind: "user" });
+    dbEnsureContactChatGrant({
+      contactId: "contact-media",
+      profileSlug: "permission-media",
+      scopeType: "chat_tag",
+      scopeId: "media-rooms",
+    });
+    const tagChat = (slug: string, chatId: string) => dbUpsertTagBinding({ slug, assetType: "chat", assetId: chatId });
+    const refused = refusal(() => runWithContext(agentTurn, () => tagChat("media-rooms", "chat-y")));
+    expect(refused.code).toBe("FULL_ACCESS_APPROVAL_REQUIRED");
+    expect(dbFindTagBindings({ assetType: "chat", assetId: "chat-y" })).toEqual([]);
+    // A tag that scopes no grant is an ordinary chat tag.
+    runWithContext(agentTurn, () => tagChat("plain", "chat-y"));
+    expect(dbFindTagBindings({ assetType: "chat", assetId: "chat-y" }).map((b) => b.tagSlug)).toEqual(["plain"]);
+    // The owner's turn and the operator terminal write it.
+    runWithContext(ownerTurn("owner-4"), () => tagChat("media-rooms", "chat-y"));
+    tagChat("media-rooms", "chat-z");
+    expect(dbFindTagBindings({ assetType: "chat", assetId: "chat-z" }).map((b) => b.tagSlug)).toEqual(["media-rooms"]);
+  });
+
+  it("lets only the owner's own turn give the shell: same person, not held, not a Console invocation (correction N1)", () => {
+    const turn = (metadata: Record<string, unknown>): ToolContext =>
+      ({
+        agentId: "authority-agent",
+        context: {
+          contextId: "ctx_owner_variant",
+          contextKey: "rctx_owner_variant",
+          kind: "turn-runtime",
+          agentId: "authority-agent",
+          capabilities: [{ permission: "admin", objectType: "system", objectId: "*", source: "test" }],
+          metadata,
+          createdAt: 0,
+        },
+      }) as never;
+    const owner = { actorPrincipal: "contact:owner-5", ownerAuthority: "contact:owner-5" };
+    runWithContext(turn(owner), () => expect(contactAuthorityWriteRefused([SHELL_GRANT_REASON])).toBe(false));
+    // The owner's mark on another person's turn: refused.
+    runWithContext(turn({ ...owner, actorPrincipal: "contact:someone-else" }), () =>
+      expect(contactAuthorityWriteRefused([SHELL_GRANT_REASON])).toBe(true),
+    );
+    // The owner's turn narrowed to chat grants (held): refused.
+    runWithContext(turn({ ...owner, actorAuthorizationMode: CHAT_GRANTS_AUTHORIZATION_MODE }), () =>
+      expect(contactAuthorityWriteRefused([SHELL_GRANT_REASON])).toBe(true),
+    );
+    // A Console invocation carrying the owner's turn: refused.
+    runWithContext(turn(owner), () =>
+      withConsoleInvocation({} as never, () => expect(contactAuthorityWriteRefused([SHELL_GRANT_REASON])).toBe(true)),
+    );
   });
 
   it("lets the owner's turn give the shell, never break-glass", () => {

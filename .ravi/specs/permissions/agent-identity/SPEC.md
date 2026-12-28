@@ -108,9 +108,11 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   (`contactAuthorityWriteRefused`, permissions/break-glass), the one that
   guards break-glass. A contact's capabilities come only from permission
   profile definitions, its global profile tags and its chat grants, and every
-  writer of those three goes through it: a new contact tag binding and a
-  definition created or redefined so that it newly reaches the shell
-  (`src/tags/tag-db.ts`), a new chat grant
+  writer of those three goes through it: a new contact tag binding, a new
+  chat binding of a tag that scopes chat grants (it carries them to that chat),
+  and any write that changes the capabilities of a profile that reaches the
+  shell before or after the write, one more executable included
+  (`src/tags/tag-db.ts`, one predicate, `profileShellWriteReasons`), a new chat grant
   (`src/permissions/contact-chat-grants.ts`); the command guards
   (`permissions allow`/`resolve`, `contacts tag`, contact activation and
   identity changes) ask it first for the good error. For the shell it allows
@@ -121,9 +123,12 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   contact merge is not a widening: it moves a shell grant or tag like any
   other (only break-glass is dropped), and only the owner's turn or the
   operator terminal can merge, activate or re-identify a contact that holds
-  the shell. A ratchet
-  (`contact-authority-writers.test.ts`) fails when a new writer of those
-  tables appears. A held turn (or one narrowed to chat grants)
+  the shell. Tag rules run outside any turn, so they never add to a chat a tag
+  that scopes a chat grant conferring the shell or break-glass. A ratchet
+  (`contact-authority-writers.test.ts`) fails when a file outside the known
+  writers writes those tables, or when a known writer has fewer guard calls
+  than writers; it counts per file, so a new writer inside a listed file is
+  caught only by review. A held turn (or one narrowed to chat grants)
   grants no permission through `permissions allow` or `resolve` with
   `--apply` (refused with `PERMISSION_DENIED`), to itself or anyone; the other
   writers of permission tags and profiles need admin authority, which the

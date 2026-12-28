@@ -5,7 +5,7 @@ import {
 } from "../permissions/command-access-kind-migration.js";
 import {
   assertBreakGlassStoreWrite,
-  definitionShellReasons,
+  definitionWriteShellReasons,
   slugBreakGlassReasons,
 } from "../permissions/break-glass.js";
 import { getDb, getRaviDbPath } from "../router/router-db.js";
@@ -456,7 +456,7 @@ export function dbCreateTagDefinition(input: CreateTagDefinitionInput): TagDefin
   // Sink guard (review of #1565): a permission profile that reaches the shell gives it to whoever holds the profile.
   assertBreakGlassStoreWrite(
     `permission profile ${slug}`,
-    definitionShellReasons({ kind, source, metadata: input.metadata } as TagDefinition),
+    definitionWriteShellReasons(null, { kind, source, metadata: input.metadata } as TagDefinition),
   );
   db.prepare(
     `
@@ -506,14 +506,12 @@ export function dbUpdateTagDefinition(input: UpdateTagDefinitionInput): TagDefin
   const metadata = input.metadata === undefined ? previous.metadata : assertRecord(input.metadata, "Tag metadata");
   const updatedBy = normalizeOptionalText(input.updatedBy);
   const now = Date.now();
-  // Sink guard (review of #1565): redefining a profile so that it newly reaches the shell gives the shell to every
-  // contact that holds it, whichever command or code path wrote it.
-  if (definitionShellReasons(previous).length === 0) {
-    assertBreakGlassStoreWrite(
-      `permission profile ${slug}`,
-      definitionShellReasons({ ...previous, kind, source, metadata } as TagDefinition),
-    );
-  }
+  // Sink guard (review of #1565, round 4): a write that changes what a profile reaching the shell (before or after)
+  // confers reaches every contact that holds it, whichever command or code path wrote it.
+  assertBreakGlassStoreWrite(
+    `permission profile ${slug}`,
+    definitionWriteShellReasons(previous, { ...previous, kind, source, metadata } as TagDefinition),
+  );
 
   getDb()
     .prepare(
@@ -628,6 +626,14 @@ function getExistingBindingRow(tagId: string, assetType: TagAssetType, assetId: 
     .get(tagId, assetType, assetId) as TagBindingRow | undefined;
 }
 
+/** Break-glass and shell the contact chat grants scoped on a chat tag confer (see permissions/source/chat-tag-scope). */
+export function chatTagScopeGrantReasons(slug: string): string[] {
+  // Lazy: the permission source reads chat grants, which import this module.
+  const scope =
+    require("../permissions/source/chat-tag-scope.js") as typeof import("../permissions/source/chat-tag-scope.js");
+  return scope.chatTagScopeReasons(slug, dbGetTagDefinition);
+}
+
 export function dbUpsertTagBinding(input: UpsertTagBindingInput): TagBinding {
   ensureTagSchema();
   const db = getDb();
@@ -646,12 +652,14 @@ export function dbUpsertTagBinding(input: UpsertTagBindingInput): TagBinding {
   const updatedBy = normalizeOptionalText(input.updatedBy) ?? createdBy;
   const existing = getExistingBindingRow(tag.id, assetType, assetId);
   const previous = existing ? rowToTagBinding(existing) : null;
-  if (!existing && assetType === "contact") {
+  if (!existing && (assetType === "contact" || assetType === "chat")) {
     // Sink guard (spec permissions/break-glass): a new contact binding that
     // confers break-glass is refused for an agent turn, whatever wrote it.
+    // A new chat binding of a tag that scopes contact chat grants carries those grants (the shell among them) to
+    // that chat, with that chat's agent (review of #1565, round 4, N2): same decision.
     assertBreakGlassStoreWrite(
-      `tag binding ${slug} on contact:${assetId}`,
-      slugBreakGlassReasons(slug, dbGetTagDefinition),
+      `tag binding ${slug} on ${assetType}:${assetId}`,
+      assetType === "contact" ? slugBreakGlassReasons(slug, dbGetTagDefinition) : chatTagScopeGrantReasons(slug),
     );
   }
   const source = input.source === undefined && previous ? previous.source : normalizeTagSource(input.source);

@@ -3,7 +3,7 @@ import { nats } from "../nats.js";
 import { isPermissionPolicyTag } from "../permissions/permission-tags.js";
 import { dbDeleteTagBinding } from "../tags/tag-db.js";
 import { attachTagSlugsToAsset, canonicalTagSlugsForAsset } from "../tags/helpers.js";
-import { tryNormalizeTagSlug } from "../tags/tag-db.js";
+import { chatTagScopeGrantReasons, tryNormalizeTagSlug } from "../tags/tag-db.js";
 import { evaluateChatConditions, evaluateContactConditions, type TagRuleEvaluationContext } from "./conditions.js";
 import type { AppliedTagAction, ApplyAction, ChatCondition, ContactCondition, TagRule } from "./types.js";
 
@@ -54,6 +54,21 @@ function withoutPermissionTags(
   return slugs.filter((slug) => {
     if (!isPermissionPolicyTag(slug)) return true;
     skipped.push({ reason: "permission-tag-forbidden", detail: { tag: slug, action } });
+    return false;
+  });
+}
+
+/**
+ * Tag rules never add to a chat a tag that scopes contact chat grants conferring break-glass or the shell: the rule runs
+ * outside any turn, so the binding would carry those grants to the chat without the owner (review of #1565, round 4).
+ */
+function withoutAuthorityScopeChatTags(
+  slugs: string[],
+  skipped: Array<{ reason: string; detail?: Record<string, unknown> }>,
+): string[] {
+  return slugs.filter((slug) => {
+    if (chatTagScopeGrantReasons(slug).length === 0) return true;
+    skipped.push({ reason: "authority-scope-tag-forbidden", detail: { tag: slug, action: "add" } });
     return false;
   });
 }
@@ -240,7 +255,10 @@ export function applyChatRule(options: ApplyChatRuleOptions): ApplyRuleResult {
       continue;
     }
     const { added, removed } = appliedTags(action);
-    const normalizedAdded = withoutPermissionTags(normalizeSlugs(added), "add", skipped);
+    const normalizedAdded = withoutAuthorityScopeChatTags(
+      withoutPermissionTags(normalizeSlugs(added), "add", skipped),
+      skipped,
+    );
     const normalizedRemoved = withoutPermissionTags(normalizeSlugs(removed), "remove", skipped);
 
     const guardedAdded: string[] = [];

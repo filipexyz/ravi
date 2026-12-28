@@ -78,6 +78,49 @@ describe("TagCommands", () => {
     expect(row.metadata_json).not.toContain("Bash");
   });
 
+  it("refuses tags set metadata that adds an executable to a shell profile, from an agent turn (round 4, B1)", () => {
+    dbCreateTagDefinition({
+      slug: "permission-media",
+      label: "Media",
+      kind: "system",
+      source: "permissions",
+      metadata: { permissions: { capabilities: ["use:tool:Bash", "execute:executable:ravi"] } },
+    });
+    const admin = {
+      agentId: "tags-widen-agent",
+      context: {
+        contextId: "ctx_tags_widen",
+        contextKey: "rctx_tags_widen",
+        kind: "agent-runtime",
+        agentId: "tags-widen-agent",
+        capabilities: [{ permission: "admin", objectType: "system", objectId: "*", source: "test" }],
+        createdAt: 0,
+      },
+    } as unknown as ToolContext;
+    let code: unknown;
+    try {
+      runWithContext(admin, () =>
+        withoutLogs(() =>
+          new TagCommands().set(
+            "permission-media",
+            "metadata",
+            JSON.stringify({
+              permissions: { capabilities: ["use:tool:Bash", "execute:executable:ravi", "execute:executable:bun"] },
+            }),
+            true,
+          ),
+        ),
+      );
+    } catch (error) {
+      code = (error as { code?: unknown }).code;
+    }
+    expect(code).toBe("FULL_ACCESS_APPROVAL_REQUIRED");
+    const row = getDb().prepare("SELECT metadata_json FROM tag_definitions WHERE slug = ?").get("permission-media") as {
+      metadata_json: string;
+    };
+    expect(row.metadata_json).not.toContain("bun");
+  });
+
   it("returns bounded list pages with next cursor metadata", () => {
     const tags = ["cli-page-test-a", "cli-page-test-b", "cli-page-test-c"].map((slug) =>
       dbCreateTagDefinition({

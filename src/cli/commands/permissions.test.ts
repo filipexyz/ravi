@@ -510,6 +510,52 @@ describe("PermissionsCommands provider-runtime surface", () => {
     expect(JSON.stringify(dbGetTagDefinition("permission-viewer")?.metadata)).toContain("Bash");
   });
 
+  it("refuses adding an executable to a profile that already reaches the shell, from an agent turn (round 4, B1)", () => {
+    const contact = createContact({ phone: "+15550000092", name: "Narrow Shell" });
+    const chat = groupChat("narrow-shell");
+    dbCreateAgent({ id: "widen-executor", cwd: "/tmp" });
+    // The owner gives a narrow shell from the operator terminal.
+    new PermissionsCommands().allow(
+      "media",
+      `contact:${contact.id}`,
+      undefined,
+      "use:tool:Bash,execute:executable:ravi",
+      undefined,
+      undefined,
+      true,
+      true,
+      chat.id,
+    );
+    const allowFor = (capabilities: string) => () =>
+      new PermissionsCommands().allow(
+        "media",
+        "agent:widen-executor",
+        undefined,
+        capabilities,
+        undefined,
+        undefined,
+        true,
+        true,
+      );
+    const error = captureContractError(() =>
+      runWithContext({ agentId: "widen-executor" }, allowFor("execute:executable:bun")),
+    );
+    expect(error.code).toBe("FULL_ACCESS_APPROVAL_REQUIRED");
+    expect(JSON.stringify(dbGetTagDefinition("permission-media")?.metadata)).not.toContain("bun");
+    // Repeating what the profile already holds changes nothing and is not refused.
+    runWithContext({ agentId: "widen-executor" }, allowFor("execute:executable:ravi"));
+    expect(JSON.stringify(dbGetTagDefinition("permission-media")?.metadata)).not.toContain("bun");
+    const owner = createRuntimeContext({
+      kind: "turn-runtime",
+      agentId: "widen-executor",
+      capabilities: [{ permission: "admin", objectType: "system", objectId: "*", source: "test" }],
+      metadata: { actorPrincipal: "contact:owner-y", ownerAuthority: "contact:owner-y" },
+      ttlMs: 60_000,
+    });
+    runWithContext({ agentId: "widen-executor", context: owner }, allowFor("execute:executable:bun"));
+    expect(JSON.stringify(dbGetTagDefinition("permission-media")?.metadata)).toContain("bun");
+  });
+
   it("writes the shell grant from the operator terminal (the owner grants it)", () => {
     const contact = createContact({ phone: "+15550000093", name: "Owner Shell Grant" });
     const chat = groupChat("owner-shell-grant");

@@ -125,7 +125,8 @@ import { canWithCapabilities } from "../../permissions/capability-snapshot.js";
 import {
   BREAK_GLASS_REQUEST_COMMAND,
   contactAuthorityWriteRefused,
-  definitionShellReasons,
+  permissionProfileCapabilities,
+  profileShellWriteReasons,
   isAdminProfileSlug,
   profileBreakGlassReasons,
   shellGrantReasons,
@@ -1337,16 +1338,19 @@ function buildPermissionAllowPlan(input: PermissionAllowInput): PermissionAllowP
   }
   // The shell of a person runs with the agent's executables (`bun`, `node`), so granting it to a contact needs the
   // owner, like break-glass: the operator terminal or an owner-approved grant (review of #1565, B1).
-  // Two ways to give a contact the shell: bind a profile that reaches it, or redefine a profile so that it reaches it
-  // (every contact holding the profile gets it). The storage sinks refuse both; this gives the good error first.
+  // Two ways to widen a contact's shell: bind a profile that reaches it, or change what a profile reaching the shell
+  // (before or after) confers, such as one more executable (every contact holding the profile gets it; round 4).
+  // The storage sinks refuse both; this gives the good error first.
   const shellAfter = shellGrantReasons(capabilities);
-  const shellGrant =
-    shellAfter.length > 0 && (contacts.length > 0 || definitionShellReasons(existingTag).length === 0)
-      ? shellAfter
-      : [];
+  const shellGrant = [
+    ...new Set([
+      ...(contacts.length > 0 ? shellAfter : []),
+      ...profileShellWriteReasons(permissionProfileCapabilities(existingTag), capabilities),
+    ]),
+  ];
   if (input.apply && breakGlass.length === 0 && contactAuthorityWriteRefused(shellGrant)) {
     const message =
-      "Not written: giving the shell (use:tool:Bash) to a contact, directly or through a profile it holds, gives the agent's executables, as break-glass does; only the owner grants it.";
+      "Not written: a profile that reaches the shell (use:tool:Bash), when bound to a contact or when what it confers changes, gives whoever holds it the agent's executables, as break-glass does; only the owner writes it.";
     contractFail(op, "FULL_ACCESS_APPROVAL_REQUIRED", message, {
       asJson: input.asJson,
       exitCode: CONTRACT_EXIT_POLICY,
