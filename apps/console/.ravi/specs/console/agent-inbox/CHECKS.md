@@ -7,7 +7,7 @@ mode: checks
 
 Before implementing or changing Agent Inbox, verify:
 
-- Console specs remain in this closed repo; `ravi.bot` contains only generic
+- Console specs stay under `apps/console`; the core runtime contains only generic
   client/runtime mechanics.
 - Inbox items are curated and idempotent; `audit_events` are not mirrored
   wholesale.
