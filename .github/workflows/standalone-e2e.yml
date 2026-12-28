@@ -51,6 +51,9 @@ jobs:
       - name: Shell checks
         working-directory: apps/console
         run: shellcheck -x deploy/standalone/install.sh deploy/standalone/bundle.sh deploy/standalone/renew-tls.sh
+      - name: The installer asks for a Ravi from a signed release
+        working-directory: apps/console
+        run: sudo bash deploy/standalone/e2e/ravi-required.sh
 
   e2e:
     name: Standalone E2E with Pages
