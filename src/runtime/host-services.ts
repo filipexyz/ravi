@@ -11,6 +11,7 @@ import {
   runAppToolBeforeChain,
 } from "../apps/hooks/tool-before.js";
 import { evaluateHeavyDiskCommand } from "./disk-guard.js";
+import { filterNativeDynamicTools } from "./native-tools.js";
 
 const log = logger.child("runtime:host-services");
 import {
@@ -279,6 +280,8 @@ export function createRuntimeHostServices(options: RuntimeHostServicesOptions): 
     authorizeToolUse: (request) => authorizeToolUseWithAppHooks(options, request),
     requestUserInput: (request) => requestRuntimeUserInput(options, request),
     listDynamicTools: () => getRuntimeDynamicToolSpecsForContext(options.context),
+    // Read on every call: `options.context` is the turn's record, refreshed in place before each turn.
+    listNativeDynamicTools: () => filterNativeDynamicTools(getRuntimeDynamicToolSpecsForContext(options.context)),
     executeDynamicTool: (request, executionOptions) => executeRuntimeDynamicTool(options, request, executionOptions),
   };
 }

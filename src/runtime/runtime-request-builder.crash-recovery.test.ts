@@ -38,6 +38,7 @@ function createHostServices(overrides: Partial<RuntimeHostServices> = {}): Runti
     authorizeToolUse: async () => ({ approved: true }),
     requestUserInput: async () => ({ approved: true }),
     listDynamicTools: () => [],
+    listNativeDynamicTools: () => [],
     executeDynamicTool: async () => ({ success: true, contentItems: [] }),
     ...overrides,
   };

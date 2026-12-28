@@ -92,6 +92,7 @@ import {
 import { describeRuntimeCredentialOutage, RuntimeCredentialUnavailableError } from "./credential-unavailable.js";
 import { buildRuntimeHostAttachments } from "./runtime-host-attachments.js";
 import { resolveObservationAllowedTools } from "./observation-plane.js";
+import { guardNativeToolCalls } from "./native-tools.js";
 import { prepareRuntimeProviderBootstrap } from "./runtime-provider-bootstrap.js";
 import {
   buildRuntimeRequestContext,
@@ -857,7 +858,13 @@ async function buildRuntimeStartRequestInternal(
     resolvedAllowedSkills.hasConfiguration && resolvedAllowedSkills.allowlist.length > 0
       ? resolvedAllowedSkills.allowlist
       : undefined;
-  const hostDynamicTools = runtimeCapabilities.dynamicTools.mode === "host" ? hostServices.listDynamicTools() : [];
+  const hostDynamicToolsMode = runtimeCapabilities.dynamicTools.mode === "host";
+  const nativeDynamicToolSet = hostDynamicToolsMode && runtimeCapabilities.dynamicTools.set === "native";
+  // The tool list of the current turn: the native set reads the turn's record on every call.
+  const listTurnDynamicTools = nativeDynamicToolSet
+    ? () => hostServices.listNativeDynamicTools()
+    : () => hostServices.listDynamicTools();
+  const hostDynamicTools = hostDynamicToolsMode ? listTurnDynamicTools() : [];
   const observationAllowedTools = resolveObservationAllowedTools(prompt._observation?.permissionGrants);
   const canResumeSkillSession = isStoredSkillVisibilityCompatible(
     storedRuntimeSessionParams,
@@ -1745,12 +1752,24 @@ async function buildRuntimeStartRequestInternal(
         : {}),
       ...(forkFromProviderSessionId ? { forkSession: true } : {}),
       abortController: streamingSession.abortController,
-      ...(hostDynamicTools.length > 0
+      ...(nativeDynamicToolSet
         ? {
+            // A later turn may be someone else's: the provider reads the list again per turn,
+            // and a call to a tool outside the current turn's list is refused before the host.
             dynamicTools: hostDynamicTools,
-            handleRuntimeToolCall: (request: RuntimeDynamicToolCallRequest) => hostServices.executeDynamicTool(request),
+            listDynamicTools: listTurnDynamicTools,
+            handleRuntimeToolCall: guardNativeToolCalls(
+              listTurnDynamicTools,
+              (request: RuntimeDynamicToolCallRequest) => hostServices.executeDynamicTool(request),
+            ),
           }
-        : {}),
+        : hostDynamicTools.length > 0
+          ? {
+              dynamicTools: hostDynamicTools,
+              handleRuntimeToolCall: (request: RuntimeDynamicToolCallRequest) =>
+                hostServices.executeDynamicTool(request),
+            }
+          : {}),
       permissionOptions: {
         permissionMode: "bypassPermissions",
       },

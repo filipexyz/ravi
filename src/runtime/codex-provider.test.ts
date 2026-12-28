@@ -291,7 +291,7 @@ describe("createCodexRuntimeProvider", () => {
     }
   });
 
-  it("keeps CLI registry commands out of Codex dynamic tools", async () => {
+  it("keeps the whole CLI registry out of Codex dynamic tools when the session is prepared", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-provider-"));
     const capabilityRequests: Array<Parameters<RuntimeHostServices["authorizeCapability"]>[0]> = [];
     const hostServices: RuntimeHostServices = {
@@ -312,6 +312,10 @@ describe("createCodexRuntimeProvider", () => {
       requestUserInput: async () => ({ approved: true, answers: { choice: "A" } }),
       listDynamicTools: () => {
         throw new Error("Codex provider must not advertise Ravi CLI commands as native dynamic tools.");
+      },
+      // The native set is listed by the host per turn (runtime-request-builder), never by prepareSession.
+      listNativeDynamicTools: () => {
+        throw new Error("prepareSession must not list the native tools.");
       },
       executeDynamicTool: async (request) => ({
         success: true,

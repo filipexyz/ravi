@@ -47,6 +47,7 @@ function createNoopHostServices(): RuntimeHostServices {
     authorizeToolUse: async () => ({ approved: true }),
     requestUserInput: async () => ({ approved: true, answers: {} }),
     listDynamicTools: () => [],
+    listNativeDynamicTools: () => [],
     executeDynamicTool: async () => ({ success: true, contentItems: [] }),
   };
 }
@@ -130,7 +131,8 @@ describe("runtime provider contract", () => {
         operations: [],
       },
       dynamicTools: {
-        mode: "none",
+        mode: "host",
+        set: "native",
       },
       execution: {
         mode: "sdk",
@@ -183,7 +185,8 @@ describe("runtime provider contract", () => {
         ],
       },
       dynamicTools: {
-        mode: "none",
+        mode: "host",
+        set: "native",
       },
       execution: {
         mode: "subprocess-rpc",

@@ -485,7 +485,9 @@ export function createCodexRuntimeProvider(options: CreateCodexRuntimeProviderOp
           operations: CODEX_RUNTIME_CONTROL_OPERATIONS,
         },
         dynamicTools: {
-          mode: "none",
+          // Only the short native set (spec runtime/native-tools): the whole CLI would fill the context.
+          mode: "host",
+          set: "native",
         },
         execution: {
           mode: "subprocess-rpc",
@@ -946,6 +948,9 @@ async function* normalizeCodexEvents(
         continue;
       }
 
+      // The host refreshed the turn's context before yielding it: read the list for this turn.
+      const turnDynamicTools = readCodexTurnDynamicTools(input);
+
       const turn = transport.startTurn({
         cwd: input.cwd,
         security: resolveCodexTurnSecurity(input.env, input.agentId),
@@ -967,8 +972,9 @@ async function* normalizeCodexEvents(
         allowedSkills: input.allowedSkills,
         ...(input.hiddenSkills?.length ? { hiddenSkills: input.hiddenSkills } : {}),
         approveRuntimeRequest: input.approveRuntimeRequest,
-        dynamicTools: undefined,
-        handleRuntimeToolCall: undefined,
+        // The turn's own list: a session can change speakers between turns.
+        dynamicTools: turnDynamicTools,
+        handleRuntimeToolCall: turnDynamicTools.length > 0 ? input.handleRuntimeToolCall : undefined,
       });
 
       state.activeTurn = turn;
@@ -1559,6 +1565,8 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
   let activeSpawnEnvSignature: string | null = null;
   let activeHookConfigSignature: string | null = null;
   let activeMcpIsolationSignature: string | null = null;
+  // The Ravi native tools the open thread was started with (spec runtime/native-tools).
+  let activeDynamicToolsSignature: string | null = null;
   let intentionalChildRestart = false;
   let closePromise: Promise<void> | null = null;
   let resumedThreadResponse: Record<string, unknown> | null = null;
@@ -1683,6 +1691,7 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
     activeSpawnEnvSignature = null;
     activeHookConfigSignature = null;
     activeMcpIsolationSignature = null;
+    activeDynamicToolsSignature = null;
   };
 
   const spawnChild = async (input: CodexCliTurnRequest, mcpIsolation: CodexMcpIsolationPlan): Promise<void> => {
@@ -2704,7 +2713,7 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
             config,
             baseInstructions: null,
             developerInstructions: input.systemPromptAppend || null,
-            dynamicTools: null,
+            dynamicTools: codexThreadDynamicTools(input.dynamicTools),
             personality: null,
             persistExtendedHistory: false,
           })
@@ -2718,7 +2727,7 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
             serviceName: null,
             baseInstructions: null,
             developerInstructions: input.systemPromptAppend || null,
-            dynamicTools: null,
+            dynamicTools: codexThreadDynamicTools(input.dynamicTools),
             personality: null,
             ephemeral: false,
             experimentalRawEvents: false,
@@ -2726,6 +2735,7 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
           });
 
     currentGoalStatus = undefined;
+    activeDynamicToolsSignature = codexDynamicToolsSignature(input.dynamicTools);
     resumedThreadResponse = resumeThreadId && !forkThreadId ? threadResponse : null;
 
     const nextThreadId = firstString(asRecord(threadResponse.thread)?.id);
@@ -2777,23 +2787,32 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
       hookResult !== null && activeHookConfigSignature !== null && hookResult.signature !== activeHookConfigSignature;
     const mcpIsolationChanged =
       activeMcpIsolationSignature !== null && activeMcpIsolationSignature !== mcpIsolation.signature;
+    // Codex keeps the tools a thread was opened with: a turn whose Ravi native tools differ
+    // (someone else is asking) reopens the thread with its own list.
+    const dynamicToolsChanged =
+      !controlOnly &&
+      activeDynamicToolsSignature !== null &&
+      activeDynamicToolsSignature !== codexDynamicToolsSignature(input.dynamicTools);
     if (
       !closed &&
       child &&
       !bootstrapPromise &&
-      (activeSpawnEnvSignature !== nextEnvSignature || hookChanged || mcpIsolationChanged)
+      (activeSpawnEnvSignature !== nextEnvSignature || hookChanged || mcpIsolationChanged || dynamicToolsChanged)
     ) {
       log.info(
         hookChanged
           ? "codex hooks changed; respawning app-server"
           : mcpIsolationChanged
             ? "codex MCP configuration changed; respawning app-server"
-            : "codex env changed; respawning app-server",
+            : dynamicToolsChanged
+              ? "codex native tools changed; respawning app-server"
+              : "codex env changed; respawning app-server",
         {
           pid: child.pid,
           envKeys: listCodexAppServerEnvSignatureKeys(input.env),
           hookChanged,
           mcpIsolationChanged,
+          dynamicToolsChanged,
         },
       );
       intentionalChildRestart = true;
@@ -4195,6 +4214,42 @@ function isCodexApprovalRequestMethod(method: string): boolean {
     method === "item/permissions/requestApproval" ||
     method === "item/tool/requestUserInput"
   );
+}
+
+/**
+ * The Ravi native tools of the turn being started (spec runtime/native-tools).
+ * A list that cannot be read advertises no tool: the turn goes on without them.
+ */
+export function readCodexTurnDynamicTools(
+  input: Pick<RuntimeStartRequest, "dynamicTools" | "listDynamicTools">,
+): RuntimeDynamicToolSpec[] {
+  if (!input.listDynamicTools) return input.dynamicTools ?? [];
+  try {
+    return input.listDynamicTools();
+  } catch (error) {
+    log.warn("codex native tool list failed; the turn advertises none", {
+      errorType: error instanceof Error ? error.name : typeof error,
+    });
+    return [];
+  }
+}
+
+/** The tools a Codex thread is opened with, or null when the turn has none. */
+export function codexThreadDynamicTools(
+  tools: readonly RuntimeDynamicToolSpec[] | undefined,
+): RuntimeDynamicToolSpec[] | null {
+  if (!tools || tools.length === 0) return null;
+  return tools.map((tool) => ({
+    name: tool.name,
+    description: tool.description,
+    inputSchema: tool.inputSchema,
+    ...(tool.deferLoading ? { deferLoading: true } : {}),
+  }));
+}
+
+/** The names of a tool list, sorted: the thread is reopened when they change. */
+export function codexDynamicToolsSignature(tools: readonly RuntimeDynamicToolSpec[] | undefined): string {
+  return JSON.stringify((tools ?? []).map((tool) => tool.name).sort());
 }
 
 function buildRuntimeDynamicToolCallRequest(

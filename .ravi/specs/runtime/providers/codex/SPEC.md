@@ -43,8 +43,8 @@ The Codex provider adapts the Codex app-server transport into Ravi's canonical r
 - Resume: supported only when stored cwd matches current cwd. Ambiguous delivery recovery resumes the same thread and reconciles the logical delivery id before any replay.
 - Fork: not supported by provider capabilities, even though native control can fork threads operationally. Canonical fork requires the `runtime/session-continuity/forks` materializer to map Codex threads/turns back to Ravi prompt atoms.
 - Partial text: supported through `agent_message.delta`.
-- Dynamic tools: disabled. Ravi CLI registry commands MUST NOT be advertised as Codex native dynamic tools.
-- Ravi CLI access: model-initiated Ravi operations MUST go through shell commands such as `ravi tasks ...` or `bin/ravi tasks ...` with `RAVI_CONTEXT_KEY` in the shell env.
+- Dynamic tools: the short Ravi native set only (spec `runtime/native-tools`): `media_send`, `pages_ship`, `stickers_send` and `apps_run`, filtered by the authority of the current turn. The rest of the Ravi CLI registry (about a thousand commands) MUST NOT be advertised as Codex native dynamic tools. Until 28/12/2026 no Ravi tool was advertised (rule of May, commit ec977dcce, because the whole CLI would have filled the context); the short set was enabled at the operator's request (Slack DM, 28/12/2026 12:20Z: "liberando as ferramentas do ravi nativamente … ferramentas do ravi não devem nem aparecer na lista de ferramentas se não tiver a permissão").
+- Ravi CLI access: model-initiated Ravi operations outside the native set MUST go through shell commands such as `ravi tasks ...` or `bin/ravi tasks ...` with `RAVI_CONTEXT_KEY` in the shell env.
 - Shell env bridge: the Codex app-server receives Ravi runtime env and is launched with an explicit `shell_environment_policy` that allows the shell to inherit only core shell env plus `RAVI_*`, including `RAVI_CONTEXT_KEY`.
 - Approvals: mapped into Ravi `RuntimeApprovalRequest`.
 - Runtime control: thread list/read/rollback/fork, turn interrupt, and goal get/set/clear through `ravi sessions runtime`. The provider also implements `turn.steer`, used only by the host dispatcher for implicit native steer; the host refuses an explicit `turn.steer`/`turn.follow_up` with `RUNTIME_CONTROL_DISABLED` until the durable attempt-input journal exists (`daemon/restart/crash-recovery`), and host-facing operation lists report them under `disabledOperations`.
@@ -67,7 +67,7 @@ The Codex provider adapts the Codex app-server transport into Ravi's canonical r
 - `turn/completed` interrupted -> `turn.interrupted`
 - `turn/completed` other status -> `turn.failed`
 - JSON-RPC approval request -> `approval.requested` / `approval.resolved`
-- JSON-RPC dynamic tool call -> defensive synthetic `item.started` / `item.completed` plus protocol-safe semantic failure. It MUST NOT execute a Ravi CLI registry command.
+- JSON-RPC dynamic tool call -> synthetic `item.started` / `item.completed` around the host call. A tool listed for the current turn runs through `hostServices.executeDynamicTool`, which authorizes it again with the turn's authority; any other name returns a protocol-safe semantic failure and runs nothing.
 
 ## Native goal controls
 
@@ -96,8 +96,9 @@ Stored goal control initializes an experimental app-server connection without `t
 - Before replaying an ambiguously delivered turn on resume, the provider MUST reconcile `clientUserMessageId`: hydrate a completed match, reattach to an in-progress match, or inspect an interrupted/failed match. It MAY fork immediately before that terminal turn and replay once only when the host supplied terminal replay authority; otherwise it MUST terminate reconciliation without a second `turn/start`.
 - The provider MUST NOT issue a second `turn/start` for an ambiguous delivery before reconciliation finishes. A legacy exact-prompt fallback MAY match only the newest native turn that lacks a client id.
 - The provider MUST NOT start overlapping turns on one app-server transport.
-- The provider MUST NOT send Ravi dynamic tool definitions to Codex.
-- The provider MUST NOT route Codex app-server dynamic tool calls through `hostServices.executeDynamicTool`.
+- The provider MUST send Codex only the native tools the current turn may use, read again for every turn (`listDynamicTools`); with none, `dynamicTools` is null.
+- Codex keeps the tools a thread was opened with: when a turn's native tool list differs from the open thread's, the provider MUST respawn the app-server and reopen the thread with the turn's list before `turn/start`.
+- The provider MUST route a Codex dynamic tool call through `hostServices.executeDynamicTool` only for a tool in the current turn's list; any other call is refused before the host.
 - The provider MUST pass Ravi-owned runtime env, including `RAVI_CONTEXT_KEY`, into the Codex app-server process.
 - A reused Codex app-server process MUST be respawned before the next turn when its Ravi env signature differs from the current runtime env.
 - The provider MUST launch the Codex app-server with `shell_environment_policy.inherit=all`, `shell_environment_policy.ignore_default_excludes=true`, and an `include_only` glob allowlist that includes `RAVI_*` plus minimal core shell variables. This is required because Codex default shell env exclusions can strip env names containing `KEY`.
@@ -268,12 +269,12 @@ Stored goal control initializes an experimental app-server connection without `t
 - Reaction-only or silent turns can finish natively but remain active in Ravi if `turn.complete` is not normalized.
 - Native raw events may continue while the logical turn is stuck; missing `turn/completed` is an adapter/runtime bug, not normal completion.
 - A dropped callback after `turn/start` creates an ambiguous delivery outcome. Resume reconciliation and the host circuit breaker MUST prevent duplicate starts and unbounded recovery loops.
-- Synthetic and native dynamic tool item events can both appear from unexpected app-server requests; the adapter MUST dedupe canonical tool lifecycle by tool call id and keep the request non-operational.
+- Synthetic and native dynamic tool item events can both appear from app-server requests; the adapter MUST dedupe canonical tool lifecycle by tool call id. A call to a tool outside the turn's list stays non-operational.
 - The app-server transport rejects overlapping turns; dispatcher must queue/interrupt instead of yielding concurrent prompts.
 - Synthetic tool starts are needed when a completed item arrives without a previous start.
 - Cwd mismatch on stored session state must disable resume to avoid attaching to the wrong native thread.
 - Model provider/model metadata may be absent and must not break terminal persistence.
-- If a shell command cannot see `RAVI_CONTEXT_KEY`, treat it as a runtime/tool-boundary bug. Do not compensate by re-enabling Codex native dynamic tools.
+- If a shell command cannot see `RAVI_CONTEXT_KEY`, treat it as a runtime/tool-boundary bug. Do not compensate by advertising more of the CLI as native tools.
 - Runtime control/capability metadata regressions can break dispatcher decisions; `RuntimeCapabilities` coverage must stay aligned with provider behavior.
 - A server enabled in Codex configuration after the thread started, or brought
   by a Codex plugin the overrides do not name, is caught only by the next
