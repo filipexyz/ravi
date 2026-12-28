@@ -8655,6 +8655,168 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
       });
     });
 
+  // B1 of 6cbe58f: the receipt reports tasks of three origins (an execution A, none, unread) to the restart turn;
+  // every restored input then expires. Each origin gets its own wake with the origin its start recorded, so only
+  // the independent one is admitted when the conversation is free, and none once a new execution C opens.
+  it("B1 gives an expired restart's task report back per origin, with the origin each start recorded", async () => {
+    await withTaskSession("ravi-cred-origin-", async ({ sessionName, stateDir }) => {
+      const { closeChildRun, openChildRun, pruneClosedChildRuns } = await import("../automation/child-runs.js");
+      const { acceptsRunInput } = await import("../automation/run-admission.js");
+      const { createStoreLostBackgroundTaskDeps, reportRestartTasks, returnRestartTaskReport } = await import(
+        "./restart-background-tasks.js"
+      );
+      const sessionKey = `agent:main:test:${sessionName}`;
+      const parentKey = "agent:main:test:origin-parent";
+      getOrCreateSession(parentKey, "main", stateDir, { name: "origin-parent" });
+      const restartEpoch = "credential-release-origin";
+      const now = 1_800_000_000_000;
+      setSystemTime(new Date(now));
+      const launch = spyOn(launcherModule, "startRuntimeSession").mockResolvedValue();
+      const emit = spyOn(nats, "emit").mockImplementation(async () => {});
+      const wakes: Array<{ name: string; payload: Record<string, unknown> }> = [];
+      const childRun = (id: string) =>
+        openChildRun({
+          id,
+          originKind: "cron",
+          originId: "origin-fixture",
+          originName: "synthetic",
+          agentId: "main",
+          parentSessionKey: parentKey,
+          parentSessionName: "origin-parent",
+          childSessionKey: sessionKey,
+          childSessionName: sessionName,
+          surface: "slack-thread",
+          surfaceRef: `automation-run:${id}`,
+        });
+      const started = (taskId: string, origin: Record<string, unknown>) =>
+        recordSessionEvent({
+          sessionKey,
+          sessionName,
+          agentId: "main",
+          eventType: "background_task.started",
+          eventGroup: "session",
+          timestamp: now - 3 * 60_000,
+          payloadJson: { taskId, ownerAgentId: "main", ...origin },
+        });
+      try {
+        const runA = childRun("origin-a");
+        started("lost-a", { automationRunId: runA.id });
+        await closeChildRun(runA, null);
+        pruneClosedChildRuns("cron", "origin-fixture", 0, now + 2 * 86400_000);
+        started("lost-free", { automationRunId: null });
+        started("lost-unread", { automationRunId: null, originUnresolved: true });
+        const stoppedAt = now - 2 * 60_000;
+        dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: stoppedAt });
+        // The receipt arrives before the expiry and reports the three tasks to the restart turn.
+        reportRestartTasks(
+          createStoreLostBackgroundTaskDeps(async () => {}),
+          now,
+          sessionKey,
+          "main",
+          restartEpoch,
+          sessionName,
+          new Set(),
+        );
+        const reported = getDb()
+          .prepare(
+            `SELECT json_extract(payload_json, '$.taskId') AS id FROM session_events
+              WHERE session_key = ? AND event_type = 'background_task.lost' ORDER BY id`,
+          )
+          .all(sessionKey) as Array<{ id: string }>;
+        expect(reported.map((row) => row.id)).toEqual(["lost-a", "lost-free", "lost-unread"]);
+        const held = {
+          ...createQueuedRuntimeUserMessage({
+            prompt: "held for a credential",
+            source: { channel: "slack", accountId: "a", chatId: "C0HELD" },
+          }),
+          credentialHeld: true as const,
+          queuedAt: now - 4 * 60 * 60_000 - 1,
+        };
+        dbRecordDaemonRestartSessionSnapshot({
+          restartEpoch,
+          sessionKey,
+          sessionName,
+          activity: "queued",
+          nonIdle: true,
+          lastActivityAt: stoppedAt,
+          stoppedAt,
+          pendingMessages: [held],
+          metadata: { crashRecoveryRestartResumeMode: "pending_only", approvalDeferredExcludeIds: [] },
+        });
+        dbSavePendingRestartAck({
+          restartEpoch,
+          sessionKey,
+          sessionName,
+          agentId: "main",
+          bootStartedAt: now,
+          deliveryKind: "resume",
+          decisionReason: "pending_only",
+          deliveredAt: 0,
+          orphan: false,
+          awaitingConfirmationSince: now,
+        });
+        const payload = buildDaemonRestartResumePrompt({
+          restartEpoch,
+          reason: "test",
+          sessionKey,
+          plannedUpdate: true,
+          mode: "pending_only",
+        });
+        if (!payload?._daemonRestartResume) throw new Error("pending-only payload unexpectedly missing");
+        payload._daemonRestartResume.reservationOwner = "main";
+        const dispatcher = createDispatcher(10, 0, crashRecoveryStub, {
+          now: () => now,
+          publishBackgroundWake: async (name, data) => {
+            wakes.push({ name, payload: data });
+          },
+        });
+        await dispatcher.handlePromptImmediate(sessionName, { ...payload, _agentId: "main" });
+        // Repetition: a fresh copy of the same envelope wakes nothing more.
+        await dispatcher.handlePromptImmediate(sessionName, { ...structuredClone(payload), _agentId: "main" });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(launch).not.toHaveBeenCalled();
+        const metas = wakes.map(({ payload: data }) => data._backgroundTask as Record<string, unknown>);
+        expect(wakes.map(({ name }) => name)).toEqual([sessionName, sessionName, sessionName]);
+        expect(metas.map((meta) => [meta.taskIds, meta.originAutomationRunId, meta.originUnresolved === true])).toEqual(
+          [
+            [["lost-a"], runA.id, false],
+            [["lost-free"], null, false],
+            [["lost-unread"], null, true],
+          ],
+        );
+        // Free conversation: only the independent task is admitted.
+        expect(wakes.map(({ payload: data }) => acceptsRunInput(sessionKey, data as never))).toEqual([
+          false,
+          true,
+          false,
+        ]);
+        // C opens before consumption: none is admitted on it.
+        childRun("origin-c");
+        expect(wakes.map(({ payload: data }) => acceptsRunInput(sessionKey, data as never))).toEqual([
+          false,
+          false,
+          false,
+        ]);
+        // Each group is given back on its own release, never with another group's tasks.
+        expect(
+          returnRestartTaskReport({ sessionKey, restartEpoch, taskIds: ["lost-a", "lost-free", "lost-unread"] }),
+        ).toBeFalse();
+        expect(returnRestartTaskReport({ sessionKey, restartEpoch, taskIds: ["lost-unread"] })).toBeTrue();
+        const released = getDb()
+          .prepare(
+            `SELECT json_extract(payload_json, '$.taskIds') AS ids FROM session_events
+              WHERE session_key = ? AND event_type = 'background_task.restart_report_released' ORDER BY id`,
+          )
+          .all(sessionKey) as Array<{ ids: string }>;
+        expect(released.map((row) => JSON.parse(row.ids))).toEqual([["lost-a"], ["lost-free"]]);
+      } finally {
+        launch.mockRestore();
+        emit.mockRestore();
+        setSystemTime();
+      }
+    });
+  });
+
   // B26.4 with #1508: an earlier process handed the held input to a provider turn and
   // was killed. The receipt is written only by the provider's confirmation
   // (acknowledgeRestartHandoffs), never by the handoff itself, and only that receipt
@@ -9334,6 +9496,16 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
     await withTaskSession("ravi-cred-dest-", async ({ sessionName, stateDir }) => {
       const sessionKey = `agent:main:test:${sessionName}`;
       const restartEpoch = `dest-${mode}`;
+      // The start the receipt reported: its origin (no execution) goes with the returned report (B1 of 6cbe58f).
+      recordSessionEvent({
+        sessionKey,
+        sessionName,
+        agentId: "main",
+        eventType: "background_task.started",
+        eventGroup: "session",
+        timestamp: Date.now() - 1,
+        payloadJson: { taskId: "lost-1", description: "secret of A", ownerAgentId: "main", automationRunId: null },
+      });
       recordSessionEvent({
         sessionKey,
         sessionName,
@@ -9546,6 +9718,16 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
         const sessionKey = `agent:main:test:${sessionName}`;
         const otherKey = `agent:main:test:other-${sessionName}`;
         const restartEpoch = `n2-${mode}`;
+        // The start the receipt reported: its origin (no execution) goes with the returned report (B1 of 6cbe58f).
+        recordSessionEvent({
+          sessionKey,
+          sessionName,
+          agentId: "main",
+          eventType: "background_task.started",
+          eventGroup: "session",
+          timestamp: Date.now() - 1,
+          payloadJson: { taskId: "lost-1", ownerAgentId: "main", automationRunId: null },
+        });
         recordSessionEvent({
           sessionKey,
           sessionName,

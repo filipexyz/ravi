@@ -160,6 +160,7 @@ import { RuntimeCredentialWaiter } from "./credential-wait.js";
 import { getReviewEndEvent } from "../session-trace/session-trace-db.js";
 import {
   buildRestartLostBackgroundTasksPrompt,
+  groupByOrigin as groupRestartTasksByOrigin,
   returnRestartTaskReport,
   takeRestartTaskReport,
 } from "./restart-background-tasks.js";
@@ -1338,52 +1339,67 @@ export class RuntimeSessionDispatcher {
       return;
     }
     if (!tasks.length) return;
-    const taskIds = tasks.map((task) => task.taskId);
-    log.warn("Restart turn expired before starting; waking the session for its lost tasks", { sessionName, taskIds });
-    // A publication that may have reached the stream keeps the claim: its stable
-    // ID must not run twice. Only refusals proven before any send give the report
-    // back, so a redelivery or the next boot's native recovery wakes it (N2).
-    let uncertain = false;
+    log.warn("Restart turn expired before starting; waking the session for its lost tasks", {
+      sessionName,
+      taskIds: tasks.map((task) => task.taskId),
+    });
     const base = this.options.publishBackgroundWake ?? publishSessionPrompt;
     const ownerAgent = owner.agentId;
-    void deliverBackgroundWake({
-      sessionName,
-      prompt: buildRestartLostBackgroundTasksPrompt({ tasks, reason: "o pedido retomado venceu antes de rodar" }),
-      meta: {
-        kind: "native_task_lost",
-        taskIds,
-        originSessionKey: sessionKey,
-        originAgentId: ownerAgent,
-        originRestartEpoch: restart.restartEpoch,
-      },
-      // Every attempt rechecks that the name still belongs to the same key and agent (B29).
-      publish: async (name, payload, options) => {
-        const current = getUnexpiredSession(sessionKey);
-        if (!current || current.name !== name || current.agentId !== ownerAgent)
-          throw Object.assign(new Error("Restart task report destination changed"), { mayHaveRun: false });
-        await base(name, payload, options);
-      },
-      ...(this.options.backgroundWakeRetryDelaysMs ? { retryDelaysMs: this.options.backgroundWakeRetryDelaysMs } : {}),
-      onAttemptFailed: ({ error, attempt, willRetry }) => {
-        if ((error as { mayHaveRun?: unknown } | null)?.mayHaveRun !== false) uncertain = true;
-        log.error("Could not wake the session for tasks of an expired restart", {
-          sessionName,
+    // One wake per origin execution, each with the origin its start recorded, and each delivered or given back on
+    // its own release (B1 of 6cbe58f): never one wake, admitted on one origin, for tasks of two.
+    for (const group of groupRestartTasksByOrigin(tasks)) {
+      const taskIds = group.map((task) => task.taskId);
+      const runId = group[0]!.automationRunId;
+      // A publication that may have reached the stream keeps the claim: its stable
+      // ID must not run twice. Only refusals proven before any send give the report
+      // back, so a redelivery or the next boot's native recovery wakes it (N2).
+      let uncertain = false;
+      void deliverBackgroundWake({
+        sessionName,
+        prompt: buildRestartLostBackgroundTasksPrompt({
+          tasks: group,
+          reason: "o pedido retomado venceu antes de rodar",
+        }),
+        meta: {
+          kind: "native_task_lost",
           taskIds,
-          attempt,
-          willRetry,
-          uncertain,
-          error,
-        });
-      },
-    }).then((delivery) => {
-      if (delivery.delivered || uncertain) return;
-      try {
-        if (!returnRestartTaskReport({ sessionKey, restartEpoch: restart.restartEpoch, taskIds }))
-          log.warn("No matching restart claim to give back", { sessionName, taskIds });
-      } catch (error) {
-        log.error("Could not give an undelivered restart task report back", { sessionName, taskIds, error });
-      }
-    });
+          originSessionKey: sessionKey,
+          originAgentId: ownerAgent,
+          originRestartEpoch: restart.restartEpoch,
+          ...(runId !== undefined ? { originAutomationRunId: runId } : {}),
+          ...(group[0]!.originUnresolved ? { originUnresolved: true as const } : {}),
+        },
+        // Every attempt rechecks that the name still belongs to the same key and agent (B29).
+        publish: async (name, payload, options) => {
+          const current = getUnexpiredSession(sessionKey);
+          if (!current || current.name !== name || current.agentId !== ownerAgent)
+            throw Object.assign(new Error("Restart task report destination changed"), { mayHaveRun: false });
+          await base(name, payload, options);
+        },
+        ...(this.options.backgroundWakeRetryDelaysMs
+          ? { retryDelaysMs: this.options.backgroundWakeRetryDelaysMs }
+          : {}),
+        onAttemptFailed: ({ error, attempt, willRetry }) => {
+          if ((error as { mayHaveRun?: unknown } | null)?.mayHaveRun !== false) uncertain = true;
+          log.error("Could not wake the session for tasks of an expired restart", {
+            sessionName,
+            taskIds,
+            attempt,
+            willRetry,
+            uncertain,
+            error,
+          });
+        },
+      }).then((delivery) => {
+        if (delivery.delivered || uncertain) return;
+        try {
+          if (!returnRestartTaskReport({ sessionKey, restartEpoch: restart.restartEpoch, taskIds }))
+            log.warn("No matching restart claim to give back", { sessionName, taskIds });
+        } catch (error) {
+          log.error("Could not give an undelivered restart task report back", { sessionName, taskIds, error });
+        }
+      });
+    }
   }
 
   /** A restart turn whose last restored hold just expired in a wait gives its report back (B26). */
@@ -1404,14 +1420,14 @@ export class RuntimeSessionDispatcher {
     if (!wake?.originSessionKey) return false;
     // The origin must still be the unexpired owner of this name: a rename, a reused name or an expiry since the
     // report was returned sends it back to the origin's native recovery (B29).
+    // A session without a name is refused: its launch resolves by name and would take the default agent as its
+    // owner (B2 of 6cbe58f). Nothing is launched and its agent is left as it is.
+    const owner = getSessionByName(sessionName);
     const origin = getUnexpiredSession(wake.originSessionKey);
-    // A session without a name is addressed by its key, as elsewhere in the dispatcher.
-    const owner =
-      getSessionByName(sessionName) ?? (origin && !origin.name && origin.sessionKey === sessionName ? origin : null);
     if (
       owner &&
       origin &&
-      (origin.name ?? origin.sessionKey) === sessionName &&
+      origin.name === sessionName &&
       owner.sessionKey === wake.originSessionKey &&
       (!wake.originAgentId || owner.agentId === wake.originAgentId) &&
       (!runtime ||

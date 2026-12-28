@@ -142,9 +142,12 @@ describe("background work keeps a session from looking idle", () => {
       holder,
       { type: "system", subtype: "task_notification", task_id: "never-started", status: "completed" },
       2,
-      origin(null),
+      origin("run-now"),
     );
-    expect(unseen.kind === "finished" && unseen.task.origin?.unresolved).toBeFalsy();
+    expect(unseen.kind).toBe("finished");
+    if (unseen.kind !== "finished") return;
+    expect(unseen.task.origin?.unresolved).toBeUndefined();
+    expect(unseen.task.origin).toMatchObject({ automationRunId: "run-now", capturedAt: "finish" });
   });
 
   it("has an explicit background TTL, larger than the idle TTL", () => {

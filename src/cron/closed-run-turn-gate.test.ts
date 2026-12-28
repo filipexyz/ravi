@@ -4037,23 +4037,67 @@ describe("native task origin edge cases from review (B2 and B5 of #1500)", () =>
     expect(acceptsRunInput(key, { prompt: "done", _backgroundTask: resolved } as never)).toBeTrue();
   });
 
-  it("publishes to a session addressed by its key when it has no name", async () => {
-    const bg = await import("../runtime/background-work.js");
-    const key = "agent:main:chat:visible:native-nameless";
-    const sent: string[] = [];
-    const meta = { originSessionKey: key, originAgentId: "main" };
-    const publish = bg.originGuardedWakePublisher(
-      meta,
-      async (target) => {
-        sent.push(target);
-      },
-      () => ({ name: null, agentId: "main" }),
-    );
-    await publish(key, {});
-    expect(sent).toEqual([key]);
-    await expect(publish("some-other-name", {})).rejects.toMatchObject({ retryable: false, mayHaveRun: false });
-    expect(sent).toEqual([key]);
-  });
+  for (const ownerConfigured of [true, false])
+    it(`refuses an outcome for a session without a name and leaves its agent as it is (owner ${ownerConfigured ? "configured" : "absent"})`, async () => {
+      const bg = await import("../runtime/background-work.js");
+      const { resolveRuntimeSessionIdentity } = await import("../runtime/session-resolver.js");
+      const config = configStore.getConfig();
+      spyOn(configStore, "getConfig").mockReturnValue({
+        ...config,
+        defaultAgent: "main",
+        agents: {
+          ...config.agents,
+          main: { ...config.agents.main, id: "main", provider: "claude", model: "test-model", debounceMs: 0 },
+          ...(ownerConfigured
+            ? {
+                "owner-o": {
+                  ...config.agents.main,
+                  id: "owner-o",
+                  provider: "claude",
+                  model: "test-model",
+                  debounceMs: 0,
+                },
+              }
+            : {}),
+        },
+      } as never);
+      try {
+        // K has no name and belongs to O; the default agent D is "main".
+        const key = `agent:owner-o:chat:visible:nameless-${ownerConfigured ? "on" : "off"}`;
+        getOrCreateSession(key, "owner-o", stateDir!);
+        expect(getSession(key)?.name ?? null).toBeNull();
+        const origin = bg.resolveNativeTaskOrigin({ sessionKey: key, ownerAgentId: "owner-o" }, "start");
+        const meta = bg.nativeTaskWakeMeta("native_task_finished", [{ taskId: "nameless", startedAt: 1, origin }]);
+        const wake = {
+          prompt: "done",
+          deliveryBarrier: "after_response",
+          deliveryBarrierSource: "default",
+          _backgroundTask: meta,
+        };
+        // The publisher refuses it before any send, definitively.
+        const sent: string[] = [];
+        await expect(
+          bg.originGuardedWakePublisher(meta, async (target) => {
+            sent.push(target);
+          })(key, {}),
+        ).rejects.toMatchObject({ retryable: false, mayHaveRun: false });
+        expect(sent).toEqual([]);
+        // The dispatcher refuses it too: the launch, which resolves by name, is never reached.
+        const dispatcher = createDispatcher();
+        const starts = spyOn(dispatcher, "startStreamingSession").mockImplementation(async (name, prompt) => {
+          resolveRuntimeSessionIdentity({ sessionName: name, prompt: prompt as never });
+        });
+        await dispatcher.handlePrompt(key, wake as never);
+        expect(starts).not.toHaveBeenCalled();
+        expect(getSession(key)?.agentId).toBe("owner-o");
+        // Control: the launch it prevents is real. Resolving the same wake by its key gives the default agent the
+        // session (the hazard the refusal closes).
+        resolveRuntimeSessionIdentity({ sessionName: key, prompt: wake as never });
+        expect(getSession(key)?.agentId).toBe("main");
+      } finally {
+        mock.restore();
+      }
+    });
 
   it("rechecks the owner before each origin group of a boot report", async () => {
     const { getDb } = await import("../router/router-db.js");

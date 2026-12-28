@@ -65,7 +65,7 @@ export function tasksOwnedBy<T extends Pick<OpenBackgroundTask, "agentId" | "own
 }
 
 /** Tasks of one session split by origin execution, in order of first appearance: never one wake for two. */
-function groupByOrigin(tasks: OpenBackgroundTask[]): OpenBackgroundTask[][] {
+export function groupByOrigin(tasks: OpenBackgroundTask[]): OpenBackgroundTask[][] {
   const groups = new Map<string, OpenBackgroundTask[]>();
   for (const task of tasks) {
     const key = JSON.stringify([
@@ -384,11 +384,22 @@ export function takeRestartTaskReport(input: {
   const db = getDb();
   return db.transaction(() => {
     if (restartTurnDecision(input.sessionKey, input.restartEpoch)) return [];
+    // Each task keeps the origin its start recorded (B1 of 6cbe58f): the restart turn's report holds only the task,
+    // so the origin is read back from the start, as the boot's native recovery reads it.
     const rows = db
       .prepare(
         `SELECT l.agent_id, json_extract(l.payload_json, '$.taskId') AS task_id,
-                json_extract(l.payload_json, '$.description') AS description, l.timestamp
+                json_extract(l.payload_json, '$.description') AS description, l.timestamp,
+                s.id AS start_id,
+                json_type(s.payload_json, '$.automationRunId') AS run_type,
+                json_extract(s.payload_json, '$.automationRunId') AS run_id,
+                json_type(s.payload_json, '$.originUnresolved') AS unresolved_type
            FROM session_events l
+           LEFT JOIN session_events s ON s.id = (
+             SELECT s2.id FROM session_events s2
+              WHERE s2.session_key = l.session_key AND s2.event_type = 'background_task.started'
+                AND json_extract(s2.payload_json, '$.taskId') = json_extract(l.payload_json, '$.taskId')
+              ORDER BY s2.id DESC LIMIT 1)
           WHERE l.session_key = ? AND l.event_type = ? AND l.agent_id = ?
             AND json_extract(l.payload_json, '$.restartEpoch') = ?
             AND json_extract(l.payload_json, '$.reason') = 'reported_by_restart_turn'
@@ -399,26 +410,42 @@ export function takeRestartTaskReport(input: {
       task_id: string;
       description: string | null;
       timestamp: number;
+      start_id: number | null;
+      run_type: string | null;
+      run_id: string | null;
+      unresolved_type: string | null;
     }>;
-    const tasks = rows.map((row) => ({
+    const tasks: OpenBackgroundTask[] = rows.map((row) => ({
       sessionKey: input.sessionKey,
       sessionName: input.sessionName,
       agentId: row.agent_id,
+      // A start no longer on record proves no origin: refused, as an origin unread at the start.
+      ...(row.start_id === null || row.unresolved_type === "true"
+        ? { automationRunId: null, originUnresolved: true as const }
+        : row.run_type === "null"
+          ? { automationRunId: null }
+          : row.run_type === "text" && typeof row.run_id === "string"
+            ? { automationRunId: row.run_id }
+            : {}),
       taskId: row.task_id,
       description: row.description,
       startedAt: row.timestamp,
     }));
-    recordSessionEvent({
-      sessionKey: input.sessionKey,
-      sessionName: input.sessionName,
-      agentId: input.agentId,
-      eventType: RESTART_TASK_REPORT_RELEASED_EVENT,
-      eventGroup: "session",
-      status: "released",
-      timestamp: input.at,
-      payloadJson: { restartEpoch: input.restartEpoch, taskIds: tasks.map((task) => task.taskId) },
-    });
-    return tasks;
+    // One release per origin group: each group's wake is delivered, or given back, on its own (B1 of 6cbe58f). An
+    // empty report still records the epoch's decision.
+    const groups = tasks.length ? groupByOrigin(tasks) : [[]];
+    for (const group of groups)
+      recordSessionEvent({
+        sessionKey: input.sessionKey,
+        sessionName: input.sessionName,
+        agentId: input.agentId,
+        eventType: RESTART_TASK_REPORT_RELEASED_EVENT,
+        eventGroup: "session",
+        status: "released",
+        timestamp: input.at,
+        payloadJson: { restartEpoch: input.restartEpoch, taskIds: group.map((task) => task.taskId) },
+      });
+    return groups.flat();
   })();
 }
 
@@ -438,15 +465,16 @@ export function returnRestartTaskReport(input: {
     // the origin come from the wake, so they must match the persisted release marker before anything is deleted.
     const markers = db
       .prepare(
-        `SELECT json_extract(payload_json, '$.taskIds') AS task_ids FROM session_events
+        `SELECT id, json_extract(payload_json, '$.taskIds') AS task_ids FROM session_events
           WHERE session_key = ? AND event_type = ? AND status = 'released'
             AND json_extract(payload_json, '$.restartEpoch') = ?`,
       )
       .all(input.sessionKey, RESTART_TASK_REPORT_RELEASED_EVENT, input.restartEpoch) as Array<{
+      id: number;
       task_ids: string | null;
     }>;
     const wanted = [...new Set(input.taskIds)].sort();
-    const claimed = markers.some((marker) => {
+    const claimed = markers.find((marker) => {
       let ids: unknown;
       try {
         ids = JSON.parse(marker.task_ids ?? "null");
@@ -459,10 +487,8 @@ export function returnRestartTaskReport(input: {
       return own.length === wanted.length && own.every((id, index) => id === wanted[index]);
     });
     if (!claimed) return false;
-    db.prepare(
-      `DELETE FROM session_events WHERE session_key = ? AND event_type = ?
-         AND json_extract(payload_json, '$.restartEpoch') = ?`,
-    ).run(input.sessionKey, RESTART_TASK_REPORT_RELEASED_EVENT, input.restartEpoch);
+    // Only this group's release: another group of the same epoch keeps its own (B1 of 6cbe58f).
+    db.prepare(`DELETE FROM session_events WHERE id = ?`).run(claimed.id);
     const remove = db.prepare(
       `DELETE FROM session_events WHERE session_key = ? AND event_type = ?
          AND json_extract(payload_json, '$.restartEpoch') = ?

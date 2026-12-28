@@ -94,7 +94,7 @@ export function nativeTaskOwnerOf(
 
 /**
  * Lê a execução de automação da chave. Falha de leitura não vira "sem execução":
- * sem prova, a task fica sem origem e o aviso segue a regra antiga.
+ * a origem fica marcada como ilegível (`unresolved`) e o aviso é recusado na admissão.
  */
 export function resolveNativeTaskOrigin(
   owner: NativeTaskOwner,
@@ -449,12 +449,9 @@ export function originGuardedWakePublisher(
   return async (name, payload, options) => {
     const originKey = meta.originSessionKey;
     const current = originKey ? lookup(originKey) : null;
-    // A session without a name is addressed by its key, as elsewhere in the dispatcher.
-    if (
-      !current ||
-      (current.name ?? originKey) !== name ||
-      (meta.originAgentId && current.agentId !== meta.originAgentId)
-    )
+    // Only a named session: one without a name is refused (its name never equals the target), since its cold launch
+    // resolves by name and would run, and record, the default agent as its owner (B2 of 6cbe58f).
+    if (!current || current.name !== name || (meta.originAgentId && current.agentId !== meta.originAgentId))
       throw Object.assign(new Error("Native task outcome destination changed owner"), {
         mayHaveRun: false,
         retryable: false,
