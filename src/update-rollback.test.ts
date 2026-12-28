@@ -1175,6 +1175,37 @@ describe("ravi update --rollback", () => {
     expect(rolledBack).toEqual([]);
     expect(readSupervisorRefusal(since, stateDir)?.code).toBe("UPDATE_LEGACY_SERVICE");
   });
+  it("records a bun/npm rollback refused under the lock as the supervisor's refusal, with its code", async () => {
+    // The daemon runs from a bun/npm install: the supervisor refuses before any stop and records UPDATE_NPM_UNSUPPORTED.
+    const { stateDir, install, processes, manifest } = operatorRollbackFixture();
+    process.env.RAVI_STATE_DIR = stateDir;
+    const env = "RAVI_INTERNAL_UPDATE_RUNTIME_REBIND";
+    const invocation = buildManagedRuntimeRebindSupervisorInvocation(
+      install.target,
+      processes,
+      { PATH: "/usr/bin" },
+      { rollback: { snapshotId: manifest!.id } },
+    );
+    const since = Date.now() - 1_000;
+    const rolledBack: string[] = [];
+    process.env[env] = invocation.env[env];
+    try {
+      await expect(
+        maybeRunManagedRuntimeRebindFromEnv(() => false, undefined, {
+          getProcesses: () => processes,
+          legacyServices: () => [],
+          rollBack: async (dependencies: UpdateRollbackDependencies) => {
+            rolledBack.push(dependencies.manifest!.id);
+            throw new Error("the rollback must not run");
+          },
+        }),
+      ).rejects.toThrow("UPDATE_NPM_UNSUPPORTED");
+    } finally {
+      delete process.env[env];
+    }
+    expect(rolledBack).toEqual([]);
+    expect(readSupervisorRefusal(since, stateDir)?.code).toBe("UPDATE_NPM_UNSUPPORTED");
+  });
 });
 
 function _rolledBackOutcome(stateDir: string): ManagedRuntimeSupervisorOutcome {

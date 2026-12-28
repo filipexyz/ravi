@@ -372,7 +372,8 @@ CLI that run installed.
   preview of `ravi update --rollback` refuses with UPDATE_NPM_UNSUPPORTED";
   "refuses through the command, in the preview and with --execute, without
   starting the supervisor"; "refuses in the supervisor, under the lock, before
-  it stops, restores or installs anything"; "refuses a bun or npm global
+  it stops, restores or installs anything"; "records a bun/npm rollback refused
+  under the lock as the supervisor's refusal, with its code"; "refuses a bun or npm global
   install before it stops, restores or installs anything"; "refuses before
   installing, stopping or starting anything: the waypoint came from npm".) After
   its first read, the update MUST check again that each managed process is the

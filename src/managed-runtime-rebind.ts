@@ -106,6 +106,7 @@ import {
   resolveUpdateRollbackPlan,
   rollBackUpdate,
   UPDATE_LEGACY_SERVICE,
+  UPDATE_NPM_UNSUPPORTED,
   UpdateLegacyServiceError,
   superviseOperatorRollback,
   FIRST_HOP_MINIMUM_STABILITY_WINDOW_MS,
@@ -1225,9 +1226,7 @@ export async function rebindManagedRuntimeProcesses(
         commands: snapshotDir
           ? ["ravi daemon status", "pm2 jlist", `cat ${join(snapshotDir, "restore.json")}`]
           : [
-              rollbackPlan.method === "github"
-                ? "Inspect the verified local recovery package before restarting."
-                : `${rollbackPlan.method} install -g ravi.bot@${rollbackPlan.previousRelease}`,
+              "Inspect the verified local recovery package before restarting.",
               "ravi daemon start",
               ...(rollbackPlan.channelsOnline ? ["ravi channels start"] : []),
               "ravi daemon status",
@@ -1316,7 +1315,7 @@ export async function rebindManagedRuntimeProcesses(
             `again (${outcome.message}). Install it with the first command, then run the update again.`,
           {
             commands: [
-              `${rollbackPlan.method} install -g ravi.bot@${target.version}`,
+              `Reinstall Ravi ${target.version} from a signed GitHub release (docs/start/install)`,
               "ravi daemon status",
               `ravi update --version ${target.version}`,
             ],
@@ -1784,7 +1783,7 @@ export async function maybeRunManagedRuntimeRebindFromEnv(
       } catch (error) {
         // Refused under the lock, before any stop: the reason reaches the CLI.
         const code = (error as { code?: unknown } | null)?.code;
-        if (code === UPDATE_ROLLBACK_UNAVAILABLE || code === UPDATE_LEGACY_SERVICE)
+        if (code === UPDATE_ROLLBACK_UNAVAILABLE || code === UPDATE_LEGACY_SERVICE || code === UPDATE_NPM_UNSUPPORTED)
           throw recordSupervisorRefusal(code, (error as Error).message);
         throw error;
       }
