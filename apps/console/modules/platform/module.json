@@ -1,0 +1,37 @@
+{
+  "id": "platform",
+  "version": "1.0.0",
+  "distribution": "cloud",
+  "description": "Platform operators and the internal control app.",
+  "provides": {
+    "platform/operators": {
+      "version": "1.0.0"
+    }
+  },
+  "requires": {
+    "core/tenancy": "^1"
+  },
+  "features": [
+    "console.internal_control"
+  ],
+  "tables": {
+    "names": [
+      "platform_operators"
+    ]
+  },
+  "fkTargets": [
+    "core"
+  ],
+  "jobs": [],
+  "connectors": [],
+  "sources": [
+    "src/server/console/platform-operator*.ts",
+    "src/server/console/internal-control*.ts",
+    "src/server/admin/organizations*.ts",
+    "src/app/api/internal/admin/organizations/**",
+    "src/app/api/cli/internal/control/**"
+  ],
+  "implements": {
+    "core/platform-operators": "src/server/console/platform-operator-module.ts#platformOperators"
+  }
+}

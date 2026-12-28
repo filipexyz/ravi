@@ -1,0 +1,44 @@
+[Unit]
+Description=Ravi Managed Codex Provider Broker
+Documentation=https://console.ravi.bot
+After=network-online.target ravi-managed-provider-firewall.service
+Wants=network-online.target
+Requires=ravi-managed-provider-firewall.service
+
+[Service]
+Type=simple
+User=ravi-provider-broker
+Group=ravi-provider-broker
+SupplementaryGroups=ravi-runtime-control
+EnvironmentFile=/etc/ravi-provider-broker/broker.env
+Environment=RAVI_PROVIDER_API_KEY_FILE=%d/openai_api_key
+LoadCredential=openai_api_key:/etc/ravi-provider-broker/openai-api-key
+ExecStart=/var/lib/ravi-runtime-control/bin/bun /opt/ravi-runtime-control/current/managed-provider-broker.js
+Restart=always
+RestartSec=2s
+TimeoutStartSec=30s
+TimeoutStopSec=30s
+UMask=0077
+
+NoNewPrivileges=true
+PrivateDevices=true
+PrivateTmp=true
+ProtectClock=true
+ProtectControlGroups=true
+ProtectHome=true
+ProtectHostname=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectSystem=strict
+ReadOnlyPaths=/opt/ravi-runtime-control /var/lib/ravi-runtime-control/provider-broker
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=false
+MemoryMax=512M
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target

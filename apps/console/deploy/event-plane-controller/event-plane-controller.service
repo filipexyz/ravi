@@ -1,0 +1,41 @@
+[Unit]
+Description=Ravi Event Plane P0 controller
+Documentation=https://console.ravi.bot
+After=network-online.target deck.service
+Wants=network-online.target
+Requires=deck.service
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+EnvironmentFile=/home/ubuntu/.ravi/event-plane-controller/controller.env
+ExecStart=/home/ubuntu/.local/bin/ravi-event-plane-controller run
+Restart=on-failure
+RestartSec=5s
+TimeoutStartSec=30s
+TimeoutStopSec=30s
+UMask=0077
+
+NoNewPrivileges=true
+PrivateDevices=true
+PrivateTmp=true
+ProtectClock=true
+ProtectControlGroups=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectSystem=strict
+ReadWritePaths=/home/ubuntu/.ravi/event-plane-controller
+ReadWritePaths=/home/ubuntu/.ravi/secrets/event-plane-controller
+ReadWritePaths=/home/ubuntu/.ravi/secrets/event-plane-p0/nsc
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=false
+MemoryMax=512M
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target

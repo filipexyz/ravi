@@ -1,0 +1,33 @@
+{
+  "id": "channels",
+  "version": "1.0.0",
+  "distribution": "cloud",
+  "description": "Hosted Omni channels.",
+  "provides": {
+    "channels/hosted": {
+      "version": "1.0.0"
+    }
+  },
+  "requires": {
+    "core/tenancy": "^1"
+  },
+  "features": [
+    "console.channels"
+  ],
+  "tables": {
+    "prefix": [
+      "channel_"
+    ]
+  },
+  "fkTargets": [
+    "core"
+  ],
+  "jobs": [],
+  "connectors": [],
+  "sources": [
+    "src/server/channels/**",
+    "workers/channels/**",
+    "src/app/api/internal/channels/**",
+    "src/app/(org)/[org]/channels/**"
+  ]
+}

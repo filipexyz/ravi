@@ -141,6 +141,52 @@
       ]
     },
     {
+      "id": "billing",
+      "version": "1.0.0",
+      "distribution": "cloud",
+      "provides": {
+        "billing/plans": {
+          "version": "1.0.0",
+          "extensionPoint": false
+        }
+      },
+      "implements": {
+        "core/entitlements": "src/server/console/billing/module.ts#billingEntitlements"
+      },
+      "contributes": {},
+      "events": {
+        "emits": [],
+        "consumes": {
+          "organization.created": "src/server/console/billing/module.ts#openBillingAccount",
+          "project.moved": "src/server/console/billing/module.ts#moveProjectQuotaUsage"
+        }
+      },
+      "requires": {
+        "core/tenancy": {
+          "version": "^1",
+          "optional": false
+        },
+        "usage/ledger": {
+          "version": "^1",
+          "optional": false
+        }
+      },
+      "features": [
+        "console.billing"
+      ],
+      "tables": {
+        "prefix": [
+          "billing_"
+        ],
+        "names": [
+          "entitlements",
+          "quota_usage"
+        ]
+      },
+      "jobs": [],
+      "connectors": []
+    },
+    {
       "id": "bugs",
       "version": "1.0.0",
       "distribution": "oss",
@@ -227,6 +273,110 @@
           "id": "tick",
           "path": "/api/internal/admin/calendar/tick",
           "schedule": "*/5 * * * *"
+        }
+      ],
+      "connectors": []
+    },
+    {
+      "id": "channels",
+      "version": "1.0.0",
+      "distribution": "cloud",
+      "provides": {
+        "channels/hosted": {
+          "version": "1.0.0",
+          "extensionPoint": false
+        }
+      },
+      "implements": {},
+      "contributes": {},
+      "events": {
+        "emits": [],
+        "consumes": {}
+      },
+      "requires": {
+        "core/tenancy": {
+          "version": "^1",
+          "optional": false
+        }
+      },
+      "features": [
+        "console.channels"
+      ],
+      "tables": {
+        "prefix": [
+          "channel_"
+        ],
+        "names": []
+      },
+      "jobs": [],
+      "connectors": []
+    },
+    {
+      "id": "cloud-agents",
+      "version": "1.0.0",
+      "distribution": "cloud",
+      "provides": {
+        "cloud-agents/agents": {
+          "version": "1.0.0",
+          "extensionPoint": false
+        }
+      },
+      "implements": {},
+      "contributes": {
+        "core/operations": [
+          "src/server/console/operations/cloud-agents.ts#CLOUD_AGENTS_OPERATIONS",
+          "src/server/console/operations/cloud-questions.ts#CLOUD_QUESTIONS_OPERATIONS",
+          "src/server/console/operations/cloud-delivery.ts#CLOUD_DELIVERY_OPERATIONS",
+          "src/server/console/operations/cloud-actions.ts#ACTIONS_OPERATIONS",
+          "src/server/console/operations/cloud-runs.ts#CLOUD_RUNS_OPERATIONS"
+        ],
+        "core/org-settings-panels": [
+          "src/features/cloud-agents/credential-panel.tsx#OrgSettingsCloudAgentsPanel"
+        ],
+        "mcp/agent-bridges": [
+          "src/server/console/cloud-agents/mcp.ts#cloudAgentBridge"
+        ]
+      },
+      "events": {
+        "emits": [],
+        "consumes": {
+          "inbox.item.recorded": "src/server/console/cloud-agents/trigger-events.ts#onInboxItemRecorded"
+        }
+      },
+      "requires": {
+        "core/tenancy": {
+          "version": "^1",
+          "optional": false
+        },
+        "library-artifacts/artifacts": {
+          "version": "^1",
+          "optional": false
+        },
+        "ravi-link/installations": {
+          "version": "^1",
+          "optional": false
+        },
+        "usage/ledger": {
+          "version": "^1",
+          "optional": false
+        }
+      },
+      "features": [
+        "console.cloud_agents"
+      ],
+      "tables": {
+        "prefix": [
+          "cloud_agent",
+          "cloud_catalog_",
+          "cloud_credit_"
+        ],
+        "names": []
+      },
+      "jobs": [
+        {
+          "id": "tick",
+          "path": "/api/internal/cloud-agents/tick",
+          "schedule": "* * * * *"
         }
       ],
       "connectors": []
@@ -517,6 +667,62 @@
       "connectors": []
     },
     {
+      "id": "managed-runtime",
+      "version": "1.0.0",
+      "distribution": "cloud",
+      "provides": {
+        "managed-runtime/fleet": {
+          "version": "1.0.0",
+          "extensionPoint": false
+        }
+      },
+      "implements": {},
+      "contributes": {
+        "core/console-api": [
+          "src/server/console/managed-console-api.ts#MANAGED_RUNTIME_CONSOLE_API"
+        ]
+      },
+      "events": {
+        "emits": [],
+        "consumes": {
+          "project.moved": "src/server/console/managed-runtime-module.ts#moveProjectManagedRuntimeRows"
+        }
+      },
+      "requires": {
+        "agent-inbox/inbox": {
+          "version": "^1",
+          "optional": false
+        },
+        "core/tenancy": {
+          "version": "^1",
+          "optional": false
+        },
+        "ravi-link/installations": {
+          "version": "^1",
+          "optional": false
+        }
+      },
+      "features": [
+        "console.event_plane",
+        "console.managed_runtime"
+      ],
+      "tables": {
+        "prefix": [
+          "event_plane_",
+          "managed_execution_",
+          "managed_runtime_",
+          "ravi_control_"
+        ],
+        "names": [
+          "runtime_hosts",
+          "runtime_images",
+          "runtime_leases"
+        ]
+      },
+      "jobs": [],
+      "connectors": []
+    },
+    {
       "id": "mcp",
       "version": "1.0.0",
       "distribution": "oss",
@@ -605,6 +811,59 @@
         "names": []
       },
       "jobs": [],
+      "connectors": []
+    },
+    {
+      "id": "metrics",
+      "version": "1.0.0",
+      "distribution": "cloud",
+      "provides": {
+        "metrics/usage": {
+          "version": "1.0.0",
+          "extensionPoint": false
+        }
+      },
+      "implements": {},
+      "contributes": {},
+      "events": {
+        "emits": [],
+        "consumes": {
+          "page.site.moved": "src/server/console/metrics/module.ts#moveUsageRollups",
+          "project.moved": "src/server/console/metrics/module.ts#moveProjectUsageRollups"
+        }
+      },
+      "requires": {
+        "core/tenancy": {
+          "version": "^1",
+          "optional": false
+        },
+        "library-artifacts/artifacts": {
+          "version": "^1",
+          "optional": false
+        },
+        "pages/sites": {
+          "version": "^1",
+          "optional": false
+        },
+        "usage/ledger": {
+          "version": "^1",
+          "optional": false
+        }
+      },
+      "features": [],
+      "tables": {
+        "prefix": [],
+        "names": [
+          "usage_rollups"
+        ]
+      },
+      "jobs": [
+        {
+          "id": "tick",
+          "path": "/api/internal/admin/metrics/tick",
+          "schedule": "0 9 * * *"
+        }
+      ],
       "connectors": []
     },
     {
@@ -716,6 +975,42 @@
         "ravi.pages.sites.list",
         "ravi.pages.theme.get"
       ]
+    },
+    {
+      "id": "platform",
+      "version": "1.0.0",
+      "distribution": "cloud",
+      "provides": {
+        "platform/operators": {
+          "version": "1.0.0",
+          "extensionPoint": false
+        }
+      },
+      "implements": {
+        "core/platform-operators": "src/server/console/platform-operator-module.ts#platformOperators"
+      },
+      "contributes": {},
+      "events": {
+        "emits": [],
+        "consumes": {}
+      },
+      "requires": {
+        "core/tenancy": {
+          "version": "^1",
+          "optional": false
+        }
+      },
+      "features": [
+        "console.internal_control"
+      ],
+      "tables": {
+        "prefix": [],
+        "names": [
+          "platform_operators"
+        ]
+      },
+      "jobs": [],
+      "connectors": []
     },
     {
       "id": "ravi-link",
@@ -949,18 +1244,24 @@
       "access",
       "agent-inbox",
       "bases",
+      "billing",
       "bugs",
       "calendar",
+      "channels",
+      "cloud-agents",
       "connectors",
       "core",
       "identity",
       "knowledge",
       "library-artifacts",
       "mail",
+      "managed-runtime",
       "mcp",
       "meetings",
+      "metrics",
       "page-chat",
       "pages",
+      "platform",
       "ravi-link",
       "salas",
       "traces",

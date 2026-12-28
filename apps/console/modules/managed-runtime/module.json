@@ -1,0 +1,70 @@
+{
+  "id": "managed-runtime",
+  "version": "1.0.0",
+  "distribution": "cloud",
+  "description": "The managed runtime fleet, the event plane, runtime hosts and leases.",
+  "provides": {
+    "managed-runtime/fleet": {
+      "version": "1.0.0"
+    }
+  },
+  "requires": {
+    "core/tenancy": "^1",
+    "ravi-link/installations": "^1",
+    "agent-inbox/inbox": "^1"
+  },
+  "features": [
+    "console.event_plane",
+    "console.managed_runtime"
+  ],
+  "tables": {
+    "prefix": [
+      "managed_runtime_",
+      "managed_execution_",
+      "event_plane_",
+      "ravi_control_"
+    ],
+    "names": [
+      "runtime_hosts",
+      "runtime_images",
+      "runtime_leases"
+    ]
+  },
+  "fkTargets": [
+    "core",
+    "ravi-link"
+  ],
+  "jobs": [],
+  "connectors": [],
+  "sources": [
+    "src/server/console/managed-*.ts",
+    "src/server/console/event-plane*.ts",
+    "src/server/console/agent-inbox-event-plane*.ts",
+    "src/server/console/ravi-control-*.ts",
+    "src/server/admin/managed-runtime*.ts",
+    "src/app/api/internal/runtime/**",
+    "src/app/api/internal/event-plane/**",
+    "src/app/api/internal/admin/managed-runtime/**",
+    "src/app/api/console/projects/[projectRef]/managed-runtime/**",
+    "src/app/(org)/[org]/control/**",
+    "src/features/console/managed-ravi-*",
+    "scripts/event-plane-controller*.ts",
+    "scripts/managed-provider-broker*.ts",
+    "scripts/managed-runtime-control*.ts",
+    "scripts/managed-runtime-readiness*.ts",
+    "scripts/runtime-hostd*",
+    "scripts/runtime-appliance/**",
+    "scripts/agent-inbox-outbox-publisher*.ts"
+  ],
+  "contributes": {
+    "core/console-api": [
+      "src/server/console/managed-console-api.ts#MANAGED_RUNTIME_CONSOLE_API"
+    ]
+  },
+  "events": {
+    "emits": [],
+    "consumes": {
+      "project.moved": "src/server/console/managed-runtime-module.ts#moveProjectManagedRuntimeRows"
+    }
+  }
+}

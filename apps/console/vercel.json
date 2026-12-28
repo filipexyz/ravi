@@ -1,0 +1,11 @@
+{
+  "buildCommand": "bun run deploy:build",
+  "crons": [
+    { "path": "/api/internal/admin/bugs/triage-jobs/run", "schedule": "* * * * *" },
+    { "path": "/api/internal/admin/knowledge/tick", "schedule": "*/10 * * * *" },
+    { "path": "/api/internal/admin/calendar/tick", "schedule": "*/5 * * * *" },
+    { "path": "/api/internal/admin/metrics/tick", "schedule": "0 9 * * *" },
+    { "path": "/api/internal/admin/bases/tick", "schedule": "17 * * * *" },
+    { "path": "/api/internal/cloud-agents/tick", "schedule": "* * * * *" }
+  ]
+}

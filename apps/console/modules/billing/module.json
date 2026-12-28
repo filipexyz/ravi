@@ -1,0 +1,56 @@
+{
+  "id": "billing",
+  "version": "1.0.0",
+  "distribution": "cloud",
+  "description": "Plans, contracts, invoices, entitlements and quotas (Asaas).",
+  "provides": {
+    "billing/plans": {
+      "version": "1.0.0"
+    }
+  },
+  "requires": {
+    "core/tenancy": "^1",
+    "usage/ledger": "^1"
+  },
+  "features": [
+    "console.billing"
+  ],
+  "tables": {
+    "prefix": [
+      "billing_"
+    ],
+    "names": [
+      "entitlements",
+      "quota_usage"
+    ]
+  },
+  "fkTargets": [
+    "core"
+  ],
+  "jobs": [],
+  "connectors": [],
+  "sources": [
+    "src/server/console/billing/**",
+    "src/server/admin/entitlements*.ts",
+    "src/features/billing/**",
+    "src/app/api/console/billing/**",
+    "src/features/org/billing-*.ts",
+    "src/features/org/billing-*.tsx",
+    "src/app/(manage)/manage/clients/**",
+    "src/app/(org)/[org]/billing/**",
+    "src/app/api/console/manage/billing/**",
+    "src/app/api/internal/admin/entitlements/**",
+    "src/app/api/internal/billing/**",
+    "src/app/(manage)/manage/installations/**"
+  ],
+  "implements": {
+    "core/entitlements": "src/server/console/billing/module.ts#billingEntitlements"
+  },
+  "events": {
+    "emits": [],
+    "consumes": {
+      "organization.created": "src/server/console/billing/module.ts#openBillingAccount",
+      "project.moved": "src/server/console/billing/module.ts#moveProjectQuotaUsage"
+    }
+  }
+}
