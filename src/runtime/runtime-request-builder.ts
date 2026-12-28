@@ -139,6 +139,7 @@ import { resolveRuntimeCredentialUpstreamProvider } from "./credential-upstream.
 export { buildRuntimeCredentialProfileEnv, formatRuntimeCredentialResolutionFailure };
 export { resolveRuntimeCredentialUpstreamProvider };
 import { logger } from "../utils/logger.js";
+import { RAVI_TURN_HELD_BELOW_AGENT_ENV } from "../permissions/source/hold.js";
 import type {
   RuntimeAppHookCallOptions,
   RuntimeApprovalResult,
@@ -873,8 +874,13 @@ async function buildRuntimeStartRequestInternal(
   // so a matching earlier row belongs to a different delivery.
   // A stateless observer delivery starts with no earlier deliveries: no recovered history either.
   const statelessObservation = prompt._observation?.memory === "none";
+  // A provider that never resumes the session's conversation on a held turn (a contact's turn) still gets the stored
+  // session id, so the session's own thread is kept for later turns, but the held turn itself starts fresh: send it
+  // the session's durable history, as on a cold start. Only this session's history is read.
+  const heldTurnStartsFresh =
+    raviEnv[RAVI_TURN_HELD_BELOW_AGENT_ENV] === "1" && runtimeCapabilities.resumesHeldTurns === false;
   const history =
-    canResumeCredentialSession || statelessObservation
+    (canResumeCredentialSession && !heldTurnStartsFresh) || statelessObservation
       ? []
       : getRecentHistory(sessionName, 48).filter((message) => message.id > (session.historyResetAfterId ?? 0));
   const lastMessage = history.at(-1);
@@ -906,7 +912,7 @@ async function buildRuntimeStartRequestInternal(
       ),
   });
   const recovery =
-    !resumeProviderSessionId && history.length > 0
+    (!resumeProviderSessionId || heldTurnStartsFresh) && history.length > 0
       ? buildRuntimeContextRecoveryPrompt({
           sessionName,
           history,
@@ -1670,6 +1676,28 @@ async function buildRuntimeStartRequestInternal(
     traceTurnStart,
   });
 
+  // A held turn on a provider that never resumes the session's conversation for it (Codex opens a fresh, confined
+  // thread for every such turn) gets this session's durable history again on every held turn, not only the first.
+  // The launch turn is already covered by `recovery`. Only this session's own messages are read, and the turn's own
+  // input is left out of the history: it is the current request.
+  function buildHeldTurnRecoveryPrompt(deliverableMessages: RuntimeUserMessage[]): string | undefined {
+    if (runtimeCapabilities.resumesHeldTurns !== false) return undefined;
+    if (runtimeEnv[RAVI_TURN_HELD_BELOW_AGENT_ENV] !== "1") return undefined;
+    if (prompt._observation?.memory === "none") return undefined;
+    const currentInput = new Set(deliverableMessages.map((message) => message.message.content));
+    const turnHistory = getRecentHistory(sessionName, 48).filter(
+      (message) => message.id > (session.historyResetAfterId ?? 0),
+    );
+    while (turnHistory.at(-1)?.role === "user" && currentInput.has(turnHistory.at(-1)!.content)) turnHistory.pop();
+    if (turnHistory.length === 0) return undefined;
+    return buildRuntimeContextRecoveryPrompt({
+      sessionName,
+      history: turnHistory,
+      recoveryKind: "cold_start",
+      latestUserRequest: "Use the current request after the recovered context below.",
+    }).prompt;
+  }
+
   function applySignalsToTurnPrompt(
     combinedPrompt: string,
     deliverableMessages: RuntimeUserMessage[],
@@ -1691,6 +1719,9 @@ async function buildRuntimeStartRequestInternal(
         );
       }
       combinedPrompt = `${recovery.prompt}\n\n# Current Request\n${combinedPrompt}`;
+    } else {
+      const heldRecovery = buildHeldTurnRecoveryPrompt(deliverableMessages);
+      if (heldRecovery) combinedPrompt = `${heldRecovery}\n\n# Current Request\n${combinedPrompt}`;
     }
     turnSignals = null;
     try {
