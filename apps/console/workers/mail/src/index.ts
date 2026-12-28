@@ -755,6 +755,21 @@ export function validateMailWorkerConfig(
     issues.push({ field: "RAVI_CONSOLE_API_URL", code: "invalid" });
   }
 
+  if (consoleApiUrl && env.RAVI_CONSOLE_API_URL) {
+    // A path variable that leaves the Console origin would carry the control token to another host.
+    const paths = [
+      ["RAVI_MAIL_ROUTE_RESOLVE_PATH", env.RAVI_MAIL_ROUTE_RESOLVE_PATH ?? DEFAULT_ROUTE_RESOLVE_PATH],
+      ["RAVI_MAIL_INGEST_PATH", env.RAVI_MAIL_INGEST_PATH ?? DEFAULT_INGEST_PATH],
+    ] as const;
+    for (const [field, path] of paths) {
+      try {
+        consoleEndpoint(path, env.RAVI_CONSOLE_API_URL);
+      } catch {
+        issues.push({ field, code: "invalid" });
+      }
+    }
+  }
+
   if (!controlToken) {
     issues.push({ field: "RAVI_MAIL_CONTROL_TOKEN", code: "missing" });
   }

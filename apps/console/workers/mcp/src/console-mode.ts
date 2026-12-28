@@ -897,7 +897,9 @@ async function callConsole(ctx: ConsoleModeContext, path: string, payload: unkno
   const fetchImpl = ctx.fetchImpl ?? fetch;
   let response: Response;
   try {
-    response = await fetchImpl(consoleEndpoint(path, ctx.env.RAVI_CONSOLE_BASE_URL).toString(), {
+    // The base may carry a path prefix (the previous concatenation kept it); the signed path stays the bare route path.
+    const prefix = new URL(ctx.env.RAVI_CONSOLE_BASE_URL).pathname.replace(/\/+$/, "");
+    response = await fetchImpl(consoleEndpoint(`${prefix}${path}`, ctx.env.RAVI_CONSOLE_BASE_URL).toString(), {
       method: "POST",
       headers,
       body: bodyText,

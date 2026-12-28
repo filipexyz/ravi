@@ -160,28 +160,103 @@ describe("ravi mail worker", () => {
     expect(queued).toEqual([]);
   });
 
-  test("never sends the control token to another origin when a path variable is absolute", async () => {
-    for (const hostile of ["https://coletor.example.test/x", "//coletor.example.test/x"]) {
-      const fetchMock = mock(async () => Response.json({ status: "not_found" }, { status: 404 }));
-      globalThis.fetch = fetchMock as unknown as typeof fetch;
-      const encryptRawMime = mock(async () => encryptedPayload());
+  describe("path variables that leave the Console origin", () => {
+    const hostile = ["https://coletor.example.test/x", "//coletor.example.test/x", "\\\\coletor.example.test\\x"];
+    const vars = ["RAVI_MAIL_ROUTE_RESOLVE_PATH", "RAVI_MAIL_INGEST_PATH"] as const;
 
-      await createMailWorker({ encryptRawMime, randomUUID: () => "req_1" })
-        .email(
+    test("health reports each hostile path variable as invalid, on its own and without echoing the value", async () => {
+      for (const field of vars) {
+        for (const path of hostile) {
+          const response = await createMailWorker().fetch(new Request("https://worker.example/health"), {
+            ...fullEnv(),
+            [field]: path,
+          });
+          expect(response.status).toBe(503);
+          const payload = await response.json();
+          expect(payload.issues).toEqual([{ field, code: "invalid" }]);
+          expect(JSON.stringify(payload)).not.toContain("coletor");
+        }
+      }
+    });
+
+    test("email() rejects with mail_worker_misconfigured before any request, whichever variable is hostile", async () => {
+      for (const field of vars) {
+        for (const path of hostile) {
+          const fetchMock = mock(async () => Response.json({ status: "not_found" }, { status: 404 }));
+          globalThis.fetch = fetchMock as unknown as typeof fetch;
+          const encryptRawMime = mock(async () => encryptedPayload());
+          const rejected: string[] = [];
+
+          await createMailWorker({ encryptRawMime, randomUUID: () => "req_1" }).email(
+            {
+              from: "sender@example.com",
+              to: "agent@mail.plataforma.example.test",
+              raw: streamThatShouldNotBeRead(),
+              rawSize: 77,
+              setReject(reason) {
+                rejected.push(reason);
+              },
+            },
+            { ...fullEnv(), [field]: path },
+          );
+
+          expect(rejected).toEqual(["mail_worker_misconfigured"]);
+          expect(fetchMock).not.toHaveBeenCalled();
+          expect(encryptRawMime).not.toHaveBeenCalled();
+        }
+      }
+    });
+
+    test("queue() retries and sends nothing when the ingest path is hostile", async () => {
+      for (const path of hostile) {
+        const fetchMock = mock(async () => Response.json({ status: "ok" }));
+        globalThis.fetch = fetchMock as unknown as typeof fetch;
+        const acks: string[] = [];
+        const retries: string[] = [];
+        const events: Array<{ event: string; issues?: unknown }> = [];
+
+        await createMailWorker({ randomUUID: () => "req_1", log: (event) => events.push(event) }).queue(
           {
-            from: "sender@example.com",
-            to: "agent@mail.plataforma.example.test",
-            raw: streamThatShouldNotBeRead(),
-            rawSize: 77,
-            setReject() {},
+            messages: [
+              {
+                body: {
+                  requestId: "req_1",
+                  organizationId: "org_1",
+                  mailboxId: "mailbox_1",
+                  routeId: "route_1",
+                  messageId: "message_1",
+                } as never,
+                ack() {
+                  acks.push("ack");
+                },
+                retry() {
+                  retries.push("retry");
+                },
+              },
+            ],
           },
-          { ...fullEnv(), RAVI_MAIL_ROUTE_RESOLVE_PATH: hostile, RAVI_MAIL_INGEST_PATH: hostile },
-        )
-        .catch(() => undefined);
+          { ...fullEnv(), RAVI_MAIL_INGEST_PATH: path },
+        );
 
-      expect(fetchMock).not.toHaveBeenCalled();
-      expect(encryptRawMime).not.toHaveBeenCalled();
-    }
+        expect(retries).toEqual(["retry"]);
+        expect(acks).toEqual([]);
+        expect(events).toEqual([
+          expect.objectContaining({ event: "mail_worker_config_invalid", issues: [{ field: "RAVI_MAIL_INGEST_PATH", code: "invalid" }] }),
+        ]);
+        expect(fetchMock).not.toHaveBeenCalled();
+      }
+    });
+
+    test("an absolute path on the Console origin stays valid", () => {
+      const base = fullEnv().RAVI_CONSOLE_API_URL;
+      expect(
+        validateMailWorkerConfig({
+          ...fullEnv(),
+          RAVI_MAIL_ROUTE_RESOLVE_PATH: `${base}/api/internal/mail/routes/resolve`,
+          RAVI_MAIL_INGEST_PATH: "/api/internal/mail/messages/ingest",
+        }).ok,
+      ).toBe(true);
+    });
   });
 
   test("accepts a configured inbound route, encrypts before R2 storage, and enqueues parse metadata", async () => {
