@@ -7,4 +7,5 @@
 crash.log
 # Local settings. The example is committed.
 *.tfvars
+*.tfvars.json
 !terraform.tfvars.example

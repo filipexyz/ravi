@@ -58,6 +58,13 @@ MUTANTS=(
 
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 
+# The scratch copy of the mutant being run. It is removed on every way out, including a failure or Ctrl-C.
+SCRATCH=""
+cleanup() { if [ -n "$SCRATCH" ]; then rm -rf "$SCRATCH"; SCRATCH=""; fi; }
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 entry_of() { # <name>: prints the table line of that mutant
   local entry
   for entry in "${MUTANTS[@]}"; do
@@ -71,12 +78,14 @@ run_mutant() { # <name>
   IFS='|' read -r name file expr expect <<<"$(entry_of "$1")"
 
   dir="$(mktemp -d)"
-  # the module without its working directory, and the test with it: the copy tests itself
-  (cd "$MODULE_DIR" && tar --exclude=.terraform -cf - .) | (cd "$dir" && tar -xf -)
+  SCRATCH="$dir"
+  # the module and its test, so that the copy tests itself. Left out: the working directory, and the state and local
+  # settings of whoever applied from this folder (the test never needs them, so they are not copied at all).
+  (cd "$MODULE_DIR" && tar --exclude=.terraform --exclude='*.tfstate' --exclude='*.tfstate.*' --exclude='*.tfplan' \
+    --exclude='*.tfvars' --exclude='*.tfvars.json' --exclude=crash.log -cf - .) | (cd "$dir" && tar -xf -)
   cp "$dir/$file" "$dir/$file.orig"
   perl -0pi -e "$expr" "$dir/$file"
   if cmp -s "$dir/$file" "$dir/$file.orig"; then
-    rm -rf "$dir"
     fail "$name: the mutation changed nothing (the pattern no longer matches $file)"
   fi
   rm -f "$dir/$file.orig"
@@ -90,15 +99,13 @@ run_mutant() { # <name>
   first="$(grep -m 1 -E '^FAIL:' "$log" || true)"
   if [ "$code" -eq 0 ]; then
     tail -n 15 "$log" >&2
-    rm -rf "$dir"
     fail "$name SURVIVED: the apply test passed on a module that is broken"
   fi
   if ! grep -Eq "$expect" <<<"$first"; then
     tail -n 25 "$log" >&2
-    rm -rf "$dir"
     fail "$name died, but not of what it should: wanted /$expect/, the test said: ${first:-no FAIL line}"
   fi
-  rm -rf "$dir"
+  cleanup
   printf 'ok: %s killed (%s)\n' "$name" "$first"
 }
 
