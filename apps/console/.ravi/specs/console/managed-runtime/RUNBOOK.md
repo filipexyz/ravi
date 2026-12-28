@@ -206,9 +206,9 @@ curl -sS -X POST "$CONSOLE_URL/api/internal/runtime/hosts/register" \
   -H "content-type: application/json" \
   -d '{
     "provider": "other",
-    "displayName": "<host>",
-    "hostname": "<host>",
-    "region": "<region>",
+    "displayName": "runtime-1.example.internal",
+    "hostname": "runtime-1.example.internal",
+    "region": "example-region-1",
     "environment": "development",
     "placementClasses": ["p0", "firecracker", "x86_64"],
     "capacity": { "vcpu": 8, "memoryMb": 32768 },

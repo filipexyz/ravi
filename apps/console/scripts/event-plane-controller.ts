@@ -885,13 +885,14 @@ export function nscResolverUrl(server: string): string {
 
 export function controllerConfigFromEnv(
   env: Readonly<Record<string, string | undefined>> = process.env,
+  homeDir: () => string = homedir,
 ): ControllerConfig {
   const rolloutMode = requiredEnv(env, "RAVI_EVENT_PLANE_ROLLOUT_MODE");
   if (rolloutMode !== "p0_synthetic_only") throw new ControllerError("controller_rollout_mode_forbidden");
   const natsServers = csvEnv(env.RAVI_EVENT_PLANE_NATS_SERVERS ?? "tls://172.16.30.2:4222,tls://172.16.31.2:4222,tls://172.16.32.2:4222");
   if (natsServers.length !== 3) throw new ControllerError("controller_three_node_cell_required");
   // Paths default under the service user's home; every one can be set explicitly.
-  const serviceHome = env.HOME?.trim() || homedir();
+  const serviceHome = env.HOME?.trim() || homeDir();
   return {
     consoleUrl: env.RAVI_EVENT_PLANE_CONSOLE_URL?.trim() || DEFAULT_CONSOLE_URL,
     controlTokenFile: requiredEnv(env, "RAVI_EVENT_PLANE_CONTROL_TOKEN_FILE"),

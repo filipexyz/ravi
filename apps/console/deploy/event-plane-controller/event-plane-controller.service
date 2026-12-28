@@ -7,11 +7,15 @@ Requires=deck.service
 
 [Service]
 Type=simple
-# Service account that owns the controller state; %h below is its home.
+# System service account (useradd --system, home /var/lib/ravi-event-plane).
+# Paths are literal: in a system unit the home specifier resolves to root's home, not User='s.
 User=ravi-event-plane
 Group=ravi-event-plane
-EnvironmentFile=%h/.ravi/event-plane-controller/controller.env
-ExecStart=%h/.local/bin/ravi-event-plane-controller run
+StateDirectory=ravi-event-plane
+StateDirectoryMode=0700
+Environment=HOME=/var/lib/ravi-event-plane
+EnvironmentFile=/var/lib/ravi-event-plane/.ravi/event-plane-controller/controller.env
+ExecStart=/var/lib/ravi-event-plane/.local/bin/ravi-event-plane-controller run
 Restart=on-failure
 RestartSec=5s
 TimeoutStartSec=30s
@@ -27,9 +31,9 @@ ProtectKernelLogs=true
 ProtectKernelModules=true
 ProtectKernelTunables=true
 ProtectSystem=strict
-ReadWritePaths=%h/.ravi/event-plane-controller
-ReadWritePaths=%h/.ravi/secrets/event-plane-controller
-ReadWritePaths=%h/.ravi/secrets/event-plane-p0/nsc
+ReadWritePaths=/var/lib/ravi-event-plane/.ravi/event-plane-controller
+ReadWritePaths=/var/lib/ravi-event-plane/.ravi/secrets/event-plane-controller
+ReadWritePaths=/var/lib/ravi-event-plane/.ravi/secrets/event-plane-p0/nsc
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 RestrictNamespaces=true
 RestrictRealtime=true

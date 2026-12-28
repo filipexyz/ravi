@@ -48,6 +48,72 @@ describe("Event Plane controller boundary", () => {
     expect(config.natsServers).toHaveLength(3);
   });
 
+  test("defaults every controller path under HOME when it is set", () => {
+    const config = controllerConfigFromEnv(
+      controllerEnv({ HOME: "/var/lib/ravi-event-plane" }),
+      () => "/should-not-be-used",
+    );
+    const home = "/var/lib/ravi-event-plane";
+    expect(config.stateFile).toBe(`${home}/.ravi/event-plane-controller/state.json`);
+    expect(config.custodyRoot).toBe(`${home}/.ravi/secrets/event-plane-controller/custody`);
+    expect(config.nscPath).toBe(`${home}/.local/bin/nsc`);
+    expect(config.natsPath).toBe(`${home}/.local/bin/nats`);
+    expect(config.nscConfigDir).toBe(`${home}/.ravi/secrets/event-plane-p0/nsc/config`);
+    expect(config.nscDataDir).toBe(`${home}/.ravi/secrets/event-plane-p0/nsc/stores`);
+    expect(config.nscKeystoreDir).toBe(`${home}/.ravi/secrets/event-plane-p0/nsc/keys`);
+    expect(config.tlsCaFile).toBe(`${home}/.ravi/secrets/event-plane-p0/tls/ca.crt`);
+    expect(config.systemCredentialsFile).toBe(`${home}/.ravi/secrets/event-plane-p0/creds/sys-admin.creds`);
+  });
+
+  test("falls back to the account home directory when HOME is empty or absent", () => {
+    for (const home of ["", "   ", undefined]) {
+      const config = controllerConfigFromEnv(controllerEnv({ HOME: home }), () => "/srv/fallback-home");
+      expect(config.stateFile).toBe("/srv/fallback-home/.ravi/event-plane-controller/state.json");
+      expect(config.nscKeystoreDir).toBe("/srv/fallback-home/.ravi/secrets/event-plane-p0/nsc/keys");
+    }
+  });
+
+  test("an explicit path wins over the HOME default", () => {
+    const config = controllerConfigFromEnv(controllerEnv({
+      HOME: "/var/lib/ravi-event-plane",
+      RAVI_EVENT_PLANE_STATE_FILE: "/custom/state.json",
+    }));
+    expect(config.stateFile).toBe("/custom/state.json");
+  });
+
+  test("the systemd unit uses literal paths that match its service account home", () => {
+    const unit = readFileSync(
+      join(import.meta.dir, "../deploy/event-plane-controller/event-plane-controller.service"),
+      "utf8",
+    );
+    const lines = unit.split("\n").map((line) => line.trim()).filter((line) => line && !line.startsWith("#"));
+    const value = (key: string) => lines.filter((line) => line.startsWith(`${key}=`)).map((line) => line.slice(key.length + 1));
+    expect(value("User")).toEqual(["ravi-event-plane"]);
+    // A system unit resolves %h to root's home, not to User='s home.
+    for (const line of lines) expect(line).not.toContain("%h");
+    const home = "/var/lib/ravi-event-plane";
+    expect(value("StateDirectory")).toEqual(["ravi-event-plane"]);
+    expect(value("Environment")).toContain(`HOME=${home}`);
+    for (const key of ["EnvironmentFile", "ExecStart", "ReadWritePaths"]) {
+      const values = value(key);
+      expect(values.length).toBeGreaterThan(0);
+      for (const entry of values) expect(entry.startsWith(`${home}/`)).toBe(true);
+    }
+  });
+
+  test("the example env file points every path at the same service account home", () => {
+    const example = readFileSync(
+      join(import.meta.dir, "../deploy/event-plane-controller/controller.env.example"),
+      "utf8",
+    );
+    const paths = example.split("\n")
+      .filter((line) => !line.startsWith("#") && line.includes("=/"))
+      .map((line) => line.slice(line.indexOf("=") + 1));
+    expect(paths.length).toBeGreaterThan(0);
+    for (const path of paths) expect(path.startsWith("/var/lib/ravi-event-plane/")).toBe(true);
+    expect(example).not.toContain("<");
+  });
+
   test("publishes account JWT updates through the NATS resolver", () => {
     const config = controllerConfigFromEnv(controllerEnv());
     expect(nscResolverUrl("tls://172.16.30.2:4222")).toBe("nats://172.16.30.2:4222");

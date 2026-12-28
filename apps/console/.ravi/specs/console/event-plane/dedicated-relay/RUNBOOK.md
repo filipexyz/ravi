@@ -43,6 +43,40 @@ Required relationships:
 - draining Deck MUST leave relay health green;
 - stopping relay MUST leave Deck and active sandbox cleanup operable.
 
+## Event Plane Controller Account
+
+The controller unit (`deploy/event-plane-controller/event-plane-controller.service`)
+runs as the system account `ravi-event-plane`, not as the operator's login user.
+It is a system unit, so every path in it is literal under
+`/var/lib/ravi-event-plane` (the home specifier would resolve to root's home).
+
+Fresh host:
+
+```bash
+sudo useradd --system --home-dir /var/lib/ravi-event-plane --shell /usr/sbin/nologin ravi-event-plane
+sudo install -d -o ravi-event-plane -g ravi-event-plane -m 0700 \
+  /var/lib/ravi-event-plane/.ravi/event-plane-controller \
+  /var/lib/ravi-event-plane/.ravi/secrets/event-plane-controller \
+  /var/lib/ravi-event-plane/.ravi/secrets/event-plane-p0/nsc \
+  /var/lib/ravi-event-plane/.local/bin
+```
+
+Then place `controller.env` (from `controller.env.example`, mode 0600) and the
+controller, `nsc` and `nats` binaries under that home before enabling the unit.
+
+Host that already runs the controller as another login user (for example the
+image's default user):
+
+1. `sudo systemctl stop event-plane-controller.service`;
+2. create the account as above;
+3. move that user's `~/.ravi/event-plane-controller`,
+   `~/.ravi/secrets/event-plane-controller`, `~/.ravi/secrets/event-plane-p0` and
+   `~/.local/bin/{ravi-event-plane-controller,nsc,nats}` to the same paths under
+   `/var/lib/ravi-event-plane`, then `sudo chown -R ravi-event-plane:ravi-event-plane /var/lib/ravi-event-plane`;
+4. rewrite the paths in `controller.env` to `/var/lib/ravi-event-plane/...`;
+5. install the new unit, `sudo systemctl daemon-reload`, start it, and confirm
+   the controller reports a reconciliation before removing the old copies.
+
 ## Network Boundary
 
 Before relay admission:
