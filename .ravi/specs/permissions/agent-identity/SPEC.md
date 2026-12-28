@@ -116,7 +116,7 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   That code is the store guard's, proven by calling the writers directly
   (`src/permissions/contact-authority-writers.test.ts`, "refuses every write
   to a contact's authority from an agent turn; the owner's turn and the
-  terminal write it"). A command that judges first refuses earlier with its
+  terminal write it (round 7)"). A command that judges first refuses earlier with its
   own code, also writing nothing: removing a permission tag without admin
   authority gives `PERMISSION_DENIED`
   (`src/permissions/privileged-contact-writes.test.ts`, "refuses removing the
@@ -124,10 +124,15 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   below the agent gives `PERMISSION_DENIED`
   (`src/cli/commands/permissions.test.ts`, "refuses any grant written from a
   person's turn held below the agent, even one with the admin shortcut");
-  blocking a contact from a turn that is not the owner's gives
+  blocking an ordinary contact from a turn that is not the owner's gives
   `OWNER_REQUIRED_TO_BLOCK` (`src/permissions/source/block-policy.test.ts`,
   "a refused block through the command leaves nothing half done: the grants
-  stay and the contact stays allowed").
+  stay and the contact stays allowed"). The owner contact is protected
+  separately: blocking it gives `OWNER_PROTECTED`, the owner's own turn
+  included (same file, "refuses to block the installation owner, even for the
+  owner", which drives it as the owner; the order for another caller is read in
+  `src/permissions/source/block-policy.ts`). Every one of
+  these refusals keeps the contact's previous status and grants.
   The writes: a contact's permission tag or policy tag added or removed, a
   chat grant created or revoked, a chat tag that scopes a chat grant bound to
   or removed from a chat, a change to what a permission profile confers while

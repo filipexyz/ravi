@@ -54,7 +54,7 @@
   a profile a contact already holds, removing a contact", "refuses unlinking an
   identity of a contact with permissions", "refuses changing the agents allowed
   to serve a contact with permissions";
-  `permissions.test.ts`, "refuses use:tool:Bash to a contact from an agent
+  `src/cli/commands/permissions.test.ts`, "refuses use:tool:Bash to a contact from an agent
   turn, before any write", "refuses any grant written from a person's turn
   held below the agent", "refuses a second profile with an executable";
   `tags.test.ts`); a chat tag that scopes a chat grant MUST NOT be bound from
@@ -67,7 +67,7 @@
   (`ensureAgentCeilingCapability`) MUST be refused from an agent turn without
   the owner, before any write and whether or not the write changes anything
   (`contact-authority-writers.test.ts`, "writing an agent's ceiling, without the
-  owner"; `permissions.test.ts`, "refuses adding an executable to a profile that
+  owner"; `src/cli/commands/permissions.test.ts`, "refuses adding an executable to a profile that
   already reaches the shell, from an agent turn"). `ravi agents permissions`
   and the Library MUST keep their own break-glass guard only: an admin agent
   without the owner still narrows another agent's profile
@@ -134,7 +134,7 @@
   `approvalPolicy: untrusted`, whatever sandbox the agent picks
   (`codex-provider.test.ts`).
 - A denial carrying `actorBreakGlassWithheld` MUST resolve to a chat-scoped
-  contact grant (`permissions.test.ts`, "withheld break-glass denial").
+  contact grant (`src/cli/commands/permissions.test.ts`, "withheld break-glass denial").
 - A turn relayed from a person's ungoverned-chat turn MUST keep ordinary
   capabilities and stay without admin and executables
   (`runtime-request-context.test.ts`, break-glass case, relay block).
