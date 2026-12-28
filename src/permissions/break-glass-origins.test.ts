@@ -137,6 +137,8 @@ describe("the break-glass refusal says where the power is", () => {
     // Revoking is a person's decision, never a retry step (review N1 on #1188).
     expect(advice).toContain("Do not revoke this on your own");
     expect(advice).toContain("Ask them first. Only if they explicitly want that power removed");
+    // The revoke is the owner's write; another agent turn is refused (review of #1565, round 8 N2).
+    expect(advice).toContain("another agent turn is refused");
     // The grant is the only one in the dev group: revoking it widens access there.
     expect(advice).toContain(`last contact grant in chat:${devGroup.id}`);
     expect(advice).toContain("WIDENS access");

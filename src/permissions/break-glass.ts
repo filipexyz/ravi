@@ -153,9 +153,10 @@ export function isBreakGlassCapability(capability: CapabilityLike): boolean {
 /**
  * A person's shell runs on the agent's operating-system user, with the executables the agent names (`bun`, `node`,
  * `cat`...): granting a contact the shell tool reaches what break-glass reaches. So a grant to a contact that reaches
- * `use:tool:Bash` (the exact tool, `use:tool:*`, a tool group holding it) counts as break-glass power at grant time:
- * only the operator terminal or an owner-approved grant writes it (review of #1565, B1). Once granted, the person keeps
- * the shell (rule of the operator, 28/12). An agent's own ceiling is not judged here.
+ * `use:tool:Bash` (the exact tool, `use:tool:*`, a tool group holding it) is reported as a reason at grant time. Since
+ * round 7 of #1565 any write to a contact's authority needs the owner (`contactAuthorityWriteRefused`): the owner's own
+ * turn, the operator terminal or an owner-approved grant writes it; the shell is not break-glass there. Once granted, the
+ * person keeps the shell (rule of the operator, 28/12). An agent's own ceiling is not judged here.
  */
 export function shellGrantReasons(capabilities: readonly CapabilityLike[]): string[] {
   // Break-glass reaches the shell too and is reported on its own; only what reaches the shell without it counts here.

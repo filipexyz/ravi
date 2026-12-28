@@ -269,8 +269,8 @@ const OPERATOR_TEXT = "the operator of this installation, at a terminal on the h
  * not lift this. The operator terminal is not refused.
  *
  * The refusal names every origin of the power (tag, or grant id + scope +
- * profile) and the two ways out: revoke the origin (a reduction, which any
- * caller allowed to revoke may run), or have the operator run the same command
+ * profile) and the two ways out: revoke the origin (the owner's write: from the owner's own turn or the
+ * operator terminal, never another agent turn, round 7 of #1565), or have the operator run the same command
  * from the host terminal to keep the power.
  */
 export function assertNoBreakGlassContactChange(action: string, contactIds: readonly string[]): void {
@@ -298,7 +298,7 @@ export function assertNoBreakGlassContactChange(action: string, contactIds: read
     "FULL_ACCESS_APPROVAL_REQUIRED",
     3,
     "Do not revoke this on your own to get past the refusal: removing a person's power is a decision for the person responsible for this access (the operator or whoever asked). " +
-      `Ask them first. Only if they explicitly want that power removed, run exactly: ${revokeCommands.join(" ; ")}; then retry. ` +
+      `Ask them first. Only if they explicitly want that power removed, the owner runs exactly (from their own turn or the operator terminal; another agent turn is refused): ${revokeCommands.join(" ; ")}; then retry. ` +
       (widening.length > 0
         ? `Warning: that is the last contact grant in ${widening.join(", ")}; revoking it makes that scope ungoverned, so turns there use the agent identity, which WIDENS access there. `
         : "") +

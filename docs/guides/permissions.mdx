@@ -245,7 +245,7 @@ ravi permissions allow cron-ops --to agent:main --capabilities execute:group:cro
 ravi permissions allow cron-ops --to agent:main --capabilities execute:group:cron --apply
 ```
 
-This creates the provider-owned profile `permission-cron-ops` and adds its capability to the agent's ceiling. Like `deny` and `resolve`, `allow` writes only with `--apply` (not `--execute`); without it, it prints the plan and exits 0.
+This creates the provider-owned profile `permission-cron-ops` and adds its capability to the agent's ceiling. Like `deny` and `resolve`, `allow` writes only with `--apply` (not `--execute`); without it, it prints the plan and exits 0. With `--apply` it writes from your own turn or the terminal; another agent's turn is refused with `FULL_ACCESS_APPROVAL_REQUIRED`, and so is a grant or revoke for a contact.
 
 ## Inspecting
 

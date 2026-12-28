@@ -110,6 +110,12 @@ describe("a person's turn has no shell without the shell permission", () => {
     ]);
     expect(breakGlass.map((d) => `${d.objectType}:${d.objectId}`)).not.toContain("tool:Bash");
     expect(breakGlass.map((d) => `${d.objectType}:${d.objectId}`)).not.toContain("turn:below-agent");
+    // It never adds the shell to an agent ceiling that lacks it (review of #1565, round 8 N1).
+    const readOnlyAgent = [{ permission: "use", objectType: "tool", objectId: "Read", source: "test" }];
+    const kept = breakGlassDeniesForContact(readOnlyAgent, "c-person", [
+      { permission: "use", objectType: "tool", objectId: "Bash", source: "test" },
+    ]);
+    expect(canWithCapabilities(withholdFromTurn(readOnlyAgent, kept), "use", "tool", "Bash")).toBe(false);
   });
 
   test("a person with the shell permission runs the commands whose executables the turn holds, and only those", () => {

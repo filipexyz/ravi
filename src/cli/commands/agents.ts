@@ -612,7 +612,9 @@ function printAgentRuntimeDefaultsGuidance(agentId: string): void {
   );
   console.log("  Effective authorize uses the next issued runtime context snapshot that includes these defaults.");
   console.log(`  Inspect materialized: ${buildAgentPermissionsInspectCommand(agentId)}`);
-  console.log(`  Recurring access:     ${buildAgentPermissionsRecurringAccessCommand(agentId)}`);
+  console.log(
+    `  Recurring access:     ${buildAgentPermissionsRecurringAccessCommand(agentId)} (the owner's turn or the operator terminal)`,
+  );
   console.log(
     "  Note: `ravi permissions check` without a runtime context still denies with no_permission_provider_configured.",
   );
@@ -1959,7 +1961,9 @@ SOURCES
       } else {
         console.log(`Runtime defaults for ${id}: ${describeRuntimePermissionConfig(before)}`);
         console.log(`  Inspect materialized: ${buildAgentPermissionsInspectCommand(id)}`);
-        console.log(`  Recurring access:     ${buildAgentPermissionsRecurringAccessCommand(id)}`);
+        console.log(
+          `  Recurring access:     ${buildAgentPermissionsRecurringAccessCommand(id)} (the owner's turn or the operator terminal)`,
+        );
         console.log(
           `  Defaults-only:       ravi agents permissions ${id} bootstrap --capabilities <permission>:<objectType>:<objectId> --execute`,
         );

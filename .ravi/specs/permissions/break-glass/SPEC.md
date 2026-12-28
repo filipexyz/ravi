@@ -184,8 +184,10 @@ was: three agents and a person tried for about four hours.
   that access, never a retry step: the text says to ask first and run the revoke
   only if they want the power removed, and warns when the grant is the last
   contact grant governing its chat (revoking it widens access there; the origin
-  carries `widensChatAccess`). Keeping the power is for the operator at the host
-  terminal. The free text never carries the owner's name or id; the structured
+  carries `widensChatAccess`). The revoke itself is the owner's write (from the
+  owner's own turn or the operator terminal; another agent turn is refused,
+  `permissions/agent-identity`), and the text says so. Keeping the power is for
+  the operator at the host terminal. The free text never carries the owner's name or id; the structured
   `details.refusal` carries `ownerContacts` (ids only), `revokeNeedsDecision` and
   the same `origins` list. What is refused does not change: the reasons are the
   union of the origins, read as before.

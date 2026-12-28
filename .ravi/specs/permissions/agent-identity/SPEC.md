@@ -100,7 +100,12 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   ungoverned chat the turn keeps the agent's explicit executables (only the
   `execute:executable:*` wildcard is withheld), so a person with only the shell
   permission runs every executable named on the agent; in a chat governed by
-  contact grants, only the executables of those grants. Commands are checked by
+  contact grants, the turn holds the agent's ceiling intersected with the
+  contact's chat capabilities (`resolveContactChatOverlay`: the chat grants, the
+  grants on tags the chat carries, and the global permission tags of an allowed
+  contact), so the person runs there the executables both sides name. The shell
+  permission keeps the shell tool from being withheld; it never adds the tool to
+  an agent ceiling that lacks it. Commands are checked by
   executable, not by path: an executable that reads files (`cat`, `git`) reads
   outside the session workspace too; the file tools stay confined. That reach
   is what the operator grants with the shell. Without the owner, a write to a
@@ -111,8 +116,17 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   The writes: a contact's permission tag or policy tag added or removed, a
   chat grant created or revoked, a chat tag that scopes a chat grant bound to
   or removed from a chat, a change to what a permission profile confers while
-  any contact holds it, and a contact's activation, merge or identity change
-  while it holds any authority. A profile's holders are found in every
+  any contact holds it (a new profile included), and a contact's activation,
+  merge, removal or identity change (an unlinked identity included) while it
+  holds any authority. An agent's runtime ceiling written through `permissions
+  allow --to agent:<id>`, `permissions resolve`, the executor ceiling of a grant
+  and the apply of a grant (`ensureAgentCeilingCapability`) follows the same
+  rule, before any check of whether the write changes anything. `ravi agents
+  permissions` (setting, clearing or resetting a profile or capabilities) and
+  the Library keep their own guard, which refuses only raising an agent to
+  break-glass: an admin agent without the owner still replaces another agent's
+  profile with an explicit one. One rule for every write of a ceiling is a
+  separate change. A profile's holders are found in every
   spelling the provider reads (`normalizePermissionTag` for tags, the tag
   store's slug normalizer for grants). One decision decides
   (`contactAuthorityWriteRefused`, permissions/break-glass); the storage
@@ -122,10 +136,11 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   break-glass still needs the operator terminal or an approved request. Tag
   rules run outside any turn, so they never add or remove a chat tag that
   scopes a chat grant. A ratchet (`contact-authority-writers.test.ts`) fails
-  when a file outside the known writers writes those tables, or when a known
-  writer has fewer guard calls than writers; it counts per file, so a new
-  writer inside a listed file is
-  caught only by review. A held turn (or one narrowed to chat grants)
+  when a file outside the known writers inserts, updates or deletes rows of the
+  contact authority tables, or when a known writer has fewer guard calls than
+  writers; it counts per file, so a new writer inside a listed file is
+  caught only by review. It does not cover an agent's defaults
+  (`agents.defaults`) nor `apply-grant`. A held turn (or one narrowed to chat grants)
   grants no permission through `permissions allow` or `resolve` with
   `--apply` (refused with `PERMISSION_DENIED`), to itself or anyone; the other
   writers of permission tags and profiles need admin authority, which the
