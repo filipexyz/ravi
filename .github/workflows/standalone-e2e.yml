@@ -351,6 +351,7 @@ jobs:
           served() { openssl s_client -connect "$ADDRESS:443" -CAfile "$ca" </dev/null 2>/dev/null | openssl x509 -noout "$@"; }
           before_serial="$(served -serial)"
           before_key="$(served -pubkey | openssl pkey -pubin -outform der | sha256sum)"
+          sudo cp -p "$ROOT/secrets/tls/server.crt" "$RUNNER_TEMP/server.crt.before-force"
           # A fresh certificate has about 397 days left: a run without --force changes nothing.
           sudo "$MACHINE/deploy/standalone/renew-tls.sh" --root "$ROOT" | tee "$RUNNER_TEMP/renew-noop.txt"
           grep -q 'nothing to do' "$RUNNER_TEMP/renew-noop.txt"
@@ -369,6 +370,8 @@ jobs:
           renew="$MACHINE/deploy/standalone/renew-tls.sh"
           tls="$ROOT/secrets/tls"
           crt_sha() { sudo sha256sum "$tls/server.crt" | cut -d' ' -f1; }
+          # keep_previous=1: the rollback restart fails too, so server.crt.previous must stay for the next run.
+          keep_previous=0
           refused() {
             local want="$1" sha0 serial0
             shift
@@ -377,7 +380,11 @@ jobs:
             if "$@" >"$RUNNER_TEMP/renew-refused.txt" 2>&1; then cat "$RUNNER_TEMP/renew-refused.txt"; echo "expected a failure: $want"; exit 1; fi
             grep -q "$want" "$RUNNER_TEMP/renew-refused.txt" || { cat "$RUNNER_TEMP/renew-refused.txt"; echo "expected: $want"; exit 1; }
             test "$(crt_sha)" = "$sha0"
-            sudo test ! -e "$tls/server.crt.previous"
+            if [ "$keep_previous" -eq 1 ]; then
+              sudo cmp "$tls/server.crt.previous" "$tls/server.crt"
+            else
+              sudo test ! -e "$tls/server.crt.previous"
+            fi
             test "$(served -serial)" = "$serial0"
           }
           # Other names: the installer's openssl.cnf without the Pages wildcard.
@@ -402,13 +409,21 @@ jobs:
           printf '#!/bin/sh\nfor a in "$@"; do [ "$a" = restart ] && exit 1; done\nexec %s "$@"\n' "$real_docker" >"$RUNNER_TEMP/fakebin-fail/docker"
           printf '#!/bin/sh\nfor a in "$@"; do [ "$a" = restart ] && exit 0; done\nexec %s "$@"\n' "$real_docker" >"$RUNNER_TEMP/fakebin-noop/docker"
           chmod +x "$RUNNER_TEMP/fakebin-fail/docker" "$RUNNER_TEMP/fakebin-noop/docker"
+          keep_previous=1
           refused 'did not restart with the new certificate' sudo env PATH="$RUNNER_TEMP/fakebin-fail:$PATH" "$renew" --root "$ROOT" --force
+          keep_previous=0
+          # The marker it kept is consumed by the next run with a working docker.
+          sudo "$renew" --root "$ROOT" | tee "$RUNNER_TEMP/renew-after-fail.txt"
+          grep -q 'did not finish' "$RUNNER_TEMP/renew-after-fail.txt"
+          sudo test ! -e "$tls/server.crt.previous"
           refused 'does not serve the new certificate' sudo env PATH="$RUNNER_TEMP/fakebin-noop:$PATH" "$renew" --root "$ROOT" --force
           # A run killed after the swap leaves server.crt.previous: the next run puts it back and restarts the proxy.
-          sudo cp -p "$tls/server.crt" "$tls/server.crt.previous"
+          # The marker holds the certificate from before the forced run, so the proxy must change what it serves.
+          sudo cp -p "$RUNNER_TEMP/server.crt.before-force" "$tls/server.crt.previous"
           sudo "$renew" --root "$ROOT" | tee "$RUNNER_TEMP/renew-recover.txt"
           grep -q 'did not finish' "$RUNNER_TEMP/renew-recover.txt"
           sudo test ! -e "$tls/server.crt.previous"
+          test "$(served -serial)" = "$before_serial"
           code="$(curl -sS -o /dev/null -w '%{http_code}' --cacert "$ca" "https://$ADDRESS/login")"
           case "$code" in 200 | 302 | 303 | 307 | 308) ;; *) echo "console /login after the refused runs -> $code"; exit 1 ;; esac
 

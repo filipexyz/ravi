@@ -66,14 +66,39 @@ flock -n 9 || fail "another renew-tls.sh is running for $ROOT. Nothing was chang
 
 compose() { docker compose -p "$PROJECT" -f "$ROOT/compose.json" "$@"; }
 serial() { openssl x509 -noout -serial -in "$1"; }
+# The serial number the proxy serves on the Console port, or nothing. Each probe is bounded: a handshake that stalls
+# must not hold the lock forever.
+served_serial() {
+  timeout 10 openssl s_client -connect "${ADDRESS}:443" -CAfile "$TLS/ca.crt" </dev/null 2>/dev/null     | openssl x509 -noout -serial 2>/dev/null || true
+}
+# Wait until the proxy serves the certificate now in the file; fail after about two minutes.
+SERVED=""
+wait_served() {
+  local want _
+  want="$(serial "$TLS/server.crt")"
+  for _ in $(seq 1 40); do
+    SERVED="$(served_serial)"
+    [ "$SERVED" = "$want" ] && return 0
+    sleep 3
+  done
+  return 1
+}
+# Put server.crt.previous back and keep it until the proxy is confirmed to serve it again, so a restart that fails
+# here leaves the marker for the next run instead of losing it.
+restore_previous() {
+  install -m 0444 "$TLS/server.crt.previous" "$TLS/server.crt.restore" || return 1
+  mv "$TLS/server.crt.restore" "$TLS/server.crt" || return 1
+  compose restart proxy || return 1
+  wait_served || return 1
+  rm -f "$TLS/server.crt.previous"
+}
 
 # A run that was killed between putting the new certificate in place and confirming the proxy serves it leaves
 # server.crt.previous behind. Put the previous certificate back and restart the proxy, so the file and what the proxy
 # serves agree again before deciding anything.
 if [ -f "$TLS/server.crt.previous" ]; then
   log "an earlier run did not finish; putting the previous certificate back"
-  mv "$TLS/server.crt.previous" "$TLS/server.crt"
-  compose restart proxy || fail "the previous certificate is back in place, but the proxy did not restart; run: docker compose -p $PROJECT -f $ROOT/compose.json restart proxy"
+  restore_previous || fail "the previous certificate could not be put back and served (the proxy served '${SERVED:-nothing}'); $TLS/server.crt.previous is kept, run this command again."
 fi
 
 if [ "$FORCE" -eq 0 ] && openssl x509 -checkend "$((WITHIN_DAYS * 86400))" -noout -in "$TLS/server.crt" >/dev/null; then
@@ -102,8 +127,12 @@ pub() { openssl x509 -in "$1" -noout -pubkey | openssl pkey -pubin -outform der 
 SWAPPED=0
 put_back() {
   if [ "$SWAPPED" -eq 1 ] && [ -f "$TLS/server.crt.previous" ]; then
-    mv "$TLS/server.crt.previous" "$TLS/server.crt"
-    compose restart proxy || true
+    SWAPPED=0
+    if restore_previous; then
+      log "the previous certificate is back in place and served"
+    else
+      printf 'renew-tls.sh: the previous certificate could not be put back and served; %s is kept, run this command again.\n' "$TLS/server.crt.previous" >&2
+    fi
   fi
   SWAPPED=0
 }
@@ -111,24 +140,19 @@ trap 'put_back; rm -rf "$WORK"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-cp -p "$TLS/server.crt" "$TLS/server.crt.previous"
+# The backup is published only once complete: a copy that fails must not leave a partial server.crt.previous that the
+# next run would put back.
+cp -p "$TLS/server.crt" "$TLS/server.crt.previous.tmp"
+mv "$TLS/server.crt.previous.tmp" "$TLS/server.crt.previous"
 install -m 0444 "$WORK/server.crt" "$TLS/server.crt.next"
 SWAPPED=1
 mv "$TLS/server.crt.next" "$TLS/server.crt"
 
 log "restarting the proxy"
-compose restart proxy || fail "the proxy did not restart with the new certificate; the previous one is back in place."
+compose restart proxy || fail "the proxy did not restart with the new certificate; putting the previous one back."
 
 # What a client sees: the proxy serves, on the Console port, the certificate now in the file (same serial number).
-want="$(serial "$TLS/server.crt")"
-served=""
-for _ in $(seq 1 40); do
-  served="$(openssl s_client -connect "${ADDRESS}:443" -CAfile "$TLS/ca.crt" </dev/null 2>/dev/null \
-    | openssl x509 -noout -serial 2>/dev/null || true)"
-  [ "$served" = "$want" ] && break
-  sleep 3
-done
-[ "$served" = "$want" ] || fail "the proxy does not serve the new certificate (it served '${served:-nothing}'); the previous one is back in place."
+wait_served || fail "the proxy does not serve the new certificate (it served '${SERVED:-nothing}'); putting the previous one back."
 SWAPPED=0
 rm -f "$TLS/server.crt.previous"
 log "renewed: $(openssl x509 -noout -enddate -in "$TLS/server.crt")"
