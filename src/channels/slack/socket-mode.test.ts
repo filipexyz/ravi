@@ -2635,7 +2635,7 @@ describe("Slack Socket Mode routing", () => {
       payload: {
         type: "block_actions",
         team: { id: "T1" },
-        user: { id: "U0ISRAEL" },
+        user: { id: "U0PESSOA1" },
         channel: { id: "C0REUNIAO" },
         container: { type: "message", channel_id: "C0REUNIAO", is_ephemeral: true },
         response_url: "https://hooks.slack.com/actions/T1/B1/secret",
