@@ -119,6 +119,12 @@ export async function upsertConsoleOrganizationMember({
 
     if (!membership) throw new Error("Failed to upsert organization membership.");
 
+    // Coming back from removed (or any status that is not active): nothing issued before this moment signs them in.
+    const signInSessions =
+      before && before.status !== "active"
+        ? await revokeMemberSignInSessions(tx, { organizationId: workspace.organization.id, userId: user.id, now })
+        : null;
+
     // A role change can take away what a Pages session (and a live socket on it) was opened for: the person signs in again.
     if (before?.status === "active") {
       await revokePagesSessionsForUser(tx, { organizationId: workspace.organization.id, userId: user.id, now });
@@ -136,6 +142,7 @@ export async function upsertConsoleOrganizationMember({
       beforeJson: before ? { membership: sanitizeMembership(before, beforeRole) } : null,
       afterJson: { membership: sanitizeMembership(membership, nextRole) },
       metadataJson: {
+        ...(signInSessions ? { signInSessions } : {}),
         source: SOURCE,
         userCreated: createdUser,
         userId: user.id,
@@ -317,11 +324,16 @@ async function findOrCreateUser(
   return { created: false, user };
 }
 
-/** Revokes the person's Console browser sessions and CLI sessions in this organization; returns how many. */
-async function revokeMemberSignInSessions(
+/**
+ * Revokes what lets the person sign in to this organization: their Console browser sessions, their CLI sessions and
+ * the CLI device authorizations they approved and have not exchanged yet. Returns how many of each. Called when a
+ * member is removed and when a membership that is not active becomes active again, so that adding someone back never
+ * restores a credential issued before.
+ */
+export async function revokeMemberSignInSessions(
   tx: Transaction,
   input: { organizationId: string; userId: string; now?: Date },
-): Promise<{ browser: number; cli: number }> {
+): Promise<{ browser: number; cli: number; deviceAuthorizations: number }> {
   const now = input.now ?? new Date();
   const browser = await tx
     .update(schema.consoleBrowserSessions)
@@ -345,7 +357,18 @@ async function revokeMemberSignInSessions(
       ),
     )
     .returning({ id: schema.cliSessions.id });
-  return { browser: browser.length, cli: cli.length };
+  const deviceAuthorizations = await tx
+    .update(schema.cliDeviceAuthorizations)
+    .set({ status: "denied", deniedAt: now, updatedAt: now })
+    .where(
+      and(
+        eq(schema.cliDeviceAuthorizations.organizationId, input.organizationId),
+        eq(schema.cliDeviceAuthorizations.userId, input.userId),
+        eq(schema.cliDeviceAuthorizations.status, "approved"),
+      ),
+    )
+    .returning({ id: schema.cliDeviceAuthorizations.id });
+  return { browser: browser.length, cli: cli.length, deviceAuthorizations: deviceAuthorizations.length };
 }
 
 async function findUser(tx: Transaction, userRef: string): Promise<UserRecord | null> {

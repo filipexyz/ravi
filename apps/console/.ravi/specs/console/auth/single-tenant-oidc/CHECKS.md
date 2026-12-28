@@ -20,6 +20,10 @@
 - Unknown subject and unverified email fail without creating a user/membership.
 - After membership/user/org revocation, existing browser session and runtime
   issuer+subject resolver both refuse access. Login MUST NOT reactivate anything.
+- Removing a member revokes their browser sessions, CLI sessions and approved CLI
+  device logins in that organization, and adding them back (settings or invite)
+  restores none of those, while a role change revokes nothing:
+  `src/server/console/access/member-sessions.db.test.ts` (Console database tests).
 - Logout revokes the session row, clears cookie, follows IdP end-session and shows
   signed-out state; replaying the old cookie fails. Local revocation must still
   work when IdP discovery is unavailable.
