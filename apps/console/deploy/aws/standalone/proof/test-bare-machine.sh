@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The proof's browser tools on a bare machine. It runs INSIDE a bare ubuntu:24.04 container, as root; the workflow
-# .github/workflows/standalone-proof-tools.yml starts it:
+# .github/workflows/console-standalone-proof-tools.yml starts it:
 #
 #   docker run --rm -v "$PWD:/repo:ro" ubuntu:24.04 bash /repo/apps/console/deploy/aws/standalone/proof/test-bare-machine.sh /repo
 #
@@ -44,8 +44,9 @@ major="${major%%.*}"
 pass "the distribution's Node.js is $system_node"
 
 # The only thing the installer needs that Node.js for is PM2 (the Ravi daemon itself runs on Bun). CI never ran PM2 on
-# it: the runner has a recent Node.js and install.sh returns before it installs one. So it is set up here the way
-# install.sh does it: unzip, Bun with its own installer, then PM2 with Bun.
+# it: the runner has a recent Node.js and install.sh returns before it installs one. So it is set up here as a real
+# machine has it: Bun from its own installer (the prerequisite of a signed-release Ravi, docs/start/install), then PM2
+# with Bun, as install.sh does when PM2 is missing.
 step "PM2 runs a process on that Node.js"
 apt-get install -y -qq unzip jq >/dev/null
 as_ubuntu '

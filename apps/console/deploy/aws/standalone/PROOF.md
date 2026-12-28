@@ -2,19 +2,28 @@
 
 > Paths in this file are relative to `apps/console/` of the `filipexyz/ravi` repository.
 
-The installer, on a plain Ubuntu 24.04 machine reached only by IP, gives five checks:
+The installer, on a plain Ubuntu 24.04 machine reached only by IP, gives five checks. The last column says what the
+`Standalone E2E` workflow (`.github/workflows/standalone-e2e.yml`) already proves on a clean GitHub runner:
 
-| Check | Evidence |
-|---|---|
-| Console answers | `https://<ip>/` answers 200 or 302 |
-| IdP answers | `https://<ip>:8443/realms/ravi/.well-known/openid-configuration` answers 200, and `https://<ip>:8443/admin/` answers 404 |
-| Onboarding | the owner signs in with the temporary password, is made to change it, and sees the organization |
-| Ravi linked | `ravi login` is approved in the Console and `ravi bases list` exits 0 |
-| Agent turn | the `main` agent answers one turn, on the machine |
+| Check | Evidence | Proven by `Standalone E2E` today |
+|---|---|---|
+| Console answers | `https://<ip>/` answers 200 or 302 | yes (`health`) |
+| IdP answers | `https://<ip>:8443/realms/ravi/.well-known/openid-configuration` answers 200, and `https://<ip>:8443/admin/` answers 404 | the OpenID configuration and its issuer, yes (`health`); the 404 of `/admin/`, no |
+| Onboarding | the owner signs in with the temporary password, is made to change it, and sees the organization | yes (`onboarding-ui`) |
+| Ravi linked | `ravi login` is approved in the Console and `ravi bases list` exits 0 | the approval only, with the CLI of the checkout (`pages-publish`); not `ravi bases list` |
+| Agent turn | the `main` agent answers one turn, on the machine | no |
 
-The first four are what the `Standalone E2E` workflow already runs on a clean GitHub runner, and the workflow also proves
-the Ravi daemon is up, ready and persistent. Here the machine is a real EC2 and the address is its Elastic IP. What the
-workflow cannot prove is the agent turn: it needs a model credential. Each check goes into
+That workflow installs with `--skip-ravi`, so it never starts the Ravi daemon and never uses a Ravi from a signed
+release. Here the machine is a real EC2, the address is its Elastic IP, and Ravi comes from a signed release.
+
+Not proven anywhere yet:
+
+- the installer starting the Ravi daemon (PM2, NATS) from a signed-release Ravi, and the daemon coming back after a
+  reboot: the standalone thread is adding that proof to CI;
+- `ravi bases list` against a standalone Console;
+- an agent turn on the machine: it needs a model credential, so only this runbook does it.
+
+Each check goes into
 `outputs/standalone/STATE.json` (`ec2.evidence`) with its time and the exact command. **Never record the temporary
 password, a token or a key.**
 
@@ -23,10 +32,11 @@ Run from your computer unless a step says "on the machine".
 ## 0. Before
 
 - `terraform plan` in this directory is clean (see the README), and `aws sts get-caller-identity --profile ravi-standalone` answers.
-- Pick the commit to prove, `SHA`: the one with `Standalone E2E` and the `Open image` job green. Everything that travels
-  to the machine comes from that commit, so `deploy/standalone/install.sh`, `deploy/standalone/bundle.sh`,
+- Pick the commit to prove, `SHA`: one with `Standalone E2E` green. Everything that travels to the machine comes from
+  that commit, so `deploy/standalone/install.sh`, `deploy/standalone/bundle.sh`,
   `deploy/standalone/e2e/flows.mjs` and `deploy/aws/standalone/proof/browser-tools.sh` have to be in it.
-- A throwaway Claude Code OAuth token for step 6 (`sk-ant-oat01-...`).
+- A build machine with Docker for the Console image (linux/amd64, the machine's architecture).
+- A throwaway Claude Code OAuth token for step 7 (`sk-ant-oat01-...`).
 
 ## 1. The machine
 
@@ -39,9 +49,9 @@ $(terraform output -raw ssh_command) 'cloud-init status --wait'
 
 ## 2. Send the installer and the image
 
-The repository is private, so the machine never holds a GitHub credential: everything travels from here.
+The machine never holds a GitHub credential: everything travels from here.
 `bundle.sh` packs the installer and the module manifests of the commit it runs in (no Console source, no secret). The
-browser flows are not in it, because they run on a CI runner: `flows.mjs` and `browser-tools.sh` go alone, for step 5.
+browser flows are not in it, because they run on a CI runner: `flows.mjs` and `browser-tools.sh` go alone, for step 6.
 The commit is checked out in a worktree of its own, so that your checkout, with the Terraform state of step 1 in it,
 stays where it is.
 
@@ -50,32 +60,47 @@ cd "$(git rev-parse --show-toplevel)"             # step 1 left you in deploy/aw
 git worktree add --detach ../ravi-console-proof-src "$SHA"
 cd ../ravi-console-proof-src/apps/console
 deploy/standalone/bundle.sh                       # prints ravi-standalone-<commit>.tar.gz
-gh run download <run-id> -R filipexyz/ravi -n ravi-console-open-image   # artifact of "Open image", kept 5 days
-scp -i ~/.ssh/ravi_standalone_ed25519 ravi-standalone-<commit>.tar.gz ravi-console-open-image.tar.gz \
+docker build --platform linux/amd64 -f Dockerfile.selfhost -t ravi-console:release .
+docker save ravi-console:release | gzip > console.tar.gz
+scp -i ~/.ssh/ravi_standalone_ed25519 ravi-standalone-<commit>.tar.gz console.tar.gz \
   deploy/standalone/e2e/flows.mjs deploy/aws/standalone/proof/browser-tools.sh ubuntu@<ip>:
 ```
 
 When the proof is over, `git worktree remove --force ../ravi-console-proof-src` from your checkout.
 
-## 3. Install, on the machine
+## 3. Ravi, on the machine
+
+The installer never installs the Ravi CLI: without one for the user that runs `sudo`, it stops before it changes
+anything ("no Ravi CLI found"). As the `ubuntu` user, install Bun from [bun.sh](https://bun.sh), then follow the "Install
+the CLI" step of `docs/start/install` (download a signed release, check the trust anchor, `ravi-stage-from-dir.js`, then
+`ravi-bootstrap.js --next --fresh --execute`). Stop there: the standalone installer brings its own NATS and starts the
+daemon, so neither Omni nor `ravi setup` is needed. Then:
+
+```sh
+export PATH="$HOME/.ravi/distribution/current/bin:$HOME/.bun/bin:$PATH"
+ravi --version
+```
+
+(`install.sh --skip-ravi` installs the Console without Ravi, as the CI does; then steps 6 and 7 cannot run.)
+
+## 4. Install, on the machine
 
 ```sh
 mkdir ravi-standalone && tar -xzf ravi-standalone-<commit>.tar.gz -C ravi-standalone
-sudo ravi-standalone/deploy/standalone/install.sh --image-tar ~/ravi-console-open-image.tar.gz --owner-email <owner-email>
+sudo ravi-standalone/deploy/standalone/install.sh --image-tar ~/console.tar.gz --owner-email <owner-email>
 ```
 
 The address is the machine's public IPv4, read from the instance metadata. The installer prints the Console URL and the
 temporary password once; the password is also in `/opt/ravi-standalone/secrets/owner-password`, readable by root. After
 the Console it starts the Ravi daemon (PM2, NATS on `127.0.0.1:4222`) and waits for the daemon's own `Daemon ready`;
-`--skip-daemon` would skip that. Check it as the user that ran `sudo`, with the CLI on the `PATH` of this session (the
-installer put it in `~/.bun/bin` after the session began): `export PATH="$HOME/.bun/bin:$PATH"; ravi daemon status`.
+`--skip-daemon` would skip that. Check it as the user that ran `sudo`, with the `PATH` of step 3: `ravi daemon status`.
 
-This path (the bundle, the open image archive and `--image-tar`) is the one the `Standalone E2E` workflow runs on a CI
-runner, since #157, and the image serves any address, so nothing has to be built here. What CI does not have is this
-machine: its Node.js, its metadata service, its disk. If `install.sh` stops, `/opt/ravi-standalone/logs` has one log per
+The bundle and `--image-tar` are the path the `Standalone E2E` workflow runs on a CI runner (there with `--skip-ravi`),
+and the image serves any address. What CI does not have is this machine: its Node.js, its metadata service, its disk,
+and a Ravi from a signed release. If `install.sh` stops, `/opt/ravi-standalone/logs` has one log per
 step, and the same command can be run again.
 
-## 4. Console and IdP answer
+## 5. Console and IdP answer
 
 ```sh
 curl -sk -o /dev/null -w '%{http_code}\n' https://<ip>/
@@ -83,13 +108,14 @@ curl -sk -o /dev/null -w '%{http_code}\n' https://<ip>:8443/realms/ravi/.well-kn
 curl -sk -o /dev/null -w '%{http_code}\n' https://<ip>:8443/admin/                                      # 404: the Keycloak admin console is not served
 ```
 
-## 5. Onboarding and the Ravi link, on the machine
+## 6. Onboarding and the Ravi link, on the machine
 
-The same steps as `onboarding-ui` and `ravi-link` in `.github/workflows/standalone-e2e.yml`. They need a browser, and
+Onboarding is the `onboarding-ui` step of `.github/workflows/standalone-e2e.yml`, and the approval of `ravi login` is the
+one inside its `pages-publish` step; `ravi bases list` is not in the workflow. They need a browser, and
 Playwright 1.64.1 needs Node.js 20 or newer, while the installer leaves the distribution's Node.js 18 for PM2 (and the
 daemon has to keep it). `browser-tools.sh` brings a Node.js of its own (the official release, checked against a pinned
 SHA-256), Playwright and Chromium, all under `~/ravi-proof`, and ends by loading a page in a headless Chromium. CI runs
-it on a bare `ubuntu:24.04` (`standalone-proof-tools.yml`), the failure it avoids included. Once, as the user that ran
+it on a bare `ubuntu:24.04` (`console-standalone-proof-tools.yml`), the failure it avoids included. Once, as the user that ran
 `sudo`:
 
 ```sh
@@ -113,7 +139,7 @@ The link, in the same shell, as the CI does it: `ravi login` waits in the backgr
 code is read from what it printed.
 
 ```sh
-export PATH="$HOME/.bun/bin:$PATH" NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/ravi-standalone.crt
+export PATH="$HOME/.ravi/distribution/current/bin:$HOME/.bun/bin:$PATH" NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/ravi-standalone.crt
 ravi login --console "https://$IP" --no-open >~/ravi-proof/ravi-login.out 2>&1 &
 login_pid=$!
 code=""
@@ -137,9 +163,9 @@ ravi projects create standalone --name Standalone --console "https://$IP" --exec
 ravi bases list --project standalone --console "https://$IP" --json
 ```
 
-## 6. The agent turn, on the machine
+## 7. The agent turn, on the machine
 
-The daemon is already running (step 3); it needs a model credential. These are the commands of the installer's README,
+The daemon is already running (step 4); it needs a model credential. These are the commands of the installer's README,
 "The Ravi daemon":
 
 ```sh
@@ -151,11 +177,10 @@ ravi daemon restart -m "main uses claude"
 ravi sessions send main "Answer with the word ready." -a main -w
 ```
 
-The `Standalone E2E` workflow already runs the daemon and the Ravi link together on the default state, as here. What no CI
-proves is a turn: it needs a model credential, so it is the one step of this proof that has not run anywhere before. If
+No CI runs the daemon of a standalone install or a turn: this is the first place both run. If
 the turn is interrupted or fails after `agents set`, start with `ravi daemon logs --tail 60`.
 
-## 7. Record
+## 8. Record
 
 One line per check, from the computer that holds `STATE.json` (`outputs/standalone` in the plan). `now|todate` is the
 time; `result` is what was observed, never a secret:
@@ -170,7 +195,7 @@ jq '.ec2.onboarding = true
 
 Use `.ec2.raviLinked` for the link (`ravi bases list` exit code) and `.ec2.agentTurn` for the turn.
 
-## 8. Clean up and stop paying
+## 9. Clean up and stop paying
 
 On the machine, copy back what you want to keep (`scp -r ubuntu@<ip>:ravi-proof/evidence .`), then
 `rm -rf ~/ravi-proof`: it holds the browser tools, the screenshots and the signed-in session of the owner

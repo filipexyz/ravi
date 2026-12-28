@@ -1,6 +1,6 @@
 #cloud-config
-# First boot only. Docker, the Console stack and Ravi are installed by the
-# standalone installer, not here, so the proof runs it on a plain Ubuntu.
+# First boot only. Docker and the Console stack come from the standalone
+# installer and Ravi from its signed release, not from here.
 hostname: ${hostname}
 package_update: true
 packages:

@@ -26,8 +26,9 @@ same host, reached by IP, with no DNS and no outside service.
 
 It uses the default VPC. There is no load balancer, no DNS and no bucket.
 
-The machine is plain on purpose. Docker, the Console image and Ravi are put
-there by the installer, so the proof runs it on a clean box.
+The machine is plain on purpose. Docker and the Console stack are put there by
+the standalone installer, and Ravi by its signed release (PROOF.md, step 3),
+so the proof runs both on a clean box.
 
 ## Before the first apply
 

@@ -249,7 +249,7 @@ pass "edited cloud-init: machine kept"
 
 step "a new key reaches neither the machine nor its key pair"
 # EC2 writes the key into authorized_keys once, at first boot, so changing the variable later must not touch AWS. Here
-# the key comes from a file instead of from text (the case of the Devin finding on #153): the command follows the file.
+# the key comes from a file instead of from text (a key given as a path): the command follows the file.
 ssh-keygen -q -t ed25519 -N '' -C moto-test-2 -f "$WORK/key2"
 printf 'ssh_public_key = null\nssh_public_key_path = "%s"\n' "$WORK/key2.pub" >"$WORK/key2.tfvars"
 plan_json "${APPLY[@]}" -var-file="$WORK/key2.tfvars"

@@ -1,7 +1,7 @@
 # One Ubuntu 24.04 machine for the Ravi standalone proof: Console, IdP and Ravi
 # on the same host, reached by IP. No VPC of its own, no load balancer, no DNS.
-# The machine is plain on purpose: Docker, the stack and Ravi are installed by
-# the standalone installer, so the proof exercises the installer on a clean box.
+# The machine is plain on purpose: Docker and the stack come from the standalone
+# installer and Ravi from its signed release, so the proof starts on a clean box.
 
 locals {
   tags = merge(
