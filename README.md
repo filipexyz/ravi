@@ -58,7 +58,7 @@ Machine identity owned by the organization, with admin approval and a removal th
 
 ## Quick start
 
-You need macOS or Linux (x64 or arm64) with Bun 1.0+ (`~/.bun/bin` on your `PATH`), Node.js 18+ (for PM2) and a Claude credential: a Claude Code OAuth token or an Anthropic API key. Ravi is no longer published to npm: it ships as signed [GitHub releases](https://github.com/filipexyz/ravi/releases), installed with the release's `ravi-bootstrap.js`. [Install Ravi](https://docs.ravi.bot/start/install) has the download and verification steps, the move from an old npm install, and a Slack-only path without Omni. PM2 and Omni are third-party npm packages: install them before `ravi setup`, which only checks for them. Omni runs the NATS server Ravi needs and keeps its data in PostgreSQL.
+You need macOS or Linux (x64 or arm64) with Bun 1.3.3+ (`~/.bun/bin` on your `PATH`), Node.js 18+ (for PM2) and a Claude credential: a Claude Code OAuth token or an Anthropic API key. Ravi is no longer published to npm: it ships as signed [GitHub releases](https://github.com/filipexyz/ravi/releases), installed with the release's `ravi-bootstrap.js`. [Install Ravi](https://docs.ravi.bot/start/install) has the download and verification steps, the move from an old npm install, and a Slack-only path without Omni. PM2 and Omni are third-party npm packages: install them before `ravi setup`, which only checks for them. Omni runs the NATS server Ravi needs and keeps its data in PostgreSQL.
 
 ```bash
 # in a directory with the release files for your platform, after checking them (see Install Ravi):
