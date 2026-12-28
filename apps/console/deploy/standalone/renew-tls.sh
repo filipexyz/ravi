@@ -40,16 +40,25 @@ done
 
 log() { printf '==> %s\n' "$*"; }
 fail() { printf 'renew-tls.sh: %s\n' "$*" >&2; exit 1; }
+# canonical_root <path>: one slash between the parts and none at the end ("/" stays "/"). The host record is compared
+# as text, so "/opt/ravi-standalone/", "/opt//ravi-standalone" and "/opt/ravi-standalone" must name the same directory.
+canonical_root() {
+  local path="$1"
+  while :; do case "$path" in *//*) path="${path%%//*}/${path#*//}" ;; *) break ;; esac; done
+  while [ "${#path}" -gt 1 ] && [ "${path%/}" != "$path" ]; do path="${path%/}"; done
+  printf '%s' "$path"
+}
 
 [ "$(id -u)" -eq 0 ] || fail "run as root (sudo ./deploy/standalone/renew-tls.sh ...)"
 [ "$(uname -s)" = Linux ] || fail "Linux only"
 case "$ROOT" in /*) ;; *) fail "--root must be an absolute path" ;; esac
-while [ "${#ROOT}" -gt 1 ] && [ "${ROOT%/}" != "$ROOT" ]; do ROOT="${ROOT%/}"; done
+ROOT="$(canonical_root "$ROOT")"
 case "$WITHIN_DAYS" in '' | *[!0-9]*) fail "--within-days must be a whole number of days" ;; esac
 [ "${#WITHIN_DAYS}" -le 4 ] || fail "--within-days must be at most 9999"
 WITHIN_DAYS=$((10#$WITHIN_DAYS))
 [ -e "$ROOT/installed.json" ] || fail "$ROOT holds no finished installation. Nothing was changed."
-if [ -e "$HOST_RECORD" ] && [ "$(cat "$HOST_RECORD")" != "$ROOT" ]; then
+# An installation made before the installer wrote the record in this form may have written "/opt/ravi-standalone/".
+if [ -e "$HOST_RECORD" ] && [ "$(canonical_root "$(cat "$HOST_RECORD")")" != "$ROOT" ]; then
   fail "this host's installation is $(cat "$HOST_RECORD"), not $ROOT. Nothing was changed."
 fi
 TLS="$ROOT/secrets/tls"
@@ -71,7 +80,8 @@ serial() { openssl x509 -noout -serial -in "$1"; }
 served_serial() {
   timeout 10 openssl s_client -connect "${ADDRESS}:443" -CAfile "$TLS/ca.crt" </dev/null 2>/dev/null     | openssl x509 -noout -serial 2>/dev/null || true
 }
-# Wait until the proxy serves the certificate now in the file; fail after about two minutes.
+# Wait until the proxy serves the certificate now in the file: 40 tries, each a probe of up to 10 seconds and a 3-second
+# pause, so a wait gives up after about 9 minutes at most (and a rollback after a failed swap can wait as long again).
 SERVED=""
 wait_served() {
   local want _

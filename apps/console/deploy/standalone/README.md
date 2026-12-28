@@ -254,8 +254,8 @@ its Quality Gate requires it, when a change touches what the install depends on.
 TEST-NET address, proves the store and the capture browser are reachable only by the services that need them, cuts the
 containers off from the internet, signs in through the browser flows of `e2e/flows.mjs`, links the CLI of the checkout,
 publishes a private page, reads it back, takes a thumbnail capture of it, creates a base with a row and reads it back,
-runs the Bases job through the scheduler, and renews the server certificate while the CLI keeps reading the page. It
-installs with `--skip-ravi`, so the daemon
+runs the Bases job through the scheduler, and renews the server certificate, reading the page with the CLI before and
+after the proxy restarts. It installs with `--skip-ravi`, so the daemon
 bring-up is not part of that run.
 
 ## Limits
@@ -270,7 +270,9 @@ These are facts about today, not promises.
   the proxy. Nothing runs it on a schedule yet. To schedule it, first copy it to a path only root can change, then schedule
   the copy, never the file in the unpacked bundle (its owner could edit what root runs):
   `install -o root -g root -m 0755 deploy/standalone/renew-tls.sh /usr/local/sbin/ravi-standalone-renew-tls`, and in root's
-  crontab, for example daily, `/usr/local/sbin/ravi-standalone-renew-tls`. The CA itself is not renewed. The CA is
+  crontab, for example daily, `/usr/local/sbin/ravi-standalone-renew-tls`. Copy it again after unpacking a newer bundle;
+  the copy does not update itself. `--root` may end with a slash, and the host record is compared the same way. The
+  CA itself is not renewed. The CA is
   constrained (a critical name constraint) to no DNS name that exists (with Pages: none outside the Pages domain), so a
   browser that trusts it, and this machine, would reject a certificate the CA key signed for any other site with a name.
   It is not constrained to the address:

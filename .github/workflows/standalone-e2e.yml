@@ -115,8 +115,10 @@ jobs:
       - name: install
         run: |
           set -euo pipefail
+          # The root is given with trailing slashes on purpose: the installer records it as $ROOT, which is what
+          # renew-tls.sh compares with.
           sudo "$MACHINE/deploy/standalone/install.sh" \
-            --address "$ADDRESS" --image-tar "$RUNNER_TEMP/console.tar.gz" --root "$ROOT" --owner-email "$OWNER_EMAIL" \
+            --address "$ADDRESS" --image-tar "$RUNNER_TEMP/console.tar.gz" --root "$ROOT//" --owner-email "$OWNER_EMAIL" \
             --pages-domain "$PAGES_DOMAIN" --pages-image-tar "$RUNNER_TEMP/pages.tar.gz" --skip-ravi 2>&1 \
             | tee "$RUNNER_TEMP/install.raw" | sed -E 's/^(  Password  ).*$/\1***/'
           owner_password="$(sudo cat "$ROOT/secrets/owner-password")"
@@ -124,6 +126,7 @@ jobs:
           grep -q "Pages runs here: each site is https://<site>.${PAGES_DOMAIN}/" "$RUNNER_TEMP/install.raw"
           rm -f "$RUNNER_TEMP/install.raw"
           sudo cat "$ROOT/installation.json" | jq -e --arg d "$PAGES_DOMAIN" '.pages.domain == $d and (.pages.storage | endswith(":9443"))'
+          test "$(cat /etc/ravi-standalone-root)" = "$ROOT"
 
       - name: health
         run: |
@@ -373,12 +376,29 @@ jobs:
           before_serial="$(served -serial)"
           before_key="$(served -pubkey | openssl pkey -pubin -outform der | sha256sum)"
           sudo cp -p "$ROOT/secrets/tls/server.crt" "$RUNNER_TEMP/server.crt.before-force"
-          # A fresh certificate has about 397 days left: a run without --force changes nothing.
-          sudo "$MACHINE/deploy/standalone/renew-tls.sh" --root "$ROOT" | tee "$RUNNER_TEMP/renew-noop.txt"
+          record=/etc/ravi-standalone-root
+          set_record() { printf '%s\n' "$1" | sudo tee "$record" >/dev/null; }
+          # A fresh certificate has about 397 days left: a run without --force changes nothing. The root may be given
+          # with a trailing slash.
+          sudo "$MACHINE/deploy/standalone/renew-tls.sh" --root "$ROOT/" | tee "$RUNNER_TEMP/renew-noop.txt"
           grep -q 'nothing to do' "$RUNNER_TEMP/renew-noop.txt"
           test "$(served -serial)" = "$before_serial"
-          # Forced: a new certificate, same key and names, served by the proxy after its restart.
-          sudo "$MACHINE/deploy/standalone/renew-tls.sh" --root "$ROOT" --force
+          # A host record written with trailing slashes (an installer from before it recorded the canonical form) names
+          # the same installation, with or without a slash in --root.
+          set_record "$ROOT//"
+          sudo "$MACHINE/deploy/standalone/renew-tls.sh" --root "$ROOT" | grep -q 'nothing to do'
+          sudo "$MACHINE/deploy/standalone/renew-tls.sh" | grep -q 'nothing to do'
+          # A record for another directory is still refused, before anything changes.
+          set_record /opt/another-ravi
+          if sudo "$MACHINE/deploy/standalone/renew-tls.sh" --root "$ROOT" --force 2>"$RUNNER_TEMP/renew-other-root.txt"; then
+            echo "renew-tls.sh renewed an installation the host record does not name"; exit 1
+          fi
+          grep -q "this host's installation is /opt/another-ravi" "$RUNNER_TEMP/renew-other-root.txt"
+          test "$(served -serial)" = "$before_serial"
+          set_record "$ROOT/"
+          # Forced, with a trailing slash: a new certificate, same key and names, served by the proxy after its restart.
+          sudo "$MACHINE/deploy/standalone/renew-tls.sh" --root "$ROOT/" --force
+          set_record "$ROOT"
           test "$(served -serial)" != "$before_serial"
           test "$(served -pubkey | openssl pkey -pubin -outform der | sha256sum)" = "$before_key"
           served -ext subjectAltName | grep -q "IP Address:$ADDRESS"
@@ -397,7 +417,8 @@ jobs:
           case "$code" in 200 | 302 | 303 | 307 | 308) ;; *) echo "console /login -> $code"; exit 1 ;; esac
           ravi pages read "$PAGE_URL" --custom-domain --console "https://$ADDRESS" --json | grep -q "$PAGE_MARKER"
           # The checks before the swap and the rollback after it: each failing run must leave the certificate on disk
-          # and the one the proxy serves exactly as they were, and no server.crt.previous behind.
+          # and the one the proxy serves exactly as they were, and no server.crt.previous behind, except where a rollback
+          # that fails too keeps it for the next run (keep_previous=1).
           renew="$MACHINE/deploy/standalone/renew-tls.sh"
           tls="$ROOT/secrets/tls"
           crt_sha() { sudo sha256sum "$tls/server.crt" | cut -d' ' -f1; }
