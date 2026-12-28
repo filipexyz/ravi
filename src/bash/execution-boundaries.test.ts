@@ -108,9 +108,9 @@ describe("Bash execution authority boundaries", () => {
     const decision = await host(context).authorizeCommandExecution({ command: "printf ok | xargs sh -c id" });
 
     expect(decision.approved).toBe(false);
-    // A held relay and a person narrowed to chat grants have no shell at all; the others are refused by the command.
-    const confined = metadata.relayNarrowing === true || metadata.actorAuthorizationMode === "user-overlay";
-    expect(decision.reason).toContain(confined ? "não roda comandos de shell" : "launch the interpreter sh");
+    // Every narrowed turn here holds the shell permission (`restricted`), so each is refused by the command itself,
+    // a held relay and a person narrowed to chat grants included.
+    expect(decision.reason).toContain("launch the interpreter sh");
   });
 
   it("retains native denial provenance without creating an executable grant request", async () => {

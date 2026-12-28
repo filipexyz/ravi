@@ -1124,14 +1124,16 @@ describe("bootstrap_runs_node_like_bun", () => {
     }
   });
 
-  it("gives a person's turn held below the agent's break-glass no shell at all", () => {
-    // The shell runs on the agent's operating-system user: a held person has none (spec permissions/agent-identity).
+  it("gives a person's turn held below the agent's break-glass, without the shell permission, no shell at all", () => {
+    // The shell runs on the agent's operating-system user: a held person without the shell permission has none
+    // (spec permissions/agent-identity). Their turn carries the shell's deny, as turn-power builds it.
     const held: BashPermissionContext = {
       ...bootstrap(),
       capabilities: [
         ...bootstrapCapabilitiesFor("agent"),
         ...grant("*"),
         { permission: "deny_execute", objectType: "executable", objectId: "*" },
+        { permission: "deny_use", objectType: "tool", objectId: "Bash" },
       ],
     };
     for (const command of ["node build-v4.mjs", "bun build-v4.mjs", "rm -f x"]) {

@@ -6,7 +6,7 @@
 
 /**
  * Whether a turn is a person held below the agent's break-glass. Read from
- * the capabilities (`deny_admin:system:*` / `deny_execute:executable:*` / `deny_use:tool:Bash`), not
+ * the capabilities (`deny_admin:system:*` / `deny_execute:executable:*` / `deny_use:tool:Bash` / the held mark), not
  * only from the `actorBreakGlassWithheld` metadata, so derived contexts that
  * inherit the capabilities (context issue --inherit, app-runtime) keep the
  * limit even when the metadata is not copied. Pure: no storage imports.
@@ -27,7 +27,11 @@ export function isActorBreakGlassLimitedContext(context: ActorLimitContextLike |
         capability.objectType === "executable" &&
         capability.objectId === "*") ||
       // The withheld shell (`SHELL_TOOL_CAPABILITY`): a person's turn in an agent without break-glass.
-      (capability.permission === "deny_use" && capability.objectType === "tool" && capability.objectId === "Bash"),
+      (capability.permission === "deny_use" && capability.objectType === "tool" && capability.objectId === "Bash") ||
+      // The held mark (`HELD_TURN_MARK`): a person who keeps the shell without break-glass.
+      (capability.permission === "deny_use" &&
+        capability.objectType === "turn" &&
+        capability.objectId === "below-agent"),
   );
 }
 
