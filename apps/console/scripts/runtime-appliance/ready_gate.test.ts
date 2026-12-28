@@ -438,7 +438,7 @@ function rotationFixture(input: { identityInstanceId?: string } = {}) {
     JSON.stringify({
       schemaVersion: "ravi.managed-appliance.identity/v1",
       deckInstanceRef: "managed-instance_1",
-      hostId: "ravi-runtime-ovh-1",
+      hostId: "ravi-runtime-1",
       imageDigest,
       instanceId: input.identityInstanceId ?? "instance_1",
       vmId: "vm-managed-1",
@@ -460,7 +460,7 @@ function rotationFixture(input: { identityInstanceId?: string } = {}) {
     expiresAt: "2026-07-15T18:05:00Z",
     bindings: {
       operationId: "6e75a95a-16fd-4a34-8f06-fd315a881d23",
-      hostId: "ravi-runtime-ovh-1",
+      hostId: "ravi-runtime-1",
       vmId: "vm-managed-1",
       instanceId: "instance_1",
       deckInstanceRef: "managed-instance_1",

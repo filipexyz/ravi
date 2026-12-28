@@ -141,7 +141,7 @@ const HOST_PATH = /(?:^|\s)\/(?:etc|home|opt|root|run|tmp|var)\//;
 
 const origin = process.env.MANAGED_RAVI_CONSOLE_ORIGIN ?? "https://console.ravi.bot";
 const projectRef = process.env.MANAGED_RAVI_PROJECT_REF ?? "core";
-const hostAlias = process.env.MANAGED_RAVI_HOST ?? "ravi-runtime-ovh-1";
+const hostAlias = process.env.MANAGED_RAVI_HOST ?? "ravi-runtime-1";
 const runId = `mrr_${new Date().toISOString().replace(/[-:.TZ]/g, "").slice(0, 14)}_${randomUUID().slice(0, 8)}`;
 const marker = `managed-ravi-readiness-${runId}`;
 const basePath = `/api/console/projects/${encodeURIComponent(projectRef)}/managed-runtime/instances`;

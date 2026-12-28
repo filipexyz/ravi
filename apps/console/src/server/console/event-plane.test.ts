@@ -98,14 +98,14 @@ describe("Event Plane control-plane invariants", () => {
       expectedVersion: 1,
       idempotencyKey: "idem_one",
       provider: "self_hosted_nats",
-      providerRef: "ovh://event-plane/p0",
+      providerRef: "deck://event-plane/p0",
     });
     const second = eventPlaneRequestHash("cell.register", {
       actor: { actorType: "system", actorId: "different-claim" },
       expectedVersion: 99,
       idempotencyKey: "idem_two",
       provider: "self_hosted_nats",
-      providerRef: "ovh://event-plane/p0",
+      providerRef: "deck://event-plane/p0",
     });
 
     expect(first).toBe(second);

@@ -270,7 +270,7 @@ function createFixture(overrides: {
     issuedAt: "2026-07-15T17:59:30Z",
     expiresAt: overrides.expiresAt ?? "2026-07-15T18:09:30Z",
     bindings: {
-      hostId: "host_ovh_1",
+      hostId: "host_1",
       vmId: "vm_appliance_1",
       instanceId: "instance_1",
       deckInstanceRef: "managed-instance_1",

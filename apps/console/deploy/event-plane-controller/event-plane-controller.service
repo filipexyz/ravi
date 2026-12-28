@@ -7,10 +7,11 @@ Requires=deck.service
 
 [Service]
 Type=simple
-User=ubuntu
-Group=ubuntu
-EnvironmentFile=/home/ubuntu/.ravi/event-plane-controller/controller.env
-ExecStart=/home/ubuntu/.local/bin/ravi-event-plane-controller run
+# Service account that owns the controller state; %h below is its home.
+User=ravi-event-plane
+Group=ravi-event-plane
+EnvironmentFile=%h/.ravi/event-plane-controller/controller.env
+ExecStart=%h/.local/bin/ravi-event-plane-controller run
 Restart=on-failure
 RestartSec=5s
 TimeoutStartSec=30s
@@ -26,9 +27,9 @@ ProtectKernelLogs=true
 ProtectKernelModules=true
 ProtectKernelTunables=true
 ProtectSystem=strict
-ReadWritePaths=/home/ubuntu/.ravi/event-plane-controller
-ReadWritePaths=/home/ubuntu/.ravi/secrets/event-plane-controller
-ReadWritePaths=/home/ubuntu/.ravi/secrets/event-plane-p0/nsc
+ReadWritePaths=%h/.ravi/event-plane-controller
+ReadWritePaths=%h/.ravi/secrets/event-plane-controller
+ReadWritePaths=%h/.ravi/secrets/event-plane-p0/nsc
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 RestrictNamespaces=true
 RestrictRealtime=true

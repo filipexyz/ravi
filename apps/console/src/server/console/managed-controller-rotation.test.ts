@@ -45,7 +45,7 @@ describe("managed controller rotation issuer", () => {
       schemaVersion: "ravi.managed-appliance.controller-rotation/v1",
       bindings: {
         deckInstanceRef: DECK_INSTANCE_REF,
-        hostId: "ovh-managed-01",
+        hostId: "runtime-host-1",
         imageDigest: IMAGE_DIGEST,
         instanceId: INSTANCE_ID,
         operationId: OPERATION_ID,
@@ -211,7 +211,7 @@ describe("managed controller rotation issuer", () => {
 
 function validBody() {
   return {
-    claimOwner: "runtime-control-ovh-01",
+    claimOwner: "runtime-control-01",
     currentContextId: CURRENT_CONTEXT_ID,
     deckInstanceRef: DECK_INSTANCE_REF,
     operationId: OPERATION_ID,
@@ -235,7 +235,7 @@ function repositoryForTest(
           action,
           actorType: action === "rotate_controller" ? "system" : "user",
           claimExpiresAt: new Date("2026-07-15T12:01:00.000Z"),
-          claimOwner: "runtime-control-ovh-01",
+          claimOwner: "runtime-control-01",
           id: OPERATION_ID,
           instanceId: INSTANCE_ID,
           organizationId: ORGANIZATION_ID,
@@ -256,7 +256,7 @@ function repositoryForTest(
           runtimeProvider: "codex",
         },
         host: {
-          hostname: "ovh-managed-01",
+          hostname: "runtime-host-1",
           id: HOST_ID,
           status: "active",
         },

@@ -316,7 +316,7 @@ function applyObserved(state: EventPlaneObservedState, operation: EventPlaneReco
   if (operation.type === "cell.reconcile") {
     state.cellId = operation.cellId;
     state.provider = SELF_HOSTED_NATS_JWT_PROVIDER;
-    state.providerRef = "ovh://ravi-runtime-ovh-1/nats-p0";
+    state.providerRef = "deck://ravi-runtime-1/nats-p0";
     state.status = "reachable";
     return;
   }
@@ -412,9 +412,9 @@ function syntheticDesiredState(overrides: {
         placementClass: "synthetic",
         policyVersion: 1,
         provider: SELF_HOSTED_NATS_JWT_PROVIDER,
-        providerRef: "ovh://ravi-runtime-ovh-1/nats-p0",
+        providerRef: "deck://ravi-runtime-1/nats-p0",
         recordVersion: 1,
-        region: "ovh-rbx",
+        region: "region-2",
         resolverRef: "resolver://nats-p0",
         status: "active",
         systemAccountRef: "nats-account://SYS",
@@ -513,7 +513,7 @@ function emptyObservedState(): EventPlaneObservedState {
     policies: [],
     policyBuild: null,
     provider: SELF_HOSTED_NATS_JWT_PROVIDER,
-    providerRef: "ovh://ravi-runtime-ovh-1/nats-p0",
+    providerRef: "deck://ravi-runtime-1/nats-p0",
     resolverRevision: null,
     status: "degraded",
   };

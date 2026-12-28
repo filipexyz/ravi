@@ -13,7 +13,7 @@ import {
 
 const now = new Date("2026-07-15T18:00:00.000Z");
 const expectation = {
-  hostId: "host_ovh_1",
+  hostId: "host_1",
   vmId: "vm_appliance_1",
   instanceId: "instance_1",
   deckInstanceRef: "managed-instance_1",

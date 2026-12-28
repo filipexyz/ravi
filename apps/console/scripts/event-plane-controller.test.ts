@@ -120,7 +120,7 @@ describe("Event Plane controller boundary", () => {
       version: 1,
       revision: 1,
       cellId: "cell-p0",
-      providerRef: "ovh://p0",
+      providerRef: "deck://p0",
       accounts: {
         "binding-alpha": {
           bindingId: "binding-alpha",
@@ -234,7 +234,7 @@ describe("Event Plane controller boundary", () => {
       cell: desiredCell(),
       observed: {
         provider: "self_hosted_nats_jwt",
-        providerRef: "ovh://ravi-runtime-ovh-1/deck/ravi-event-plane-p0",
+        providerRef: "deck://ravi-runtime-1/deck/ravi-event-plane-p0",
         cellId: "cell-p0",
         status: "reachable",
         observedAt: "2026-07-15T00:00:01.000Z",
@@ -311,9 +311,9 @@ function desiredCell(): EventPlaneDesiredCell {
   return {
     id: "cell-p0",
     provider: "self_hosted_nats_jwt",
-    providerRef: "ovh://ravi-runtime-ovh-1/deck/ravi-event-plane-p0",
+    providerRef: "deck://ravi-runtime-1/deck/ravi-event-plane-p0",
     environment: "p0",
-    region: "ovh-bhs",
+    region: "region-1",
     placementClass: "synthetic",
     status: "active",
     endpointRef: "nats-cell://ravi-event-plane-p0",

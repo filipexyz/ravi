@@ -2808,7 +2808,7 @@ export function loadManagedRuntimeControlConfig(env: NodeJS.ProcessEnv = process
     deckSdkPath: requiredAbsoluteEnv(env, "RAVI_DECK_SDK_PATH", "/var/lib/ravi-runtime-control/sdk/deck"),
     environment: environmentEnv(env),
     hostName: optionalEnv(env, "RAVI_MANAGED_HOSTNAME", os.hostname()),
-    hostProvider: optionalEnv(env, "RAVI_MANAGED_HOST_PROVIDER", "ovh"),
+    hostProvider: optionalEnv(env, "RAVI_MANAGED_HOST_PROVIDER", "other"),
     imageName: optionalEnv(env, "RAVI_MANAGED_IMAGE_NAME", "ravi-codex-p0b"),
     pollIntervalMs: integerEnv(env, "RAVI_MANAGED_POLL_INTERVAL_MS", 2_000, 250, 60_000),
     providerBrokerRegistryPath: requiredAbsoluteEnv(
@@ -2817,7 +2817,7 @@ export function loadManagedRuntimeControlConfig(env: NodeJS.ProcessEnv = process
       "/var/lib/ravi-runtime-control/provider-broker/instances.json",
     ),
     raviSdkPath: requiredAbsoluteEnv(env, "RAVI_SDK_PATH", "/var/lib/ravi-runtime-control/sdk/ravi"),
-    region: nullableEnv(env, "RAVI_MANAGED_REGION", "bhs"),
+    region: nullableEnv(env, "RAVI_MANAGED_REGION", null),
     stateRoot: requiredAbsoluteEnv(env, "RAVI_MANAGED_STATE_ROOT", "/var/lib/ravi-runtime-control"),
     vercelBypassSecret: nullableEnv(env, "VERCEL_AUTOMATION_BYPASS_SECRET", null),
     waitReadySeconds: integerEnv(env, "RAVI_MANAGED_WAIT_READY_SECONDS", 90, 10, 300),

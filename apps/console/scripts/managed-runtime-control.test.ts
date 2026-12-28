@@ -888,7 +888,7 @@ async function createFixture(
   const root = await mkdtemp(path.join(os.tmpdir(), "managed-runtime-control-"));
   roots.push(root);
   const config: ManagedRuntimeControlConfig = {
-    claimOwner: "ovh-managed-01",
+    claimOwner: "runtime-host-1",
     claimTtlSeconds: 60,
     consoleControlToken: "control_test",
     consoleUrl: "https://console.test",
@@ -897,13 +897,13 @@ async function createFixture(
     deckGatewayUrl: "http://127.0.0.1:7417",
     deckSdkPath: "/runtime/deck-sdk",
     environment: "production",
-    hostName: "ovh-managed-01",
-    hostProvider: "ovh",
+    hostName: "runtime-host-1",
+    hostProvider: "other",
     imageName: "ravi-codex-p0b",
     pollIntervalMs: 1_000,
     providerBrokerRegistryPath: path.join(root, "provider-broker/instances.json"),
     raviSdkPath: "/runtime/ravi-sdk",
-    region: "bhs",
+    region: "region-1",
     stateRoot: root,
     vercelBypassSecret: null,
     waitReadySeconds: 90,

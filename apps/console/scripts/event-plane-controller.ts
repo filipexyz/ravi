@@ -10,6 +10,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
 import {
@@ -889,20 +890,22 @@ export function controllerConfigFromEnv(
   if (rolloutMode !== "p0_synthetic_only") throw new ControllerError("controller_rollout_mode_forbidden");
   const natsServers = csvEnv(env.RAVI_EVENT_PLANE_NATS_SERVERS ?? "tls://172.16.30.2:4222,tls://172.16.31.2:4222,tls://172.16.32.2:4222");
   if (natsServers.length !== 3) throw new ControllerError("controller_three_node_cell_required");
+  // Paths default under the service user's home; every one can be set explicitly.
+  const serviceHome = env.HOME?.trim() || homedir();
   return {
     consoleUrl: env.RAVI_EVENT_PLANE_CONSOLE_URL?.trim() || DEFAULT_CONSOLE_URL,
     controlTokenFile: requiredEnv(env, "RAVI_EVENT_PLANE_CONTROL_TOKEN_FILE"),
     cellId: requiredEnv(env, "RAVI_EVENT_PLANE_CELL_ID"),
-    stateFile: env.RAVI_EVENT_PLANE_STATE_FILE?.trim() || "/home/ubuntu/.ravi/event-plane-controller/state.json",
-    custodyRoot: env.RAVI_EVENT_PLANE_CUSTODY_ROOT?.trim() || "/home/ubuntu/.ravi/secrets/event-plane-controller/custody",
-    nscPath: env.RAVI_EVENT_PLANE_NSC_PATH?.trim() || "/home/ubuntu/.local/bin/nsc",
-    natsPath: env.RAVI_EVENT_PLANE_NATS_PATH?.trim() || "/home/ubuntu/.local/bin/nats",
-    nscConfigDir: env.RAVI_EVENT_PLANE_NSC_CONFIG_DIR?.trim() || "/home/ubuntu/.ravi/secrets/event-plane-p0/nsc/config",
-    nscDataDir: env.RAVI_EVENT_PLANE_NSC_DATA_DIR?.trim() || "/home/ubuntu/.ravi/secrets/event-plane-p0/nsc/stores",
-    nscKeystoreDir: env.RAVI_EVENT_PLANE_NSC_KEYSTORE_DIR?.trim() || "/home/ubuntu/.ravi/secrets/event-plane-p0/nsc/keys",
+    stateFile: env.RAVI_EVENT_PLANE_STATE_FILE?.trim() || join(serviceHome, ".ravi/event-plane-controller/state.json"),
+    custodyRoot: env.RAVI_EVENT_PLANE_CUSTODY_ROOT?.trim() || join(serviceHome, ".ravi/secrets/event-plane-controller/custody"),
+    nscPath: env.RAVI_EVENT_PLANE_NSC_PATH?.trim() || join(serviceHome, ".local/bin/nsc"),
+    natsPath: env.RAVI_EVENT_PLANE_NATS_PATH?.trim() || join(serviceHome, ".local/bin/nats"),
+    nscConfigDir: env.RAVI_EVENT_PLANE_NSC_CONFIG_DIR?.trim() || join(serviceHome, ".ravi/secrets/event-plane-p0/nsc/config"),
+    nscDataDir: env.RAVI_EVENT_PLANE_NSC_DATA_DIR?.trim() || join(serviceHome, ".ravi/secrets/event-plane-p0/nsc/stores"),
+    nscKeystoreDir: env.RAVI_EVENT_PLANE_NSC_KEYSTORE_DIR?.trim() || join(serviceHome, ".ravi/secrets/event-plane-p0/nsc/keys"),
     nscOperator: env.RAVI_EVENT_PLANE_NSC_OPERATOR?.trim() || "RAVI_EVENT_PLANE_P0",
-    tlsCaFile: env.RAVI_EVENT_PLANE_TLS_CA_FILE?.trim() || "/home/ubuntu/.ravi/secrets/event-plane-p0/tls/ca.crt",
-    systemCredentialsFile: env.RAVI_EVENT_PLANE_SYS_CREDS_FILE?.trim() || "/home/ubuntu/.ravi/secrets/event-plane-p0/creds/sys-admin.creds",
+    tlsCaFile: env.RAVI_EVENT_PLANE_TLS_CA_FILE?.trim() || join(serviceHome, ".ravi/secrets/event-plane-p0/tls/ca.crt"),
+    systemCredentialsFile: env.RAVI_EVENT_PLANE_SYS_CREDS_FILE?.trim() || join(serviceHome, ".ravi/secrets/event-plane-p0/creds/sys-admin.creds"),
     natsServers,
     rolloutMode,
     pollIntervalMs: boundedNumber(env.RAVI_EVENT_PLANE_POLL_INTERVAL_MS, DEFAULT_POLL_INTERVAL_MS, 5_000, 60_000),

@@ -28,7 +28,7 @@ describe("managed runtime bootstrap issuer", () => {
 
     const result = await issueManagedRuntimeBootstrap({
       body: {
-        claimOwner: "runtime-control-ovh-01",
+        claimOwner: "runtime-control-01",
         deckInstanceRef: DECK_INSTANCE_REF,
         operationId: OPERATION_ID,
         providerBrokerBaseUrl: PROVIDER_BROKER_BASE_URL,
@@ -53,7 +53,7 @@ describe("managed runtime bootstrap issuer", () => {
     expect(payload).toMatchObject({
       schemaVersion: "ravi.managed-appliance.bootstrap/v1",
       bindings: {
-        hostId: "ovh-managed-01",
+        hostId: "runtime-host-1",
         imageDigest: IMAGE_DIGEST,
         instanceId: INSTANCE_ID,
         deckInstanceRef: DECK_INSTANCE_REF,
@@ -128,7 +128,7 @@ describe("managed runtime bootstrap issuer", () => {
     await expect(
       issueManagedRuntimeBootstrap({
         body: {
-          claimOwner: "runtime-control-ovh-01",
+          claimOwner: "runtime-control-01",
           deckInstanceRef: DECK_INSTANCE_REF,
           operationId: OPERATION_ID,
           providerBrokerBaseUrl: PROVIDER_BROKER_BASE_URL,
@@ -148,7 +148,7 @@ describe("managed runtime bootstrap issuer", () => {
     await expect(
       issueManagedRuntimeBootstrap({
         body: {
-          claimOwner: "runtime-control-ovh-01",
+          claimOwner: "runtime-control-01",
           deckInstanceRef: DECK_INSTANCE_REF,
           operationId: OPERATION_ID,
           providerBrokerBaseUrl: PROVIDER_BROKER_BASE_URL,
@@ -171,7 +171,7 @@ describe("managed runtime bootstrap issuer", () => {
     await expect(
       issueManagedRuntimeBootstrap({
         body: {
-          claimOwner: "runtime-control-ovh-01",
+          claimOwner: "runtime-control-01",
           deckInstanceRef: "managed-wrong-instance",
           operationId: OPERATION_ID,
           providerBrokerBaseUrl: PROVIDER_BROKER_BASE_URL,
@@ -201,7 +201,7 @@ function repositoryForTest(
         operation: {
           action: "create",
           claimExpiresAt: new Date("2026-07-15T12:01:00.000Z"),
-          claimOwner: "runtime-control-ovh-01",
+          claimOwner: "runtime-control-01",
           id: OPERATION_ID,
           instanceId: INSTANCE_ID,
           organizationId: ORGANIZATION_ID,
@@ -216,7 +216,7 @@ function repositoryForTest(
           runtimeProvider: "codex",
         },
         host: {
-          hostname: "ovh-managed-01",
+          hostname: "runtime-host-1",
           id: HOST_ID,
           status: "active",
         },

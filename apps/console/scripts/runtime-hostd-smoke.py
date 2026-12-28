@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """P0 outbound runtime-hostd smoke runner.
 
-This script intentionally uses only Python stdlib so the initial Ubuntu host can
+This script intentionally uses only Python stdlib so the runtime host can
 run a Console -> hostd -> lease -> event smoke without installing Bun/Node.
 """
 
@@ -40,7 +40,7 @@ def main() -> None:
     smoke_parser.add_argument("--token", default=os.environ.get("RAVI_RUNTIME_CONTROL_TOKEN", ""))
     smoke_parser.add_argument("--hostname", default="")
     smoke_parser.add_argument("--sandbox-id", default="")
-    smoke_parser.add_argument("--region", default=os.environ.get("RAVI_RUNTIME_REGION", "bhs"))
+    smoke_parser.add_argument("--region", default=os.environ.get("RAVI_RUNTIME_REGION", ""))
     smoke_parser.add_argument("--runtime-provider", default=os.environ.get("RAVI_RUNTIME_PROVIDER", "codex"))
     smoke_parser.add_argument("--runtime-model", default=os.environ.get("RAVI_RUNTIME_MODEL", ""))
     smoke_parser.add_argument("--session-key", default=os.environ.get("RAVI_RUNTIME_SESSION_KEY", "agent:ravi-agents-cloud:p0-smoke"))
@@ -77,7 +77,7 @@ def run_smoke(args: argparse.Namespace) -> JsonObject:
             "health": inventory["health"],
             "hostname": inventory["hostname"],
             "placementClasses": inventory["placementClasses"],
-            "provider": "ovh",
+            "provider": os.environ.get("RAVI_RUNTIME_HOST_PROVIDER", "other"),
             "region": args.region or None,
             "status": "active",
         },

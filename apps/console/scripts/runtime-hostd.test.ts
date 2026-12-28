@@ -19,7 +19,7 @@ const inventory: RuntimeHostInventory = {
     firecrackerPath: "/usr/local/bin/firecracker",
     kvmAvailable: true,
   },
-  hostname: "ravi-runtime-ovh-1",
+  hostname: "ravi-runtime-1",
   placementClasses: ["p0", "outbound-hostd", "process-smoke", "x86_64", "kvm", "firecracker"],
 };
 
@@ -27,12 +27,12 @@ const config: RuntimeHostdConfig = {
   consoleUrl: "https://console.test",
   controlToken: "runtime-control-token-with-enough-length",
   environment: "development",
-  hostProvider: "ovh",
+  hostProvider: "other",
   imageName: "ravi-runtime-hostd",
   imageVersion: "p0-smoke",
   organizationId: "00000000-0000-4000-8000-000000000001",
   projectId: null,
-  region: "bhs",
+  region: "region-1",
   runtimeModel: null,
   runtimeProvider: "codex",
   sandboxDriver: "process",
