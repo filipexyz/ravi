@@ -1,7 +1,8 @@
 /**
  * A 2026-07-28 MCP server with the tasks and files extensions, for the raw
- * dispatch tests. Tasks are hand-written, as in SDK probe b4: SDK 2.4.0 has
- * no tasks runtime, so the tool handlers return `resultType: 'task'` results
+ * dispatch tests. Tasks are hand-written, as in SDK probe b4: SDK 2.6.0 ships
+ * tasks only as an experimental client extension (`ext/tasks`) and no server
+ * tasks runtime, so the tool handlers return `resultType: 'task'` results
  * and `tasks/get`, `tasks/update` and `tasks/cancel` are registered with the
  * three-argument `setRequestHandler`. The SDK's HTTP ladder checks
  * `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` (-32020) and the
