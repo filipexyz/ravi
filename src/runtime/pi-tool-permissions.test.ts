@@ -10,6 +10,7 @@ import {
   PI_PERMISSION_UI_TITLE,
   PI_DYNAMIC_TOOL_UI_TITLE,
   formatPiDynamicToolUiResponse,
+  piDynamicToolFailureReason,
   parsePiDynamicToolUiRequest,
   PI_RAVI_PERMISSION_EXTENSION_SOURCE,
   authorizePiToolCall,
@@ -909,6 +910,85 @@ describe("pi dynamic tool bridge", () => {
       type: "extension_ui_response",
       id: "evt-1",
       value: JSON.stringify({ success: true, contentItems: [{ type: "inputText", text: "ok" }] }),
+    });
+  });
+
+  describe("failed host tool calls reach the model with their cause", () => {
+    const request = { id: "evt-2", toolName: "sessions_inform", arguments: {} };
+    const decode = (response: Record<string, unknown>) => JSON.parse(String(response.value));
+
+    it("takes the reason from the result text when the handler failed through isError", () => {
+      const decoded = decode(
+        formatPiDynamicToolUiResponse(request, {
+          success: false,
+          contentItems: [{ type: "inputText", text: "  Session not found: main-x  " }],
+        }),
+      );
+      expect(decoded.success).toBe(false);
+      expect(decoded.reason).toBe("Session not found: main-x");
+    });
+
+    it("keeps an explicit reason over the result text", () => {
+      const decoded = decode(
+        formatPiDynamicToolUiResponse(request, {
+          success: false,
+          reason: "Permission denied: sessions:inform",
+          contentItems: [{ type: "inputText", text: "something else" }],
+        }),
+      );
+      expect(decoded.reason).toBe("Permission denied: sessions:inform");
+    });
+
+    it("never adds a reason to a success, and none when a failure carries no text", () => {
+      expect(
+        decode(
+          formatPiDynamicToolUiResponse(request, { success: true, contentItems: [{ type: "inputText", text: "ok" }] }),
+        ).reason,
+      ).toBeUndefined();
+      expect(piDynamicToolFailureReason({ success: false, contentItems: [] })).toBeUndefined();
+      expect(
+        piDynamicToolFailureReason({ success: false, contentItems: [{ type: "inputImage" } as never] }),
+      ).toBeUndefined();
+    });
+
+    it("bounds a long failure text", () => {
+      const reason = piDynamicToolFailureReason({
+        success: false,
+        contentItems: [{ type: "inputText", text: "x".repeat(5000) }],
+      });
+      expect(reason?.length).toBe(600);
+    });
+
+    it("the live bridge shows the cause even when an older host sent no reason", async () => {
+      process.env.RAVI_PI_DYNAMIC_TOOLS = JSON.stringify([{ name: "sessions_inform", description: "d" }]);
+      try {
+        const tools: Array<{ name: string; execute: (...args: unknown[]) => Promise<unknown> }> = [];
+        const factory = new Function(
+          `${PI_RAVI_PERMISSION_EXTENSION_SOURCE.replace("export default ", "return ")}`,
+        ) as () => (pi: { on: () => void; registerTool: (tool: (typeof tools)[number]) => void }) => void;
+        factory()({ on() {}, registerTool: (tool) => tools.push(tool) });
+        const tool = tools.find((candidate) => candidate.name === "sessions_inform");
+        expect(tool).toBeDefined();
+        const answer = (value: Record<string, unknown>) => ({ ui: { input: async () => JSON.stringify(value) } });
+
+        await expect(
+          tool!.execute(
+            "call-1",
+            {},
+            undefined,
+            undefined,
+            answer({
+              success: false,
+              contentItems: [{ type: "inputText", text: "Session not found: main-x" }],
+            }),
+          ),
+        ).rejects.toThrow("Session not found: main-x");
+        await expect(
+          tool!.execute("call-2", {}, undefined, undefined, answer({ success: false, contentItems: [] })),
+        ).rejects.toThrow("Ravi host tool failed");
+      } finally {
+        delete process.env.RAVI_PI_DYNAMIC_TOOLS;
+      }
     });
   });
 });

@@ -227,8 +227,15 @@ export default function (pi) {
           };
         }
         if (!parsed.success) {
+          // The reason may be missing from an older host: the failed result carries the cause as text.
+          const failureItems = Array.isArray(parsed.contentItems) ? parsed.contentItems : [];
+          const failureText = failureItems.find((item) => item && typeof item.text === "string" && item.text.trim());
           throw new Error(
-            typeof parsed.reason === "string" && parsed.reason ? parsed.reason : "Ravi host tool failed",
+            typeof parsed.reason === "string" && parsed.reason
+              ? parsed.reason
+              : failureText
+                ? failureText.text.trim().slice(0, 600)
+                : "Ravi host tool failed",
           );
         }
         const items = Array.isArray(parsed.contentItems) ? parsed.contentItems : [];
@@ -701,17 +708,37 @@ export function parsePiDynamicToolUiRequest(event: Record<string, unknown>): PiD
 }
 
 /** Encode a host tool result as the extension-UI value the Pi bridge parses. */
+/** Longest failure text the bridge hands back to the model as the tool error. */
+const PI_DYNAMIC_TOOL_FAILURE_REASON_MAX_CHARS = 600;
+
+/**
+ * The reason a failed host tool call is shown with. A handler that fails through its result
+ * (`isError`) puts the cause in the result content, not in `reason`; the Pi bridge only reads
+ * `reason`, so without this the model saw "Ravi host tool failed" and nothing else.
+ */
+export function piDynamicToolFailureReason(result: RuntimeDynamicToolCallResult): string | undefined {
+  if (result.success) return undefined;
+  const explicit = result.reason?.trim();
+  if (explicit) return explicit.slice(0, PI_DYNAMIC_TOOL_FAILURE_REASON_MAX_CHARS);
+  for (const item of result.contentItems ?? []) {
+    const text = typeof (item as { text?: unknown })?.text === "string" ? (item as { text: string }).text.trim() : "";
+    if (text) return text.slice(0, PI_DYNAMIC_TOOL_FAILURE_REASON_MAX_CHARS);
+  }
+  return undefined;
+}
+
 export function formatPiDynamicToolUiResponse(
   request: PiDynamicToolUiRequest,
   result: RuntimeDynamicToolCallResult,
 ): Record<string, unknown> {
+  const reason = piDynamicToolFailureReason(result);
   return {
     type: "extension_ui_response",
     id: request.id,
     value: JSON.stringify({
       success: result.success,
       contentItems: result.contentItems,
-      ...(result.reason ? { reason: result.reason } : {}),
+      ...(reason ? { reason } : {}),
     }),
   };
 }

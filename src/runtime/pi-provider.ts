@@ -48,6 +48,7 @@ import {
   isPiPermissionHooksReadyEvent,
   materializePiPermissionExtensionFile,
   formatPiDynamicToolUiResponse,
+  piDynamicToolFailureReason,
   isPiDynamicToolUiTitle,
   parsePiDynamicToolUiRequest,
   PI_PERMISSION_BRIDGE_UNAVAILABLE_MESSAGE,
@@ -2279,10 +2280,19 @@ async function* answerPiExtensionUiRequest(
         reason: error instanceof Error ? error.message : "Ravi host tool execution failed.",
       };
     }
-    log.info("Answered Pi dynamic tool request", {
-      toolName: dynamicRequest.toolName,
-      success: result.success,
-    });
+    if (result.success) {
+      log.info("Answered Pi dynamic tool request", {
+        toolName: dynamicRequest.toolName,
+        success: true,
+      });
+    } else {
+      // A failed host tool used to log only success=false: the cause reached nobody.
+      log.warn("Pi dynamic tool request failed", {
+        toolName: dynamicRequest.toolName,
+        success: false,
+        reason: piDynamicToolFailureReason(result) ?? "no reason or text in the failed result",
+      });
+    }
     await transport.writeMessage(formatPiDynamicToolUiResponse(dynamicRequest, result));
     return;
   }
