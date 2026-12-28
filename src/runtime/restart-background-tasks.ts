@@ -35,10 +35,38 @@ export const BACKGROUND_TASK_LOST_EVENT = "background_task.lost";
 export interface OpenBackgroundTask {
   sessionKey: string;
   sessionName: string | null;
+  /** Agent that recorded the start: the executor, which differs from the owner under the resolver's fallback. */
   agentId: string | null;
+  /** Persisted owner of the session when the task started (B5 of #1500); absent on starts recorded before it. */
+  ownerAgentId?: string | null;
+  /**
+   * Automation execution of the task's origin, fixed at its start (B2 of #1500). `null` proves there was none;
+   * `undefined` means the start predates the field, and the wake keeps the old rule.
+   */
+  automationRunId?: string | null;
   taskId: string;
   description: string | null;
   startedAt: number;
+}
+
+/** The owner a task reports to: the persisted one recorded at its start, else the agent of the start. */
+export function taskOwnerAgentId(task: Pick<OpenBackgroundTask, "agentId" | "ownerAgentId">): string | null {
+  return task.ownerAgentId ?? task.agentId;
+}
+
+/** Tasks of one session split by origin execution, in order of first appearance: never one wake for two. */
+function groupByOrigin(tasks: OpenBackgroundTask[]): OpenBackgroundTask[][] {
+  const groups = new Map<string, OpenBackgroundTask[]>();
+  for (const task of tasks) {
+    const key = JSON.stringify([
+      taskOwnerAgentId(task),
+      task.automationRunId === undefined ? "legacy" : task.automationRunId,
+    ]);
+    const list = groups.get(key) ?? [];
+    list.push(task);
+    groups.set(key, list);
+  }
+  return [...groups.values()];
 }
 
 export interface LostBackgroundTaskOutcome {
@@ -156,27 +184,40 @@ export async function recoverLostBackgroundTasks(
       outcome.skipped.push({ sessionKey, reason: "session_missing" });
       continue;
     }
-    const meta = { kind: "native_task_lost" as const, taskIds: sessionTasks.map((task) => task.taskId) };
-    try {
-      await publishBackgroundWake(
-        sessionName,
-        buildRestartLostBackgroundTasksPrompt({ tasks: sessionTasks, reason: input.reason }),
-        meta,
-        deps.publish,
-        { messageId: `${backgroundWakeMessageId(sessionName, meta)}:${input.restartEpoch}` },
-      );
-    } catch (error) {
-      // Not marked: the next boot sees the task still open and tries again.
-      log.warn("Could not wake session for background task lost in restart", {
-        sessionName,
-        taskIds: meta.taskIds,
-        error: error instanceof Error ? error.message : String(error),
-      });
-      outcome.skipped.push({ sessionKey, reason: "publish_failed" });
-      continue;
+    // One wake per origin execution: the consumer admits or fences each on its own origin (B2 of #1500).
+    let woke = false;
+    for (const group of groupByOrigin(sessionTasks)) {
+      const runId = group[0].automationRunId;
+      const owner = taskOwnerAgentId(group[0]);
+      const meta = {
+        kind: "native_task_lost" as const,
+        taskIds: group.map((task) => task.taskId),
+        ...(runId !== undefined && owner
+          ? { originSessionKey: sessionKey, originAgentId: owner, originAutomationRunId: runId }
+          : {}),
+      };
+      try {
+        await publishBackgroundWake(
+          sessionName,
+          buildRestartLostBackgroundTasksPrompt({ tasks: group, reason: input.reason }),
+          meta,
+          deps.publish,
+          { messageId: `${backgroundWakeMessageId(sessionName, meta)}:${input.restartEpoch}` },
+        );
+      } catch (error) {
+        // Not marked: the next boot sees the task still open and tries again.
+        log.warn("Could not wake session for background task lost in restart", {
+          sessionName,
+          taskIds: meta.taskIds,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        outcome.skipped.push({ sessionKey, reason: "publish_failed" });
+        continue;
+      }
+      deps.markReported({ tasks: group, sessionName, restartEpoch: input.restartEpoch, at: deps.now() });
+      woke = true;
     }
-    deps.markReported({ tasks: sessionTasks, sessionName, restartEpoch: input.restartEpoch, at: deps.now() });
-    outcome.woken.push(sessionName);
+    if (woke) outcome.woken.push(sessionName);
   }
   return outcome;
 }
@@ -201,7 +242,7 @@ export function reportRestartTasks(
   const sessionName = owner?.name ?? journalName;
   const tasks = deps
     .listOpenTasks({ since: bootStartedAt - DEFAULT_RUNTIME_BACKGROUND_TASK_TTL_MS, before: bootStartedAt, sessionKey })
-    .filter((task) => task.agentId === agentId && !retained.has(task.taskId));
+    .filter((task) => taskOwnerAgentId(task) === agentId && !retained.has(task.taskId));
   if (tasks.length)
     deps.markReported({ tasks, sessionName, restartEpoch, at: deps.now(), reason: "reported_by_restart_turn" });
 }
@@ -216,7 +257,10 @@ export function createStoreLostBackgroundTaskDeps(publish: BackgroundWakePublish
         .prepare(`
           SELECT s.session_key, s.session_name, s.agent_id, s.timestamp,
             json_extract(s.payload_json, '$.taskId') AS task_id,
-            json_extract(s.payload_json, '$.description') AS description
+            json_extract(s.payload_json, '$.description') AS description,
+            json_extract(s.payload_json, '$.ownerAgentId') AS owner_agent_id,
+            json_type(s.payload_json, '$.automationRunId') AS run_type,
+            json_extract(s.payload_json, '$.automationRunId') AS run_id
           FROM session_events s
           WHERE s.event_type = 'background_task.started'
             AND s.timestamp >= ? AND s.timestamp < ?
@@ -237,11 +281,21 @@ export function createStoreLostBackgroundTaskDeps(publish: BackgroundWakePublish
         timestamp: number;
         task_id: string;
         description: string | null;
+        owner_agent_id: string | null;
+        run_type: string | null;
+        run_id: string | null;
       }>;
       return rows.map((row) => ({
         sessionKey: row.session_key,
         sessionName: row.session_name,
         agentId: row.agent_id,
+        ...(typeof row.owner_agent_id === "string" ? { ownerAgentId: row.owner_agent_id } : {}),
+        // `json_type` tells a recorded "no execution" (JSON null) from a start that predates the field.
+        ...(row.run_type === "null"
+          ? { automationRunId: null }
+          : row.run_type === "text" && typeof row.run_id === "string"
+            ? { automationRunId: row.run_id }
+            : {}),
         taskId: row.task_id,
         description: row.description,
         startedAt: row.timestamp,
@@ -250,7 +304,9 @@ export function createStoreLostBackgroundTaskDeps(publish: BackgroundWakePublish
     resolveSessionName(task) {
       const session = getUnexpiredSession(task.sessionKey);
       if (!session?.name) return null;
-      if (task.agentId && session.agentId && session.agentId !== task.agentId) return null;
+      // The persisted owner, never the fallback executor that recorded the start (B5 of #1500).
+      const owner = taskOwnerAgentId(task);
+      if (owner && session.agentId && session.agentId !== owner) return null;
       return session.name;
     },
     markReported({ tasks, sessionName, restartEpoch, at, reason = "daemon_restart" }) {
@@ -258,7 +314,8 @@ export function createStoreLostBackgroundTaskDeps(publish: BackgroundWakePublish
         recordSessionEvent({
           sessionKey: task.sessionKey,
           sessionName,
-          agentId: task.agentId,
+          // The owner: a restart turn's claim (`takeRestartTaskReport`) is read back by the owner's agent.
+          agentId: taskOwnerAgentId(task),
           eventType: BACKGROUND_TASK_LOST_EVENT,
           eventGroup: "session",
           status: "lost",

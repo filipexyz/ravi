@@ -25,8 +25,10 @@
  * Reset/delete explícito não passa por aqui: descartar continua sendo permitido.
  */
 
+import { runAtKey } from "../automation/run-admission.js";
 import { dbListPendingJobIdsForSession } from "../jobs/store.js";
 import { publishSessionPrompt } from "../omni/session-stream.js";
+import { getUnexpiredSession } from "../router/sessions.js";
 import { logger } from "../utils/logger.js";
 
 const log = logger.child("runtime:background-work");
@@ -44,6 +46,74 @@ export function resolveRuntimeBackgroundTaskTtlMs(value = process.env[RUNTIME_BA
   return parsed;
 }
 
+/**
+ * Onde uma task nativa nasceu. Fixado no `task_started`, nunca recalculado no fim:
+ * depois da poda de uma execução de automação, a conversa visível sobrevive com a
+ * mesma chave, o mesmo agente e a mesma criação, e só este registro separa o
+ * desfecho da execução A de uma task nova e independente (B2 da #1500).
+ */
+export interface NativeTaskOrigin {
+  sessionKey: string;
+  /** Dono persistido da sessão. Nunca o executor de contingência (B5 da #1500). */
+  ownerAgentId: string;
+  /** Agente que rodou o provider; difere do dono quando o resolver caiu no executor padrão. */
+  executorAgentId?: string;
+  /** Execução de automação na chave quando a task nasceu; `null` prova que não havia nenhuma. */
+  automationRunId: string | null;
+  /** `finish`: a notificação chegou sem `task_started` visto; a origem é a do fim, não a do início. */
+  capturedAt: "start" | "finish";
+}
+
+/** Identidade da sessão que hospeda a task, sem a execução (lida do banco na hora). */
+export interface NativeTaskOwner {
+  sessionKey: string;
+  ownerAgentId: string;
+  executorAgentId?: string;
+}
+
+/**
+ * Dono e executor da sessão que hospeda a task. O dono é o persistido (`sessionAgentId`); o executor só
+ * aparece quando o resolver caiu no agente padrão (B5 da #1500).
+ */
+export function nativeTaskOwnerOf(
+  session: { sessionKey?: string; sessionAgentId?: string },
+  fallbackSessionKey: string,
+  executorAgentId: string,
+): NativeTaskOwner {
+  return {
+    sessionKey: session.sessionKey ?? fallbackSessionKey,
+    ownerAgentId: session.sessionAgentId ?? executorAgentId,
+    executorAgentId,
+  };
+}
+
+/**
+ * Lê a execução de automação da chave. Falha de leitura não vira "sem execução":
+ * sem prova, a task fica sem origem e o aviso segue a regra antiga.
+ */
+export function resolveNativeTaskOrigin(
+  owner: NativeTaskOwner,
+  capturedAt: NativeTaskOrigin["capturedAt"],
+  readRun: (key: string) => { id: string } | null = runAtKey,
+): NativeTaskOrigin | undefined {
+  let automationRunId: string | null;
+  try {
+    automationRunId = readRun(owner.sessionKey)?.id ?? null;
+  } catch (error) {
+    log.warn("Could not read the automation execution of a native task", { sessionKey: owner.sessionKey, error });
+    return undefined;
+  }
+  return {
+    sessionKey: owner.sessionKey,
+    ownerAgentId: owner.ownerAgentId,
+    ...(owner.executorAgentId && owner.executorAgentId !== owner.ownerAgentId
+      ? { executorAgentId: owner.executorAgentId }
+      : {}),
+    automationRunId,
+    capturedAt,
+  };
+}
+
 /** Task aberta pelo provider (Bash/Agent em background) que ainda não reportou conclusão. */
 export interface NativeBackgroundTask {
   taskId: string;
@@ -51,6 +121,7 @@ export interface NativeBackgroundTask {
   description?: string;
   taskType?: string;
   startedAt: number;
+  origin?: NativeTaskOrigin;
 }
 
 /** O pedaço da sessão de streaming que este módulo lê e escreve. */
@@ -80,6 +151,11 @@ export interface BackgroundWakeMeta {
   originSessionKey?: string;
   originAgentId?: string;
   originRestartEpoch?: string;
+  /**
+   * Automation execution of the tasks' origin, fixed when they started. `null` proves there was none. The
+   * consumer checks it against the run at `originSessionKey`, separately from the destination's own run.
+   */
+  originAutomationRunId?: string | null;
 }
 
 export type NativeBackgroundTaskStatus = "completed" | "failed" | "stopped" | "killed";
@@ -108,6 +184,7 @@ export function observeNativeBackgroundTaskEvent(
   holder: BackgroundWorkHolder,
   rawEvent: unknown,
   now = Date.now(),
+  resolveOrigin?: (capturedAt: NativeTaskOrigin["capturedAt"]) => NativeTaskOrigin | undefined,
 ): NativeBackgroundTaskObservation {
   if (!rawEvent || typeof rawEvent !== "object") return { kind: "ignored" };
   const event = rawEvent as Record<string, unknown>;
@@ -118,9 +195,11 @@ export function observeNativeBackgroundTaskEvent(
   if (event.subtype === "task_started") {
     // Task de housekeeping do provider: não é trabalho que alguém espera.
     if (event.skip_transcript === true) return { kind: "ignored" };
+    const origin = resolveOrigin?.("start");
     const task: NativeBackgroundTask = {
       taskId,
       startedAt: now,
+      ...(origin ? { origin } : {}),
       ...(typeof event.tool_use_id === "string" ? { toolUseId: event.tool_use_id } : {}),
       ...(typeof event.description === "string" ? { description: event.description } : {}),
       ...(typeof event.task_type === "string" ? { taskType: event.task_type } : {}),
@@ -142,12 +221,14 @@ export function observeNativeBackgroundTaskEvent(
     const known = holder.pendingBackgroundTasks?.get(taskId);
     holder.pendingBackgroundTasks?.delete(taskId);
     const status = normalizeNotificationStatus(event.status);
+    const lateOrigin = known ? undefined : resolveOrigin?.("finish");
     return {
       kind: "finished",
       task: known ?? {
         taskId,
         startedAt: now,
         ...(typeof event.tool_use_id === "string" ? { toolUseId: event.tool_use_id } : {}),
+        ...(lateOrigin ? { origin: lateOrigin } : {}),
       },
       status,
       ...(typeof event.summary === "string" ? { summary: event.summary } : {}),
@@ -256,11 +337,76 @@ export function buildBackgroundTaskLostPrompt(input: { tasks: NativeBackgroundTa
   ].join("\n");
 }
 
+function originGroupKey(origin: NativeTaskOrigin | undefined): string {
+  if (!origin) return "none";
+  return JSON.stringify([origin.sessionKey, origin.ownerAgentId, origin.automationRunId]);
+}
+
+/**
+ * Tasks of different executions never share a wake: each group is admitted, or fenced, on its own origin.
+ * Order of first appearance is kept.
+ */
+export function groupNativeTasksByOrigin(tasks: NativeBackgroundTask[]): NativeBackgroundTask[][] {
+  const groups = new Map<string, NativeBackgroundTask[]>();
+  for (const task of tasks) {
+    const key = originGroupKey(task.origin);
+    const list = groups.get(key) ?? [];
+    list.push(task);
+    groups.set(key, list);
+  }
+  return [...groups.values()];
+}
+
+/** Wake metadata for tasks of one origin group (see `groupNativeTasksByOrigin`). */
+export function nativeTaskWakeMeta(
+  kind: BackgroundWakeMeta["kind"],
+  tasks: NativeBackgroundTask[],
+): BackgroundWakeMeta {
+  const origin = tasks[0]?.origin;
+  if (tasks.some((task) => originGroupKey(task.origin) !== originGroupKey(origin)))
+    throw new Error("Native tasks of different origins cannot share a wake");
+  return {
+    kind,
+    taskIds: tasks.map((task) => task.taskId),
+    ...(origin
+      ? {
+          originSessionKey: origin.sessionKey,
+          originAgentId: origin.ownerAgentId,
+          originAutomationRunId: origin.automationRunId,
+        }
+      : {}),
+  };
+}
+
 export type BackgroundWakePublisher = (
   sessionName: string,
   payload: Record<string, unknown>,
   options?: { messageId?: string },
 ) => Promise<void>;
+
+/**
+ * Publicador que, a cada tentativa, confere que o nome ainda é da chave e do dono persistido da origem.
+ * Outro dono nunca recebe o desfecho; a recusa é definitiva (`retryable: false`) e provada antes de
+ * qualquer envio (`mayHaveRun: false`) (B5 da #1500).
+ */
+export function originGuardedWakePublisher(
+  meta: Pick<BackgroundWakeMeta, "originSessionKey" | "originAgentId">,
+  base: BackgroundWakePublisher = publishSessionPrompt,
+  lookup: (
+    sessionKey: string,
+  ) => { name?: string | null; agentId?: string | null } | null | undefined = getUnexpiredSession,
+): BackgroundWakePublisher {
+  return async (name, payload, options) => {
+    const originKey = meta.originSessionKey;
+    const current = originKey ? lookup(originKey) : null;
+    if (!current || current.name !== name || (meta.originAgentId && current.agentId !== meta.originAgentId))
+      throw Object.assign(new Error("Native task outcome destination changed owner"), {
+        mayHaveRun: false,
+        retryable: false,
+      });
+    await base(name, payload, options);
+  };
+}
 
 /**
  * Entrega um aviso de background pela fila durável de prompts.
@@ -370,7 +516,9 @@ export async function deliverBackgroundWake(input: {
       settle();
       return { delivered: true, attempts: entry.attempts, wakeId };
     } catch (error) {
-      const retryInMs = delays[entry.attempts - 1];
+      // A refusal that can never succeed (the destination changed owner) is not retried.
+      const definitive = (error as { retryable?: unknown } | null)?.retryable === false;
+      const retryInMs = definitive ? undefined : delays[entry.attempts - 1];
       const willRetry = retryInMs !== undefined;
       log.warn("Background wake publish rejected", {
         sessionName: input.sessionName,

@@ -17,8 +17,12 @@ import {
   buildBackgroundTaskLostPrompt,
   decideIdleEviction,
   deliverBackgroundWake,
+  groupNativeTasksByOrigin,
   hasProcessBoundBackgroundWork,
+  nativeTaskWakeMeta,
+  originGuardedWakePublisher,
   resolveRuntimeBackgroundTaskTtlMs,
+  type BackgroundWakeMeta,
   type BackgroundWakePublisher,
 } from "./background-work.js";
 import { ensureLocalInboxSchema } from "../inbox/local-db.js";
@@ -5769,16 +5773,13 @@ export class RuntimeSessionDispatcher {
         this.releaseRuntimeSessionSlot(sessionName);
         markRuntimeLiveIdle(sessionName, "idle evicted");
         idleEvicted.push(sessionName);
-        if (decision.lostNativeTasks.length > 0) {
+        // One wake per origin execution: each is admitted, or fenced, on its own origin (B2 of #1500).
+        for (const group of groupNativeTasksByOrigin(decision.lostNativeTasks))
           this.reportLostBackgroundTasks(
             sessionName,
-            buildBackgroundTaskLostPrompt({
-              tasks: decision.lostNativeTasks,
-              idleMs,
-            }),
-            decision.lostNativeTasks.map((task) => task.taskId),
+            buildBackgroundTaskLostPrompt({ tasks: group, idleMs }),
+            nativeTaskWakeMeta("native_task_lost", group),
           );
-        }
         continue;
       }
       if (servingWork && (session.turnActive || session.toolRunning || session.starting) && idleMs >= stuckAfterMs) {
@@ -5836,12 +5837,15 @@ export class RuntimeSessionDispatcher {
     return { idleEvicted, stuckReleased, orphanTasks, timedOutStarts };
   }
 
-  private reportLostBackgroundTasks(sessionName: string, prompt: string, taskIds: string[]): void {
+  private reportLostBackgroundTasks(sessionName: string, prompt: string, meta: BackgroundWakeMeta): void {
+    const taskIds = meta.taskIds;
+    const base = this.options.publishBackgroundWake;
     void deliverBackgroundWake({
       sessionName,
       prompt,
-      meta: { kind: "native_task_lost", taskIds },
-      ...(this.options.publishBackgroundWake ? { publish: this.options.publishBackgroundWake } : {}),
+      meta,
+      // The origin's owner, never whoever holds the name now (B5 of #1500).
+      ...(meta.originSessionKey ? { publish: originGuardedWakePublisher(meta, base) } : base ? { publish: base } : {}),
       onAttemptFailed: ({ error, attempt, willRetry }) => {
         log.error("Could not report lost background tasks; the session owes an answer", {
           sessionName,
