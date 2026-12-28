@@ -155,12 +155,15 @@ export function isBreakGlassCapability(capability: CapabilityLike): boolean {
  * the shell (rule of the operator, 28/12). An agent's own ceiling is not judged here.
  */
 export function shellGrantReasons(capabilities: readonly CapabilityLike[]): string[] {
-  const asGranted = capabilities.map((capability) => ({
-    permission: capability.permission.trim().toLowerCase(),
-    objectType: capability.objectType.trim().toLowerCase(),
-    objectId: capability.objectId.trim(),
-    source: "grant",
-  }));
+  // Break-glass reaches the shell too and is reported on its own; only what reaches the shell without it counts here.
+  const asGranted = capabilities
+    .filter((capability) => !isBreakGlassCapability(capability))
+    .map((capability) => ({
+      permission: capability.permission.trim().toLowerCase(),
+      objectType: capability.objectType.trim().toLowerCase(),
+      objectId: capability.objectId.trim(),
+      source: "grant",
+    }));
   return canWithCapabilities(asGranted, "use", "tool", "Bash") ? ["use:tool:Bash (the shell)"] : [];
 }
 
@@ -260,8 +263,7 @@ export function agentConfigBreakGlassReasons(
       ? [{ permission: value.permission, objectType: value.objectType, objectId: value.objectId }]
       : [];
   });
-  // A chat grant is a contact's, so the shell counts here too.
-  return [...new Set([...reasons, ...breakGlassCapabilities(capabilities), ...shellGrantReasons(capabilities)])];
+  return [...new Set([...reasons, ...breakGlassCapabilities(capabilities)])];
 }
 
 /**
@@ -471,5 +473,6 @@ export function grantProfileBreakGlassReasons(
   const definition = lookup(slug);
   const capabilities =
     isPermissionProfileDefinition(definition) && definition ? definitionCapabilities(definition) : [];
-  return [...new Set([...reasons, ...breakGlassCapabilities(capabilities)])];
+  // A chat grant is a contact's, so the shell counts here too.
+  return [...new Set([...reasons, ...breakGlassCapabilities(capabilities), ...shellGrantReasons(capabilities)])];
 }

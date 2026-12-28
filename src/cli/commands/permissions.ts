@@ -49,7 +49,13 @@ import {
 } from "../../router/router-db.js";
 import { revokeLiveRuntimeContextsForContactGrant } from "../../runtime/context-registry.js";
 import { canonicalAssetIdsForTag, canonicalTagSlugsForAsset, tryNormalizeTagSlug } from "../../tags/index.js";
-import { CONTRACT_EXIT_POLICY, CONTRACT_EXIT_USAGE, contractDryRun, contractFail } from "../agent-contract.js";
+import {
+  CONTRACT_EXIT_ERROR,
+  CONTRACT_EXIT_POLICY,
+  CONTRACT_EXIT_USAGE,
+  contractDryRun,
+  contractFail,
+} from "../agent-contract.js";
 import { getContext } from "../context.js";
 import { resolveContactPolicyActor } from "../contact-policy-actor.js";
 import { buildCliOffsetPagination, paginateCliItems } from "../pagination.js";
@@ -1276,7 +1282,7 @@ function buildPermissionAllowPlan(input: PermissionAllowInput): PermissionAllowP
       "Permissão negada: um turno limitado abaixo do agente não concede permissões, nem a si mesmo nem a outra pessoa; quem concede é o dono.";
     contractFail(op, "PERMISSION_DENIED", message, {
       asJson: input.asJson,
-      exitCode: CONTRACT_EXIT_POLICY,
+      exitCode: CONTRACT_EXIT_ERROR,
       diagnostic: errorDiagnostic(message, { operation: op }),
       details: {
         suggestedAction:
