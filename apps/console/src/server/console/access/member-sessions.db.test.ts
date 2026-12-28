@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 
 import type { ConsoleAuthState } from "@/lib/auth/session";
 import type { OidcVerifiedIdentity } from "@/lib/auth/oidc-client";
@@ -273,9 +273,14 @@ describeDb("session hygiene when a member is removed and added back (db)", () =>
     const browser = await signIn(member);
     const cli = await cliSession(member);
     const device = await deviceLogin(member);
-    // Removed the way it was stored before: only the membership status changed.
+    // Removed the way it was stored before: only the membership status changed, so every session they had stays active.
     await db.update(schema.organizationMemberships).set({ status: "removed" })
       .where(and(eq(schema.organizationMemberships.organizationId, organizationId), eq(schema.organizationMemberships.userId, member.id)));
+    const activeBrowser = (await db.select({ id: schema.consoleBrowserSessions.id }).from(schema.consoleBrowserSessions).where(and(
+      eq(schema.consoleBrowserSessions.organizationId, organizationId), eq(schema.consoleBrowserSessions.userId, member.id),
+      isNull(schema.consoleBrowserSessions.revokedAt),
+    ))).length;
+    expect(activeBrowser).toBeGreaterThanOrEqual(1);
 
     const workspace = await ownerWorkspace();
     const invite = await createOrganizationInvite({
@@ -292,7 +297,7 @@ describeDb("session hygiene when a member is removed and added back (db)", () =>
     expect(await cliAccess(cli.accessToken)).toBe("AUTH_EXPIRED");
     expect(await cliRefresh(cli.refreshToken)).toBe("AUTH_EXPIRED");
     expect(await deviceExchange(device)).toBe("AUTH_EXPIRED");
-    expect((await lastAudit("organization_member.added")).signInSessions).toEqual({ browser: 1, cli: 1, deviceAuthorizations: 1 });
+    expect((await lastAudit("organization_member.added")).signInSessions).toEqual({ browser: activeBrowser, cli: 1, deviceAuthorizations: 1 });
     await expectElsewhereIntact();
   });
 
