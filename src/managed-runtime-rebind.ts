@@ -98,9 +98,7 @@ import {
   recordUpdateSupervisorResult,
   globalInstallMethodOf,
   isRaviRelease,
-  type GlobalInstallMethod,
-  type ReleaseAvailability,
-  releaseInRegistry,
+  NPM_ROLLBACK_UNSUPPORTED,
   resolveUnreceiptedRollbackPlan,
   UPDATE_PREVIOUS_RELEASE_UNAVAILABLE,
   UpdatePreviousReleaseUnavailableError,
@@ -108,6 +106,7 @@ import {
   resolveUpdateRollbackPlan,
   rollBackUpdate,
   UPDATE_LEGACY_SERVICE,
+  UPDATE_NPM_UNSUPPORTED,
   UpdateLegacyServiceError,
   superviseOperatorRollback,
   FIRST_HOP_MINIMUM_STABILITY_WINDOW_MS,
@@ -248,8 +247,6 @@ type ManagedRuntimeRebindDependencies = {
   declaredRunningRelease?: string | null;
   /** `resolveUnreceiptedRollbackPlan` (tests). */
   unreceiptedRollbackPlan?: typeof resolveUnreceiptedRollbackPlan;
-  /** Whether the release a rollback would install again is in the registry (`releaseInRegistry`; tests). */
-  releaseAvailable?: (release: string, method: GlobalInstallMethod) => Promise<ReleaseAvailability>;
   storePaths?: (stateDir: string) => string[];
   /** Set on the update that follows a waypoint: what the first pass noted, recorded with this pass's result. */
   carriedWarnings?: string[];
@@ -604,35 +601,28 @@ export async function rebindManagedRuntimeProcesses(
     const legacy = (dependencies.legacyServices ?? legacyServiceFiles)();
     if (legacy.length > 0) throw new UpdateLegacyServiceError(legacy);
   }
-  // The release a rollback would install again must be in the registry before any stop: found out after it (a
-  // release that does not exist, a typo in --running-release), the host stays down. `ravi update --rollback` too.
+  // A rollback of a bun/npm global install would reinstall the previous release from npm, where Ravi is no longer
+  // published: refused before any stop, and `ravi update --rollback` the same.
   if (rollbackPlan) {
-    const available =
-      rollbackPlan.method === "github"
-        ? { ok: true as const } // planTransition verified both on-disk releases under update.lock
-        : await (dependencies.releaseAvailable ?? releaseInRegistry)(rollbackPlan.previousRelease, rollbackPlan.method);
-    if (!available.ok)
-      throw new UpdatePreviousReleaseUnavailableError(
-        {
-          reason: available.reason,
-          previousRelease: rollbackPlan.previousRelease,
-          targetVersion: target.version,
-          declared: rollbackPlan.evidence === "declared",
-        },
-        { cause: available.cause },
-      );
-    // The probe can wait 15 s. A daemon PM2 started again meanwhile runs the installed package, the target, and
-    // writes the state, which the snapshot would then keep as the previous release's: the same check again. A PM2
-    // read that fails once is tried once more before the update gives up (nothing has stopped).
-    let afterProbe: Pm2Process[];
+    if (rollbackPlan.method !== "github")
+      throw new UpdatePreviousReleaseUnavailableError({
+        reason: NPM_ROLLBACK_UNSUPPORTED,
+        previousRelease: rollbackPlan.previousRelease,
+        targetVersion: target.version,
+      });
+    // planTransition verified both on-disk releases under update.lock.
+    // A daemon PM2 started again since the first read runs the installed package, the target, and writes the state,
+    // which the snapshot would then keep as the previous release's: the same check again. A PM2 read that fails once
+    // is tried once more before the update gives up (nothing has stopped).
+    let latest: Pm2Process[];
     try {
-      afterProbe = getProcesses();
+      latest = getProcesses();
     } catch {
       // no-cause: A second failure throws its own error below; one transient failure is not a reason to stop.
       await (dependencies.wait ?? ((ms: number) => delay(ms)))(1_000);
-      afterProbe = getProcesses();
+      latest = getProcesses();
     }
-    const changed = changedManagedProcesses(previousProcesses, afterProbe);
+    const changed = changedManagedProcesses(previousProcesses, latest);
     if (changed) throw new UpdateRuntimeChangedError(changed, target.version, rollbackPlan.previousRelease);
   }
   const stores = rollbackPlan ? (dependencies.storePaths ?? updateStorePaths)(stateDir) : [];
@@ -779,7 +769,7 @@ export async function rebindManagedRuntimeProcesses(
     );
   };
 
-  // Checked again after the registry probe: a pre-PM2 service that appeared since the first check refuses here, with
+  // Checked again just before the stop: a pre-PM2 service that appeared since the first check refuses here, with
   // nothing stopped yet. Best effort: the PM2 reads of the removals below run after this check.
   if (rollbackPlan) {
     const legacy = (dependencies.legacyServices ?? legacyServiceFiles)();
@@ -1236,9 +1226,7 @@ export async function rebindManagedRuntimeProcesses(
         commands: snapshotDir
           ? ["ravi daemon status", "pm2 jlist", `cat ${join(snapshotDir, "restore.json")}`]
           : [
-              rollbackPlan.method === "github"
-                ? "Inspect the verified local recovery package before restarting."
-                : `${rollbackPlan.method} install -g ravi.bot@${rollbackPlan.previousRelease}`,
+              "Inspect the verified local recovery package before restarting.",
               "ravi daemon start",
               ...(rollbackPlan.channelsOnline ? ["ravi channels start"] : []),
               "ravi daemon status",
@@ -1327,7 +1315,7 @@ export async function rebindManagedRuntimeProcesses(
             `again (${outcome.message}). Install it with the first command, then run the update again.`,
           {
             commands: [
-              `${rollbackPlan.method} install -g ravi.bot@${target.version}`,
+              `Reinstall Ravi ${target.version} from a signed GitHub release (docs/start/install)`,
               "ravi daemon status",
               `ravi update --version ${target.version}`,
             ],
@@ -1795,7 +1783,7 @@ export async function maybeRunManagedRuntimeRebindFromEnv(
       } catch (error) {
         // Refused under the lock, before any stop: the reason reaches the CLI.
         const code = (error as { code?: unknown } | null)?.code;
-        if (code === UPDATE_ROLLBACK_UNAVAILABLE || code === UPDATE_LEGACY_SERVICE)
+        if (code === UPDATE_ROLLBACK_UNAVAILABLE || code === UPDATE_LEGACY_SERVICE || code === UPDATE_NPM_UNSUPPORTED)
           throw recordSupervisorRefusal(code, (error as Error).message);
         throw error;
       }
@@ -1853,12 +1841,12 @@ export function changedManagedProcesses(
   return null;
 }
 
-/** PM2 started a managed process again while the update checked, before any stop or snapshot. */
+/** PM2 started a managed process again after the update read it, before any stop or snapshot. */
 export class UpdateRuntimeChangedError extends Error {
   readonly code = UPDATE_RUNTIME_CHANGED;
   constructor(changed: string, targetVersion: string, previousRelease: string) {
     super(
-      `${UPDATE_RUNTIME_CHANGED}: PM2 started Ravi again while the update checked the registry (${changed}). A ` +
+      `${UPDATE_RUNTIME_CHANGED}: PM2 started Ravi again after the update read the managed processes (${changed}). A ` +
         `process started now runs the installed package, Ravi ${targetVersion}, and may already write the state, ` +
         `which a snapshot would keep as Ravi ${previousRelease}'s. Nothing was stopped and no snapshot was taken. ` +
         "Run `ravi daemon status` to see what runs, then the same `ravi update` again.",
