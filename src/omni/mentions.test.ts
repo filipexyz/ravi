@@ -9,7 +9,7 @@ import {
 const participants = [
   { platformUserId: "91015272759397@lid", displayName: "Ravi Bot" },
   { platformUserId: "5511947879044@s.whatsapp.net", displayName: "Luís Filipe" },
-  { platformUserId: "5511999999999@s.whatsapp.net", displayName: "Israel Nunes" },
+  { platformUserId: "5511999999999@s.whatsapp.net", displayName: "Pessoa Exemplo" },
 ];
 
 describe("Omni mention preparation", () => {
@@ -45,7 +45,7 @@ describe("Omni mention preparation", () => {
       participants,
     });
 
-    expect(prepared.text).toBe("@Israel Nunes olha isso");
+    expect(prepared.text).toBe("@Pessoa Exemplo olha isso");
     expect(prepared.mentions).toEqual([{ id: "5511999999999@s.whatsapp.net", type: "user" }]);
   });
 
@@ -307,12 +307,12 @@ describe("explicit mention targets already written in the text", () => {
 
   it("does not repeat a placeholder for a target written as a name that the text already has", () => {
     const prepared = prepareOmniMentionMessage({
-      text: "@Israel Nunes olha isso",
+      text: "@Pessoa Exemplo olha isso",
       explicitTargets: ["Israel"],
       participants,
     });
 
-    expect(prepared.text).toBe("@Israel Nunes olha isso");
+    expect(prepared.text).toBe("@Pessoa Exemplo olha isso");
     expect(prepared.mentions).toEqual([{ id: "5511999999999@s.whatsapp.net", type: "user" }]);
   });
 

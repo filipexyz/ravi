@@ -40,7 +40,7 @@ describe("Slack link adapter, asked in a shared channel", () => {
   };
   const request = {
     approveUrl: "https://console.example/link/ravi_lr_secret",
-    displayName: "Israel Nunes",
+    displayName: "Pessoa Exemplo",
     expiresInMinutes: 10,
   };
 
