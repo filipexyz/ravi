@@ -156,7 +156,8 @@ PY
 
 log "writing $OUT"
 chmod 600 "$TMP_OUT"
-tar --numeric-owner -czpf "$TMP_OUT" -C "$WORK" backup.json -C "$ROOT" "${CONTENTS[@]}"
+# --hard-dereference: a hard-linked file is archived under each of its names as a regular file, which restore.sh accepts.
+tar --numeric-owner --hard-dereference -czpf "$TMP_OUT" -C "$WORK" backup.json -C "$ROOT" "${CONTENTS[@]}"
 SUM="$(sha256sum "$TMP_OUT" | cut -d' ' -f1)"
 mv "$TMP_OUT" "$OUT"
 printf '%s  %s\n' "$SUM" "$(basename "$OUT")" >"$OUT.sha256"

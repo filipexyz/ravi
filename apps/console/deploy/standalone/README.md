@@ -217,10 +217,12 @@ same local image id as at backup time. Before it stops anything it checks all of
 that it holds every file `backup.json` lists with the recorded SHA-256 and no other, and the archive against
 `<archive>.sha256` when that file is next to it. Then it stops the services, proves that no container of the installation
 is left, moves the current installation to `<root>.pre-restore-<time>-<id>` (never deleted) and the extracted copy into the
-root (mode 0700, with an empty `logs/`), raises the epoch of the authority documents of the restored database (with only
-Postgres up) so the Ravi daemons accept their older version, starts everything and checks that it answers. When a step
+root (mode 0700, with an empty `logs/`), raises the epoch of the authority documents of the restored database, and of any it creates later (with only
+Postgres up), so the Ravi daemons accept their older version, starts everything and checks that it answers. When a step
 after the swap fails, the restored files go to `<root>.failed-restore-<time>-<id>` and the previous installation is moved
-back and started; each move is checked, and a move that fails stops there and says where each copy is. The private CA of
+back and started; each move is checked, and a move that fails stops there and says where each copy is. If the restored
+Console had already been started, the previous database first gets an epoch above the restored one, so a daemon that read
+a restored document still accepts the previous installation's. The private CA of
 the archive becomes the one the host trusts. One backup, restore or certificate renewal runs at a time on the host
 (`/run/ravi-standalone.lock`); a second one is refused before it changes anything.
 

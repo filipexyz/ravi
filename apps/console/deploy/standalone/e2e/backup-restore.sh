@@ -38,17 +38,24 @@ die() { printf 'backup-restore.sh: %s\n' "$*" >&2; exit 1; }
 compose() { docker compose -p "$PROJECT" -f "$ROOT/compose.json" "$@"; }
 
 # Every service of compose.json runs, and none is unhealthy.
+# A Docker command that fails is a failed check, never an empty answer: each one is read on its own.
 services_run() {
-  local want have
-  want="$(compose config --services | sort)"
-  have="$(compose ps --services --status running | sort)"
+  local want have health
+  want="$(compose config --services)" || { echo "compose config failed" >&2; return 1; }
+  have="$(compose ps --services --status running)" || { echo "compose ps failed" >&2; return 1; }
+  health="$(compose ps --format '{{.Health}}')" || { echo "compose ps failed" >&2; return 1; }
+  want="$(sort <<<"$want")"
+  have="$(sort <<<"$have")"
+  [ -n "$want" ] || { echo "compose.json lists no service" >&2; return 1; }
   [ "$want" = "$have" ] || { echo "services: want [$want] running [$have]" >&2; return 1; }
-  ! compose ps --format '{{.Health}}' | grep -q unhealthy
+  ! grep -q unhealthy <<<"$health"
 }
 
 # What a refused run must leave as it was: the containers (by id, so nothing was restarted) and the names next to the root.
 state() {
-  docker ps -q --no-trunc --filter "label=com.docker.compose.project=$PROJECT" | sort
+  local ids
+  ids="$(docker ps -q --no-trunc --filter "label=com.docker.compose.project=$PROJECT")" || die "docker ps failed"
+  sort <<<"$ids"
   find "$PARENT" -maxdepth 1 \( -name "$BASE.*" -o -name ".$BASE.*" \) | sort
 }
 
@@ -82,6 +89,9 @@ SELECT li.id, li.organization_id, nextval('authority_document_version_seq'), 1, 
  WHERE li.name = 'e2e backup-restore' AND NOT EXISTS (SELECT 1 FROM authority_documents d WHERE d.installation_id = li.id);
 SQL
   psql_console -c 'select max(epoch) from authority_documents' >"$SCRATCH/epoch-at-backup"
+  # A file with two names (a hard link) is archived as two regular files, which restore.sh accepts.
+  printf 'hard link\n' >"$ROOT/data/.backup-e2e-link-a"
+  ln -f "$ROOT/data/.backup-e2e-link-a" "$ROOT/data/.backup-e2e-link-b"
   echo "authority epoch at backup: $(cat "$SCRATCH/epoch-at-backup")"
   bash "$DIR/backup.sh" --root "$ROOT/" --out "$ARCHIVE"
   [ "$(stat -c '%a' "$ARCHIVE")" = 600 ] || die "the archive is not mode 0600"
@@ -130,12 +140,15 @@ EOF
   refused "does not match $SCRATCH/altered/sum.tar.gz.sha256" bash "$DIR/restore.sh" --root "$ROOT" --from "$SCRATCH/altered/sum.tar.gz"
   rm -f "$SCRATCH/altered/sum.tar.gz.sha256"
   # Another installation named by the host record.
-  local record=/etc/ravi-standalone-root saved
-  saved="$(cat "$record")"
-  printf '/opt/another-ravi\n' >"$record"
+  # Globals and an EXIT trap: a refusal that fails must not leave the host record naming another installation.
+  HOST_RECORD_FILE=/etc/ravi-standalone-root
+  SAVED_HOST_RECORD="$(cat "$HOST_RECORD_FILE")"
+  trap 'printf "%s\n" "$SAVED_HOST_RECORD" >"$HOST_RECORD_FILE"' EXIT
+  printf '/opt/another-ravi\n' >"$HOST_RECORD_FILE"
   refused "this host's installation is /opt/another-ravi" bash "$DIR/restore.sh" --root "$ROOT" --from "$ARCHIVE"
   refused "this host's installation is /opt/another-ravi" bash "$DIR/backup.sh" --root "$ROOT" --out "$SCRATCH/altered/other.tar.gz"
-  printf '%s\n' "$saved" >"$record"
+  printf '%s\n' "$SAVED_HOST_RECORD" >"$HOST_RECORD_FILE"
+  trap - EXIT
   # The root written with slashes is the same installation; a missing archive is refused.
   refused "is not a file" bash "$DIR/restore.sh" --root "$ROOT//" --from "$SCRATCH/does-not-exist.tar.gz"
 }
@@ -201,6 +214,13 @@ part_putback() {
   if [ -z "$failed" ] || [ ! -e "$failed/restored-from.json" ]; then die "the restored files were not kept in a .failed-restore copy"; fi
   [ -z "$(find "$PARENT" -maxdepth 1 -name ".$BASE.restore.*")" ] || die "an extracted copy was left"
   services_run || die "the previous installation does not run after the put-back"
+  # The restored Console was started before it failed: the previous database must serve an epoch above the restored one.
+  local restored_max previous_min
+  restored_max="$(sed -n 's/^==> authority documents raised: [0-9]*, highest epoch now \([0-9]*\)$/\1/p' "$SCRATCH/putback.txt" | head -1)"
+  previous_min="$(psql_console -c 'select min(epoch) from authority_documents')"
+  case "$restored_max$previous_min" in '' | *[!0-9]*) die "authority epochs not readable: restored '$restored_max', previous '$previous_min'" ;; esac
+  [ "$previous_min" -gt "$restored_max" ] || die "the previous installation serves epoch $previous_min, not above the restored $restored_max"
+  echo "authority epoch after the put-back: lowest $previous_min, above the restored $restored_max"
   rm -f "$sentinel"
 }
 
@@ -210,19 +230,28 @@ part_restore() {
   # Lose everything the installation stores: stop it and remove data/ (Postgres, Keycloak, the store, Pages).
   compose down --remove-orphans
   rm -rf "$ROOT/data"
-  local before_aside
+  local before_aside mark_before mark_after mark=/var/lib/ravi-standalone/authority-epoch-high
   before_aside="$(find "$PARENT" -maxdepth 1 -name "$BASE.pre-restore-*" | sort)"
+  mark_before="$(cat "$mark" 2>/dev/null || echo 0)"
   bash "$DIR/restore.sh" --root "$ROOT" --from "$ARCHIVE" | tee "$SCRATCH/restore.txt"
   services_run || die "the restored services do not all run"
   [ "$(stat -c '%a' "$ROOT")" = 700 ] || die "the restored root is not 0700"
   if [ ! -d "$ROOT/logs" ] || [ "$(stat -c '%a' "$ROOT/logs")" != 700 ]; then die "the restored root has no logs/ with mode 0700"; fi
   [ -e "$ROOT/data" ] || die "data/ did not come back"
+  if [ -f "$ROOT/data/.backup-e2e-link-a" ]; then
+    cmp -s "$ROOT/data/.backup-e2e-link-a" "$ROOT/data/.backup-e2e-link-b" || die "the hard-linked file did not come back under both names"
+    rm -f "$ROOT/data/.backup-e2e-link-a" "$ROOT/data/.backup-e2e-link-b"
+  fi
   grep -q '^==> authority documents raised: ' "$SCRATCH/restore.txt" || die "the restore did not raise the authority epoch"
   local lowest at_backup
   lowest="$(psql_console -c 'select min(epoch) from authority_documents')"
   at_backup="$(cat "$SCRATCH/epoch-at-backup")"
   case "$lowest$at_backup" in '' | *[!0-9]*) die "authority epochs not readable: lowest '$lowest', at backup '$at_backup'" ;; esac
   [ "$lowest" -gt "$at_backup" ] || die "an authority document has epoch $lowest, not above the $at_backup it had at backup time"
+  # The database before this restore was stopped (unreadable), maybe in the same minute as the put-back's restore: the
+  # host high-water mark still makes this epoch higher than any an earlier restore let a Console serve.
+  mark_after="$(cat "$mark")"
+  if [ "$mark_after" -le "$mark_before" ] || [ "$lowest" -le "$mark_before" ]; then die "the epoch $lowest is not above the host mark $mark_before"; fi
   echo "authority epoch: lowest $lowest after the restore, highest $at_backup at backup time"
   [ "$(find "$PARENT" -maxdepth 1 -name "$BASE.pre-restore-*" | sort)" != "$before_aside" ] || die "the installation before the restore was not kept"
 }

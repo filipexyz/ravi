@@ -40,9 +40,9 @@ async function issue(now = new Date()) {
   return issueAuthorityDocument({ installation: { id: installation, organizationId: orgId }, now, keys: loadAuthorityKeys(keyEnv) });
 }
 
-async function payloadOf(jws: string, now = new Date()) {
+async function payloadOf(jws: string, now = new Date(), audience = installation) {
   const jwks = createLocalJWKSet(await authorityJwks(loadAuthorityKeys(keyEnv)));
-  const { payload } = await jwtVerify(jws, jwks, { issuer: AUTHORITY_ISSUER, audience: installation, currentDate: now });
+  const { payload } = await jwtVerify(jws, jwks, { issuer: AUTHORITY_ISSUER, audience, currentDate: now });
   return payload as { ver: number; epoch: number; doc: { people: Array<{ contactId: string; actions: string[] }> } };
 }
 
@@ -209,6 +209,10 @@ describeDb("authority document", () => {
     const text = readFileSync(RAISE_EPOCH_SQL, "utf8").replaceAll("__EPOCH_FLOOR__", String(floor));
     await db.execute(sql.raw(text));
   }
+  // The file also raises the column default; the other tests (and other suites on the same database) expect the schema's.
+  async function resetEpochDefault() {
+    await db.execute(sql.raw("ALTER TABLE authority_documents ALTER COLUMN epoch SET DEFAULT 1"));
+  }
 
   test("a restore from backup serves the backup's lower version with a higher epoch, re-signed, and again on a second restore", async () => {
     const atBackup = await issue();
@@ -247,5 +251,30 @@ describeDb("authority document", () => {
     resetAuthorityMemoryForTests();
     const second = await payloadOf((await issue()).jws);
     expect(second.epoch).toBeGreaterThan(first.epoch);
+    await resetEpochDefault();
+  });
+
+  test("a restore also raises the epoch of a document the backup did not hold yet", async () => {
+    // The backup holds this installation but no document for it; its daemon asks for one only after the backup.
+    const late = randomUUID();
+    await db.insert(schema.localInstallations).values({ id: late, name: "late daemon", organizationId: orgId, userId: users.owner });
+    await db.insert(schema.raviActorBindings).values({
+      id: randomUUID(), installationId: late, organizationId: orgId, consoleUserId: users.owner, contactId: "c-late", linkedBy: users.owner,
+    });
+    const issueLate = () => issueAuthorityDocument({ installation: { id: late, organizationId: orgId }, keys: loadAuthorityKeys(keyEnv) });
+    try {
+      await resetEpochDefault();
+      const held = await payloadOf((await issueLate()).jws, new Date(), late);
+      // The restore puts back a database without that row, and raises with the highest epoch the installation served.
+      await db.delete(schema.authorityDocuments).where(eq(schema.authorityDocuments.installationId, late));
+      await raiseEpoch(held.epoch);
+      resetAuthorityMemoryForTests();
+      const recreated = await payloadOf((await issueLate()).jws, new Date(), late);
+      // Created again from the restored database: without the raised default it would carry the schema's epoch 1.
+      expect(recreated.epoch).toBeGreaterThan(held.epoch);
+    } finally {
+      await resetEpochDefault();
+      await db.delete(schema.localInstallations).where(eq(schema.localInstallations.id, late));
+    }
   });
 });

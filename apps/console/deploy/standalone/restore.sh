@@ -25,6 +25,10 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RAISE_EPOCH_SQL="$HERE/raise-authority-epoch.sql"
 # The epoch is a Postgres integer: the floor stays well below its limit.
 EPOCH_FLOOR_MAX=2000000000
+# The highest epoch a restore on this host let a Console serve, outside the directories a restore replaces: the next
+# restore starts above it even when the database before it cannot be read and the clock has not moved on a minute.
+EPOCH_MARK_DIR=/var/lib/ravi-standalone
+EPOCH_MARK="$EPOCH_MARK_DIR/authority-epoch-high"
 
 usage() {
   cat <<'EOF'
@@ -200,6 +204,12 @@ case "$LIVE_EPOCH" in '' | *[!0-9]*) LIVE_EPOCH=0 ;; esac
 [ "${#LIVE_EPOCH}" -le 10 ] || LIVE_EPOCH=0
 NOW_MINUTES=$(($(date +%s) / 60))
 EPOCH_FLOOR=$((LIVE_EPOCH > NOW_MINUTES ? LIVE_EPOCH : NOW_MINUTES))
+if [ -e "$EPOCH_MARK" ]; then
+  MARK="$(cat "$EPOCH_MARK")" || fail "$EPOCH_MARK cannot be read. Nothing was changed."
+  case "$MARK" in '' | *[!0-9]*) fail "$EPOCH_MARK does not hold a whole number. Nothing was changed." ;; esac
+  [ "${#MARK}" -le 10 ] || fail "$EPOCH_MARK holds an epoch out of range. Nothing was changed."
+  [ "$MARK" -le "$EPOCH_FLOOR" ] || EPOCH_FLOOR="$MARK"
+fi
 [ "$EPOCH_FLOOR" -le "$EPOCH_FLOOR_MAX" ] || fail "the authority epoch floor $EPOCH_FLOOR is out of range. Nothing was changed."
 
 # Unique names, never an existing directory: a rename into one would put the installation inside it.
@@ -251,6 +261,14 @@ put_back() {
   # The CA of the previous installation becomes the trusted one again; a failure is said, not hidden.
   local ca_note=""
   if ! trust_ca; then ca_note=" Its CA could not be put back in $CA_SYSTEM_PATH: copy $ROOT/secrets/tls/ca.crt there and run update-ca-certificates."; fi
+  # Once the restored Console was started, a daemon may hold a document with the restored epoch: the previous database
+  # gets an epoch above it, with only Postgres up, before its Console serves anything.
+  if [ "$CONSOLE_STARTED" -eq 1 ]; then
+    if ! record_epoch_mark $((RESTORED_MAX_EPOCH + 1)) || ! raise_epoch "$RESTORED_MAX_EPOCH"; then
+      compose stop postgres >/dev/null 2>&1 || true
+      fail "the restore failed, the previous installation is back in $ROOT but its authority epoch could not be raised above $RESTORED_MAX_EPOCH, so it was not started. The restored files are in $FAILED.$ca_note"
+    fi
+  fi
   if compose up -d --wait --wait-timeout 420; then
     fail "the restore failed and the previous installation is running again. The restored files are in $FAILED.$ca_note"
   fi
@@ -280,16 +298,44 @@ trust_ca() {
   if command -v update-ca-certificates >/dev/null 2>&1; then update-ca-certificates >/dev/null || return 1; fi
 }
 
+# raise_epoch <floor>: start Postgres alone and give every authority document, and every one created later, an epoch above
+# <floor> (raise-authority-epoch.sql).
+raise_epoch() {
+  compose up -d --wait --wait-timeout 420 postgres || return 1
+  sed "s/__EPOCH_FLOOR__/$1/g" "$RAISE_EPOCH_SQL" | compose exec -T postgres psql -v ON_ERROR_STOP=1 -q -U postgres -d console -f -
+}
+# record_epoch_mark <epoch>: the host-wide high-water mark, written before a Console may serve that epoch.
+record_epoch_mark() {
+  install -d -m 0700 "$EPOCH_MARK_DIR" || return 1
+  printf '%s\n' "$1" >"$EPOCH_MARK.tmp" && mv -f "$EPOCH_MARK.tmp" "$EPOCH_MARK"
+}
+# psql_console <query>: one value from the console database, or a failure.
+psql_console() { compose exec -T postgres psql -v ON_ERROR_STOP=1 -U postgres -d console -tAc "$1"; }
+
 # The epoch is raised with only Postgres up, before the Console can serve a document of the restored database.
+CONSOLE_STARTED=0
 log "raising the authority epoch above $EPOCH_FLOOR"
-compose up -d --wait --wait-timeout 420 postgres || put_back "the restored database did not start"
-sed "s/__EPOCH_FLOOR__/$EPOCH_FLOOR/g" "$RAISE_EPOCH_SQL" \
-  | compose exec -T postgres psql -v ON_ERROR_STOP=1 -q -U postgres -d console -f - \
-  || put_back "the authority epoch of the restored database could not be raised"
-RAISED="$(compose exec -T postgres psql -U postgres -d console -tAc 'select count(*) || chr(32) || coalesce(min(epoch), 0) from authority_documents' 2>/dev/null || echo '0 0')"
-log "authority documents raised: ${RAISED% *}, lowest epoch now ${RAISED#* }"
+raise_epoch "$EPOCH_FLOOR" || put_back "the authority epoch of the restored database could not be raised"
+# The highest epoch the restored Console can now serve (a document created later gets $EPOCH_FLOOR + 1): a put-back after
+# the Console started raises the previous database above it. Read before the Console starts; unreadable means no start.
+HAS_TABLE="$(psql_console "select to_regclass('public.authority_documents') is not null")" || put_back "the raised authority epoch could not be read"
+RESTORED_MAX_EPOCH=$((EPOCH_FLOOR + 1))
+RAISED_COUNT=0
+if [ "$HAS_TABLE" = t ]; then
+  RAISED="$(psql_console "select count(*) || ' ' || coalesce(max(epoch), 0) from authority_documents")" || put_back "the raised authority epoch could not be read"
+  RAISED_COUNT="${RAISED% *}"
+  RAISED_MAX="${RAISED#* }"
+  case "$RAISED_COUNT$RAISED_MAX" in '' | *[!0-9]*) put_back "the raised authority epoch could not be read" ;; esac
+  [ "${#RAISED_MAX}" -le 10 ] || put_back "the raised authority epoch $RAISED_MAX is out of range"
+  [ "$RAISED_MAX" -le "$RESTORED_MAX_EPOCH" ] || RESTORED_MAX_EPOCH="$RAISED_MAX"
+fi
+[ "$RESTORED_MAX_EPOCH" -le "$EPOCH_FLOOR_MAX" ] || put_back "the raised authority epoch $RESTORED_MAX_EPOCH is out of range"
+log "authority documents raised: $RAISED_COUNT, highest epoch now $RESTORED_MAX_EPOCH"
+record_epoch_mark "$RESTORED_MAX_EPOCH" || put_back "the authority epoch could not be recorded in $EPOCH_MARK"
 
 log "starting the restored services"
+# From here a daemon may read a document of the restored database, also from an `up` that fails half-way.
+CONSOLE_STARTED=1
 compose up -d --wait --wait-timeout 420 || put_back "the restored services did not start"
 verify || put_back "the restored installation does not answer"
 trust_ca || put_back "the restored CA could not be trusted"
