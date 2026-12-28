@@ -588,6 +588,35 @@ describe("app install and trust approved by the owner in the channel", () => {
         `Gains: ${named}, operation nba.read. Loses: nothing.`,
       );
     });
+
+    it("review of #1426 B1: a folder update that only adds a credential provider names the agent that loses the app", async () => {
+      commitChange(prepareLocalInstall(folder, { allowCode: false }, { env }), { env });
+      const installed = readReceipt("nba", env);
+      if (!installed) throw new Error("not installed");
+      setExposure("nba", "nba", true, { env, expectedTreeHash: installed.treeHash });
+      expect(readReceipt("nba", env)?.exposedTo).toEqual(["nba"]);
+
+      // Same operations; only the first credential provider is new.
+      writeApp(
+        folder,
+        manifest("nba", { version: "1.0.1", credentials: { youtube: { actions: { "nba.read": ["videos.list"] } } } }),
+      );
+      const update = buildAppInstallPlan({ sourceDir: folder, allowCode: false, trust: false, allowAgents: [] }, env);
+      expect(update.grantsAdded).toEqual([]);
+      expect(update.credentialProviders).toEqual({ added: ["youtube"], removed: [] });
+      expect(update.exposureDropped).toEqual(["nba"]);
+      expect(describeAppPlan(update, "nba", "pt").lines).toContain(
+        "As permissões mudam: todo agente que vê o app deixa de vê-lo até um novo pedido (no pedido: nba).",
+      );
+
+      const { request } = await requestGrant({ plan: update, requester }, deps([adapter]));
+      const decided = decide(request.id, APPROVAL_TEST_SLACK_OWNER_PHONE, owner.id);
+      if (decided.kind !== "decided") throw new Error("not decided");
+      expect(decided.request.outcome).toBe("applied");
+      const after = readReceipt("nba", env);
+      expect(after?.version).toBe("1.0.1");
+      expect(after?.exposedTo).toEqual([]);
+    });
   });
   describe("allow an installed app to one agent", () => {
     let plan: ReturnType<typeof buildAppAllowPlan>;
@@ -805,6 +834,41 @@ describe("app install and trust approved by the owner in the channel", () => {
       expect(receipt?.exposedTo).toEqual(["nba"]);
       // Another pending request may share the copy: it stays until the TTL.
       expect(existsSync(plan.sourceDir)).toBe(true);
+    }, 30_000);
+
+    it("review of #1426 B2: an official request made on one Ravi is refused at the owner's yes when Ravi left the version's engines range", async () => {
+      officialApp("0.2.0", { engines: { ravi: ">=3.261 <3.262" } });
+      publishRepo();
+      clock = new Date(clock.getTime() + 25 * 60 * 60 * 1000);
+      const source = store.source;
+      const fetcher = store.fetcher;
+      const plan = await buildOfficialAppPlan(
+        { id: "blog", version: "0.2.0", allowAgents: [], trust: false },
+        { ...store, raviVersion: "3.261222.4" },
+      );
+      if ("upToDate" in plan) throw new Error("expected a plan");
+      const { request } = await requestGrant({ plan, requester }, deps([adapter]));
+
+      // Ravi is updated before the owner answers; the staged copy is the same tree.
+      setAppStoreSourceForTest({ source, fetcher, now: () => clock, raviVersion: "3.262001.1" });
+      const refused = decide(request.id, APPROVAL_TEST_SLACK_OWNER_PHONE, owner.id);
+      if (refused.kind !== "decided") throw new Error("not decided");
+      expect(refused.request.outcome).toBe("failed");
+      expect(refused.request.reason).toContain("needs Ravi >=3.261 <3.262; this is 3.262001.1");
+      expect(readReceipt("blog", env)).toBeNull();
+
+      // Control: the same copy accepted on a Ravi inside the range installs.
+      setAppStoreSourceForTest({ source, fetcher, now: () => clock, raviVersion: "3.261222.4" });
+      const again = await buildOfficialAppPlan(
+        { id: "blog", version: "0.2.0", allowAgents: [], trust: false },
+        { ...store, raviVersion: "3.261222.4" },
+      );
+      if ("upToDate" in again) throw new Error("expected a plan");
+      const { request: second } = await requestGrant({ plan: again, requester }, deps([adapter]));
+      const applied = decide(second.id, APPROVAL_TEST_SLACK_OWNER_PHONE, owner.id);
+      if (applied.kind !== "decided") throw new Error("not decided");
+      expect(applied.request.outcome).toBe("applied");
+      expect(readReceipt("blog", env)?.version).toBe("0.2.0");
     }, 30_000);
 
     it("an official plan applies only from the store's staging folder, never from another path", async () => {

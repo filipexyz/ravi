@@ -169,6 +169,7 @@ export function buildAppInstallPlan(
   const prepared = prepareLocalInstall(input.sourceDir, { allowCode: input.allowCode }, { env });
   const installed = readReceipt(prepared.plan.id, env);
   const diff = describeGrantsDiff(prepared.plan.grantsDiff);
+  const dropped = exposureDropped(prepared, env);
   return {
     profile: "app-install",
     appId: prepared.plan.id,
@@ -183,6 +184,7 @@ export function buildAppInstallPlan(
     grantsAdded: diff.added,
     grantsRemoved: diff.removed,
     ...credentialProvidersOf(diffConnections(installed?.grants ?? null, prepared.plan.grants)),
+    ...(dropped.length > 0 ? { exposureDropped: dropped } : {}),
     allowAgents,
     trust: input.trust,
   };

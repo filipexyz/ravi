@@ -833,6 +833,8 @@ export function prepareStagedOfficialChange(
       id,
     });
   }
+  // The range was checked when the request was made; Ravi may have changed before the owner said yes.
+  checkEngine(id, expected.version, inspected.engines, ctx.raviVersion ?? packageInfo.version);
   const keepExposure = receipt ? grantsEqual(receipt.grants, inspected.grants) : false;
   return {
     files,
