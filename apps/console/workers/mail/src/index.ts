@@ -21,6 +21,7 @@ import {
   scanParsedMailWithModelArmor,
   type MailModelArmorEnv,
 } from "./model-armor";
+import { consoleEndpoint } from "./console-endpoint";
 
 export type { EncryptedMailPayload, MailCipherRef, MailEncryptionAad } from "./crypto";
 
@@ -1014,7 +1015,7 @@ async function resolveInboundRoute({
   recipient: string;
   rawSizeBytes: number;
 }): Promise<MailRouteResolveResult> {
-  const response = await fetchImpl(new URL(routeResolvePath(env), env.RAVI_CONSOLE_API_URL), {
+  const response = await fetchImpl(consoleEndpoint(routeResolvePath(env), env.RAVI_CONSOLE_API_URL), {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -1160,7 +1161,7 @@ async function ingestEncryptedInboundMessage({
   requestId: string;
   route: MailResolvedRoute;
 }): Promise<{ ok: true; created: boolean; messageId: string } | { ok: false }> {
-  const response = await fetchImpl(new URL(ingestPath(env), env.RAVI_CONSOLE_API_URL), {
+  const response = await fetchImpl(consoleEndpoint(ingestPath(env), env.RAVI_CONSOLE_API_URL), {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -1229,7 +1230,7 @@ async function ingestParsedInboundMessage({
   rawSizeBytes: number | null;
   routeId: string;
 }): Promise<{ ok: true } | { ok: false }> {
-  const response = await fetchImpl(new URL(ingestPath(env), env.RAVI_CONSOLE_API_URL), {
+  const response = await fetchImpl(consoleEndpoint(ingestPath(env), env.RAVI_CONSOLE_API_URL), {
     method: "POST",
     headers: {
       "content-type": "application/json",

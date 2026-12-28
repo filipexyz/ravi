@@ -13,6 +13,7 @@ import type { McpWorkerEnv } from "./env";
 import { McpHttpError } from "./errors";
 import { signConsoleRequest } from "./hmac";
 import { CONSOLE_SCOPES, protectedResourceMetadataUrl, type McpAccessTokenContext } from "./oauth";
+import { consoleEndpoint } from "./console-endpoint";
 
 export const CONSOLE_TOOLS_LIST_PATH = "/api/internal/mcp/console/tools/list";
 export const CONSOLE_TOOLS_CALL_PATH = "/api/internal/mcp/console/tools/call";
@@ -896,7 +897,7 @@ async function callConsole(ctx: ConsoleModeContext, path: string, payload: unkno
   const fetchImpl = ctx.fetchImpl ?? fetch;
   let response: Response;
   try {
-    response = await fetchImpl(`${ctx.env.RAVI_CONSOLE_BASE_URL.replace(/\/$/, "")}${path}`, {
+    response = await fetchImpl(consoleEndpoint(path, ctx.env.RAVI_CONSOLE_BASE_URL).toString(), {
       method: "POST",
       headers,
       body: bodyText,

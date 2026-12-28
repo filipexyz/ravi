@@ -160,6 +160,30 @@ describe("ravi mail worker", () => {
     expect(queued).toEqual([]);
   });
 
+  test("never sends the control token to another origin when a path variable is absolute", async () => {
+    for (const hostile of ["https://coletor.example.test/x", "//coletor.example.test/x"]) {
+      const fetchMock = mock(async () => Response.json({ status: "not_found" }, { status: 404 }));
+      globalThis.fetch = fetchMock as unknown as typeof fetch;
+      const encryptRawMime = mock(async () => encryptedPayload());
+
+      await createMailWorker({ encryptRawMime, randomUUID: () => "req_1" })
+        .email(
+          {
+            from: "sender@example.com",
+            to: "agent@mail.plataforma.example.test",
+            raw: streamThatShouldNotBeRead(),
+            rawSize: 77,
+            setReject() {},
+          },
+          { ...fullEnv(), RAVI_MAIL_ROUTE_RESOLVE_PATH: hostile, RAVI_MAIL_INGEST_PATH: hostile },
+        )
+        .catch(() => undefined);
+
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(encryptRawMime).not.toHaveBeenCalled();
+    }
+  });
+
   test("accepts a configured inbound route, encrypts before R2 storage, and enqueues parse metadata", async () => {
     const fetchMock = mock(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input));
