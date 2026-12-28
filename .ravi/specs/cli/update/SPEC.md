@@ -162,11 +162,10 @@ CLI that run installed.
   `/etc/systemd/system/ravi.service`). A path counts as absent only when the
   filesystem says so (ENOENT, ENOTDIR); one that cannot be inspected counts as
   present (fail closed). While one is present, an update that can roll back
-  MUST refuse with `UPDATE_LEGACY_SERVICE`, nothing stopped, when it plans and
-  again after its registry probe. `ravi update --rollback` MUST refuse with
+  MUST refuse with `UPDATE_LEGACY_SERVICE`, nothing stopped, when it plans.
+  `ravi update --rollback` MUST refuse with
   `UPDATE_LEGACY_SERVICE`, nothing removed, when the command plans (its preview
-  and its run), when its supervisor plans again, after that supervisor's
-  registry probe, and as the rollback begins; the supervisor records it as its
+  and its run), when its supervisor plans again, and as the rollback begins; the supervisor records it as its
   refusal and the command reports that code. Each such message, in Portuguese,
   says nothing was stopped and to remove that service first. An automatic
   rollback that finds the service as it begins removes and starts nothing and
@@ -181,23 +180,14 @@ CLI that run installed.
   check, and a service created in that window is not seen. (`update-rollback.test.ts`: "finds a service file,
   says absent only when the filesystem says so, and fails closed otherwise";
   "refuses an update that can roll back, before any stop, while a pre-PM2
-  service is present"; "checks the pre-PM2 service again after the registry
-  probe, with nothing removed"; "refuses with UPDATE_LEGACY_SERVICE as its
-  code, in the plan and through the command"; "refuses before any stop while a
-  pre-PM2 service is present"; "records a pre-PM2 service as a refusal the
-  command reports with its code"; "publishes UPDATE_LEGACY_SERVICE at every
-  moment of the refusal: preview, run, and from the supervisor"; "records a
-  pre-PM2 service found by the rollback's supervisor as its refusal, with its
-  code"; "records the refusal when the pre-PM2 service appears during the
-  supervisor's registry probe"; "records the typed refusal when the service
-  appears as the rollback itself begins, after every earlier check"; "refuses
-  with the typed refusal, removing nothing, when `ravi update --rollback` finds
-  the service as its rollback begins"; "says what the update removed, and that
-  the new release may be online, when the service stops its automatic
-  rollback"; "tells its automatic rollback that the update already stopped the
-  processes"; "names only the daemon when no runner was registered, as the
-  update removed only the daemon"; "says PM2 confirmed no removal by the update
-  when the predecessors left PM2 on their own after its last check".)
+  service is present"; "refuses with UPDATE_LEGACY_SERVICE as its code, in the
+  plan and through the command"; "refuses before any stop while a pre-PM2
+  service is present"; "publishes UPDATE_LEGACY_SERVICE at the moments the
+  command plans: preview and run"; "records a pre-PM2 service found by the
+  rollback's supervisor as its refusal, with its code". Not covered by a named
+  test since the bun-plan fixtures were removed (a github-plan fixture is a
+  follow-up): that the same refusal holds again as the rollback begins, and the
+  automatic rollback's message when the service stops it.)
 - The supervisor starts in the package directory of the release the CLI
   installed, which a global install replaces (on Linux it is then deleted, and
   every command spawned from it fails). Its entry (`runUpdateSupervisorEntry`)
@@ -294,7 +284,8 @@ CLI that run installed.
     each one; a restore that stops MUST end the rollback with commands (`mv -n`)
     that finish it, followed by the install and start of the previous release;
   - settle thread fence leftovers;
-  - reinstall the previous exact release with the same installer;
+  - put the previous exact release back from its retained signed release (a bun/npm install never gets here:
+    it is refused before any stop, see below);
   - start the daemon, then the channel runner if it was online, through that
     release's own CLI (`daemon start`, `channels start`), without target
     routing or runtime context;
@@ -326,8 +317,8 @@ CLI that run installed.
 
 - `ravi update --rollback` MUST go back to the release before the last update,
   with its state as of that update's snapshot, through the update's own
-  rollback: stop both processes, restore under the store locks, reinstall
-  the exact previous release in the same global install, start it through
+  rollback: stop both processes, restore under the store locks, put back
+  the exact previous release from its retained signed release, start it through
   its own CLI, and hold it for the stability window. With `--execute` all of
   it MUST run in the update supervisor, the same detached process as an
   update's rebind, which outlives the command: a closed terminal, a lost SSH
@@ -368,36 +359,28 @@ CLI that run installed.
   `supervisor-result.json`): a message line past 2048
   characters reaches the operator as `[redacted:oversize]`. A result the
   supervisor cannot write MUST NOT turn a rollback that ran into a failure.
-- Before any stop, an update that can roll back and `ravi update --rollback`
-  MUST find the release they would install again in the registry the
-  installer reads (a probe with a timeout), and refuse otherwise
-  (`UPDATE_PREVIOUS_RELEASE_UNAVAILABLE` for an update,
-  `UPDATE_ROLLBACK_UNAVAILABLE` for the rollback): found out after the stop,
-  the host stays down. After the probe, the update MUST check again that each
-  managed process is the one it started from (pid and start time) and refuse
-  with `UPDATE_RUNTIME_CHANGED` before any stop or snapshot when PM2 started
-  one again meanwhile (a PM2 read that fails is tried once more first): that process runs the installed target, and the
-  snapshot would keep its writes as the previous release's state. The registry is the installer's: its environment
-  (`BUN_CONFIG_REGISTRY` for bun, `npm_config_registry`), then `~/.npmrc` (the
-  last `registry=` line; bun reads it over its `bunfig.toml`), then bun's
-  `[install] registry`, then `https://registry.npmjs.org`.
-- The probe reads secrets and MUST keep them. It sends the credential the
-  installer would send to that registry, to its host only, in the request
-  header: what `~/.npmrc` gives that host first (`_authToken`, then `_auth`,
-  then `username` with `_password`, on the registry's path or any parent of
-  it, most specific first; a value in quotes loses them, as the installers
-  read it), as bun applies it over its own entry;
-  else the token, or the user and password, of bun's `[install] registry`
-  entry when that entry is the registry used (TOML basic or literal strings;
-  a whole value `$NAME` read from the environment, as bun does; an escape
-  that is not a character refuses the check, as bun refuses the file); else a `user:password@` in the
-  address, as Basic and taken off the address asked. None of them is ever printed, logged or recorded; a 401 or 403
-  names which one went along, never its value; a message, a recorded
-  refusal (`supervisor-refused.json`) or an error cause names the registry
-  without user, password, query and fragment, and the error of the request
-  goes on only as its name, code and a message with those taken out. Only an
-  http or https registry is asked or named: any other value (`user:pw@host`
-  parses as a scheme) is refused without being echoed.
+- An update that can roll back and `ravi update --rollback` MUST refuse a bun or
+  npm global install before any stop, restore or write, because the way back
+  would reinstall the previous release from npm, where Ravi is no longer
+  published. The update refuses with `UPDATE_PREVIOUS_RELEASE_UNAVAILABLE`;
+  `ravi update --rollback` refuses with `UPDATE_NPM_UNSUPPORTED` in its preview,
+  its run and its supervisor's plan under the update lock; `rollBackUpdate`
+  returns a failed outcome with no commands and the waypoint hop refuses at
+  once. No path runs `install -g ravi.bot@...` and none reads a registry.
+  (`update-rollback.test.ts`: "refuses an update whose rollback would reinstall
+  from npm, before any stop and before any snapshot"; "plans nothing: the
+  preview of `ravi update --rollback` refuses with UPDATE_NPM_UNSUPPORTED";
+  "refuses through the command, in the preview and with --execute, without
+  starting the supervisor"; "refuses in the supervisor, under the lock, before
+  it stops, restores or installs anything"; "refuses a bun or npm global
+  install before it stops, restores or installs anything"; "refuses before
+  installing, stopping or starting anything: the waypoint came from npm".) After
+  its first read, the update MUST check again that each managed process is the
+  one it started from (pid and start time) and refuse with
+  `UPDATE_RUNTIME_CHANGED` before any stop or snapshot when PM2 started one
+  again meanwhile (a PM2 read that fails is tried once more first): that
+  process runs the installed target, and the snapshot would keep its writes as
+  the previous release's state.
 - It takes no release selector, and `--execute` without `--rollback` is a
   usage error. Its supervisor MUST hold `<state>/updates/update.lock` while it
   runs (`UPDATE_IN_PROGRESS` when another update holds it). A rollback that stops

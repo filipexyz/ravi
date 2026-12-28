@@ -120,20 +120,22 @@ no restart) or restart it from a login shell (`bash -lc 'ravi daemon restart -m 
   `pm2 jlist` from the home directory to see the same thing. A PM2 that never
   answers holds the command about a minute (two reads of 30 s and a pause of
   1 s) before this error.
-- `UPDATE_PREVIOUS_RELEASE_UNAVAILABLE`: the release the update would roll back
-  to is not in the registry the installer reads (or it did not answer), so the
-  update stopped nothing. The message names that registry (without any
-  credential; the credential went only to its own host). On a 401 or 403 it
-  names which credential went along: give the registry's host one the check
-  reads (`_authToken`, `_auth` or `username` with `_password` in `~/.npmrc`,
-  the token or user and password of bun's install registry, or
-  `user:password@` in the address). Then run the update again once the
-  registry has it. (`--running-release` no longer has any effect: the update
-  does not take the waypoint by itself.)
-- `UPDATE_RUNTIME_CHANGED`: PM2 started Ravi again while the update checked
-  the registry, so the update stopped nothing and took no snapshot (a process
-  started now runs the installed package). Run `ravi daemon status`, then the
-  same `ravi update` again.
+- `UPDATE_PREVIOUS_RELEASE_UNAVAILABLE`: this Ravi is a bun/npm global install,
+  and the way back from the update would reinstall the previous release from
+  npm, where Ravi is no longer published. The update stopped nothing and took
+  no snapshot. Reinstall Ravi from a signed GitHub release (see
+  `docs/start/install`) and update from there; running the same command again
+  gives the same refusal. (`--running-release` no longer has any effect: the
+  update does not take the waypoint by itself.)
+- `UPDATE_NPM_UNSUPPORTED` from `ravi update --rollback`: the same install
+  kind. The preview and the run both refuse before any stop, restore or
+  write; the snapshot is untouched. A signed GitHub release install rolls back
+  from its own retained release, with no registry.
+- `UPDATE_RUNTIME_CHANGED`: PM2 started Ravi again between the update's first
+  read of the processes and the point before it would stop them, so the update
+  stopped nothing and took no snapshot (a process started now runs the
+  installed package). Run `ravi daemon status`, then the same `ravi update`
+  again.
 
 ## Going back by hand
 

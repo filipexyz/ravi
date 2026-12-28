@@ -497,8 +497,7 @@ function cutShort(
   const directory = join(updateSnapshotsDir(stateDir), manifest.id);
   if (manifest.distribution)
     return "Interrupted local restore. Inspect restore.json and both retained releases. Start nothing.";
-  const install = `reinstall Ravi ${manifest.previousRelease} from a signed GitHub release (docs/start/install)`;
-  const start = [install, "ravi daemon start", "ravi channels start", "ravi daemon status"];
+  const start = ["ravi daemon start", "ravi channels start", "ravi daemon status"];
   const restored = existsSync(join(directory, "restore.json"));
   // Without its copies the snapshot cannot come back, and its restore never began: the state and the installed
   // package are the ones the update left, so the release that wrote the state starts again on it.
@@ -536,7 +535,9 @@ function cutShort(
   return (
     `${head}, these are the commands, in order${kept ? ` (also kept in ${file})` : ""}. Do not run them yourself: ` +
     "keep the state directory as it is (copy it aside), start nothing, and escalate; whoever recovers the host " +
-    `checks every snapshot copy again before any of them:\n${commands.join("\n")}\n`
+    `checks every snapshot copy again before any of them:\n${commands.join("\n")}\n` +
+    `Ravi ${manifest.previousRelease} is no longer served from npm: it comes back only from a signed GitHub release ` +
+    "(docs/start/install), and a fresh install does not bring this state back.\n"
   );
 }
 

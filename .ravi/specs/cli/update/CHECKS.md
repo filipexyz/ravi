@@ -138,9 +138,12 @@
     and none without a receipt, to the same release or from a checkout;
   - the previous release's CLI environment without target routing or runtime
     context;
-  - a rollback that stops the target, restores under the locks, reinstalls the
-    exact previous release and starts the daemon, then the runner, through its
-    CLI; the manual commands when the reinstall fails; nothing restored while
+  - a bun or npm global install refused before any stop, restore or install,
+    by `rollBackUpdate` (no commands, nothing called), by the update's rebind
+    (`UPDATE_PREVIOUS_RELEASE_UNAVAILABLE`), by `ravi update --rollback` in its
+    preview, its run and its supervisor (`UPDATE_NPM_UNSUPPORTED`), and by the
+    waypoint hop; the commands of a rollback cut short never tell the operator
+    to run `install -g`; nothing restored while
     a stopped process is alive, with exact commands that move the live WAL and
     shared memory aside before a snapshot file comes back;
   - a release older than the schema phase records proven by its receipt and
@@ -157,11 +160,8 @@
 - `bun test src/update-rollback.test.ts` MUST also prove the waypoint: the rule
   (the waypoint 3.261113.3, never 3.261113.2, only for a pre-fence state
   prepared by an older release than 3.261113.2 or none); the hop function that
-  installs it, starts both processes through its CLI with no runtime context,
-  waits for the prepared state and reinstalls the target, stopping at the step
-  that failed (an error inside a step included), waiting for the waypoint's
-  daemon to be ready before the runner, and installing outside the package
-  directory; the prepared state counted only with the markers and a boot
+  is refused at once (it came from npm: nothing installed, stopped or started);
+  the prepared state counted only with the markers and a boot
   record of both processes from the waypoint; in the supervisor, an update
   that would go through the waypoint refused before any stop and before the
   hop, for a daemon with a boot record, without one, and with
@@ -171,50 +171,27 @@
   so not required of this release: the hop's supervisor path, its second pass,
   and the judgement of a daemon with no boot record from PM2's record or
   `--running-release` (whose only consumer is that path; the flag is accepted
-  and has no effect); the release a
-  rollback would install again probed in the registry before any stop (update
-  and `--rollback`) with the installer's credential for that host only
-  (`~/.npmrc`'s `_authToken`, `_auth`, `username` with `_password` first, even
-  over a bunfig token for the same registry, then bun's install registry token
-  or user and password, then `user:password@` taken off the address; another
-  host's credential never sent; a 401 or 403 naming the credential, never its
-  value; a quoted `~/.npmrc` value read without its quotes; a pathological
-  `~/.npmrc` read in linear time; a bunfig escape that is not a character
-  refused before any request; every credential value, the Basic header's
-  included, taken out of a request error that quotes it), the processes
-  checked again after the probe (a PM2 restart refused as
+  and has no effect); the processes checked again before any stop (a PM2 restart refused as
   `UPDATE_RUNTIME_CHANGED`, recorded through the supervisor's entry; a failed
   read tried once more); a pre-PM2 service found on disk, absent only when the
   filesystem says so and present when its path cannot be inspected ("finds a
   service file, says absent only when the filesystem says so, and fails closed
   otherwise"); an update that can roll back refused with
-  `UPDATE_LEGACY_SERVICE`, nothing stopped, when it plans and again after its
-  registry probe ("refuses an update that can roll back, before any stop,
-  while a pre-PM2 service is present", "checks the pre-PM2 service again after
-  the registry probe, with nothing removed"); `ravi update --rollback` refused
-  with that code, nothing removed, in the command's plan, through the command,
-  by its supervisor's plan, after the supervisor's registry probe and as the
-  rollback begins, recorded as the supervisor's refusal ("refuses before any
-  stop while a pre-PM2 service is present", "refuses with
-  UPDATE_LEGACY_SERVICE as its code, in the plan and through the command",
-  "records a pre-PM2 service as a refusal the command reports with its code",
-  "publishes UPDATE_LEGACY_SERVICE at every moment of the refusal: preview,
-  run, and from the supervisor", "records a pre-PM2 service found by the
-  rollback's supervisor as its refusal, with its code", "records the refusal
-  when the pre-PM2 service appears during the supervisor's registry probe",
-  "records the typed refusal when the service appears as the rollback itself
-  begins, after every earlier check", "refuses with the typed refusal,
-  removing nothing, when `ravi update --rollback` finds the service as its
-  rollback begins"); an automatic rollback stopped by the service, which
+  `UPDATE_LEGACY_SERVICE`, nothing stopped, when it plans ("refuses an update
+  that can roll back, before any stop, while a pre-PM2 service is present");
+  `ravi update --rollback` refused with that code, nothing removed, in the
+  command's plan, through the command and by its supervisor's plan, recorded
+  as the supervisor's refusal ("refuses before any stop while a pre-PM2
+  service is present", "refuses with UPDATE_LEGACY_SERVICE as its code, in the
+  plan and through the command", "publishes UPDATE_LEGACY_SERVICE at the
+  moments the command plans: preview and run", "records a pre-PM2 service
+  found by the rollback's supervisor as its refusal, with its code"; the
+  refusal as the rollback itself begins has no named test while the fixtures
+  are bun plans); an automatic rollback stopped by the service, which
   removes nothing, names only the removals PM2 confirmed or says it confirmed
   none, and, for any number of them, says the new release's processes may be
-  online and to check status and escalate, never that Ravi is down ("says what
-  the update removed, and that the new release may be online, when the service
-  stops its automatic rollback", "tells its automatic rollback that the update
-  already stopped the processes", "names only the daemon when no runner was
-  registered, as the update removed only the daemon", "says PM2 confirmed no
-  removal by the update when the predecessors left PM2 on their own after its
-  last check"); these checks are best effort: the PM2 reads (up to about 2 min
+  online and to check status and escalate, never that Ravi is down (no named
+  test while the fixtures are bun plans); these checks are best effort: the PM2 reads (up to about 2 min
   with retry) run after the last check;
   the supervisor's entry leaving the package directory before it runs, only
   for a supervisor request, the CLI entry running the supervisor only through
