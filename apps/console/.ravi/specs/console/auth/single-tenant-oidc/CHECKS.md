@@ -14,6 +14,19 @@
   DATABASE_URL and bootstrap flag; only coordinator runs it against disposable
   staging. Re-run must preserve IDs/status/roles, fail on subject reassignment,
   conflicting existing email, revoked membership, or another organization.
+- Database suites run by `bun scripts/test-console-db.ts` in the `Console app` CI job
+  (each with `ACCESS_TEST_DATABASE_URL` on its own migrated database):
+  - `src/server/console/access/oidc-single-tenant.db.test.ts`: member removal refuses the
+    open browser session and the CLI token on the next request and a new sign-in; members
+    are linked by issuer and subject only; an unverified email never opens a session.
+  - `src/server/console/access/member-sessions.db.test.ts`: removal revokes the member's
+    browser and CLI sessions, and adding them back (settings or invite) restores none.
+  - `src/server/console/access/single-tenant-people.db.test.ts`: the operator command
+    provisions a new person by subject, is idempotent, and refuses the same email under
+    another subject, a rewrite of an existing person and a removed member; invite links and
+    adding a new email are refused in OIDC mode and unchanged outside it.
+  User and organization suspension, bootstrap re-runs, logout replay and restart are covered
+  only by `scripts/test-oidc-store.ts`, which runs in no CI job.
 - Real IdP acceptance: seeded owner and viewer sign in through Keycloak code flow,
   callback host matches canonical origin, Secure/HttpOnly/__Host cookies are set,
   no IdP tokens appear in client props/network payloads beyond the OIDC exchange.

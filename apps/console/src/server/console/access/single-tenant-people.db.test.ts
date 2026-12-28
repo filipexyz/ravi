@@ -186,12 +186,18 @@ describeDb("single-tenant OIDC: the operator adds people; invite links and addin
     }
   });
 
-  test("in OIDC mode, an invite link and adding a new email are refused with the operator codes, and nothing is created", async () => {
+  test("in OIDC mode, an invite link and adding a new email are refused with the operator codes, and nothing is created or brought back", async () => {
     const workspace = await ownerWorkspace();
     expect(await errorCode(createOrganizationInvite({
       actor: accessActorFromWorkspace(workspace), body: { email: newcomer.email, role: "viewer" }, origin, requestId: "req-oidc-invite",
     }))).toBe("invites_managed_by_operator");
     expect(await db.select().from(schema.organizationInvites).where(eq(schema.organizationInvites.organizationId, organizationId))).toEqual([]);
+    // A removed member (identity provisioned, membership removed) is not brought back by an invite either.
+    expect(await errorCode(createOrganizationInvite({
+      actor: accessActorFromWorkspace(workspace), body: { email: removed.email, role: "viewer" }, origin, requestId: "req-oidc-reinvite",
+    }))).toBe("invites_managed_by_operator");
+    expect((await membershipOf(removed.id))?.status).toBe("removed");
+    await expect(createOidcBrowserSession(identityOf(removed), config())).rejects.toBeInstanceOf(OidcAccessDeniedError);
 
     expect(await errorCode(upsertConsoleOrganizationMember({
       body: { email: newcomer.email, role: "viewer" }, requestId: "req-oidc-add", workspace,
