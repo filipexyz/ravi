@@ -101,10 +101,14 @@ Production Pages custom hostname checks require:
   to the Pages hosting zone with `SSL and Certificates Write` (and Read is safe
   to include for diagnostics).
 - `RAVI_PAGES_CUSTOM_HOSTNAME_ZONE_ID` set to the Pages hosting zone id.
-- `RAVI_PAGES_CUSTOM_HOSTNAME_CNAME_TARGET=cname.pages.example.test`.
 - A Cloudflare for SaaS fallback origin configured in the Pages hosting zone.
-  `RAVI_PAGES_CUSTOM_HOSTNAME_CNAME_TARGET` is the customer-facing target and
-  MUST NOT be sent as `custom_origin_server`.
+
+Optional overrides:
+
+- `RAVI_PAGES_CUSTOM_HOSTNAME_CNAME_TARGET`: unset or empty, the Console uses
+  the default target in `src/server/console/domains.ts`; set it only to point
+  customers at another target. It is the customer-facing target and MUST NOT be
+  sent as `custom_origin_server`.
 - `RAVI_PAGES_CUSTOM_HOSTNAME_ORIGIN_SERVER` should stay unset unless Ravi is
   intentionally using Cloudflare's custom origin feature for a specific
   hostname target. If set, it must be an explicit proxied A/AAAA/CNAME record

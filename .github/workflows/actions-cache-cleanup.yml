@@ -14,7 +14,10 @@ name: Actions cache cleanup
 # pull request does not cancel the runs in flight: the end-to-end build saves its cache at the end of the build step, which
 # takes minutes when it is cold, so a pull request closed in the middle of it can get an entry after this has run, and that
 # entry stays until it is evicted or deleted by hand. A pull request from a fork gets a read-only token, so the job is skipped
-# for it and its entries also stay until they are evicted.
+# for it and its entries also stay until they are evicted. GitHub documents a read-only token for runs that Dependabot
+# triggers too: when Dependabot itself closes its pull request, the deletes can fail and the job ends red, with the entries
+# left in place (not seen on a run yet). The loop makes at most three rounds of up to 100 entries: when more than 300 remain,
+# the job still ends green after the third round, and its log line does not say that entries were left.
 
 on:
   pull_request:
