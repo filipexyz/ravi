@@ -118,13 +118,22 @@ function contactPrompt(contactId: string, chat: ChatRecord, text: string): Runti
   };
 }
 
-/** Starts the session the way the host does, with the stored session resumable, and returns the launch turn's text. */
+/** A turn of the agent itself (no contact behind it): it is never held. */
+function agentPrompt(text: string): RuntimeLaunchPrompt {
+  return { prompt: text };
+}
+
+/**
+ * Starts the session the way the host does, with the stored session resumable, and returns the text of the launch
+ * turn and, when `later` is given, of one more turn delivered to the same live session after the first one settles.
+ */
 async function launchTurn(input: {
   sessionKey: string;
   sessionName: string;
   first: RuntimeLaunchPrompt;
   resumesHeldTurns: boolean | undefined;
-}): Promise<{ text: string; resume: string | undefined }> {
+  later?: { prompt: RuntimeLaunchPrompt; before?: () => void };
+}): Promise<{ text: string; laterText?: string; resume: string | undefined }> {
   const session = resolveSession(input.sessionKey);
   if (!session) throw new Error("expected the session to exist");
   const resolvedSource = resolveRuntimePromptSource(input.first, session);
@@ -185,10 +194,20 @@ async function launchTurn(input: {
     } as unknown as RuntimeCrashRecoveryCoordinator,
   });
   const first = await runtimeRequest.prompt.next();
-  streaming.done = true;
-  await runtimeRequest.prompt.return(undefined);
   if (first.done) throw new Error("expected a first turn");
-  return { text: String(first.value.message.content), resume: runtimeRequest.resume };
+  let laterText: string | undefined;
+  if (input.later) {
+    input.later.before?.();
+    streaming.pendingMessages.push(createQueuedRuntimeUserMessage(input.later.prompt));
+    streaming.onTurnComplete?.();
+    const later = await runtimeRequest.prompt.next();
+    if (later.done) throw new Error("expected a later turn");
+    laterText = String(later.value.message.content);
+  }
+  streaming.done = true;
+  streaming.onTurnComplete?.();
+  await runtimeRequest.prompt.return(undefined);
+  return { text: String(first.value.message.content), laterText, resume: runtimeRequest.resume };
 }
 
 describe("a held contact turn on a provider that does not resume held turns", () => {
@@ -258,6 +277,102 @@ describe("a held contact turn on a provider that does not resume held turns", ()
 
     expect(resume).toBe(STORED_THREAD);
     expect(first).not.toContain("pergunta antiga");
+  });
+});
+
+describe("turns of one live session on a provider that does not resume held turns", () => {
+  it("resumes the agent's own (not held) launch turn with no injected history", async () => {
+    const chat = groupChat("120363400000000206@g.us");
+    const sessionKey = `agent:${AGENT_ID}:chat:${chat.id}:held-history-own`;
+    const sessionName = `held-history-own-${chat.id}`;
+    getOrCreateSession(sessionKey, AGENT_ID, stateDir!, { name: sessionName });
+    saveMessage(sessionName, "user", "pergunta antiga do dono");
+    saveMessage(sessionName, "assistant", "resposta antiga do agente");
+
+    const { text, resume } = await launchTurn({
+      sessionKey,
+      sessionName,
+      first: agentPrompt("rodar o relatório"),
+      resumesHeldTurns: false,
+    });
+
+    expect(resume).toBe(STORED_THREAD);
+    expect(text).toContain("rodar o relatório");
+    expect(text).not.toContain("pergunta antiga do dono");
+    expect(text).not.toContain("resposta antiga do agente");
+  });
+
+  it("sends the history to a held turn that arrives after the launch, without its own input", async () => {
+    const chat = groupChat("120363400000000207@g.us");
+    const stranger = createContact({ phone: "5511900000207", name: "Stranger" });
+    const sessionKey = `agent:${AGENT_ID}:chat:${chat.id}:held-history-later`;
+    const sessionName = `held-history-later-${chat.id}`;
+    getOrCreateSession(sessionKey, AGENT_ID, stateDir!, { name: sessionName });
+    saveMessage(sessionName, "user", "preciso do relatório de vendas");
+
+    const { text, laterText } = await launchTurn({
+      sessionKey,
+      sessionName,
+      first: agentPrompt("rodar o relatório"),
+      resumesHeldTurns: false,
+      later: {
+        prompt: contactPrompt(stranger.id, chat, "novembro de 2026"),
+        before: () => {
+          saveMessage(sessionName, "assistant", "Qual mês você quer no relatório?");
+          saveMessage(sessionName, "user", "novembro de 2026");
+        },
+      },
+    });
+
+    expect(text).not.toContain("preciso do relatório de vendas");
+    expect(laterText).toContain("preciso do relatório de vendas");
+    expect(laterText).toContain("Qual mês você quer no relatório?");
+    expect(laterText?.split("novembro de 2026").length).toBe(2);
+  });
+
+  it("adds no history to a later turn that is not held", async () => {
+    const chat = groupChat("120363400000000208@g.us");
+    const stranger = createContact({ phone: "5511900000208", name: "Stranger" });
+    const sessionKey = `agent:${AGENT_ID}:chat:${chat.id}:held-history-later-own`;
+    const sessionName = `held-history-later-own-${chat.id}`;
+    getOrCreateSession(sessionKey, AGENT_ID, stateDir!, { name: sessionName });
+    saveMessage(sessionName, "user", "preciso do relatório de vendas");
+
+    const { text, laterText } = await launchTurn({
+      sessionKey,
+      sessionName,
+      first: contactPrompt(stranger.id, chat, "do mês passado"),
+      resumesHeldTurns: false,
+      later: {
+        prompt: agentPrompt("rodar o relatório"),
+        before: () => saveMessage(sessionName, "assistant", "Qual mês você quer no relatório?"),
+      },
+    });
+
+    expect(text).toContain("preciso do relatório de vendas");
+    expect(laterText).toContain("rodar o relatório");
+    expect(laterText).not.toContain("preciso do relatório de vendas");
+    expect(laterText).not.toContain("Qual mês você quer no relatório?");
+  });
+
+  it("adds no history to a later held turn when the provider resumes held turns (control)", async () => {
+    const chat = groupChat("120363400000000209@g.us");
+    const stranger = createContact({ phone: "5511900000209", name: "Stranger" });
+    const sessionKey = `agent:${AGENT_ID}:chat:${chat.id}:held-history-later-control`;
+    const sessionName = `held-history-later-control-${chat.id}`;
+    getOrCreateSession(sessionKey, AGENT_ID, stateDir!, { name: sessionName });
+    saveMessage(sessionName, "user", "preciso do relatório de vendas");
+
+    const { laterText } = await launchTurn({
+      sessionKey,
+      sessionName,
+      first: agentPrompt("rodar o relatório"),
+      resumesHeldTurns: undefined,
+      later: { prompt: contactPrompt(stranger.id, chat, "novembro de 2026") },
+    });
+
+    expect(laterText).toContain("novembro de 2026");
+    expect(laterText).not.toContain("preciso do relatório de vendas");
   });
 });
 
