@@ -203,7 +203,9 @@ describeDb("single-tenant OIDC: invite, revocation and member link (db)", () => 
 
     // No cache: the very next read of the same cookie and of the same CLI token is refused.
     expect(await readOidcBrowserSession(browserToken, config())).toBeNull();
-    expect(await cliRefusal(cli)).toBe("ORG_ACCESS_DENIED");
+    // The removal revokes the CLI session in its own transaction, so the token is refused as an expired session. Before
+    // that change it was the membership check that refused it (ORG_ACCESS_DENIED).
+    expect(await cliRefusal(cli)).toBe("AUTH_EXPIRED");
     await expect(getConsoleWorkspace({
       mode: "oidc", oidc: { ...identityOf(leaver), userId: leaver.id }, viewer: { name: leaver.name, email: leaver.email, mark: "L" },
     })).rejects.toBeInstanceOf(ConsoleWorkspaceSelectionRequiredError);
