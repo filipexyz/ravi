@@ -198,7 +198,7 @@ part_putback() {
   [ "$(find "$PARENT" -maxdepth 1 -name "$BASE.pre-restore-*" | sort)" = "$before_aside" ] || die "a .pre-restore copy was left: the previous installation was not moved back"
   local failed
   failed="$(find "$PARENT" -maxdepth 1 -name "$BASE.failed-restore-*" -newer "$SCRATCH/fakebin/docker" | head -1)"
-  [ -n "$failed" ] && [ -e "$failed/restored-from.json" ] || die "the restored files were not kept in a .failed-restore copy"
+  if [ -z "$failed" ] || [ ! -e "$failed/restored-from.json" ]; then die "the restored files were not kept in a .failed-restore copy"; fi
   [ -z "$(find "$PARENT" -maxdepth 1 -name ".$BASE.restore.*")" ] || die "an extracted copy was left"
   services_run || die "the previous installation does not run after the put-back"
   rm -f "$sentinel"
@@ -215,7 +215,7 @@ part_restore() {
   bash "$DIR/restore.sh" --root "$ROOT" --from "$ARCHIVE" | tee "$SCRATCH/restore.txt"
   services_run || die "the restored services do not all run"
   [ "$(stat -c '%a' "$ROOT")" = 700 ] || die "the restored root is not 0700"
-  [ -d "$ROOT/logs" ] && [ "$(stat -c '%a' "$ROOT/logs")" = 700 ] || die "the restored root has no logs/ with mode 0700"
+  if [ ! -d "$ROOT/logs" ] || [ "$(stat -c '%a' "$ROOT/logs")" != 700 ]; then die "the restored root has no logs/ with mode 0700"; fi
   [ -e "$ROOT/data" ] || die "data/ did not come back"
   grep -q '^==> authority documents raised: ' "$SCRATCH/restore.txt" || die "the restore did not raise the authority epoch"
   local lowest at_backup
