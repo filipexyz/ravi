@@ -9,8 +9,8 @@ name: Actions cache cleanup
 # refs/pull/<number>/merge: the list is asked for that ref and each entry is checked against it again before it is deleted.
 #
 # Limits: GitHub does not run `pull_request` workflows for a pull request that is closed while it has a merge conflict, so the
-# entries of that one stay until they are evicted or someone deletes them. `pull_request_target` would run for it, but it runs
-# the file of the base branch with a write token and cannot be tried before it is merged; it is not used here. And closing a
+# entries of that one stay until they are evicted or someone deletes them. The trigger that would run for it executes the file
+# of the base branch with a write token, and this repository forbids it (src/ci/release-signed-workflow.test.ts). And closing a
 # pull request does not cancel the runs in flight: the end-to-end build saves its cache at the end of the build step, which
 # takes minutes when it is cold, so a pull request closed in the middle of it can get an entry after this has run, and that
 # entry stays until it is evicted or deleted by hand. A pull request from a fork gets a read-only token, so the job is skipped
