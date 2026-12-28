@@ -979,8 +979,10 @@ export class DaemonCommands {
   @Returns(daemonUpdateReturnSchema)
   async update(
     @Option({ flags: "--version <version>", description: "Install one exact Ravi release" }) version?: string,
-    @Option({ flags: "--next", description: "Switch to dev builds (npm @next tag)" }) next?: boolean,
-    @Option({ flags: "--stable", description: "Switch to stable releases (npm @latest tag)" }) stable?: boolean,
+    @Option({ flags: "--next", description: "Switch to the next channel (development builds from dev)" })
+    next?: boolean,
+    @Option({ flags: "--stable", description: "Switch to the latest channel (stable releases from main)" })
+    stable?: boolean,
     @Option({
       flags: "--running-release <release>",
       description: "The release the running daemon was started with, when it wrote no boot record",

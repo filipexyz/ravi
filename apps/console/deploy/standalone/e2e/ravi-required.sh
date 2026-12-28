@@ -4,7 +4,8 @@
 # the installer's own functions and with the installer itself (no Docker, nothing installed):
 #
 #   - a host whose invoking user has no Ravi is refused BEFORE anything changes (no installation directory, no host record);
-#   - the Ravi of a signed release (~/.ravi/distribution/current/bin/ravi) is the one that is accepted;
+#   - a ravi that runs is accepted; the launcher of a signed release (~/.ravi/distribution/current/bin/ravi) raises no warning, any
+#     other path is accepted with a warning that its origin is not verified, and a ravi that does not run is refused;
 #   - the old --ravi-channel option, which chose an npm tag, is refused with its own message.
 #
 # Run as root on Linux (the installer insists on both):  sudo bash deploy/standalone/e2e/ravi-required.sh
@@ -21,7 +22,8 @@ check() { # check <name> <command...>: ok when the command succeeds
   shift
   if "$@"; then echo "ok: $name"; else echo "FAILED: $name" >&2; FAILED=1; fi
 }
-has() { printf '%s' "$1" | grep -q -- "$2"; } # has <text> <fixed phrase>
+has() { printf '%s' "$1" | grep -q -- "$2"; } # has <text> <phrase>
+not_has() { ! has "$1" "$2"; }
 
 # install.sh defines its functions and runs nothing when it is sourced with RAVI_STANDALONE_LIB=1 from another script
 # (the same way e2e/bare-ubuntu-pm2.sh uses it), so the call goes through a script file.
@@ -68,7 +70,29 @@ set -e
 check "require_ravi accepts the Ravi of a signed release" [ "$status" -eq 0 ]
 check "check_ravi accepts it too" [ "$status_check" -eq 0 ]
 check "the version of that Ravi is logged" has "$out" '3.0.0-check'
-rm -rf "$HOME/.ravi"
+check "the path of that Ravi is logged" has "$out" "$HOME/.ravi/distribution/current/bin/ravi"
+check "the launcher of a signed release raises no warning" not_has "$out" 'WARNING'
+
+# 2b. A ravi that is only in ~/.bun/bin is accepted, but flagged: the script cannot say where it came from.
+mkdir -p "$HOME/.bun/bin"
+mv "$HOME/.ravi/distribution/current/bin/ravi" "$HOME/.bun/bin/ravi"
+set +e
+out="$(bash "$TMP/call.sh" "$INSTALL" require_ravi 2>&1)"
+status=$?
+set -e
+check "a ravi outside the signed-release launcher is still accepted" [ "$status" -eq 0 ]
+check "...with a warning that its origin is not verified" has "$out" 'does not verify where it came from'
+
+# 2c. A ravi that is found but does not run is a different refusal from "no ravi".
+printf '#!/bin/sh\nexit 1\n' >"$HOME/.bun/bin/ravi"
+set +e
+out="$(bash "$TMP/call.sh" "$INSTALL" require_ravi 2>&1)"
+status=$?
+set -e
+check "a ravi that does not run is refused" [ "$status" -ne 0 ]
+check "...saying it does not run, not that it is missing" has "$out" 'does not run'
+check "...and that nothing was changed" has "$out" 'Nothing was changed'
+rm -rf "$HOME/.ravi" "$HOME/.bun"
 
 # 3. The whole installer on a host without Ravi: refused at the start, and nothing was created.
 if [ -e /etc/ravi-standalone-root ]; then record_before=1; else record_before=0; fi
@@ -79,6 +103,7 @@ set -e
 if [ -e /etc/ravi-standalone-root ]; then record_after=1; else record_after=0; fi
 check "the installer exits 1 when there is no Ravi" [ "$status" -eq 1 ]
 check "...and says why" has "$out" 'no Ravi CLI found'
+check "...before installing any host package" not_has "$out" '==> host-packages'
 check "...before creating the installation directory" [ ! -e "$TMP/installation" ]
 check "...and before writing the host record" [ "$record_before" -eq "$record_after" ]
 

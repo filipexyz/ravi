@@ -43,6 +43,7 @@ import {
   parseGlobalInstallListing,
   resolveUpdatedManagedRuntimeTarget,
   resolveUpdateChannel,
+  runUpdate,
 } from "./update.js";
 
 const MANAGED_RUNTIME_REBIND_ENV = "RAVI_INTERNAL_UPDATE_RUNTIME_REBIND";
@@ -327,6 +328,41 @@ describe("update command helpers", () => {
     expect(result.stdout).not.toContain("expected-integrity");
     expect(result.stdout).not.toContain("SRI");
   }, 20_000);
+
+  it("refuses to update a bun or npm global install, pointing at a signed GitHub release", async () => {
+    for (const installMethod of ["bun", "npm"]) {
+      const stateDir = mkdtempSync(join(tmpdir(), "ravi-update-npm-refused-"));
+      const previousState = process.env.RAVI_STATE_DIR;
+      const noise = [
+        spyOn(console, "log").mockImplementation(() => {}),
+        spyOn(console, "error").mockImplementation(() => {}),
+      ];
+      try {
+        process.env.RAVI_STATE_DIR = stateDir;
+        const saved = `${JSON.stringify({ installMethod })}\n`;
+        writeFileSync(join(stateDir, "update.json"), saved);
+        const failure = await runUpdate(
+          { next: true, json: true },
+          { env: { ...process.env, RAVI_STATE_DIR: stateDir }, insideDaemonTree: () => false },
+        ).then(
+          () => null,
+          (error: { code?: string; message?: string; exitCode?: number }) => error,
+        );
+        expect(failure?.code).toBe("UPDATE_NPM_UNSUPPORTED");
+        expect(failure?.exitCode).toBe(1);
+        expect(failure?.message).toContain("signed GitHub release");
+        expect(failure?.message).toContain("nothing was changed");
+        // Nothing was installed or rewritten: the saved settings are exactly what the test wrote.
+        expect(readFileSync(join(stateDir, "update.json"), "utf8")).toBe(saved);
+        expect(readdirSync(stateDir)).toEqual(["update.json"]);
+      } finally {
+        for (const spy of noise) spy.mockRestore();
+        if (previousState === undefined) delete process.env.RAVI_STATE_DIR;
+        else process.env.RAVI_STATE_DIR = previousState;
+        rmSync(stateDir, { recursive: true, force: true });
+      }
+    }
+  });
 
   // This smoke check boots the complete CLI in a child process.
   it("returns one machine-readable usage error for an invalid exact version", () => {

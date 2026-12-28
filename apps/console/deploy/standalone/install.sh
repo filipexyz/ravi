@@ -61,8 +61,9 @@ Usage: install.sh [options]
   -h, --help             This text
 
 The Ravi CLI is not installed by this script: Ravi is distributed as signed GitHub releases, not through npm. Without
---skip-ravi, the invoking user must already have Ravi from a signed release (docs/start/install); the script checks that
-before it changes anything on the host.
+--skip-ravi, the invoking user must already have a working Ravi (install it from a signed release: docs/start/install);
+the script checks that one runs before it changes anything on the host, and warns when it is not the launcher a signed
+release leaves. It does not verify where that Ravi came from.
 EOF
 }
 
@@ -128,7 +129,7 @@ step() {
 # ---------------------------------------------------------------- host requirements
 ensure_packages() {
   local missing=()
-  # unzip: the installer of Bun needs it, and the stock Ubuntu cloud images do not have it.
+  # unzip: the stock Ubuntu cloud images do not have it.
   for tool in curl python3 openssl ip unzip; do command -v "$tool" >/dev/null 2>&1 || missing+=("$tool"); done
   [ ${#missing[@]} -eq 0 ] && return 0
   command -v apt-get >/dev/null 2>&1 || fail "missing ${missing[*]} and no apt-get to install them"
@@ -275,18 +276,30 @@ EOF
 RAVI_USER_PATH='$HOME/.ravi/distribution/current/bin:$HOME/.bun/bin:$PATH'
 
 # Ravi is not installed from npm any more: a published `ravi.bot` is not ours (the publishing account was blocked and a
-# release was flagged as malware). This installer never installs the Ravi CLI; it needs the one the invoking user already
-# has, from a signed GitHub release, and refuses before it changes anything when there is none.
+# release was flagged as malware). This installer never installs the Ravi CLI; it needs a `ravi` that runs for the
+# invoking user, and refuses before it changes anything when there is none. It does NOT verify where that `ravi` came
+# from: the one under ~/.ravi/distribution/current/bin is the launcher a signed release leaves, any other path only gets
+# a warning, and the operator is the one who knows which release they installed.
 require_ravi() {
-  local user="${SUDO_USER:-root}" version
-  version="$(as_user "export PATH=\"${RAVI_USER_PATH}\"; ravi --version" 2>/dev/null)" || version=""
-  if [ -z "$version" ]; then
+  local user="${SUDO_USER:-root}" where version managed
+  where="$(as_user "export PATH=\"${RAVI_USER_PATH}\"; command -v ravi" 2>/dev/null)" || where=""
+  version=""
+  [ -z "$where" ] || version="$(as_user "export PATH=\"${RAVI_USER_PATH}\"; ravi --version" 2>/dev/null)" || version=""
+  if [ -z "$where" ]; then
     fail "no Ravi CLI found for ${user}. This installer does not install it: Ravi is distributed as signed GitHub releases, not through npm.
   Install Ravi as ${user} from a signed release, then run this command again (docs/start/install: download the release files, check the
   trust anchor, ravi-stage-from-dir.js, then ravi-bootstrap.js --next --fresh --execute); or pass --skip-ravi to install the Console
   without the Ravi CLI. Nothing was changed."
   fi
-  log "Ravi CLI of ${user}: ${version}"
+  if [ -z "$version" ]; then
+    fail "the ravi of ${user} at ${where} does not run (ravi --version failed). Fix or reinstall it from a signed release (docs/start/install), then run this command again. Nothing was changed."
+  fi
+  # shellcheck disable=SC2016 # expanded by the login shell of the invoking user
+  managed="$(as_user 'printf %s "$HOME/.ravi/distribution/current/bin/ravi"' 2>/dev/null)" || managed=""
+  log "Ravi CLI of ${user}: ${version} (${where})"
+  if [ "$where" != "$managed" ]; then
+    log "WARNING: that ravi is not the launcher of a signed release (${managed:-~/.ravi/distribution/current/bin/ravi}). This script does not verify where it came from; make sure it is a release you installed from the signed GitHub releases."
+  fi
 }
 
 # The same check as a step of the installation, so the log of a resumed run says which Ravi the daemon uses.

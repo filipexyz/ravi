@@ -31,18 +31,19 @@ and removal. See [Limits](#limits).
 ## Requirements
 
 - Linux amd64 with `systemd` (tested on Ubuntu 24.04), 2 vCPU, 8 GiB of RAM, 20 GiB of disk. Root.
-- Outbound internet during the install (Docker, the third-party images, `bun`, `pm2`, one `nats-server`
+- Outbound internet during the install (Docker, the third-party images, `pm2`, one `nats-server`
   release from GitHub, and Node.js 18 or newer from the distribution when the machine has none).
 - Ports 443 and 8443 (and 9443 with Pages) open to whoever administers it, and only to them.
 - With Pages, the Docker ranges `172.30.231.0/24` (backend) and `172.30.232.0/24` (capture) free on the host, so the proxy
   and the resolver have fixed addresses. A host already using one makes `compose up` fail on every run; there is no override
   yet. Also `python3` already installed: the installer checks `--pages-domain` with it before it changes the host, and
   stops with that message when it is missing.
-- **Ravi, from a signed GitHub release, already installed for the user who runs `sudo`** (see `docs/start/install`: download the
+- **A working Ravi CLI for the user who runs `sudo`**, installed from a signed GitHub release (see `docs/start/install`: download the
   release files, check the trust anchor, `ravi-stage-from-dir.js`, then `ravi-bootstrap.js --next --fresh --execute`), unless you
   pass `--skip-ravi`. Ravi is not distributed through npm any more, so this script never installs the CLI from there: it
-  looks for `ravi` in `~/.ravi/distribution/current/bin` and `~/.bun/bin` of that user, and stops before it changes anything
-  on the host when there is none.
+  looks for `ravi` in `~/.ravi/distribution/current/bin` and `~/.bun/bin` of that user, stops before it changes anything
+  on the host when there is none or it does not run, and warns when it is not the launcher a signed release leaves. It
+  does not verify where that `ravi` came from.
 - The Console image, built from this repository by `Dockerfile.selfhost`. It is private, so it travels as an archive.
 
 ## Install

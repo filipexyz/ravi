@@ -73101,7 +73101,7 @@ public enum RaviSchemas {
     "additionalProperties": false,
     "properties": {
       "next": {
-        "description": "Switch to dev builds (npm @next tag)",
+        "description": "Switch to the next channel (development builds from dev)",
         "type": "boolean"
       },
       "runningRelease": {
@@ -73109,7 +73109,7 @@ public enum RaviSchemas {
         "type": "string"
       },
       "stable": {
-        "description": "Switch to stable releases (npm @latest tag)",
+        "description": "Switch to the latest channel (stable releases from main)",
         "type": "boolean"
       },
       "version": {
