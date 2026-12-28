@@ -101,6 +101,7 @@ import {
   restrictedLiteralArgv,
 } from "../apps/restricted-turn.js";
 import { resolveRuntimeContext } from "./context-registry.js";
+import { filterNativeDynamicTools } from "./native-tools.js";
 import {
   RAVI_TURN_HELD_BELOW_AGENT_ENV,
   RAVI_TURN_NO_SHELL_ENV,
@@ -4240,9 +4241,10 @@ function isCodexApprovalRequestMethod(method: string): boolean {
 export function readCodexTurnDynamicTools(
   input: Pick<RuntimeStartRequest, "dynamicTools" | "listDynamicTools">,
 ): RuntimeDynamicToolSpec[] {
-  if (!input.listDynamicTools) return input.dynamicTools ?? [];
+  // Only the native set ever reaches Codex, whatever the caller lists (spec runtime/native-tools).
+  if (!input.listDynamicTools) return filterNativeDynamicTools(input.dynamicTools ?? []);
   try {
-    return input.listDynamicTools();
+    return filterNativeDynamicTools(input.listDynamicTools());
   } catch (error) {
     log.warn("codex native tool list failed; the turn advertises none", {
       errorType: error instanceof Error ? error.name : typeof error,

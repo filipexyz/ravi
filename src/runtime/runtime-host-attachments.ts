@@ -74,8 +74,8 @@ export function buildRuntimeHostAttachments(options: RuntimeHostAttachmentsOptio
   // tools are authorized at call time, so the tool gate treats it as a host server like the others.
   const nativeToolsServer =
     options.runtimeCapabilities.supportsMcpServers &&
-    options.runtimeCapabilities.dynamicTools.mode === "host" &&
-    options.runtimeCapabilities.dynamicTools.set === "native";
+    options.runtimeCapabilities.dynamicTools?.mode === "host" &&
+    options.runtimeCapabilities.dynamicTools?.set === "native";
   const hostMcpServers = [...Object.keys(mcpServers), ...(nativeToolsServer ? [RAVI_NATIVE_MCP_SERVER_NAME] : [])];
   const getTurnContext = options.getTurnContext;
   const gatewayMcpServers =

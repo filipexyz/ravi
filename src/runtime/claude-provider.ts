@@ -43,7 +43,7 @@ import { materializeRuntimeModelBroker } from "./model-broker-materializer.js";
 import { SANITIZED_ENV_VARS } from "../hooks/sanitize-bash.js";
 import { logger } from "../utils/logger.js";
 import { coalesceAssistantTextBlocks } from "./assistant-transcript.js";
-import { createRaviNativeMcpServer, RAVI_NATIVE_MCP_SERVER_NAME } from "./native-tools.js";
+import { createRaviNativeMcpServer, filterNativeDynamicTools, RAVI_NATIVE_MCP_SERVER_NAME } from "./native-tools.js";
 import { RAVI_TURN_NO_SHELL_ENV } from "../permissions/source/hold.js";
 import { applyClaudeRequiredPromptEnv } from "./claude-prompt-env.js";
 import { isRuntimeProviderLoginStub } from "./provider-login-stub.js";
@@ -470,9 +470,11 @@ export function buildClaudeQueryOptions(
 export function withRaviNativeServer(
   input: Pick<RuntimeStartRequest, "mcpServers" | "listDynamicTools" | "handleRuntimeToolCall">,
 ): Record<string, unknown> | undefined {
-  const listTools = input.listDynamicTools;
+  const listed = input.listDynamicTools;
   const callTool = input.handleRuntimeToolCall;
-  if (!listTools || !callTool) return input.mcpServers;
+  if (!listed || !callTool) return input.mcpServers;
+  // Only the native set is ever shown to Claude, whatever the caller lists (spec runtime/native-tools).
+  const listTools = () => filterNativeDynamicTools(listed());
   let tools: ReturnType<typeof listTools>;
   try {
     tools = listTools();
