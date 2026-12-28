@@ -18,6 +18,7 @@ import type { RuntimeHostStreamingSession } from "./host-session.js";
 import type { RuntimeLaunchPrompt } from "./message-types.js";
 import {
   buildHeldTurnHistoryRecovery,
+  heldTurnCurrentInputs,
   buildRuntimeStartRequest,
   resolveRuntimePromptSource,
 } from "./runtime-request-builder.js";
@@ -307,6 +308,29 @@ describe("a later held turn in the same live session", () => {
     expect(
       buildHeldTurnHistoryRecovery({ ...common, resumesHeldTurns: false, heldTurn: true, statelessObservation: true }),
     ).toBeUndefined();
+  });
+
+  it("drops the turn's own input even when its delivered text carries a preamble", () => {
+    const chat = groupChat("120363400000000205@g.us");
+    const stranger = createContact({ phone: "5511900000205", name: "Stranger" });
+    const sessionName = "held-later-turn-preamble";
+    getOrCreateSession(`agent:${AGENT_ID}:held-later-turn-preamble`, AGENT_ID, stateDir!, { name: sessionName });
+    saveMessage(sessionName, "user", "preciso do relatório de vendas");
+    saveMessage(sessionName, "assistant", "Qual mês você quer no relatório?");
+    saveMessage(sessionName, "user", "novembro de 2026");
+    const delivery = createQueuedRuntimeUserMessage(contactPrompt(stranger.id, chat, "novembro de 2026"));
+    // The delivered content differs from the persisted text, as with a Knowledge preamble.
+    delivery.message.content = `[knowledge preamble]\nnovembro de 2026`;
+
+    const prompt = buildHeldTurnHistoryRecovery({
+      ...base,
+      resumesHeldTurns: false,
+      sessionName,
+      currentInputs: heldTurnCurrentInputs([delivery]),
+    });
+
+    expect(prompt).toContain("Qual mês você quer no relatório?");
+    expect(prompt).not.toContain("novembro de 2026");
   });
 
   it("never reads another session's history", () => {

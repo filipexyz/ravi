@@ -1683,7 +1683,7 @@ async function buildRuntimeStartRequestInternal(
       statelessObservation: prompt._observation?.memory === "none",
       sessionName,
       historyResetAfterId: session.historyResetAfterId,
-      currentInputs: deliverableMessages.map((message) => message.message.content),
+      currentInputs: heldTurnCurrentInputs(deliverableMessages),
     });
   }
 
@@ -1924,6 +1924,20 @@ function assertModelBrokerAttemptBinding(binding: RuntimeCredentialAttemptBindin
  * turn is covered by the builder's own recovery. Only this session's own messages are read, and the turn's own input
  * is left out of the history: it is the current request.
  */
+/**
+ * The texts a held turn's own inputs may have in the session history. History stores the persisted text of the
+ * launch prompt, while the delivered content can carry a preamble (a Knowledge block, a surface hint), so both are
+ * compared.
+ */
+export function heldTurnCurrentInputs(
+  messages: readonly Pick<RuntimeUserMessage, "message" | "launchPrompt">[],
+): string[] {
+  return messages.flatMap((message) => [
+    message.message.content,
+    ...(message.launchPrompt ? [resolvePersistedUserText(message.launchPrompt)] : []),
+  ]);
+}
+
 export function buildHeldTurnHistoryRecovery(input: {
   resumesHeldTurns: boolean | undefined;
   heldTurn: boolean;
