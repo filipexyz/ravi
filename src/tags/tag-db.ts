@@ -3,7 +3,11 @@ import {
   CLI_COMMAND_ACCESS_KIND_MIGRATION_KEYS,
   migratePermissionTagMetadata,
 } from "../permissions/command-access-kind-migration.js";
-import { assertBreakGlassStoreWrite, slugBreakGlassReasons } from "../permissions/break-glass.js";
+import {
+  assertBreakGlassStoreWrite,
+  definitionShellReasons,
+  slugBreakGlassReasons,
+} from "../permissions/break-glass.js";
 import { getDb, getRaviDbPath } from "../router/router-db.js";
 import { logger } from "../utils/logger.js";
 import {
@@ -449,6 +453,11 @@ export function dbCreateTagDefinition(input: CreateTagDefinitionInput): TagDefin
   const createdBy = normalizeOptionalText(input.createdBy);
   const label = input.label.trim() || slug;
   const metadataJson = stringifyRecord(input.metadata);
+  // Sink guard (review of #1565): a permission profile that reaches the shell gives it to whoever holds the profile.
+  assertBreakGlassStoreWrite(
+    `permission profile ${slug}`,
+    definitionShellReasons({ kind, source, metadata: input.metadata } as TagDefinition),
+  );
   db.prepare(
     `
     INSERT INTO tag_definitions (
@@ -497,6 +506,14 @@ export function dbUpdateTagDefinition(input: UpdateTagDefinitionInput): TagDefin
   const metadata = input.metadata === undefined ? previous.metadata : assertRecord(input.metadata, "Tag metadata");
   const updatedBy = normalizeOptionalText(input.updatedBy);
   const now = Date.now();
+  // Sink guard (review of #1565): redefining a profile so that it newly reaches the shell gives the shell to every
+  // contact that holds it, whichever command or code path wrote it.
+  if (definitionShellReasons(previous).length === 0) {
+    assertBreakGlassStoreWrite(
+      `permission profile ${slug}`,
+      definitionShellReasons({ ...previous, kind, source, metadata } as TagDefinition),
+    );
+  }
 
   getDb()
     .prepare(

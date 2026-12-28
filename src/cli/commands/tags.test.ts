@@ -31,6 +31,53 @@ function withoutLogs<T>(run: () => T): T {
 }
 
 describe("TagCommands", () => {
+  it("refuses tags set metadata that makes a permission profile reach the shell, from an agent turn (review of #1565)", () => {
+    dbCreateTagDefinition({
+      slug: "permission-viewer",
+      label: "Viewer",
+      kind: "system",
+      source: "permissions",
+      metadata: { permissions: { capabilities: ["use:tool:WebFetch"] } },
+    });
+    const admin = {
+      agentId: "tags-shell-agent",
+      sessionKey: "agent:tags-shell-agent:main",
+      sessionName: "tags-shell-agent",
+      context: {
+        contextId: "ctx_tags_shell",
+        contextKey: "rctx_tags_shell",
+        kind: "agent-runtime",
+        agentId: "tags-shell-agent",
+        sessionKey: "agent:tags-shell-agent:main",
+        sessionName: "tags-shell-agent",
+        capabilities: [{ permission: "admin", objectType: "system", objectId: "*", source: "test" }],
+        createdAt: 0,
+      },
+    } as unknown as ToolContext;
+    let code: unknown;
+    try {
+      runWithContext(admin, () =>
+        withoutLogs(() =>
+          new TagCommands().set(
+            "permission-viewer",
+            "metadata",
+            JSON.stringify({ permissions: { capabilities: ["use:tool:WebFetch", "use:tool:Bash"] } }),
+            true,
+          ),
+        ),
+      );
+    } catch (error) {
+      code = (error as { code?: unknown }).code;
+    }
+    expect(code).toBe("FULL_ACCESS_APPROVAL_REQUIRED");
+    const row = getDb()
+      .prepare("SELECT metadata_json FROM tag_definitions WHERE slug = ?")
+      .get("permission-viewer") as {
+      metadata_json: string;
+    };
+    expect(row.metadata_json).not.toContain("Bash");
+  });
+
   it("returns bounded list pages with next cursor metadata", () => {
     const tags = ["cli-page-test-a", "cli-page-test-b", "cli-page-test-c"].map((slug) =>
       dbCreateTagDefinition({

@@ -220,7 +220,16 @@ export function startActiveRuntimeRequestContextLease(
         const target = deny.permission.slice("deny_".length);
         return canWithCapabilities(issuedPositive, target, deny.objectType, deny.objectId);
       });
-      if (!sameIdentity || newDeny || !capabilityKeys(issuedPositive).every((key) => retainedKeys.has(key))) {
+      // A turn that was not held below the agent and now is (e.g. the person lost break-glass but kept the shell) lost
+      // its unconfined file tools and automation: that is a reduction, even when no positive key changed (review of
+      // #1565, N2). The held mark skipped above is only "not new power", never a free pass.
+      const newlyHeld = !isTurnHeldBelowAgent(issued) && isTurnHeldBelowAgent(current);
+      if (
+        !sameIdentity ||
+        newDeny ||
+        newlyHeld ||
+        !capabilityKeys(issuedPositive).every((key) => retainedKeys.has(key))
+      ) {
         stop(true, "turn_authority_reduced");
         return;
       }

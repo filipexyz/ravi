@@ -25,6 +25,8 @@ import { currentConsoleInvocation } from "../sdk/gateway/console-context.js";
 import type { TagDefinition } from "../tags/types.js";
 import { contactSandboxModeOfValue } from "./contact-sandbox-mode.js";
 import { normalizePermissionTag } from "./permission-tags.js";
+import { confinedToSessionWorkspace } from "./source/hold.js";
+import { ownerContactOfTurn, personContactOfTurn } from "./source/issued-marks.js";
 import { capabilitiesReachShell } from "./source/shell-reach.js";
 
 export interface CapabilityLike {
@@ -164,12 +166,44 @@ export function shellGrantReasons(capabilities: readonly CapabilityLike[]): stri
       objectId: capability.objectId.trim(),
       source: "grant",
     }));
-  return capabilitiesReachShell(asGranted) ? ["use:tool:Bash (the shell)"] : [];
+  return capabilitiesReachShell(asGranted) ? [SHELL_GRANT_REASON] : [];
 }
 
-/** Whether a break-glass write is refused here: an agent turn or a Console invocation, outside an approved grant. */
-export function breakGlassWriteNeedsApproval(): boolean {
-  return !approvalOpen() && callerIsAgentOrRemote();
+export const SHELL_GRANT_REASON = "use:tool:Bash (the shell)";
+
+/** The reasons that are break-glass power proper (the shell left out): what a contact merge never carries over. */
+export function breakGlassOnlyReasons(reasons: readonly string[]): string[] {
+  return reasons.filter((reason) => reason !== SHELL_GRANT_REASON);
+}
+
+/**
+ * THE decision on a write that widens a contact's authority (review of #1565): break-glass power, and the shell. Every
+ * writer asks it: the storage sinks (a new contact tag binding, a new chat grant, a permission profile definition that
+ * newly reaches the shell), the command guards that give the good error first (`permissions allow`/`resolve`,
+ * `contacts tag`, the contact changes that activate or re-identify a contact). Refused from an agent turn or a Console
+ * invocation, outside an owner-approved grant. The operator terminal is never refused. The shell alone may also come
+ * from the verified owner's own turn (rule of the operator, 28/12: whoever the owner gives the shell keeps it); break-glass
+ * never does. Pinned by `contact-authority-writers.test.ts`.
+ */
+export function contactAuthorityWriteRefused(reasons: readonly string[]): boolean {
+  if (reasons.length === 0 || approvalOpen() || !callerIsAgentOrRemote()) return false;
+  return !(reasons.every((reason) => reason === SHELL_GRANT_REASON) && turnActsAsVerifiedOwner());
+}
+
+/** The turn is the verified owner's own (the issuer marks only the owner's turns), not held below the agent. */
+function turnActsAsVerifiedOwner(): boolean {
+  if (currentConsoleInvocation()) return false;
+  const { getContext } = require("../cli/context.js") as typeof import("../cli/context.js");
+  const context = getContext()?.context;
+  const owner = ownerContactOfTurn(context?.metadata);
+  return Boolean(owner) && owner === personContactOfTurn(context?.metadata) && !confinedToSessionWorkspace(context);
+}
+
+/** The shell a permission profile definition reaches, the way the contact-policy provider reads the definition. */
+export function definitionShellReasons(definition: TagDefinition | null | undefined): string[] {
+  return isPermissionProfileDefinition(definition) && definition
+    ? shellGrantReasons(definitionCapabilities(definition))
+    : [];
 }
 
 export function breakGlassCapabilities(capabilities: readonly CapabilityLike[]): string[] {
@@ -435,9 +469,15 @@ export function warnOperatorBreakGlass(action: string, reasons: readonly string[
  * Command guards give the good error first; this one is what holds.
  */
 export function assertBreakGlassStoreWrite(action: string, reasons: readonly string[]): void {
-  if (reasons.length === 0) return;
-  if (approvalOpen()) return;
-  if (!callerIsAgentOrRemote()) return;
+  if (!contactAuthorityWriteRefused(reasons)) return;
+  if (breakGlassOnlyReasons(reasons).length === 0) {
+    throw new CliExpectedError(
+      `${action}: writing ${SHELL_GRANT_REASON} gives a contact the shell, with the agent's executables; only the owner gives it.`,
+      "FULL_ACCESS_APPROVAL_REQUIRED",
+      3,
+      "Nothing was written. The owner gives the shell from their own turn or from the operator terminal; no other agent turn can.",
+    );
+  }
   throw new CliExpectedError(
     `${action}: writing ${[...new Set(reasons)].join(", ")} confers break-glass power; only an approved request or the operator terminal writes it.`,
     "FULL_ACCESS_APPROVAL_REQUIRED",

@@ -470,6 +470,46 @@ describe("PermissionsCommands provider-runtime surface", () => {
     expect(dbListContactChatGrants({ contactId: contact.id })).toEqual([]);
   });
 
+  it("refuses redefining a profile a contact holds so that it reaches the shell, from an agent turn; the owner's turn writes it", () => {
+    const contact = createContact({ phone: "+15550000094", name: "Bound Profile" });
+    const chat = groupChat("bound-profile-shell");
+    dbCreateAgent({ id: "redefine-executor", cwd: "/tmp" });
+    new PermissionsCommands().allow(
+      "viewer",
+      `contact:${contact.id}`,
+      undefined,
+      "use:tool:WebFetch",
+      undefined,
+      undefined,
+      true,
+      true,
+      chat.id,
+    );
+    const redefine = () =>
+      new PermissionsCommands().allow(
+        "viewer",
+        "agent:redefine-executor",
+        undefined,
+        "use:tool:Bash",
+        undefined,
+        undefined,
+        true,
+        true,
+      );
+    const error = captureContractError(() => runWithContext({ agentId: "redefine-executor" }, redefine));
+    expect(error.code).toBe("FULL_ACCESS_APPROVAL_REQUIRED");
+    expect(JSON.stringify(dbGetTagDefinition("permission-viewer")?.metadata)).not.toContain("Bash");
+    const owner = createRuntimeContext({
+      kind: "turn-runtime",
+      agentId: "redefine-executor",
+      capabilities: [{ permission: "admin", objectType: "system", objectId: "*", source: "test" }],
+      metadata: { actorPrincipal: "contact:owner-x", ownerAuthority: "contact:owner-x" },
+      ttlMs: 60_000,
+    });
+    runWithContext({ agentId: "redefine-executor", context: owner }, redefine);
+    expect(JSON.stringify(dbGetTagDefinition("permission-viewer")?.metadata)).toContain("Bash");
+  });
+
   it("writes the shell grant from the operator terminal (the owner grants it)", () => {
     const contact = createContact({ phone: "+15550000093", name: "Owner Shell Grant" });
     const chat = groupChat("owner-shell-grant");

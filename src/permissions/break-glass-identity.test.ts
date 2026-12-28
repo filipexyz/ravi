@@ -656,6 +656,23 @@ describe("storage sinks refuse break-glass from any new writer", () => {
     expect(materializeContactPolicyCapabilities(dormant.id)).toEqual([]);
   });
 
+  it("refuses activating a dormant contact that holds the shell from an agent turn; the operator terminal activates it (review of #1565, N6)", () => {
+    dbCreateTagDefinition({
+      slug: "permission-activation-shell",
+      label: "Shell",
+      kind: "system",
+      source: "permissions",
+      metadata: { permissions: { capabilities: ["use:tool:Bash"] } },
+    });
+    upsertContact("5511900007018", "Dormant shell", "pending");
+    addContactTag("5511900007018", "permission-activation-shell");
+    const dormant = getContact("5511900007018")!;
+    runWithContext(ADMIN_AGENT, () => expectBreakGlassDenied(() => allowContact(dormant.id)));
+    expect(materializeContactPolicyCapabilities(dormant.id)).toEqual([]);
+    allowContact(dormant.id);
+    expect(materializeContactPolicyCapabilities(dormant.id).map((cap) => cap.objectId)).toEqual(["Bash"]);
+  });
+
   it("lets the operator terminal activate a dormant admin, with a warning on stderr", () => {
     upsertContact("5511900007016", "Dormant terminal", "pending");
     addContactTag("5511900007016", "permission-admin");

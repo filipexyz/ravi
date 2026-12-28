@@ -103,14 +103,31 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   contact grants, only the executables of those grants. Commands are checked by
   executable, not by path: an executable that reads files (`cat`, `git`) reads
   outside the session workspace too; the file tools stay confined. That reach
-  is what the operator grants with the shell, so the grant itself is guarded
-  like break-glass: a grant to a contact that reaches `use:tool:Bash` (the
-  tool, `use:tool:*`) is written only from the operator terminal or inside an
-  owner-approved grant (`shellGrantReasons`, in `permissions allow` and in the
-  tag-binding and chat-grant sinks); from an agent turn it is refused with
-  `FULL_ACCESS_APPROVAL_REQUIRED`. A held turn (or one narrowed to chat grants)
-  grants no permission at all, to itself or anyone (`permissions allow` and
-  `resolve` with `--apply` refuse with `PERMISSION_DENIED`). Because of the shell's deny, a person's turn in
+  is what the operator grants with the shell, so giving it is guarded: every
+  write that widens a contact's shell asks one decision
+  (`contactAuthorityWriteRefused`, permissions/break-glass), the one that
+  guards break-glass. A contact's capabilities come only from permission
+  profile definitions, its global profile tags and its chat grants, and every
+  writer of those three goes through it: a new contact tag binding and a
+  definition created or redefined so that it newly reaches the shell
+  (`src/tags/tag-db.ts`), a new chat grant
+  (`src/permissions/contact-chat-grants.ts`); the command guards
+  (`permissions allow`/`resolve`, `contacts tag`, contact activation and
+  identity changes) ask it first for the good error. For the shell it allows
+  the operator terminal and the verified owner's own turn (an owner-approved
+  grant opens it too, but the only such approval today is full access, which
+  already carries break-glass); every other agent turn, held or not, is
+  refused with `FULL_ACCESS_APPROVAL_REQUIRED` and nothing is written. A
+  contact merge is not a widening: it moves a shell grant or tag like any
+  other (only break-glass is dropped), and only the owner's turn or the
+  operator terminal can merge, activate or re-identify a contact that holds
+  the shell. A ratchet
+  (`contact-authority-writers.test.ts`) fails when a new writer of those
+  tables appears. A held turn (or one narrowed to chat grants)
+  grants no permission through `permissions allow` or `resolve` with
+  `--apply` (refused with `PERMISSION_DENIED`), to itself or anyone; the other
+  writers of permission tags and profiles need admin authority, which the
+  break-glass deny of a held turn withholds. Because of the shell's deny, a person's turn in
   an agent without break-glass is held below the agent too; a person who keeps
   the shell without break-glass carries the held mark instead
   (`HELD_TURN_MARK`, `deny_use:turn:below-agent`, a deny of an object no check
@@ -333,7 +350,8 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   exist. The CLI's own file reads and writes use the same predicate.
   Break-glass lifts it.
 - A relay or thread opened from such a turn is held too (`relayNarrowing`),
-  so it carries the same withheld shell and the same confinement.
+  so it carries the same confinement and the same shell: withheld when the
+  person's turn withheld it, kept (with the held mark) when the person kept it.
 - Derived contexts inherit the hold through `inheritedTurnLimits`
   (`permissions/source/lineage.ts`): the `deny_*` capabilities and the
   `actorBreakGlassWithheld` and `actorAuthorizationMode` metadata.

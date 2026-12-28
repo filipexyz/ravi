@@ -17,6 +17,7 @@ import {
 import { dbFindTagBindings, dbGetTagDefinition } from "./tags/tag-db.js";
 import {
   assertBreakGlassStoreWrite,
+  breakGlassOnlyReasons,
   grantProfileBreakGlassReasons,
   slugBreakGlassReasons,
   warnOperatorBreakGlass,
@@ -1251,7 +1252,8 @@ function deleteCanonicalContactTagBindings(contactId: string): void {
 
 /** Tags that carry no break-glass power (a merge never carries break-glass over, like chat grants). */
 function withoutBreakGlassTags(tags: readonly string[]): string[] {
-  return tags.filter((tag) => slugBreakGlassReasons(tag, dbGetTagDefinition).length === 0);
+  // The shell is not break-glass here: a merge carries a shell tag over (review of #1565, N6).
+  return tags.filter((tag) => breakGlassOnlyReasons(slugBreakGlassReasons(tag, dbGetTagDefinition)).length === 0);
 }
 
 function moveCanonicalContactTagBindings(sourceContactId: string, targetContactId: string): void {

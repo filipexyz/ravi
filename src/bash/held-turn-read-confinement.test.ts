@@ -128,6 +128,16 @@ describe("a person's turn has no shell without the shell permission", () => {
     expect(refused.reason ?? "").not.toContain("não roda comandos de shell");
   });
 
+  test("only the exact held mark holds a turn: another permission, object type or object id does not (review of #1565, N4)", () => {
+    const deny = (permission: string, objectType: string, objectId: string) => ({
+      capabilities: [{ permission, objectType, objectId, source: "actor-break-glass" }],
+    });
+    expect(confinedToSessionWorkspace(deny("deny_use", "turn", "below-agent"))).toBe(true);
+    expect(confinedToSessionWorkspace(deny("deny_execute", "turn", "below-agent"))).toBe(false);
+    expect(confinedToSessionWorkspace(deny("deny_use", "session", "below-agent"))).toBe(false);
+    expect(confinedToSessionWorkspace(deny("deny_use", "turn", "other"))).toBe(false);
+  });
+
   test("with the shell permission a command is checked by executable, not by path: it reads outside the workspace", () => {
     // The operator's choice when granting the shell (spec permissions/agent-identity): the file tools stay in the
     // session workspace, but an executable the turn holds reads wherever the agent's operating-system user reads.

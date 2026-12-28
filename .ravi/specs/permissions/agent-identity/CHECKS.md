@@ -43,10 +43,16 @@
   admin shortcut or without (`permissions.test.ts`, "refuses use:tool:Bash to a
   contact from an agent turn", "refuses any grant written from a person's turn
   held below the agent", "writes the shell grant from the operator terminal";
-  `break-glass.test.ts`, "counts a contact grant that reaches the shell"). The
-  held mark MUST travel through a relay and MUST NOT revoke a turn on renewal,
-  also when the person gains the shell mid-turn (`relay-caller.test.ts`,
-  `runtime-request-context-lifetime.test.ts`).
+  `break-glass.test.ts`, "counts a contact grant that reaches the shell"). A
+  profile a contact holds MUST NOT be redefined to reach the shell from an
+  agent turn, through `permissions allow --to agent` or `tags set ... metadata`,
+  and the owner's turn MUST write it (`permissions.test.ts`, "refuses
+  redefining a profile a contact holds"; `tags.test.ts`, "refuses tags set
+  metadata"); every writer of the authority store MUST go through the one
+  decision (`contact-authority-writers.test.ts`). The held mark MUST travel
+  through a relay and MUST NOT revoke a turn on renewal, also when the person
+  gains the shell mid-turn, and a turn that becomes held mid-turn MUST be
+  revoked (`relay-caller.test.ts`, `runtime-request-context-lifetime.test.ts`).
 - Every provider's file tools, under each name the provider uses, MUST read
   only the session workspace and the session's own temp directory for such a
   person; a tool whose effect on files is not known MUST be refused for them;

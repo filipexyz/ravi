@@ -124,7 +124,8 @@ import { agentContactSandboxOf, agentRuntimeProfileOf } from "../../permissions/
 import { canWithCapabilities } from "../../permissions/capability-snapshot.js";
 import {
   BREAK_GLASS_REQUEST_COMMAND,
-  breakGlassWriteNeedsApproval,
+  contactAuthorityWriteRefused,
+  definitionShellReasons,
   isAdminProfileSlug,
   profileBreakGlassReasons,
   shellGrantReasons,
@@ -1286,7 +1287,7 @@ function buildPermissionAllowPlan(input: PermissionAllowInput): PermissionAllowP
       diagnostic: errorDiagnostic(message, { operation: op }),
       details: {
         suggestedAction:
-          "Nothing was written. Ask the owner: from the operator terminal, run the same command; or approve the recorded denial's card.",
+          "Nothing was written. Ask the owner to run the same command from their own turn or from the operator terminal.",
       },
     });
   }
@@ -1336,17 +1337,23 @@ function buildPermissionAllowPlan(input: PermissionAllowInput): PermissionAllowP
   }
   // The shell of a person runs with the agent's executables (`bun`, `node`), so granting it to a contact needs the
   // owner, like break-glass: the operator terminal or an owner-approved grant (review of #1565, B1).
-  const shellGrant = contacts.length > 0 ? shellGrantReasons(capabilities) : [];
-  if (input.apply && breakGlass.length === 0 && shellGrant.length > 0 && breakGlassWriteNeedsApproval()) {
+  // Two ways to give a contact the shell: bind a profile that reaches it, or redefine a profile so that it reaches it
+  // (every contact holding the profile gets it). The storage sinks refuse both; this gives the good error first.
+  const shellAfter = shellGrantReasons(capabilities);
+  const shellGrant =
+    shellAfter.length > 0 && (contacts.length > 0 || definitionShellReasons(existingTag).length === 0)
+      ? shellAfter
+      : [];
+  if (input.apply && breakGlass.length === 0 && contactAuthorityWriteRefused(shellGrant)) {
     const message =
-      "Not written: granting the shell (use:tool:Bash) to a contact gives the agent's executables, as break-glass does; only the owner grants it.";
+      "Not written: giving the shell (use:tool:Bash) to a contact, directly or through a profile it holds, gives the agent's executables, as break-glass does; only the owner grants it.";
     contractFail(op, "FULL_ACCESS_APPROVAL_REQUIRED", message, {
       asJson: input.asJson,
       exitCode: CONTRACT_EXIT_POLICY,
       diagnostic: errorDiagnostic(message, { operation: op }),
       details: {
         suggestedAction:
-          "Preview without --apply. The owner grants it from the operator terminal (the same command), or approves the card of the recorded shell denial.",
+          "Preview without --apply. The owner gives the shell from their own turn or from the operator terminal (the same command); no other agent turn can.",
       },
     });
   }

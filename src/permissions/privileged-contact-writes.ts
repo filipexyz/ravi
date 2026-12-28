@@ -17,7 +17,7 @@ import { readPermissionTagCapabilities } from "./authorization-guidance.js";
 import {
   BREAK_GLASS_REQUEST_COMMAND,
   breakGlassCapabilities,
-  callerIsAgentOrRemote,
+  contactAuthorityWriteRefused,
   isPermissionProfileDefinition,
   tagDefinitionBreakGlassReasons,
 } from "./break-glass.js";
@@ -103,13 +103,12 @@ function breakGlassDenied(message: string): CliExpectedError {
  * <contact> permission-owner`). Removing a tag is never refused here.
  */
 export function assertBreakGlassTagWriteAllowed(action: string, addedSlugs: readonly string[]): void {
-  if (!callerIsAgentOrRemote()) return;
   const reasons = addedSlugs.flatMap((raw) => {
     // Same spelling the contact-policy provider reads (`permission.owner` = `permission-owner`).
     const slug = normalizePermissionTag(raw);
     return slug ? tagDefinitionBreakGlassReasons(slug, dbGetTagDefinition(slug)) : [];
   });
-  if (reasons.length === 0) return;
+  if (!contactAuthorityWriteRefused(reasons)) return;
   throw breakGlassDenied(
     `${action}: ${[...new Set(reasons)].join(", ")} confers break-glass power; an agent never grants it by tagging.`,
   );
@@ -251,10 +250,9 @@ const OPERATOR_TEXT = "the operator of this installation, at a terminal on the h
  * from the host terminal to keep the power.
  */
 export function assertNoBreakGlassContactChange(action: string, contactIds: readonly string[]): void {
-  if (!callerIsAgentOrRemote()) return;
   const origins = contactIds.flatMap(contactBreakGlassOrigins);
   const reasons = [...new Set(origins.flatMap((origin) => origin.reasons))];
-  if (reasons.length === 0) return;
+  if (!contactAuthorityWriteRefused(reasons)) return;
   const revokeCommands = [...new Set(origins.map((origin) => origin.revokeCommand))];
   const widening = origins.filter((origin) => origin.widensChatAccess).map((origin) => origin.scope);
   const owners = ownerContactRefs();
