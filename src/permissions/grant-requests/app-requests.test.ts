@@ -19,6 +19,7 @@ import {
   seedApprovalContact,
 } from "../../approval/test-support.js";
 import { listActiveAppHooks } from "../../apps/hooks/activation.js";
+import { enableAppHook, listAppHookBindings } from "../../apps/hooks/bindings.js";
 import { addContactTag } from "../../contacts.js";
 import {
   AppRequestPlanError,
@@ -32,6 +33,8 @@ import {
 import { addBlock, buildIndex, signFile, writeKeysFile } from "../../apps/store/index-build.js";
 import {
   commitChange,
+  commitRollback,
+  planRollback,
   prepareLocalInstall,
   prepareOfficialInstall,
   pruneStagedChanges,
@@ -616,6 +619,33 @@ describe("app install and trust approved by the owner in the channel", () => {
       const after = readReceipt("nba", env);
       expect(after?.version).toBe("1.0.1");
       expect(after?.exposedTo).toEqual([]);
+    });
+
+    it("CodeRabbit on #1575: a rollback that clears the exposure also drops the agent's switched-on hooks", () => {
+      commitChange(prepareLocalInstall(folder, { allowCode: false }, { env }), { env });
+      writeApp(
+        folder,
+        manifest("nba", { version: "1.0.1", credentials: { youtube: { actions: { "nba.read": ["videos.list"] } } } }),
+      );
+      commitChange(prepareLocalInstall(folder, { allowCode: false }, { env }), { env });
+      const current = readReceipt("nba", env);
+      if (!current) throw new Error("not installed");
+      setExposure("nba", "nba", true, { env, expectedTreeHash: current.treeHash });
+      enableAppHook({
+        appId: "nba",
+        agentId: "nba",
+        hook: "prompt",
+        enabledBy: "test",
+        manifestSha256: "a".repeat(64),
+        command: "ravi pages published --json",
+      });
+      expect(listAppHookBindings({ appId: "nba", agentId: "nba" })).toHaveLength(1);
+
+      // 1.0.0 has no credential provider: the grants differ, so the rollback clears the exposure.
+      const back = commitRollback(planRollback("nba", { env }), { env });
+      expect(back.version).toBe("1.0.0");
+      expect(back.exposedTo).toEqual([]);
+      expect(listAppHookBindings({ appId: "nba", agentId: "nba" })).toEqual([]);
     });
   });
   describe("allow an installed app to one agent", () => {

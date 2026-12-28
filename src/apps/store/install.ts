@@ -926,6 +926,10 @@ export function commitRollback(plan: StorePlan & { packagePath: string }, ctx: S
     ].slice(0, KEEP_PACKAGES - 1),
   };
   writeReceipt(next, ctx.env);
+  // Same as commitChange: an agent the rolled-back app is no longer shown to loses its switched-on hooks.
+  for (const agent of receipt.exposedTo) {
+    if (!next.exposedTo.includes(agent)) disableAppHooks({ appId: plan.id, agentId: agent });
+  }
   return next;
 }
 
