@@ -1,17 +1,18 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 
-import { and, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 
 import type { ConsoleAuthState } from "@/lib/auth/session";
 import type { OidcVerifiedIdentity } from "@/lib/auth/oidc-client";
 import { getOidcConfig, oidcProvider } from "@/lib/auth/oidc-config";
 import { createOidcBrowserSession, readOidcBrowserSession } from "@/lib/auth/oidc-store";
-import { hashBrowserSessionToken } from "@/lib/auth/oidc-transaction";
+import { hashBrowserSessionToken, newBrowserSessionToken } from "@/lib/auth/oidc-transaction";
 import { authenticateCliRequest, refreshCliAuth } from "@/server/cli/auth";
 import { DEFAULT_CLI_SCOPES } from "@/server/cli/config";
+import { resolveApprovedCliDeviceAuthorizationForExchange } from "@/server/cli/device-auth";
 import { CliApiError } from "@/server/cli/errors";
-import { generateCliCredentials } from "@/server/cli/tokens";
+import { generateCliCredentials, hashToken } from "@/server/cli/tokens";
 import { withRoleIds } from "@/server/console/authorization/test-helpers";
 import { removeConsoleOrganizationMember, upsertConsoleOrganizationMember } from "@/server/console/members";
 import { getConsoleWorkspace } from "@/server/console/workspace";
@@ -20,16 +21,19 @@ import { db, schema } from "@/server/db";
 import { accessActorFromWorkspace } from "./common";
 import { acceptOrganizationInvite, createOrganizationInvite } from "./invites";
 
-// Removing a member ends the browser and CLI sessions they opened while they were a member, in the transaction of
-// the removal. Adding the person back (from the member settings or with an invite) restores the membership, never those
-// sessions: they sign in again. Other members' sessions are not touched. Runs with a single-tenant OIDC installation
-// (`RAVI_AUTH_MODE=oidc`, the open distribution's sign-in) and no network. Runs only with ACCESS_TEST_DATABASE_URL (and
-// DATABASE_URL) pointing at a migrated Console database; creates and deletes its own fixtures. Synthetic data only.
+// Session hygiene on removal and re-admission: removing a member revokes the browser sessions, CLI sessions and
+// approved, not yet exchanged CLI device logins they hold in that organization, and adding them back (from the member
+// settings or with an invite) revokes whatever was issued before, so a re-admission never restores an earlier
+// credential. A role change of an active member revokes nothing, and the same person's credentials in another
+// organization are not touched. Runs with a single-tenant OIDC installation (`RAVI_AUTH_MODE=oidc`) and no global
+// `fetch`. Runs only with ACCESS_TEST_DATABASE_URL (and DATABASE_URL) pointing at a migrated Console database; creates
+// and deletes its own fixtures. Synthetic data only.
 const url = process.env.ACCESS_TEST_DATABASE_URL;
 const describeDb = url ? describe : describe.skip;
 
 const suffix = randomUUID().slice(0, 8);
 const organizationId = randomUUID();
+const otherOrganizationId = randomUUID();
 const issuer = `https://idp-${suffix}.example.test/realms/ravi`;
 const origin = `https://console-${suffix}.example.test`;
 const CLI_SECRET = `member-sessions-cli-secret-${suffix}`.padEnd(48, "x");
@@ -44,6 +48,7 @@ const owner = person("owner");
 const member = person("member");
 const bystander = person("bystander");
 const PEOPLE = [owner, member, bystander];
+const identityIds = new Map<string, string>();
 
 const ENV: Record<string, string> = {
   RAVI_AUTH_MODE: "oidc",
@@ -58,74 +63,123 @@ const ENV: Record<string, string> = {
 const savedEnv = new Map<string, string | undefined>();
 const realFetch = globalThis.fetch;
 
+type Who = typeof owner;
 const config = () => getOidcConfig();
-const identityOf = (who: typeof owner): OidcVerifiedIdentity => ({
+const identityOf = (who: Who): OidcVerifiedIdentity => ({
   issuer, subject: who.subject, email: who.email, name: who.name, emailVerified: true,
 });
 
-async function browserSession(who: typeof owner) {
+/** A sign-in through the Console's OIDC code (needs an active membership). */
+async function signIn(who: Who) {
   return (await createOidcBrowserSession(identityOf(who), config())).token;
 }
 
+/** A browser session row as it exists in the database, whatever the membership is at that moment. */
+async function browserRow(who: Who, organization = organizationId) {
+  const token = newBrowserSessionToken();
+  await db.insert(schema.consoleBrowserSessions).values({
+    tokenHash: hashBrowserSessionToken(token)!, userId: who.id, authIdentityId: identityIds.get(who.id)!,
+    organizationId: organization, expiresAt: new Date(Date.now() + 3_600_000),
+  });
+  return token;
+}
+
+async function browserRevoked(token: string) {
+  const [row] = await db.select({ revokedAt: schema.consoleBrowserSessions.revokedAt }).from(schema.consoleBrowserSessions)
+    .where(eq(schema.consoleBrowserSessions.tokenHash, hashBrowserSessionToken(token)!));
+  return row ? row.revokedAt !== null : null;
+}
+
+async function cliSession(who: Who, organization = organizationId) {
+  const installationId = randomUUID();
+  await db.insert(schema.localInstallations).values({ id: installationId, organizationId: organization, userId: who.id, name: `sessions-${suffix}` });
+  const sessionId = randomUUID();
+  const scopes = [...DEFAULT_CLI_SCOPES];
+  const credentials = await generateCliCredentials({
+    secret: CLI_SECRET, sessionId, localInstallationId: installationId, organizationId: organization, userId: who.id, scopes,
+  });
+  await db.insert(schema.cliSessions).values({
+    id: sessionId, localInstallationId: installationId, organizationId: organization, userId: who.id,
+    refreshTokenHash: credentials.refreshTokenHash, accessTokenJti: credentials.accessTokenJti, scopesJson: scopes,
+    expiresAt: credentials.refreshTokenExpiresAt,
+  });
+  return { accessToken: credentials.accessToken, refreshToken: credentials.refreshToken };
+}
+
+/** An approved CLI device login that was not exchanged yet. */
+async function deviceLogin(who: Who, organization = organizationId) {
+  const deviceCode = `device-${randomUUID()}`;
+  const [membership] = await db.select({ id: schema.organizationMemberships.id }).from(schema.organizationMemberships)
+    .where(and(eq(schema.organizationMemberships.organizationId, organization), eq(schema.organizationMemberships.userId, who.id)));
+  await db.insert(schema.cliDeviceAuthorizations).values({
+    deviceCodeHash: hashToken(`cli-device:${deviceCode}`), userCodeHash: hashToken(`cli-user:${randomUUID()}`),
+    status: "approved", userId: who.id, organizationId: organization, membershipId: membership!.id,
+    scopesJson: [...DEFAULT_CLI_SCOPES], expiresAt: new Date(Date.now() + 600_000), approvedAt: new Date(),
+  });
+  return deviceCode;
+}
+
+async function refusal(promise: Promise<unknown>) {
+  try {
+    await promise;
+    return null;
+  } catch (error) {
+    if (error instanceof CliApiError) return error.code;
+    throw error;
+  }
+}
+
+const cliAccess = (accessToken: string) => refusal(authenticateCliRequest(
+  new Request(`${origin}/api/cli/me`, { headers: { authorization: `Bearer ${accessToken}` } }),
+  "req-member-sessions",
+  { actor: "executor", touch: false },
+));
+const cliRefresh = (refreshToken: string) => refusal(refreshCliAuth({ body: { refreshToken }, requestId: "req-member-sessions-refresh" }));
+const deviceExchange = (deviceCode: string) => refusal(resolveApprovedCliDeviceAuthorizationForExchange({ deviceCode, requestId: "req-member-sessions-device" }));
+
+async function membershipStatus(userId: string, organization = organizationId) {
+  const [row] = await db.select({ status: schema.organizationMemberships.status }).from(schema.organizationMemberships)
+    .where(and(eq(schema.organizationMemberships.organizationId, organization), eq(schema.organizationMemberships.userId, userId)));
+  return row?.status ?? null;
+}
+
 async function ownerWorkspace() {
-  const read = await readOidcBrowserSession(await browserSession(owner), config());
+  const read = await readOidcBrowserSession(await signIn(owner), config());
   if (!read) throw new Error("the owner session does not read back");
   const auth: ConsoleAuthState = { mode: "oidc", oidc: read, viewer: { name: read.name, email: read.email, mark: "O" } };
   return getConsoleWorkspace(auth);
 }
 
-async function cliSession(who: typeof owner) {
-  const installationId = randomUUID();
-  await db.insert(schema.localInstallations).values({ id: installationId, organizationId, userId: who.id, name: `sessions-${suffix}` });
-  const sessionId = randomUUID();
-  const scopes = [...DEFAULT_CLI_SCOPES];
-  const credentials = await generateCliCredentials({
-    secret: CLI_SECRET, sessionId, localInstallationId: installationId, organizationId, userId: who.id, scopes,
-  });
-  await db.insert(schema.cliSessions).values({
-    id: sessionId, localInstallationId: installationId, organizationId, userId: who.id,
-    refreshTokenHash: credentials.refreshTokenHash, accessTokenJti: credentials.accessTokenJti, scopesJson: scopes,
-    expiresAt: credentials.refreshTokenExpiresAt,
-  });
-  return { sessionId, accessToken: credentials.accessToken, refreshToken: credentials.refreshToken };
+async function lastAudit(action: string) {
+  const [row] = await db.select({ metadataJson: schema.auditEvents.metadataJson }).from(schema.auditEvents)
+    .where(and(eq(schema.auditEvents.organizationId, organizationId), eq(schema.auditEvents.action, action)))
+    .orderBy(desc(schema.auditEvents.createdAt)).limit(1);
+  return (row?.metadataJson ?? {}) as { signInSessions?: unknown };
 }
 
-async function cliAccessRefusal(accessToken: string) {
-  try {
-    await authenticateCliRequest(
-      new Request(`${origin}/api/cli/me`, { headers: { authorization: `Bearer ${accessToken}` } }),
-      "req-member-sessions",
-      { actor: "executor", touch: false },
-    );
-    return null;
-  } catch (error) {
-    if (error instanceof CliApiError) return error.code;
-    throw error;
-  }
-}
-
-async function cliRefreshRefusal(refreshToken: string) {
-  try {
-    await refreshCliAuth({ body: { refreshToken }, requestId: "req-member-sessions-refresh" });
-    return null;
-  } catch (error) {
-    if (error instanceof CliApiError) return error.code;
-    throw error;
-  }
-}
-
-async function membershipStatus(userId: string) {
-  const [row] = await db.select({ status: schema.organizationMemberships.status }).from(schema.organizationMemberships)
-    .where(and(eq(schema.organizationMemberships.organizationId, organizationId), eq(schema.organizationMemberships.userId, userId)));
-  return row?.status ?? null;
-}
-
-async function remove(who: typeof owner) {
+async function remove(who: Who) {
   await removeConsoleOrganizationMember({ body: { userRef: who.id }, requestId: "req-member-remove", workspace: await ownerWorkspace() });
   expect(await membershipStatus(who.id)).toBe("removed");
 }
 
-describeDb("removing a member revokes their browser and CLI sessions (db)", () => {
+async function readd(who: Who, role = "developer") {
+  await upsertConsoleOrganizationMember({ body: { email: who.email, role }, requestId: "req-member-readd", workspace: await ownerWorkspace() });
+  expect(await membershipStatus(who.id)).toBe("active");
+}
+
+/** The member's credentials in the other organization, where they stay an active member throughout. */
+const elsewhere: { browser: string; cli: { accessToken: string; refreshToken: string }; device: string } = {
+  browser: "", cli: { accessToken: "", refreshToken: "" }, device: "",
+};
+async function expectElsewhereIntact() {
+  expect(await browserRevoked(elsewhere.browser)).toBe(false);
+  expect(await cliAccess(elsewhere.cli.accessToken)).toBeNull();
+  const [device] = await db.select({ status: schema.cliDeviceAuthorizations.status }).from(schema.cliDeviceAuthorizations)
+    .where(eq(schema.cliDeviceAuthorizations.deviceCodeHash, hashToken(`cli-device:${elsewhere.device}`)));
+  expect(device?.status).toBe("approved");
+}
+
+describeDb("session hygiene when a member is removed and added back (db)", () => {
   beforeAll(async () => {
     for (const key of Object.keys(process.env)) {
       if (key.startsWith("WORKOS_") || key === "RAVI_PAGES_LIVE_EVENTS_ORIGIN") {
@@ -138,26 +192,34 @@ describeDb("removing a member revokes their browser and CLI sessions (db)", () =
       process.env[key] = value;
     }
     globalThis.fetch = (async () => {
-      throw new Error("network is not allowed in this suite");
+      throw new Error("the global fetch is not allowed in this suite");
     }) as unknown as typeof fetch;
 
-    await db.insert(schema.organizations).values({ id: organizationId, slug: `sessions-${suffix}`, name: `Sessions ${suffix}` });
+    await db.insert(schema.organizations).values([
+      { id: organizationId, slug: `sessions-${suffix}`, name: `Sessions ${suffix}` },
+      { id: otherOrganizationId, slug: `sessions-other-${suffix}`, name: `Sessions other ${suffix}` },
+    ]);
     await db.insert(schema.users).values(PEOPLE.map((who) => ({ id: who.id, primaryEmail: who.email, displayName: who.name })));
-    await db.insert(schema.authIdentities).values(PEOPLE.map((who) => ({
+    const identities = await db.insert(schema.authIdentities).values(PEOPLE.map((who) => ({
       provider: oidcProvider(issuer), providerUserId: who.subject, userId: who.id, email: who.email,
       rawProfileJson: { issuer, subject: who.subject },
-    })));
+    }))).returning({ id: schema.authIdentities.id, userId: schema.authIdentities.userId });
+    for (const row of identities) identityIds.set(row.userId, row.id);
     await db.insert(schema.organizationMemberships).values(await withRoleIds([
       { organizationId, role: "owner", userId: owner.id },
       { organizationId, role: "developer", userId: member.id },
       { organizationId, role: "developer", userId: bystander.id },
+      { organizationId: otherOrganizationId, role: "developer", userId: member.id },
     ]));
+    elsewhere.browser = await browserRow(member, otherOrganizationId);
+    elsewhere.cli = await cliSession(member, otherOrganizationId);
+    elsewhere.device = await deviceLogin(member, otherOrganizationId);
   });
 
   afterAll(async () => {
     globalThis.fetch = realFetch;
     try {
-      await db.delete(schema.organizations).where(eq(schema.organizations.id, organizationId));
+      await db.delete(schema.organizations).where(inArray(schema.organizations.id, [organizationId, otherOrganizationId]));
       await db.delete(schema.users).where(inArray(schema.users.id, PEOPLE.map((who) => who.id)));
     } finally {
       for (const [key, value] of savedEnv) {
@@ -167,49 +229,53 @@ describeDb("removing a member revokes their browser and CLI sessions (db)", () =
     }
   });
 
-  test("the removal revokes the member's sessions, and adding them back from the member settings restores none of them", async () => {
-    const browser = await browserSession(member);
+  test("a removal revokes the member's browser sessions, CLI sessions and approved device logins in that organization, and records how many", async () => {
+    const browser = await signIn(member);
     const cli = await cliSession(member);
-    const otherBrowser = await browserSession(bystander);
+    const device = await deviceLogin(member);
+    const otherBrowser = await signIn(bystander);
     const otherCli = await cliSession(bystander);
-    expect((await readOidcBrowserSession(browser, config()))?.userId).toBe(member.id);
-    expect(await cliAccessRefusal(cli.accessToken)).toBeNull();
+    expect(await cliAccess(cli.accessToken)).toBeNull();
 
     await remove(member);
-
-    await upsertConsoleOrganizationMember({
-      body: { email: member.email, role: "developer" }, requestId: "req-member-readd", workspace: await ownerWorkspace(),
-    });
-    expect(await membershipStatus(member.id)).toBe("active");
-
     expect(await readOidcBrowserSession(browser, config())).toBeNull();
-    expect(await cliAccessRefusal(cli.accessToken)).toBe("AUTH_EXPIRED");
-    expect(await cliRefreshRefusal(cli.refreshToken)).toBe("AUTH_EXPIRED");
-    // The removal itself marked them revoked.
-    const [browserRow] = await db.select({ revokedAt: schema.consoleBrowserSessions.revokedAt }).from(schema.consoleBrowserSessions)
-      .where(and(eq(schema.consoleBrowserSessions.userId, member.id), eq(schema.consoleBrowserSessions.tokenHash, hashBrowserSessionToken(browser)!)));
-    expect(browserRow?.revokedAt).toBeInstanceOf(Date);
-    const [cliRow] = await db.select({ status: schema.cliSessions.status, revokedAt: schema.cliSessions.revokedAt })
-      .from(schema.cliSessions).where(eq(schema.cliSessions.id, cli.sessionId));
-    expect(cliRow?.status).toBe("revoked");
-    expect(cliRow?.revokedAt).toBeInstanceOf(Date);
-    // Back in, they sign in again and get a new session.
-    expect((await readOidcBrowserSession(await browserSession(member), config()))?.userId).toBe(member.id);
+    expect(await browserRevoked(browser)).toBe(true);
+    expect(await cliAccess(cli.accessToken)).toBe("AUTH_EXPIRED");
+    expect(await deviceExchange(device)).toBe("AUTH_EXPIRED");
+    expect((await lastAudit("organization_member.removed")).signInSessions).toEqual({ browser: 1, cli: 1, deviceAuthorizations: 1 });
 
-    // Nobody else lost anything.
+    // Nobody else lost anything, and neither did the member in the other organization.
     expect((await readOidcBrowserSession(otherBrowser, config()))?.userId).toBe(bystander.id);
-    expect(await cliAccessRefusal(otherCli.accessToken)).toBeNull();
+    expect(await cliAccess(otherCli.accessToken)).toBeNull();
+    await expectElsewhereIntact();
   });
 
-  test("adding a removed member back with an invite restores none of the sessions revoked by the removal", async () => {
-    if (await membershipStatus(member.id) !== "active") {
-      await upsertConsoleOrganizationMember({
-        body: { email: member.email, role: "developer" }, requestId: "req-member-ready", workspace: await ownerWorkspace(),
-      });
-    }
-    const browser = await browserSession(member);
+  test("adding a removed member back from the settings revokes what was issued before, including while they were removed", async () => {
+    if (await membershipStatus(member.id) === "active") await remove(member);
+    // Credentials that exist while the membership is removed (issued in a race with the removal, for instance).
+    const browser = await browserRow(member);
     const cli = await cliSession(member);
-    await remove(member);
+    const device = await deviceLogin(member);
+
+    await readd(member);
+    expect(await readOidcBrowserSession(browser, config())).toBeNull();
+    expect(await cliAccess(cli.accessToken)).toBe("AUTH_EXPIRED");
+    expect(await cliRefresh(cli.refreshToken)).toBe("AUTH_EXPIRED");
+    expect(await deviceExchange(device)).toBe("AUTH_EXPIRED");
+    expect((await lastAudit("organization_member.added")).signInSessions).toEqual({ browser: 1, cli: 1, deviceAuthorizations: 1 });
+    // Back in, they sign in again.
+    expect((await readOidcBrowserSession(await signIn(member), config()))?.userId).toBe(member.id);
+    await expectElsewhereIntact();
+  });
+
+  test("a member removed before the removal revoked anything is cleaned up when added back with an invite", async () => {
+    if (await membershipStatus(member.id) !== "active") await readd(member);
+    const browser = await signIn(member);
+    const cli = await cliSession(member);
+    const device = await deviceLogin(member);
+    // Removed the way it was stored before: only the membership status changed.
+    await db.update(schema.organizationMemberships).set({ status: "removed" })
+      .where(and(eq(schema.organizationMemberships.organizationId, organizationId), eq(schema.organizationMemberships.userId, member.id)));
 
     const workspace = await ownerWorkspace();
     const invite = await createOrganizationInvite({
@@ -223,7 +289,24 @@ describeDb("removing a member revokes their browser and CLI sessions (db)", () =
     expect(await membershipStatus(member.id)).toBe("active");
 
     expect(await readOidcBrowserSession(browser, config())).toBeNull();
-    expect(await cliAccessRefusal(cli.accessToken)).toBe("AUTH_EXPIRED");
-    expect(await cliRefreshRefusal(cli.refreshToken)).toBe("AUTH_EXPIRED");
+    expect(await cliAccess(cli.accessToken)).toBe("AUTH_EXPIRED");
+    expect(await cliRefresh(cli.refreshToken)).toBe("AUTH_EXPIRED");
+    expect(await deviceExchange(device)).toBe("AUTH_EXPIRED");
+    expect((await lastAudit("organization_member.added")).signInSessions).toEqual({ browser: 1, cli: 1, deviceAuthorizations: 1 });
+    await expectElsewhereIntact();
+  });
+
+  test("a role change of an active member revokes none of their sessions", async () => {
+    if (await membershipStatus(member.id) !== "active") await readd(member);
+    const browser = await signIn(member);
+    const cli = await cliSession(member);
+    const device = await deviceLogin(member);
+
+    await readd(member, "admin");
+    expect((await readOidcBrowserSession(browser, config()))?.userId).toBe(member.id);
+    expect(await cliAccess(cli.accessToken)).toBeNull();
+    expect(await deviceExchange(device)).toBeNull();
+    expect((await lastAudit("organization_member.updated")).signInSessions).toBeUndefined();
+    await expectElsewhereIntact();
   });
 });
