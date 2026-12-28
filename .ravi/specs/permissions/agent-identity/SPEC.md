@@ -92,10 +92,16 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   agent's operating-system user and reaches every file that user reaches, so
   no check of the command can keep it in the workspace. The named entry is
   dropped from the turn as well (`withholdFromTurn`), since the matcher lets
-  an exact entry outrank its deny. A person keeps the shell only when their own
-  capabilities hold break-glass: a grant of the shell alone does not bring it
-  back. Because of it, a person's turn in an agent without
-  break-glass is held below the agent too. The snapshot
+  an exact entry outrank its deny. A person keeps the shell when their own
+  capabilities hold the shell permission (`use:tool:Bash`) or break-glass (rule
+  of the operator, 28/12: "todo mundo precisa ter shell se tiver permissão de
+  shell"); each command then still needs its executable
+  (`execute:executable:<name>`). Because of the shell's deny, a person's turn in
+  an agent without break-glass is held below the agent too; a person who keeps
+  the shell without break-glass carries the held mark instead
+  (`HELD_TURN_MARK`, `deny_use:turn:below-agent`, a deny of an object no check
+  asks for), so their turn stays held: file tools in the session workspace, no
+  automation. The snapshot
   matcher honors `deny_*` before the admin shortcut and wildcards (an explicit,
   non-wildcard capability for the exact object still allows it, so a named
   executable written on the agent's ceiling runs in that turn), and the Bash
@@ -195,11 +201,13 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   config and shell startup files are always refused for the limited person,
   and moving an agent's `cwd` or creating an agent is refused in a limited
   turn (`dbUpdateAgent`, `dbCreateAgent`).
-- A person held below the agent, or narrowed to chat grants, has no shell
-  (`confinedShellDenial`, `confinedToSessionWorkspace`): every shell command of
+- A person held below the agent, or narrowed to chat grants, runs the shell
+  only when the turn holds the shell permission (`use:tool:Bash`) or
+  break-glass (`confinedShellDenial`, `confinedToSessionWorkspace`); each
+  command then still needs its executable. Without it, every shell command of
   every provider is refused with one sentence in Portuguese that gives the
-  reason and says to use the file tools. A chat grant of executables does not
-  bring the shell back; break-glass does. The exceptions are the escalations a
+  reason and says to use the file tools. A chat grant of executables alone does
+  not bring the shell back; the shell permission or break-glass does. The exceptions are the escalations a
   held turn already had, which never grant shell authority
   (`isConfinedShellException`): one literal `ravi apps run|show` of an
   operator-trusted app (`authorizeRestrictedAppCommand`), and one literal call
@@ -210,8 +218,7 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   grants whose grants include the shell tool reaches the shell decision, where
   the literal Ravi CLI call passes too. The owner's own turns are not held and
   keep the shell, unless a chat narrows the owner to its grants. The refusal
-  plans break-glass in that chat as its fix (`deniedCapabilities`). This only
-  removes power: nothing a person could not do before becomes possible.
+  plans the shell permission in that chat as its fix (`deniedCapabilities`).
 - Reads and writes for that person use one predicate
   (`confinedToSessionWorkspace`) in Claude's tool hook, the runtime host
   services of the other providers and the CLI. Reads stay in the session

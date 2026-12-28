@@ -581,7 +581,7 @@ async function authorizeRuntimeCommandExecution(
     (preliminary.denialType === "env_spoofing" ||
       preliminary.denialType === "shell_syntax" ||
       preliminary.denialType === "terminal_only" ||
-      // A confined person has no shell: no executable grant would change that, so nobody is asked.
+      // A confined person without the shell permission has no shell: no executable grant would change that, so nobody is asked.
       preliminary.blockType === "bash_confined_person_shell")
   ) {
     emitBashDeniedAudit(command, preliminary, options.agentId, buildBashContext());

@@ -68,7 +68,7 @@ afterAll(() => {
   rmSync(join(workspace, ".."), { recursive: true, force: true });
 });
 
-describe("a person's turn has no shell", () => {
+describe("a person's turn has no shell without the shell permission", () => {
   test("the shell tool is withheld like break-glass, and marks the turn as held", () => {
     const withheld = denies.map((d) => `${d.permission}:${d.objectType}:${d.objectId}`);
     expect(withheld).toContain("deny_use:tool:Bash");
@@ -93,16 +93,38 @@ describe("a person's turn has no shell", () => {
     expect(confinedToSessionWorkspace({ capabilities: turn.capabilities })).toBe(true);
   });
 
-  test("a grant of the shell alone does not keep it; a person holding break-glass does", () => {
-    const shellOnly = breakGlassDeniesForContact(floor, "c-person", [
+  test("the shell permission keeps the shell, and the turn stays held; break-glass keeps it too", () => {
+    const shellGrant = breakGlassDeniesForContact(floor, "c-person", [
       { permission: "use", objectType: "tool", objectId: "Bash", source: "test" },
     ]);
-    expect(shellOnly.map((d) => `${d.objectType}:${d.objectId}`)).toContain("tool:Bash");
-    expect(canWithCapabilities(withholdFromTurn(floor, shellOnly), "use", "tool", "Bash")).toBe(false);
+    const keys = shellGrant.map((d) => `${d.permission}:${d.objectType}:${d.objectId}`);
+    expect(keys).not.toContain("deny_use:tool:Bash");
+    expect(keys).toContain("deny_use:turn:below-agent");
+    const turn = withholdFromTurn(floor, shellGrant);
+    expect(canWithCapabilities(turn, "use", "tool", "Bash")).toBe(true);
+    // Still held: the file tools stay in the session workspace, even from a context derived with the capabilities only.
+    expect(confinedToSessionWorkspace({ capabilities: turn })).toBe(true);
     const breakGlass = breakGlassDeniesForContact(floor, "c-person", [
       { permission: "execute", objectType: "executable", objectId: "*", source: "test" },
     ]);
     expect(breakGlass.map((d) => `${d.objectType}:${d.objectId}`)).not.toContain("tool:Bash");
+    expect(breakGlass.map((d) => `${d.objectType}:${d.objectId}`)).not.toContain("turn:below-agent");
+  });
+
+  test("a person with the shell permission runs the commands whose executables the turn holds, and only those", () => {
+    const shellGrant = breakGlassDeniesForContact(floor, "c-person", [
+      { permission: "use", objectType: "tool", objectId: "Bash", source: "test" },
+    ]);
+    const ctx = heldCtx({
+      capabilities: withholdFromTurn(
+        floor.filter((c) => !(c.objectType === "executable" && c.objectId === "python3")),
+        shellGrant,
+      ),
+    });
+    expect(evaluateBashPermission("ls", ctx).allowed).toBe(true);
+    const refused = evaluateBashPermission("python3 -c 1", ctx);
+    expect(refused.allowed).toBe(false);
+    expect(refused.reason ?? "").not.toContain("não roda comandos de shell");
   });
 
   // Every command of the earlier rounds of this change: what read or ran outside the workspace, and the everyday
@@ -275,28 +297,49 @@ describe("a person's turn has no shell", () => {
 
   test("the refusal is one sentence in Portuguese with the reason and what to use", () => {
     const decision = evaluateBashPermission("cat notes.txt", heldCtx());
-    // A fix plans break-glass in that chat: a grant of the shell alone would not give it back.
-    expect(decision.deniedCapabilities).toEqual([{ relation: "execute", objectType: "executable", objectId: "*" }]);
+    // A fix plans the shell permission in that chat.
+    expect(decision.deniedCapabilities).toEqual([{ relation: "use", objectType: "tool", objectId: "Bash" }]);
     expect(decision.reason).toBe(
-      "Permissão negada: o turno de quem pediu não roda comandos de shell, porque o shell do agente alcança arquivos fora do workspace da sessão; use as ferramentas de arquivo: elas leem só no workspace da sessão e escrevem só no rascunho privado dela (no Codex, não escrevem).",
+      "Permissão negada: o turno de quem pediu não roda comandos de shell sem a permissão de shell (use:tool:Bash), porque o shell do agente alcança arquivos fora do workspace da sessão; use as ferramentas de arquivo: elas leem só no workspace da sessão e escrevem só no rascunho privado dela (no Codex, não escrevem).",
     );
   });
 
-  test("a person narrowed to chat grants has no shell either, whatever executables the chat grants", () => {
+  test("a person narrowed to chat grants has no shell without the shell permission, whatever executables the chat grants", () => {
+    const withoutShell = [
+      { permission: "use", objectType: "tool", objectId: "Read" },
+      { permission: "execute", objectType: "executable", objectId: "cat" },
+      { permission: "execute", objectType: "executable", objectId: "cd" },
+      { permission: "execute", objectType: "executable", objectId: "python3" },
+    ];
     const ctx = {
       agentId: "probe-agent",
       kind: "agent-runtime",
-      capabilities: [
-        ...floor,
-        { permission: "execute", objectType: "executable", objectId: "cd" },
-        { permission: "execute", objectType: "executable", objectId: "python3" },
-      ],
+      capabilities: withoutShell,
       metadata: { actorAuthorizationMode: CHAT_GRANTS_AUTHORIZATION_MODE },
       cwd: workspace,
     } as never;
     for (const cmd of ["cat notes.txt", `cat ${join(outsideDir, ".env")}`, "cd sub && cat leak", "python3 -c 1"]) {
-      expect(evaluateBashPermission(cmd, ctx).allowed, cmd).toBe(false);
+      const decision = evaluateBashPermission(cmd, ctx);
+      expect(decision.allowed, cmd).toBe(false);
+      expect(decision.reason, cmd).toContain("não roda comandos de shell");
     }
+  });
+
+  test("a person narrowed to chat grants that include the shell permission runs the granted executables", () => {
+    const ctx = {
+      agentId: "probe-agent",
+      kind: "agent-runtime",
+      capabilities: [
+        { permission: "use", objectType: "tool", objectId: "Bash" },
+        { permission: "execute", objectType: "executable", objectId: "cat" },
+      ],
+      metadata: { actorAuthorizationMode: CHAT_GRANTS_AUTHORIZATION_MODE },
+      cwd: workspace,
+    } as never;
+    expect(evaluateBashPermission("cat notes.txt", ctx).allowed).toBe(true);
+    const python = evaluateBashPermission("python3 -c 1", ctx);
+    expect(python.allowed).toBe(false);
+    expect(python.reason ?? "").not.toContain("não roda comandos de shell");
   });
 
   test("break-glass lifts it", () => {

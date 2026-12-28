@@ -1309,9 +1309,10 @@ function decideBashPermission(command: string, ctx: BashPermissionContext): Bash
     };
   }
 
-  // A person whose reads stay in the session workspace has no shell: it runs on the agent's operating-system user and
-  // reaches every file that user reaches. The exceptions are the existing escalations of a held turn, which never
-  // grant shell authority (`isConfinedShellException`).
+  // A person whose reads stay in the session workspace runs the shell only with the shell permission (`use:tool:Bash`)
+  // or break-glass: it runs on the agent's operating-system user. Each command then still needs its executable, below.
+  // The exceptions are the existing escalations of a held turn, which never grant shell authority
+  // (`isConfinedShellException`).
   if (confinedToSessionWorkspace(ctx)) {
     const shellDenial = confinedShellDenial({
       can: (permission, objectType, objectId) => canWithBashContext(ctx, permission, objectType, objectId),
@@ -1322,8 +1323,8 @@ function decideBashPermission(command: string, ctx: BashPermissionContext): Bash
         reason: shellDenial,
         denialType: "executable",
         blockType: "bash_confined_person_shell",
-        // Only break-glass gives the shell back (a grant of the shell alone does not): that is what a fix plans.
-        deniedCapabilities: [{ relation: "execute", objectType: "executable", objectId: "*" }],
+        // The shell permission gives the shell back: that is what a fix plans.
+        deniedCapabilities: [{ relation: "use", objectType: "tool", objectId: "Bash" }],
       };
     }
   }

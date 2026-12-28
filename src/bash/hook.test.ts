@@ -1342,12 +1342,12 @@ describe("turn-runtime executor ceiling", () => {
       { actorAuthorizationMode: "user-overlay", userOverlay: "active" },
     );
 
-    // A chat grant of the shell and an executable, without break-glass, does not give the person a shell: it would
-    // reach the operator's files (spec permissions/agent-identity).
-    const granted = evaluateBashPermission("git status", overlayTurn);
-    expect(granted.allowed).toBe(false);
-    expect(granted.reason).toContain("não roda comandos de shell");
-    expect(evaluateBashPermission("ssh host uptime", overlayTurn).allowed).toBe(false);
+    // A chat grant of the shell and an executable gives the person the shell, for that executable only
+    // (spec permissions/agent-identity): the chat grants bound the turn, not the agent's full access.
+    expect(evaluateBashPermission("git status", overlayTurn).allowed).toBe(true);
+    const ssh = evaluateBashPermission("ssh host uptime", overlayTurn);
+    expect(ssh.allowed).toBe(false);
+    expect(ssh.reason ?? "").not.toContain("não roda comandos de shell");
   });
 
   it("denies tools to a user-overlay sender without chat grants", async () => {
