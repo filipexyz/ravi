@@ -7,8 +7,9 @@
  * derived from them, the given email and role, exactly as `scripts/bootstrap-single-tenant.ts` does for the people the
  * installer created. Running it again for the same person changes nothing.
  * What it never does: link an identity by email, create anyone at sign-in, reactivate a removed member or a disabled
- * user, rewrite an existing person's subject, email, name or role, or touch a database holding another organization.
- * Any of those is refused and leaves the manifest as it was. Requires RAVI_AUTH_MODE=oidc, RAVI_SINGLE_TENANT_BOOTSTRAP=true
+ * user, rewrite an existing person's subject, email or role, or touch a database holding another organization. Any of
+ * those is refused and leaves the manifest as it was. A different name is refused only against the manifest; the
+ * database keeps the name it has. After a crash between the database and the file, run it again with the same values. Requires RAVI_AUTH_MODE=oidc, RAVI_SINGLE_TENANT_BOOTSTRAP=true
  * and DATABASE_URL, like the bootstrap.
  */
 import { readFile, writeFile } from "node:fs/promises";

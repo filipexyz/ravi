@@ -1,7 +1,9 @@
 /**
  * Single-tenant OIDC (`RAVI_AUTH_MODE=oidc`): a person signs in only after the installation's operator provisions their
  * identity by issuer and subject (`scripts/add-single-tenant-member.ts`, which runs the bootstrap). Invite links and
- * creating a user from an email cannot do that, so they are refused with these codes and this text. Client-safe: no imports.
+ * creating a user from an email cannot do that, so they are refused with these codes and this text (the API message reaches
+ * callers of the Console API; the CLI adapters return their generic error with the code in `details.reason`). Client-safe:
+ * no imports.
  */
 export const INVITES_MANAGED_BY_OPERATOR = "invites_managed_by_operator";
 export const MEMBERS_MANAGED_BY_OPERATOR = "members_managed_by_operator";

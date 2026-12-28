@@ -22,8 +22,9 @@
     are linked by issuer and subject only; an unverified email never opens a session.
   - `src/server/console/access/member-sessions.db.test.ts`: removal revokes the member's
     browser sessions, CLI sessions and approved CLI device logins, and adding them back
-    (from the settings, or with an invite issued before invites were refused in this mode)
-    restores none.
+    (through the settings service and API, or with an invite issued before invites were
+    refused in this mode) restores none. On this installation the members screen has no
+    form that adds a removed person back; that is done through the settings API.
   - `src/server/console/access/single-tenant-people.db.test.ts`: the operator command
     provisions a new person by subject and a re-run changes nothing; it refuses the same
     email under another subject, another role for an existing subject, a removed member, a
@@ -32,9 +33,12 @@
     and sharing a page with a new email are refused and create nothing; outside OIDC mode
     invites and adding by email work as before.
   - `src/lib/auth/oidc.test.ts`: the manifest gains a person once, never by email, and
-    never rewrites an existing subject's email or role.
-  User and organization suspension, bootstrap re-runs, logout replay and restart are covered
-  only by `scripts/test-oidc-store.ts`, which runs in no CI job.
+    never rewrites an existing subject's email or role, and a subject with whitespace at
+    either end is refused instead of trimmed.
+  User and organization suspension, bootstrap re-runs, logout replay and restart have no
+  test that runs in CI. `scripts/test-oidc-store.ts` was written for them, but it runs in no
+  job and installs an older schema (only migrations 0000 and 0071, without the role tables the
+  bootstrap needs now), so it is not evidence for them.
 - Real IdP acceptance: seeded owner and viewer sign in through Keycloak code flow,
   callback host matches canonical origin, Secure/HttpOnly/__Host cookies are set,
   no IdP tokens appear in client props/network payloads beyond the OIDC exchange.
@@ -42,9 +46,10 @@
 - After membership/user/org revocation, existing browser session and runtime
   issuer+subject resolver both refuse access. Login MUST NOT reactivate anything.
 - Removing a member revokes their browser sessions, CLI sessions and approved CLI
-  device logins in that organization, and adding them back (settings, or an invite
-  issued before invites were refused in this mode) restores none of those, while a
-  role change revokes nothing:
+  device logins in that organization, and adding them back (through the settings service
+  and API, or an invite issued before invites were refused in this mode) restores none
+  of those, while a role change revokes nothing. On this installation the members screen
+  has no form that adds a removed person back:
   `src/server/console/access/member-sessions.db.test.ts` (Console database tests).
   Not covered: MCP OAuth tokens of the member are not revoked on removal or
   re-admission (their use still requires an active membership).

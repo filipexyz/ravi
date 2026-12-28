@@ -8,8 +8,10 @@ import { oidcProvider, type OidcConfig } from "./oidc-config";
 /**
  * Applies a single-tenant manifest (`scripts/bootstrap-single-tenant.ts`, `scripts/add-single-tenant-member.ts`): the
  * organization, and for each person the user, the OIDC identity (issuer and subject) and the membership. Only creates.
- * An existing user, identity or membership must already match the manifest; nothing is overwritten, reassigned or
- * reactivated, and a database holding another organization is refused. Returns how many memberships it created.
+ * For what already exists it checks the user's email and status, that the identity belongs to that user, and the
+ * membership's status and role; the name is not compared (an existing user keeps theirs). Nothing is overwritten,
+ * reassigned or reactivated, and a database holding another organization is refused. Returns how many memberships it
+ * created.
  */
 export async function applyOidcBootstrap(
   manifest: OidcBootstrapManifest,

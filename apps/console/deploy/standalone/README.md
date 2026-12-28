@@ -123,8 +123,10 @@ the Console says so and points here. Sharing a page or a meeting with an email t
    `--role` is one of `owner`, `admin`, `developer`, `viewer` and `billing`, and `viewer` is the default. The command
    records the person in `secrets/bootstrap.json` and provisions only them, as the installer's bootstrap did for the owner.
    Running it again for the same person changes nothing. It refuses, and changes nothing, when the subject is already
-   there with another email, name or role, when the email belongs to another person, and when the person was removed
-   in the Console: it never links an account by email and never brings back someone who was removed.
+   in `secrets/bootstrap.json` with another email, name or role, when the email belongs to another person, and when
+   the person was removed in the Console: it never links an account by email and never brings back someone who was
+   removed. If it stopped after the database accepted the person but before the file was written, run it again with
+   exactly the same values.
 3. They sign in at `https://<address>/` and set their own password. Roles are changed and people are removed in the
    Console, under the organization's members.
 
@@ -319,7 +321,9 @@ These are facts about today, not promises.
   email are refused on this installation. An address that got a user without a sign-in before this (by a page or
   meeting shared with it) cannot be added by the command until that user is deleted; the command never takes it over.
   Running `install.sh` again after a removal or a role change in the Console stops at the `identity` step (see "Adding
-  people").
+  people"). The members screen has no action that adds a removed person back on this installation; an owner or admin
+  does it through the Console API (`POST /api/console/settings/members/upsert` with the person's email and role, from a
+  signed-in session).
 - **The IdP port serves an allowlist: the admin console and the `master` realm are not on it.** Caddy lets through
   `/realms/ravi/*`, `/resources/*`, `/js/*` and `/robots.txt` to Keycloak and answers 404 to everything else. It also
   answers 404, before it looks at the list, to a path written in a form that the proxy and the server behind it could read

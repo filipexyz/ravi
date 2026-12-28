@@ -61,6 +61,14 @@ describe("OIDC closed installation config and bootstrap", () => {
     expect(() => addOidcBootstrapUser(first.manifest, { ...person, role: "admin" }, config)).toThrow("not rewritten");
     expect(() => addOidcBootstrapUser(first.manifest, { ...person, email: "moved@example.test" }, config)).toThrow("not rewritten");
   });
+  test("the operator's subject is stored exactly: whitespace at either end is refused, never trimmed", () => {
+    const parsed = parseOidcBootstrap(manifest, config);
+    const person = { email: "exact@example.test", name: "Exact", role: "viewer" as const };
+    expect(() => addOidcBootstrapUser(parsed, { ...person, subject: " subject-9" }, config)).toThrow("whitespace");
+    expect(() => addOidcBootstrapUser(parsed, { ...person, subject: "subject-9 " }, config)).toThrow("whitespace");
+    const added = addOidcBootstrapUser(parsed, { ...person, subject: "subject-9" }, config);
+    expect(added.user).toMatchObject({ subject: "subject-9", id: oidcBootstrapUserId(config.issuer, "subject-9") });
+  });
 });
 
 describe("OIDC transactions and browser token", () => {

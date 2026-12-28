@@ -46,7 +46,11 @@ export function addOidcBootstrapUser(
   input: { subject: string; email: string; name: string; role: OidcBootstrapRole },
   expected: { issuer: string; organizationId: string },
 ): { manifest: OidcBootstrapManifest; added: boolean; user: OidcBootstrapManifest["users"][number] } {
-  const user = { id: oidcBootstrapUserId(manifest.issuer, input.subject.trim()), subject: input.subject.trim(),
+  // The subject is compared exactly at sign-in, so it is stored exactly as given; whitespace at either end is refused.
+  if (input.subject !== input.subject.trim()) {
+    throw new Error("The subject must not start or end with whitespace; copy it exactly as the IdP shows it.");
+  }
+  const user = { id: oidcBootstrapUserId(manifest.issuer, input.subject), subject: input.subject,
     email: input.email.trim().toLowerCase(), name: input.name.trim(), role: input.role };
   const bySubject = manifest.users.find((existing) => existing.subject === user.subject);
   if (bySubject) {
