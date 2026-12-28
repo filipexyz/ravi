@@ -177,6 +177,8 @@ export function interruptedContactAtClose(key: string, epoch: string, id?: strin
  */
 function nativeTaskOriginHolds(key: string, prompt: Partial<RuntimeLaunchPrompt> | undefined, run: Run | null) {
   const wake = prompt?._backgroundTask;
+  // A start whose execution could not be read proves nothing; it is never taken for a record that predates this rule.
+  if (wake?.originUnresolved) return false;
   if (!wake || wake.originAutomationRunId === undefined) return true;
   const originKey = wake.originSessionKey ?? key;
   const originRun = originKey === key ? run : runAtKey(originKey);

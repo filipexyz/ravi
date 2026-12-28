@@ -62,6 +62,11 @@ export interface NativeTaskOrigin {
   automationRunId: string | null;
   /** `finish`: a notificação chegou sem `task_started` visto; a origem é a do fim, não a do início. */
   capturedAt: "start" | "finish";
+  /**
+   * A leitura da execução falhou: a origem não é conhecida e o desfecho é recusado, nunca tratado como
+   * registro anterior a esta regra.
+   */
+  unresolved?: true;
 }
 
 /** Identidade da sessão que hospeda a task, sem a execução (lida do banco na hora). */
@@ -95,13 +100,15 @@ export function resolveNativeTaskOrigin(
   owner: NativeTaskOwner,
   capturedAt: NativeTaskOrigin["capturedAt"],
   readRun: (key: string) => { id: string } | null = runAtKey,
-): NativeTaskOrigin | undefined {
-  let automationRunId: string | null;
+): NativeTaskOrigin {
+  let automationRunId: string | null = null;
+  let unresolved = false;
   try {
     automationRunId = readRun(owner.sessionKey)?.id ?? null;
   } catch (error) {
+    // Sem prova da execução, o desfecho não pode passar por registro antigo: fica marcado e é recusado.
     log.warn("Could not read the automation execution of a native task", { sessionKey: owner.sessionKey, error });
-    return undefined;
+    unresolved = true;
   }
   return {
     sessionKey: owner.sessionKey,
@@ -111,6 +118,7 @@ export function resolveNativeTaskOrigin(
       : {}),
     automationRunId,
     capturedAt,
+    ...(unresolved ? { unresolved: true as const } : {}),
   };
 }
 
@@ -127,6 +135,11 @@ export interface NativeBackgroundTask {
 /** O pedaço da sessão de streaming que este módulo lê e escreve. */
 export interface BackgroundWorkHolder {
   pendingBackgroundTasks?: Map<string, NativeBackgroundTask>;
+  /**
+   * Tasks whose `task_updated` terminal already left the pending count, kept until their notification so the
+   * outcome carries the origin fixed at start, not one read at the end. Not pending work.
+   */
+  endedBackgroundTasks?: Map<string, NativeBackgroundTask>;
   /**
    * Avisos de background que a fila durável ainda não aceitou. A task já saiu de
    * `pendingBackgroundTasks` (o processo acabou), mas o desfecho ainda não chegou
@@ -156,6 +169,8 @@ export interface BackgroundWakeMeta {
    * consumer checks it against the run at `originSessionKey`, separately from the destination's own run.
    */
   originAutomationRunId?: string | null;
+  /** The origin's execution could not be read when the task started: the consumer refuses the outcome. */
+  originUnresolved?: true;
 }
 
 export type NativeBackgroundTaskStatus = "completed" | "failed" | "stopped" | "killed";
@@ -172,6 +187,7 @@ export type NativeBackgroundTaskObservation =
   | { kind: "ignored" };
 
 const TERMINAL_PATCH_STATUSES = new Set(["completed", "failed", "killed"]);
+const MAX_ENDED_BACKGROUND_TASKS = 64;
 
 /**
  * Lê um envelope cru do provider e atualiza as tasks abertas da sessão.
@@ -212,14 +228,25 @@ export function observeNativeBackgroundTaskEvent(
   if (event.subtype === "task_updated") {
     const patch = (event.patch ?? {}) as Record<string, unknown>;
     if (typeof patch.status === "string" && TERMINAL_PATCH_STATUSES.has(patch.status)) {
+      const ended = holder.pendingBackgroundTasks?.get(taskId);
       holder.pendingBackgroundTasks?.delete(taskId);
+      if (ended) {
+        holder.endedBackgroundTasks ??= new Map();
+        // Bounded: a notification that never comes must not grow this without limit.
+        if (holder.endedBackgroundTasks.size >= MAX_ENDED_BACKGROUND_TASKS) {
+          const oldest = holder.endedBackgroundTasks.keys().next().value;
+          if (oldest !== undefined) holder.endedBackgroundTasks.delete(oldest);
+        }
+        holder.endedBackgroundTasks.set(taskId, ended);
+      }
     }
     return { kind: "ignored" };
   }
 
   if (event.subtype === "task_notification") {
-    const known = holder.pendingBackgroundTasks?.get(taskId);
+    const known = holder.pendingBackgroundTasks?.get(taskId) ?? holder.endedBackgroundTasks?.get(taskId);
     holder.pendingBackgroundTasks?.delete(taskId);
+    holder.endedBackgroundTasks?.delete(taskId);
     const status = normalizeNotificationStatus(event.status);
     const lateOrigin = known ? undefined : resolveOrigin?.("finish");
     return {
@@ -339,7 +366,7 @@ export function buildBackgroundTaskLostPrompt(input: { tasks: NativeBackgroundTa
 
 function originGroupKey(origin: NativeTaskOrigin | undefined): string {
   if (!origin) return "none";
-  return JSON.stringify([origin.sessionKey, origin.ownerAgentId, origin.automationRunId]);
+  return JSON.stringify([origin.sessionKey, origin.ownerAgentId, origin.automationRunId, origin.unresolved === true]);
 }
 
 /**
@@ -373,6 +400,7 @@ export function nativeTaskWakeMeta(
           originSessionKey: origin.sessionKey,
           originAgentId: origin.ownerAgentId,
           originAutomationRunId: origin.automationRunId,
+          ...(origin.unresolved ? { originUnresolved: true as const } : {}),
         }
       : {}),
   };
@@ -399,7 +427,12 @@ export function originGuardedWakePublisher(
   return async (name, payload, options) => {
     const originKey = meta.originSessionKey;
     const current = originKey ? lookup(originKey) : null;
-    if (!current || current.name !== name || (meta.originAgentId && current.agentId !== meta.originAgentId))
+    // A session without a name is addressed by its key, as elsewhere in the dispatcher.
+    if (
+      !current ||
+      (current.name ?? originKey) !== name ||
+      (meta.originAgentId && current.agentId !== meta.originAgentId)
+    )
       throw Object.assign(new Error("Native task outcome destination changed owner"), {
         mayHaveRun: false,
         retryable: false,

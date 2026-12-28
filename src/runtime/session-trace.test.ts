@@ -646,6 +646,10 @@ describe("runtime session trace instrumentation", () => {
           },
           {
             type: "provider.raw",
+            rawEvent: { type: "system", subtype: "task_updated", task_id: "nt-1", patch: { status: "completed" } },
+          },
+          {
+            type: "provider.raw",
             rawEvent: { type: "system", subtype: "task_notification", task_id: "nt-1", status: "completed" },
           },
         ]),

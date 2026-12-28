@@ -54,6 +54,14 @@ export function taskOwnerAgentId(task: Pick<OpenBackgroundTask, "agentId" | "own
   return task.ownerAgentId ?? task.agentId;
 }
 
+/** Open tasks this owner reports: matched by the persisted owner, never by the fallback executor (B5 of #1500). */
+export function tasksOwnedBy<T extends Pick<OpenBackgroundTask, "agentId" | "ownerAgentId">>(
+  tasks: T[],
+  agentId: string | null,
+): T[] {
+  return tasks.filter((task) => taskOwnerAgentId(task) === agentId);
+}
+
 /** Tasks of one session split by origin execution, in order of first appearance: never one wake for two. */
 function groupByOrigin(tasks: OpenBackgroundTask[]): OpenBackgroundTask[][] {
   const groups = new Map<string, OpenBackgroundTask[]>();
@@ -187,6 +195,12 @@ export async function recoverLostBackgroundTasks(
     // One wake per origin execution: the consumer admits or fences each on its own origin (B2 of #1500).
     let woke = false;
     for (const group of groupByOrigin(sessionTasks)) {
+      // Each group is published after the previous one's await: recheck the owner, and use the current name.
+      const groupName = deps.resolveSessionName(group[0]);
+      if (!groupName) {
+        outcome.skipped.push({ sessionKey, reason: "session_missing" });
+        continue;
+      }
       const runId = group[0].automationRunId;
       const owner = taskOwnerAgentId(group[0]);
       const meta = {
@@ -198,26 +212,26 @@ export async function recoverLostBackgroundTasks(
       };
       try {
         await publishBackgroundWake(
-          sessionName,
+          groupName,
           buildRestartLostBackgroundTasksPrompt({ tasks: group, reason: input.reason }),
           meta,
           deps.publish,
-          { messageId: `${backgroundWakeMessageId(sessionName, meta)}:${input.restartEpoch}` },
+          { messageId: `${backgroundWakeMessageId(groupName, meta)}:${input.restartEpoch}` },
         );
       } catch (error) {
         // Not marked: the next boot sees the task still open and tries again.
         log.warn("Could not wake session for background task lost in restart", {
-          sessionName,
+          sessionName: groupName,
           taskIds: meta.taskIds,
           error: error instanceof Error ? error.message : String(error),
         });
         outcome.skipped.push({ sessionKey, reason: "publish_failed" });
         continue;
       }
-      deps.markReported({ tasks: group, sessionName, restartEpoch: input.restartEpoch, at: deps.now() });
+      deps.markReported({ tasks: group, sessionName: groupName, restartEpoch: input.restartEpoch, at: deps.now() });
+      if (!woke) outcome.woken.push(groupName);
       woke = true;
     }
-    if (woke) outcome.woken.push(sessionName);
   }
   return outcome;
 }
@@ -242,9 +256,10 @@ export function reportRestartTasks(
   const sessionName = owner?.name ?? journalName;
   const tasks = deps
     .listOpenTasks({ since: bootStartedAt - DEFAULT_RUNTIME_BACKGROUND_TASK_TTL_MS, before: bootStartedAt, sessionKey })
-    .filter((task) => taskOwnerAgentId(task) === agentId && !retained.has(task.taskId));
-  if (tasks.length)
-    deps.markReported({ tasks, sessionName, restartEpoch, at: deps.now(), reason: "reported_by_restart_turn" });
+    .filter((task) => !retained.has(task.taskId));
+  const owned = tasksOwnedBy(tasks, agentId);
+  if (owned.length)
+    deps.markReported({ tasks: owned, sessionName, restartEpoch, at: deps.now(), reason: "reported_by_restart_turn" });
 }
 
 /** The production store: `session_events` and the sessions table. */

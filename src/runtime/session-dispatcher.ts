@@ -1404,12 +1404,14 @@ export class RuntimeSessionDispatcher {
     if (!wake?.originSessionKey) return false;
     // The origin must still be the unexpired owner of this name: a rename, a reused name or an expiry since the
     // report was returned sends it back to the origin's native recovery (B29).
-    const owner = getSessionByName(sessionName);
     const origin = getUnexpiredSession(wake.originSessionKey);
+    // A session without a name is addressed by its key, as elsewhere in the dispatcher.
+    const owner =
+      getSessionByName(sessionName) ?? (origin && !origin.name && origin.sessionKey === sessionName ? origin : null);
     if (
       owner &&
       origin &&
-      origin.name === sessionName &&
+      (origin.name ?? origin.sessionKey) === sessionName &&
       owner.sessionKey === wake.originSessionKey &&
       (!wake.originAgentId || owner.agentId === wake.originAgentId) &&
       (!runtime ||

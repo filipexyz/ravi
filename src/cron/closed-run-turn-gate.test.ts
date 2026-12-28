@@ -3790,6 +3790,13 @@ describe("native task outcomes keep the execution of their origin (B2 and B5 of 
     return {
       /** The provider reports the task: the wake the host would publish, built by the same helpers. */
       async finish() {
+        // The provider ends the process first (`task_updated` terminal), then notifies: the real order.
+        bg.observeNativeBackgroundTaskEvent(
+          holder,
+          { type: "system", subtype: "task_updated", task_id: taskId, patch: { status: "completed" } },
+          2,
+          origin,
+        );
         const done = bg.observeNativeBackgroundTaskEvent(
           holder,
           { type: "system", subtype: "task_notification", task_id: taskId, status: "completed" },
@@ -4009,5 +4016,89 @@ describe("native task outcomes keep the execution of their origin (B2 and B5 of 
     expect(deps.resolveSessionName(open!)).toBe(name);
     reportRestartTasks(deps, bootStartedAt, key, "owner-a", "fallback-epoch", name, new Set());
     expect(deps.listOpenTasks({ since: 0, before: bootStartedAt, sessionKey: key })).toEqual([]);
+  });
+});
+
+describe("native task origin edge cases from review (B2 and B5 of #1500)", () => {
+  it("refuses an outcome whose origin execution could not be read at start", async () => {
+    const bg = await import("../runtime/background-work.js");
+    const { acceptsRunInput } = await import("../automation/run-admission.js");
+    const key = "agent:main:chat:visible:native-unread";
+    createParent(key, "main", "main-native-unread");
+    const origin = bg.resolveNativeTaskOrigin({ sessionKey: key, ownerAgentId: "main" }, "start", () => {
+      throw new Error("database is locked");
+    });
+    expect(origin.unresolved).toBeTrue();
+    const meta = bg.nativeTaskWakeMeta("native_task_finished", [{ taskId: "unread", startedAt: 1, origin }]);
+    expect(meta.originUnresolved).toBeTrue();
+    expect(acceptsRunInput(key, { prompt: "done", _backgroundTask: meta } as never)).toBeFalse();
+    // Control: the same wake without the unresolved mark is ordinary independent work on this key.
+    const { originUnresolved: _drop, ...resolved } = meta;
+    expect(acceptsRunInput(key, { prompt: "done", _backgroundTask: resolved } as never)).toBeTrue();
+  });
+
+  it("publishes to a session addressed by its key when it has no name", async () => {
+    const bg = await import("../runtime/background-work.js");
+    const key = "agent:main:chat:visible:native-nameless";
+    const sent: string[] = [];
+    const meta = { originSessionKey: key, originAgentId: "main" };
+    const publish = bg.originGuardedWakePublisher(
+      meta,
+      async (target) => {
+        sent.push(target);
+      },
+      () => ({ name: null, agentId: "main" }),
+    );
+    await publish(key, {});
+    expect(sent).toEqual([key]);
+    await expect(publish("some-other-name", {})).rejects.toMatchObject({ retryable: false, mayHaveRun: false });
+    expect(sent).toEqual([key]);
+  });
+
+  it("rechecks the owner before each origin group of a boot report", async () => {
+    const { getDb } = await import("../router/router-db.js");
+    const { recordSessionEvent } = await import("../session-trace/session-trace-db.js");
+    const { createStoreLostBackgroundTaskDeps, recoverLostBackgroundTasks } = await import(
+      "../runtime/restart-background-tasks.js"
+    );
+    const key = "agent:main:chat:visible:native-groups";
+    const name = "main-native-groups";
+    createParent(key, "main", name);
+    const bootStartedAt = Date.now();
+    for (const [taskId, automationRunId] of [
+      ["group-1", null],
+      ["group-2", undefined],
+    ] as const)
+      recordSessionEvent({
+        sessionKey: key,
+        sessionName: name,
+        agentId: "main",
+        eventType: "background_task.started",
+        eventGroup: "session",
+        timestamp: bootStartedAt - 1000,
+        payloadJson: { taskId, ...(automationRunId === undefined ? {} : { ownerAgentId: "main", automationRunId }) },
+      });
+    const published: string[][] = [];
+    const outcome = await recoverLostBackgroundTasks(
+      { restartEpoch: "native-groups", reason: "supervised_restart", bootStartedAt },
+      createStoreLostBackgroundTaskDeps(async (_name, payload) => {
+        published.push((payload._backgroundTask as { taskIds: string[] }).taskIds);
+        // The name changes owner while the first group is being sent.
+        getDb().query("UPDATE sessions SET agent_id='someone-else' WHERE session_key=?").run(key);
+      }),
+    );
+    expect(published).toEqual([["group-1"]]);
+    expect(outcome.skipped).toContainEqual({ sessionKey: key, reason: "session_missing" });
+  });
+
+  it("matches open tasks to the persisted owner, not the executor that recorded them", async () => {
+    const { tasksOwnedBy } = await import("../runtime/restart-background-tasks.js");
+    const tasks = [
+      { taskId: "fallback", agentId: "main", ownerAgentId: "owner-a" },
+      { taskId: "legacy", agentId: "owner-a" },
+      { taskId: "other", agentId: "main", ownerAgentId: "owner-b" },
+    ];
+    expect(tasksOwnedBy(tasks, "owner-a").map((task) => task.taskId)).toEqual(["fallback", "legacy"]);
+    expect(tasksOwnedBy(tasks, "main")).toEqual([]);
   });
 });
