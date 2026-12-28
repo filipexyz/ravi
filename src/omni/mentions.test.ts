@@ -41,7 +41,7 @@ describe("Omni mention preparation", () => {
   it("prefixes explicit mentions when the message has no placeholder", () => {
     const prepared = prepareOmniMentionMessage({
       text: "olha isso",
-      explicitTargets: ["Israel"],
+      explicitTargets: ["Pessoa"],
       participants,
     });
 
@@ -308,7 +308,7 @@ describe("explicit mention targets already written in the text", () => {
   it("does not repeat a placeholder for a target written as a name that the text already has", () => {
     const prepared = prepareOmniMentionMessage({
       text: "@Pessoa Exemplo olha isso",
-      explicitTargets: ["Israel"],
+      explicitTargets: ["Pessoa"],
       participants,
     });
 
