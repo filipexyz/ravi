@@ -26,7 +26,7 @@ With `--pages-domain` it also runs **Pages** (see [Pages](#pages)): the Pages ru
 small resolver. Pages is the only piece that needs DNS: one name per site, under the domain you give.
 
 Not here yet: Ravi Messages, the Cloudflare Workers, Omni and the channels that need it (WhatsApp), upgrades and
-removal. Backups and restore are below ([Backup and restore](#backup-and-restore)). See [Limits](#limits).
+removal. A verified backup is below ([Backup](#backup)); restoring it is not a command yet. See [Limits](#limits).
 
 ## Requirements
 
@@ -197,53 +197,35 @@ The choice is made once: a run that resumes keeps the domain the files were gene
 Port 9443 joins 443 and 8443 as a port only the people who administer the machine should reach; the store answers only
 signed requests and the bucket is never public (the installer checks that an unsigned request for the bucket is refused).
 
-## Backup and restore
+## Backup
 
 ```
 sudo ./deploy/standalone/backup.sh --out /root/ravi-standalone-backup.tar.gz
-sudo ./deploy/standalone/restore.sh --from /root/ravi-standalone-backup.tar.gz
 ```
 
-`backup.sh` stops the services, writes one archive (mode 0600) with `installation.json`, `installed.json`, `compose.json`,
-`config/`, `secrets/` and `data/` (the `console`, `workflow` and `keycloak` databases, Keycloak, and with Pages the store and
-the Pages runtime state), and starts the services again, also when writing fails. Its `backup.json` records the root, the
-address, the image reference of every service with its local image id, and the SHA-256 of every file; the SHA-256 of the
-archive goes to `<archive>.sha256`. The archive holds the secrets: keep it like `secrets/`. It does not hold `logs/` nor the
-Ravi daemon state of the invoking user (`~/.ravi`).
+Before anything stops, `backup.sh` checks that the installation holds what its profile needs: `installation.json`,
+`installed.json`, `compose.json`, `config/`, `secrets/` with the Console's `RAVI_AUTHORITY_SIGNING_KEY` and the Postgres and
+Keycloak env files and CA, the Postgres and Keycloak data, and with Pages the store, the Pages runtime state and their env
+files. Then it stops the services, writes one archive (mode 0600) with those files and `data/` (the `console`, `workflow`
+and `keycloak` databases, Keycloak, and with Pages the store and the Pages runtime state), and starts the services again,
+also when writing fails. A hard-linked file is archived under each of its names as a regular file. Its `backup.json`
+records the root, the address, for every service its image reference, the local id of that image and of the image its
+container ran, and the SHA-256 of every file. Before the archive gets its name, `backup.sh` reads it back
+(`verify-backup.py`): only files, directories and links, every name in the installation layout, every file with the
+recorded SHA-256 and none missing or extra, the same links and the same `backup.json`; an archive that does not match is
+not kept. The SHA-256 of the archive goes to `<archive>.sha256`. The archive holds the secrets: keep it like `secrets/`. It
+does not hold `logs/` nor the Ravi daemon state of the invoking user (`~/.ravi`). One backup or certificate renewal runs at a
+time on the host (a lock in `/run/ravi-standalone/`, a directory only root can open); a second one is refused before it changes anything.
 
-`restore.sh` puts an archive back onto the installation it was made from: the same absolute root, the same address (OIDC
-compares the issuer byte for byte), the same Pages domain, and the same image reference for every service, each one the
-same local image id as at backup time. Before it stops anything it checks all of that, the names and types of the archive,
-that it holds every file `backup.json` lists with the recorded SHA-256 and no other, and the archive against
-`<archive>.sha256` when that file is next to it. Then it stops the services, proves that no container of the installation
-is left, moves the current installation to `<root>.pre-restore-<time>-<id>` (never deleted) and the extracted copy into the
-root (mode 0700, with an empty `logs/`), raises the epoch of the authority documents of the restored database, and of any it creates later (with only
-Postgres up), so the Ravi daemons accept their older version, starts everything and checks that it answers. When a step
-after the swap fails, the restored files go to `<root>.failed-restore-<time>-<id>` and the previous installation is moved
-back and started; each move is checked, and a move that fails stops there and says where each copy is. If the restored
-Console had already been started, the previous database first gets an epoch above the restored one, so a daemon that read
-a restored document still accepts the previous installation's. The private CA of
-the archive becomes the one the host trusts. One backup, restore or certificate renewal runs at a time on the host
-(`/run/ravi-standalone.lock`); a second one is refused before it changes anything.
+**Restoring is not supported by a command yet.** The backup is verified as above; a restore that puts it back and keeps the
+Ravi daemons' authority documents valid is separate work.
 
-The end-to-end workflow proves it: after publishing a private page it takes a backup, removes `data/`, restores, and reads the
-same page with the owner's same login; it also runs every refusal above on an altered copy of the archive, a restore whose
-services do not start, and a backup and a restore while the lock is held, checking each time that the installation runs as
-before. The epoch is proven by `src/server/console/authority/authority.db.test.ts` against a real database.
-
-Not guaranteed:
-
-- A restore onto another host. It needs the same root, address and image ids, which only a host that was itself restored
-  or cloned has; installing anew with the same arguments gives new secrets, and is not proven.
-- An image whose local id changed without its content changing (rebuilt locally) is refused, as if it were another image.
-- The epoch floor is the highest of: the epoch the installation served just before the restore (when its database
-  answers), the current Unix time in minutes, and the host mark `/var/lib/ravi-standalone/authority-epoch-high` that every
-  restore writes before a Console may serve its epoch. If that mark is deleted, a host clock set back, together with a
-  database that does not answer, can give an epoch no higher than the one a daemon holds; that daemon then keeps refusing
-  the document.
-- The archive is trusted as root's own file: `backup.json` is checked only against the files, and an archive crafted to
-  match itself is not detected unless `<archive>.sha256` is kept elsewhere.
-- Disk space: the restore extracts a full copy next to the root before it swaps.
+The end-to-end workflow proves the backup on a fresh installation with Pages (`e2e/backup.sh`): the archive's mode, its
+`.sha256`, `backup.json` with every service, a hard link archived under both names, `config/` and `secrets/` equal to the
+installation's; the refusals of an existing archive or `.sha256`, a missing directory, a destination inside the root,
+another installation in the host record and an installation missing a file its profile needs, each time with the same
+containers running; a second backup and a certificate renewal refused while a backup runs; and a tar that leaves a file
+out, whose archive is refused and not kept. After it, the private page published before opens with the owner's same login.
 
 ## Why the address is made local
 
@@ -293,7 +275,7 @@ without spending retries on the queued reports. To turn it on, add `RAVI_BUG_TRI
 ```
 python3 -m unittest discover -s deploy/standalone -p 'test_*.py'
 node --test deploy/standalone/scheduler.check.mjs
-shellcheck -x deploy/standalone/install.sh deploy/standalone/bundle.sh deploy/standalone/renew-tls.sh deploy/standalone/backup.sh deploy/standalone/restore.sh deploy/standalone/e2e/backup-restore.sh
+shellcheck -x deploy/standalone/install.sh deploy/standalone/bundle.sh deploy/standalone/renew-tls.sh deploy/standalone/backup.sh deploy/standalone/e2e/backup.sh
 ```
 
 `.github/workflows/standalone-e2e.yml` runs them, and the installer with Pages on a clean runner. `ci.yml` calls it, and
@@ -302,7 +284,7 @@ TEST-NET address, proves the store and the capture browser are reachable only by
 containers off from the internet, signs in through the browser flows of `e2e/flows.mjs`, links the CLI of the checkout,
 publishes a private page, reads it back, takes a thumbnail capture of it, creates a base with a row and reads it back,
 runs the Bases job through the scheduler, renews the server certificate, reading the page with the CLI before and
-after the proxy restarts, then takes a backup, removes `data/`, restores and reads the page again. It installs with
+after the proxy restarts, then takes a verified backup and reads the page again. It installs with
 `--skip-ravi`, so the daemon
 bring-up is not part of that run.
 
@@ -327,8 +309,8 @@ These are facts about today, not promises.
   Bun, which runs the Ravi CLI, rejects any chain with an IP name constraint, so the CLI could not log in. What stays
   open is a certificate for an IP address, which matters only for an HTTPS service reached by a literal IP. The key
   stays in `secrets/tls/ca.key`, readable by root only.
-- **Upgrades and rollback** are not proven. Backup and restore are (see [Backup and restore](#backup-and-restore)); the
-  service stops while the archive is written, and the daemon state in `~/.ravi` is not in it.
+- **Upgrades, rollback and restore** are not proven. The backup is (see [Backup](#backup)); the services stop while the
+  archive is written, and the daemon state in `~/.ravi` is not in it.
 - **Single tenant, and one installation per host.** One organization, one owner. The Compose project, ports 443 and 8443 (and 9443),
   the address unit and the Ravi processes belong to the host, so `/etc/ravi-standalone-root` names the one directory
   that owns them, and an installer started with another `--root` is refused before it changes anything. Inviting others

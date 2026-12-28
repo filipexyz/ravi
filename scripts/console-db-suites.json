@@ -62,7 +62,7 @@
     "casesWithoutQueries": []
   },
   "apps/console/src/server/console/authority/authority.db.test.ts": {
-    "cases": 11,
+    "cases": 9,
     "casesWithoutQueries": []
   },
   "apps/console/src/server/console/authorization/role-admin.db.test.ts": {

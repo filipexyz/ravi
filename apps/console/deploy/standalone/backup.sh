@@ -3,21 +3,22 @@
 #
 #   sudo ./deploy/standalone/backup.sh --out /root/ravi-standalone-backup.tar.gz [--root /opt/ravi-standalone]
 #
+# Before anything stops it checks that the installation holds what its profile needs (the files, config/, secrets/ with the
+# Console's authority signing key, the Postgres and Keycloak data, and with Pages the store and the Pages runtime state).
 # The services stop while the archive is written, so the databases on disk are consistent, and start again after it, also
-# when writing fails. The archive holds the installation files, config/, secrets/ and data/ (Postgres with the console,
-# workflow and keycloak databases, Keycloak, and with Pages the store and the Pages runtime state), and backup.json: the
-# root, the address, the image of every service (its reference and the local image id) and the SHA-256 of every file it
-# holds, which restore.sh checks before it stops anything. It holds secrets: it is written with mode 0600 and must be kept
-# like secrets/. It does not hold logs/ nor the Ravi daemon state of the invoking user (~/.ravi). restore.sh puts it back.
+# when writing fails. The archive holds those files and backup.json: the root, the address, for every service its image
+# reference, the local id of that image and of the image its container ran, and the SHA-256 of every file. Before it says
+# the backup is done it reads the archive back and checks every entry against backup.json. It holds secrets: it is written
+# with mode 0600 and must be kept like secrets/. It does not hold logs/ nor the Ravi daemon state of the invoking user
+# (~/.ravi). Restoring it is not a command yet: see README, Backup.
 set -euo pipefail
 
 ROOT=/opt/ravi-standalone
 OUT=""
 PROJECT=ravi-standalone
 HOST_RECORD=/etc/ravi-standalone-root
-# One backup, restore or certificate renewal at a time on this host. Outside the installation, which a restore moves.
-HOST_LOCK=/run/ravi-standalone.lock
 FORMAT=2
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONTENTS=(installation.json installed.json compose.json config secrets data)
 
 usage() {
@@ -62,35 +63,63 @@ case "$OUT" in /*) ;; *) OUT="$PWD/$OUT" ;; esac
 if [ -e "$HOST_RECORD" ] && [ "$(canonical_root "$(cat "$HOST_RECORD")")" != "$ROOT" ]; then
   fail "this host's installation is $(cat "$HOST_RECORD"), not $ROOT. Nothing was changed."
 fi
-[ ! -e "$OUT" ] || fail "$OUT already exists. Nothing was changed."
-[ ! -e "$OUT.sha256" ] || fail "$OUT.sha256 already exists. Nothing was changed."
+# -L too: a dangling link is not an existing file to -e, and root would write through it.
+if [ -e "$OUT" ] || [ -L "$OUT" ]; then fail "$OUT already exists. Nothing was changed."; fi
+if [ -e "$OUT.sha256" ] || [ -L "$OUT.sha256" ]; then fail "$OUT.sha256 already exists. Nothing was changed."; fi
 OUT_DIR="$(dirname "$OUT")"
 [ -d "$OUT_DIR" ] || fail "the directory of --out ($OUT_DIR) does not exist. Nothing was changed."
 # Compared after resolving links and `..`: the archive holds every secret and must not land inside the installation.
 REAL_ROOT="$(realpath -e "$ROOT")"
 REAL_OUT_DIR="$(realpath -e "$OUT_DIR")"
 case "$REAL_OUT_DIR/" in "$REAL_ROOT"/*) fail "--out must be outside $ROOT. Nothing was changed." ;; esac
+# What the installation's profile needs, checked before anything stops: a backup without one of these would not bring the
+# installation back.
 for item in "${CONTENTS[@]}"; do
   [ -e "$ROOT/$item" ] || fail "$ROOT/$item is missing. Nothing was changed."
 done
+PAGES_DOMAIN="$(python3 -I -c 'import json,sys; print((json.load(open(sys.argv[1])).get("pages") or {}).get("domain") or "")' "$ROOT/installed.json")" \
+  || fail "$ROOT/installed.json cannot be read. Nothing was changed."
+REQUIRED=(secrets/console.env secrets/postgres.env secrets/keycloak.env secrets/tls/ca.crt data/postgres/PG_VERSION data/keycloak)
+[ -z "$PAGES_DOMAIN" ] || REQUIRED+=(data/pages/runtime.sqlite data/s3 secrets/pages.env secrets/s3.env)
+for item in "${REQUIRED[@]}"; do
+  [ -e "$ROOT/$item" ] || fail "$ROOT/$item is missing; this installation needs it. Nothing was changed."
+done
+grep -Eq '^RAVI_AUTHORITY_SIGNING_KEY=.+' "$ROOT/secrets/console.env" \
+  || fail "$ROOT/secrets/console.env holds no RAVI_AUTHORITY_SIGNING_KEY; this installation needs it. Nothing was changed."
 
-exec 9>"$HOST_LOCK"
-flock -n 9 || fail "another backup, restore or certificate renewal is running on this host. Nothing was changed."
+# take_host_lock: the lock lives in a directory only root can open, so no other user can hold it and stall a backup or a
+# renewal. Exclusive and without waiting: a second operation is refused before it changes anything.
+take_host_lock() {
+  install -d -m 0700 /run/ravi-standalone || fail "could not create /run/ravi-standalone. Nothing was changed."
+  [ "$(stat -c '%u %a' /run/ravi-standalone)" = "0 700" ] || fail "/run/ravi-standalone is not root's own 0700 directory. Nothing was changed."
+  exec 9>/run/ravi-standalone/lock
+  flock -n 9 || fail "another backup or certificate renewal is running on this host. Nothing was changed."
+}
+# One backup or certificate renewal at a time on this host, outside the installation directory.
+take_host_lock
 
 compose() { docker compose -p "$PROJECT" -f "$ROOT/compose.json" "$@"; }
 
-# The local id of every image compose.json runs, read while the services still run: restore.sh refuses a host whose
-# images under the same references are other images.
-IMAGES="$(python3 -I -c 'import json,sys; print("\n".join(sorted({s["image"] for s in json.load(open(sys.argv[1]))["services"].values()})))' "$ROOT/compose.json")"
+# For every service of compose.json: its image reference, the local id of that image, and the id of the image its container
+# ran (empty when no container exists), read while the services still run.
+SERVICES="$(python3 -I -c 'import json,sys; [print(n + "\t" + s["image"]) for n, s in sorted(json.load(open(sys.argv[1]))["services"].items())]' "$ROOT/compose.json")" \
+  || fail "$ROOT/compose.json cannot be read. Nothing was changed."
 WORK="$(mktemp -d)"
-: >"$WORK/image-ids"
-while IFS= read -r image; do
-  [ -n "$image" ] || continue
-  id="$(docker image inspect --format '{{.Id}}' "$image" 2>/dev/null)" || fail "the image $image is not on this host. Nothing was changed."
-  printf '%s\t%s\n' "$image" "$id" >>"$WORK/image-ids"
-done <<<"$IMAGES"
+trap 'rm -rf "$WORK"' EXIT
+: >"$WORK/services"
+while IFS=$'\t' read -r service image; do
+  [ -n "$service" ] || continue
+  id="$(docker image inspect --format '{{.Id}}' "$image" 2>/dev/null)" || fail "the image $image of $service is not on this host. Nothing was changed."
+  container="$(compose ps -aq "$service")" || fail "Docker did not list the container of $service. Nothing was changed."
+  ran=""
+  if [ -n "$container" ]; then
+    ran="$(docker inspect --format '{{.Image}}' "$container")" || fail "Docker did not describe the container of $service. Nothing was changed."
+  fi
+  printf '%s\t%s\t%s\t%s\n' "$service" "$image" "$id" "$ran" >>"$WORK/services"
+done <<<"$SERVICES"
 
 TMP_OUT="$(mktemp "$OUT_DIR/.ravi-standalone-backup.XXXXXX")"
+TMP_SUM="$(mktemp "$OUT_DIR/.ravi-standalone-backup-sum.XXXXXX")"
 STOPPED=0
 cleanup() {
   local status=$?
@@ -101,7 +130,7 @@ cleanup() {
     compose up -d --wait --wait-timeout 420 || printf 'backup.sh: the services did not come back; run: docker compose -p %s -f %s/compose.json up -d\n' "$PROJECT" "$ROOT" >&2
   fi
   rm -rf "$WORK"
-  rm -f "$TMP_OUT"
+  rm -f "$TMP_OUT" "$TMP_SUM"
   exit "$status"
 }
 trap cleanup EXIT
@@ -112,11 +141,16 @@ compose stop
 
 # Read with the services stopped, so the hashes are those of the files the archive holds.
 log "hashing the files of $ROOT"
-python3 -I - "$ROOT" "$WORK/backup.json" "$FORMAT" "$WORK/image-ids" "${CONTENTS[@]}" <<'PY'
+python3 -I - "$ROOT" "$WORK/backup.json" "$FORMAT" "$WORK/services" "${CONTENTS[@]}" <<'PY'
 import datetime, hashlib, json, os, stat, sys
-root, out, fmt, image_ids, contents = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4], sys.argv[5:]
+root, out, fmt, services_file, contents = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4], sys.argv[5:]
 installed = json.load(open(os.path.join(root, "installed.json")))
-images = dict(line.rstrip("\n").split("\t", 1) for line in open(image_ids) if line.strip())
+services = {}
+for line in open(services_file):
+    if not line.strip():
+        continue
+    name, image, image_id, ran = line.rstrip("\n").split("\t")
+    services[name] = {"image": image, "imageId": image_id, "containerImageId": ran or None}
 files, links = {}, {}
 def add(rel):
     path = os.path.join(root, rel)
@@ -133,7 +167,7 @@ def add(rel):
         for name in sorted(os.listdir(path)):
             add(os.path.join(rel, name))
     else:
-        sys.exit(f"backup.sh: {path} is neither a file, a directory nor a link; the archive would not restore it")
+        sys.exit(f"backup.sh: {path} is neither a file, a directory nor a link; the archive would not hold it")
 for item in contents:
     add(item)
 manifest = {
@@ -146,7 +180,7 @@ manifest = {
     "consoleImage": installed.get("consoleImage"),
     "pagesDomain": (installed.get("pages") or {}).get("domain"),
     "pagesImage": (installed.get("pages") or {}).get("image"),
-    "images": images,
+    "services": services,
     "contents": contents,
     "files": files,
     "links": links,
@@ -156,14 +190,25 @@ PY
 
 log "writing $OUT"
 chmod 600 "$TMP_OUT"
-# --hard-dereference: a hard-linked file is archived under each of its names as a regular file, which restore.sh accepts.
+# --hard-dereference: a hard-linked file is archived under each of its names as a regular file.
 tar --numeric-owner --hard-dereference -czpf "$TMP_OUT" -C "$WORK" backup.json -C "$ROOT" "${CONTENTS[@]}"
-SUM="$(sha256sum "$TMP_OUT" | cut -d' ' -f1)"
-mv "$TMP_OUT" "$OUT"
-printf '%s  %s\n' "$SUM" "$(basename "$OUT")" >"$OUT.sha256"
 
 log "starting the services again"
 compose up -d --wait --wait-timeout 420
 STOPPED=0
+
+# The archive read back before it gets its name: only files, directories and links, every name in the layout, every file
+# with the SHA-256 backup.json records and no other, the same links, and the same backup.json.
+log "checking the archive against backup.json"
+python3 -I "$HERE/verify-backup.py" "$TMP_OUT" "$WORK/backup.json" || fail "the archive does not match what was backed up; nothing was kept at $OUT."
+SUM="$(sha256sum "$TMP_OUT" | cut -d' ' -f1)"
+# Never through a name another user planted meanwhile: both files are renamed into place only if the name is still free.
+printf '%s  %s\n' "$SUM" "$(basename "$OUT")" >"$TMP_SUM"
+mv -T -n "$TMP_OUT" "$OUT" || true
+if [ -e "$TMP_OUT" ] || [ ! -f "$OUT" ] || [ -L "$OUT" ]; then fail "$OUT appeared while the backup ran; the archive was not kept."; fi
+TMP_OUT=""
+mv -T -n "$TMP_SUM" "$OUT.sha256" || true
+if [ -e "$TMP_SUM" ] || [ -L "$OUT.sha256" ]; then fail "$OUT.sha256 appeared while the backup ran; the archive is $OUT, its SHA-256 $SUM."; fi
+TMP_SUM=""
 
 printf '\nBackup: %s\nSHA-256: %s (also in %s.sha256)\nIt holds secrets: keep it like %s/secrets.\n' "$OUT" "$SUM" "$OUT" "$ROOT"
