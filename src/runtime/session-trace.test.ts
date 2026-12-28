@@ -673,6 +673,49 @@ describe("runtime session trace instrumentation", () => {
     });
   });
 
+  it("records an unread start origin so a restart still refuses it (B2 of #1500)", async () => {
+    getDb().query("UPDATE sessions SET name=? WHERE session_key=?").run(SESSION_NAME, SESSION_KEY);
+    const stream = await import("../omni/session-stream.js");
+    const published: Array<Record<string, unknown>> = [];
+    const publish = spyOn(stream, "publishSessionPrompt").mockImplementation(async (_name, payload) => {
+      published.push(payload as Record<string, unknown>);
+    });
+    const streaming = makeStreamingSession();
+    seedAdapterTrace(streaming, "turn-native-unread");
+    const rawTerminal = { type: "result", subtype: "success" };
+    // The execution lookup fails while the task starts: its origin cannot be read.
+    getDb().run("ALTER TABLE automation_child_runs RENAME TO automation_child_runs_hidden");
+    try {
+      await runTraceLoop(
+        streaming,
+        makeRuntimeSession([
+          { type: "provider.raw", rawEvent: { type: "system", subtype: "task_started", task_id: "nt-unread" } },
+          { type: "provider.raw", rawEvent: rawTerminal },
+          {
+            type: "turn.complete",
+            providerSessionId: "provider-after",
+            usage: { inputTokens: 1, outputTokens: 1 },
+            rawEvent: rawTerminal,
+          },
+          {
+            type: "provider.raw",
+            rawEvent: { type: "system", subtype: "task_notification", task_id: "nt-unread", status: "completed" },
+          },
+        ]),
+      );
+      for (let i = 0; i < 50 && published.length === 0; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+    } finally {
+      getDb().run("ALTER TABLE automation_child_runs_hidden RENAME TO automation_child_runs");
+      publish.mockRestore();
+    }
+    const started = listSessionEventsForTest(SESSION_KEY).find(
+      (event) => event.eventType === "background_task.started",
+    );
+    expect(started?.payloadJson).toMatchObject({ taskId: "nt-unread", automationRunId: null, originUnresolved: true });
+    expect(published).toHaveLength(1);
+    expect(published[0]!._backgroundTask).toMatchObject({ taskIds: ["nt-unread"], originUnresolved: true });
+  });
+
   it("only records provider activity for the current runtime owner", async () => {
     const old = makeStreamingSession();
     seedAdapterTrace(old, "turn-old-signal");
