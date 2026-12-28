@@ -220,7 +220,7 @@ export async function planObjects(
         "A shared remote ancestor is required; initial repository publication is unsupported.",
       );
     for (const role of ["author", "committer"] as const) {
-      const email = parsed.payload[role].email;
+      const email = (parsed.payload[role] as { email: string }).email;
       if (!REAL_EMAIL.test(email))
         throw prError(
           "COMMIT_IDENTITY_INVALID",
