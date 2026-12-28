@@ -275,8 +275,9 @@ shellcheck -x deploy/standalone/install.sh deploy/standalone/bundle.sh deploy/st
 its Quality Gate requires it, when a change touches what the install depends on. It builds both images, installs at a
 TEST-NET address, proves the store and the capture browser are reachable only by the services that need them, cuts the
 containers off from the internet, signs in through the browser flows of `e2e/flows.mjs`, links the CLI of the checkout,
-publishes a private page, reads it back, takes a thumbnail capture of it, then takes a backup, removes `data/`, restores
-and reads the page again. It installs with `--skip-ravi`, so the daemon
+publishes a private page, reads it back, takes a thumbnail capture of it, creates a base with a row and reads it back,
+runs the Bases job through the scheduler, then takes a backup, removes `data/`, restores and reads the page again. It
+installs with `--skip-ravi`, so the daemon
 bring-up is not part of that run.
 
 ## Limits
