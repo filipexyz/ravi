@@ -880,6 +880,16 @@ describe("verified Git Data API publication", () => {
   });
 });
 
+describe("commit identity guard", () => {
+  it("refuses a commit whose e-mail has no real domain, before any remote write", async () => {
+    f = publicationFixture();
+    f.git(["-c", "user.name=r", "-c", "user.email=r@x", "commit", "--allow-empty", "-m", "bad identity"]);
+    f.calls.length = 0;
+    await expect(publish()).rejects.toMatchObject({ code: "COMMIT_IDENTITY_INVALID" });
+    expect(f.calls.filter((c) => c.method !== "GET")).toHaveLength(0);
+  });
+});
+
 describe("publication recovery copy", () => {
   const generic = publicationRecoveryAction("SOMETHING_NEW");
 
@@ -900,6 +910,7 @@ describe("publication recovery copy", () => {
         "LOCAL_HEAD_CHANGED",
         "PUBLICATION_LIMIT",
         "GIT_FORMAT_UNSUPPORTED",
+        "COMMIT_IDENTITY_INVALID",
         "PUBLICATION_BUSY",
         "RUNTIME_CONTEXT_INACTIVE",
         "PUBLICATION_RESPONSE_TOO_LARGE",

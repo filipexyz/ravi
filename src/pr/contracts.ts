@@ -157,6 +157,10 @@ const PUBLICATION_RECOVERY_ACTIONS: ReadonlyMap<string, string> = new Map([
     "Publish a branch without the unsupported git feature (signed or nonstandard commits, new submodules, LFS, SHA-256).",
   ],
   [
+    "COMMIT_IDENTITY_INVALID",
+    "Recommit with the verified operator identity per command (git -c user.name=... -c user.email=...); never run git config user.* in a shared checkout.",
+  ],
+  [
     "PUBLICATION_BUSY",
     "Wait for the other publication of this branch to finish, then rerun with the same --expect-sha.",
   ],
@@ -241,6 +245,8 @@ export function publicationFailureHeadline(code: string, details: Record<string,
       return "The branch exceeds a publication limit (commits, objects or bytes).";
     case "GIT_FORMAT_UNSUPPORTED":
       return "The branch uses a git format pr publish does not support.";
+    case "COMMIT_IDENTITY_INVALID":
+      return "A commit to publish has an author or committer e-mail without a real domain (for example r@x), so pr publish did not start.";
     case "PR_CONFLICT":
       return "An existing PR for this branch does not fit this publication; there is no automatic retarget or reopen.";
     case "PUBLICATION_BUSY":

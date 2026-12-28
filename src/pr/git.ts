@@ -114,6 +114,8 @@ export class LocalGit {
   }
 }
 
+const REAL_EMAIL = /^[^@\s<>]+@[^@\s<>.]+(\.[^@\s<>.]+)+$/;
+
 function person(line: string) {
   const match = /^(.*) <([^<>\n]+)> (-?\d+) ([+-])(\d{2})(\d{2})$/.exec(line);
   if (!match || !match[1] || Number(match[5]) > 23 || Number(match[6]) > 59)
@@ -217,6 +219,15 @@ export async function planObjects(
         "LOCAL_HISTORY_INCOMPLETE",
         "A shared remote ancestor is required; initial repository publication is unsupported.",
       );
+    for (const role of ["author", "committer"] as const) {
+      const email = parsed.payload[role].email;
+      if (!REAL_EMAIL.test(email))
+        throw prError(
+          "COMMIT_IDENTITY_INVALID",
+          `Commit ${sha.slice(0, 12)} has ${role} e-mail "${email}", which has no real domain; recommit with the operator identity.`,
+          { sha, role },
+        );
+    }
     for (const parent of parsed.parents) await walkCommit(parent);
     commits.push({ sha, bytes, parsed });
     if (commits.length > LIMITS.commits)
