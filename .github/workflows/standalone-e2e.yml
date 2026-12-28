@@ -50,7 +50,7 @@ jobs:
         run: node --test deploy/standalone/scheduler.check.mjs
       - name: Shell checks
         working-directory: apps/console
-        run: shellcheck -x deploy/standalone/install.sh deploy/standalone/bundle.sh
+        run: shellcheck -x deploy/standalone/install.sh deploy/standalone/bundle.sh deploy/standalone/renew-tls.sh
 
   e2e:
     name: Standalone E2E with Pages
@@ -337,6 +337,30 @@ jobs:
             console.log(JSON.stringify(result));
           ' | tee "$RUNNER_TEMP/evidence/pages-capture.json"
           jq -e '(.capture.status == "ready") and ((.capture.images // []) | length >= 1)' "$RUNNER_TEMP/evidence/pages-capture.json"
+
+      - name: tls-renew
+        run: |
+          set -euo pipefail
+          export NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/ravi-standalone.crt
+          export RAVI_STATE_DIR="$RUNNER_TEMP/ravi-state"
+          ravi() { bun "$GITHUB_WORKSPACE/src/cli/index.ts" "$@"; }
+          ca="$NODE_EXTRA_CA_CERTS"
+          served() { openssl s_client -connect "$ADDRESS:443" -CAfile "$ca" </dev/null 2>/dev/null | openssl x509 -noout "$@"; }
+          before_serial="$(served -serial)"
+          before_key="$(served -pubkey | openssl pkey -pubin -outform der | sha256sum)"
+          # A fresh certificate has about 397 days left: a run without --force changes nothing.
+          sudo "$MACHINE/deploy/standalone/renew-tls.sh" --root "$ROOT" | tee "$RUNNER_TEMP/renew-noop.txt"
+          grep -q 'nothing to do' "$RUNNER_TEMP/renew-noop.txt"
+          test "$(served -serial)" = "$before_serial"
+          # Forced: a new certificate, same key and names, served by the proxy after its restart.
+          sudo "$MACHINE/deploy/standalone/renew-tls.sh" --root "$ROOT" --force
+          test "$(served -serial)" != "$before_serial"
+          test "$(served -pubkey | openssl pkey -pubin -outform der | sha256sum)" = "$before_key"
+          served -ext subjectAltName | grep -q "IP Address:$ADDRESS"
+          # Clients that trust the CA keep working: the Console, and the owner's CLI reading the private page.
+          code="$(curl -sS -o /dev/null -w '%{http_code}' --cacert "$ca" "https://$ADDRESS/login")"
+          case "$code" in 200 | 302 | 303 | 307 | 308) ;; *) echo "console /login -> $code"; exit 1 ;; esac
+          ravi pages read "$PAGE_URL" --custom-domain --console "https://$ADDRESS" --json | grep -q "$PAGE_MARKER"
 
       - name: Collect evidence
         if: always()

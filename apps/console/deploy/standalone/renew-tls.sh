@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# Renew the server certificate of a standalone installation before it expires:
+#
+#   sudo ./deploy/standalone/renew-tls.sh [--root /opt/ravi-standalone] [--within-days 30] [--force]
+#
+# The installer signs a 397-day server certificate with the private CA of the installation. This script signs a new one
+# for the same names, with the same key, when fewer than --within-days days are left (or always, with --force), puts it in
+# place and restarts the proxy, which reads the certificate only when it starts. The key is kept on purpose: the capture
+# browser pins it (RAVI_PAGES_BROWSER_TLS_SPKI), so a new key would break Pages captures until the environment changed.
+# The CA is not renewed here (it is valid for 10 years). Nothing changes when the certificate is still valid for longer.
+# A run that cannot sign or check the new certificate leaves the current one in place.
+set -euo pipefail
+
+ROOT=/opt/ravi-standalone
+WITHIN_DAYS=30
+FORCE=0
+PROJECT=ravi-standalone
+HOST_RECORD=/etc/ravi-standalone-root
+DAYS=397
+
+usage() {
+  cat <<'EOF'
+Usage: sudo ./deploy/standalone/renew-tls.sh [--root <dir>] [--within-days <n>] [--force]
+
+  --root <dir>         Installation directory (default: /opt/ravi-standalone)
+  --within-days <n>    Renew when fewer than n days are left (default: 30)
+  --force              Renew now, however many days are left
+EOF
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --root) ROOT="${2:?--root needs a value}"; shift 2 ;;
+    --within-days) WITHIN_DAYS="${2:?--within-days needs a value}"; shift 2 ;;
+    --force) FORCE=1; shift ;;
+    -h | --help) usage; exit 0 ;;
+    *) printf 'renew-tls.sh: unknown argument: %s\n' "$1" >&2; usage >&2; exit 2 ;;
+  esac
+done
+
+log() { printf '==> %s\n' "$*"; }
+fail() { printf 'renew-tls.sh: %s\n' "$*" >&2; exit 1; }
+
+[ "$(id -u)" -eq 0 ] || fail "run as root (sudo ./deploy/standalone/renew-tls.sh ...)"
+[ "$(uname -s)" = Linux ] || fail "Linux only"
+case "$ROOT" in /*) ;; *) fail "--root must be an absolute path" ;; esac
+case "$WITHIN_DAYS" in '' | *[!0-9]*) fail "--within-days must be a whole number of days" ;; esac
+[ -e "$ROOT/installed.json" ] || fail "$ROOT holds no finished installation. Nothing was changed."
+if [ -e "$HOST_RECORD" ] && [ "$(cat "$HOST_RECORD")" != "$ROOT" ]; then
+  fail "this host's installation is $(cat "$HOST_RECORD"), not $ROOT. Nothing was changed."
+fi
+TLS="$ROOT/secrets/tls"
+for file in ca.crt ca.key server.crt server.key openssl.cnf; do
+  [ -f "$TLS/$file" ] || fail "$TLS/$file is missing. Nothing was changed."
+done
+
+ADDRESS="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["address"])' "$ROOT/installed.json")"
+
+if [ "$FORCE" -eq 0 ] && openssl x509 -checkend "$((WITHIN_DAYS * 86400))" -noout -in "$TLS/server.crt" >/dev/null; then
+  log "the server certificate is valid for more than $WITHIN_DAYS days ($(openssl x509 -enddate -noout -in "$TLS/server.crt")); nothing to do"
+  exit 0
+fi
+
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+log "signing a new server certificate for ${DAYS} days"
+# Same key, same names and extensions (openssl.cnf is the one the installer wrote), same CA.
+openssl req -new -key "$TLS/server.key" -out "$WORK/server.csr" -subj "/O=Ravi Standalone"
+openssl x509 -req -in "$WORK/server.csr" -CA "$TLS/ca.crt" -CAkey "$TLS/ca.key" -CAserial "$WORK/ca.srl" -CAcreateserial \
+  -out "$WORK/server.crt" -days "$DAYS" -sha256 -extfile "$TLS/openssl.cnf" -extensions leaf 2>/dev/null
+
+# The new certificate must chain to the CA, carry the same names and the same key, before it replaces the current one.
+openssl verify -CAfile "$TLS/ca.crt" "$WORK/server.crt" >/dev/null || fail "the new certificate does not verify against the CA. Nothing was changed."
+san() { openssl x509 -in "$1" -noout -ext subjectAltName 2>/dev/null | tail -n +2 | tr -d ' '; }
+[ "$(san "$WORK/server.crt")" = "$(san "$TLS/server.crt")" ] || fail "the new certificate has other names than the current one. Nothing was changed."
+pub() { openssl x509 -in "$1" -noout -pubkey | openssl pkey -pubin -outform der | sha256sum | cut -d' ' -f1; }
+[ "$(pub "$WORK/server.crt")" = "$(pub "$TLS/server.crt")" ] || fail "the new certificate has another key. Nothing was changed."
+
+cp -p "$TLS/server.crt" "$TLS/server.crt.previous"
+install -m 0444 "$WORK/server.crt" "$TLS/server.crt.next"
+mv "$TLS/server.crt.next" "$TLS/server.crt"
+
+compose() { docker compose -p "$PROJECT" -f "$ROOT/compose.json" "$@"; }
+log "restarting the proxy"
+if ! compose restart proxy; then
+  mv "$TLS/server.crt.previous" "$TLS/server.crt"
+  compose restart proxy || true
+  fail "the proxy did not restart with the new certificate; the previous one is back in place."
+fi
+
+# What a client sees: the certificate the proxy now serves on the Console port expires later than the one it replaced.
+served_end=""
+for _ in $(seq 1 40); do
+  served_end="$(openssl s_client -connect "${ADDRESS}:443" -CAfile "$TLS/ca.crt" </dev/null 2>/dev/null \
+    | openssl x509 -noout -enddate 2>/dev/null || true)"
+  [ "$served_end" = "$(openssl x509 -noout -enddate -in "$TLS/server.crt")" ] && break
+  sleep 3
+done
+if [ "$served_end" != "$(openssl x509 -noout -enddate -in "$TLS/server.crt")" ]; then
+  mv "$TLS/server.crt.previous" "$TLS/server.crt"
+  compose restart proxy || true
+  fail "the proxy does not serve the new certificate (it served '${served_end:-nothing}'); the previous one is back in place."
+fi
+rm -f "$TLS/server.crt.previous"
+log "renewed: $(openssl x509 -noout -enddate -in "$TLS/server.crt")"
