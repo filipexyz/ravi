@@ -150,6 +150,23 @@ describe("classification", () => {
     });
     expect(omie.class).toBe("code");
   });
+
+  it("lists the declared credential providers as grants.connections, which leaves the class alone", () => {
+    const declared = classifyAppManifest({
+      ...BLOG_MANIFEST,
+      credentials: {
+        youtube: {
+          connection: { flag: "--connection", default: "default" },
+          actions: { "blog.posts": ["videos.list"] },
+        },
+        analytics: { actions: { "blog.posts": ["reports.query"] } },
+      },
+    });
+    expect(declared.class).toBe("compose");
+    expect(declared.grants.connections).toEqual(["analytics", "youtube"]);
+    expect(declared.grants.hosts).toEqual([]);
+    expect(classifyAppManifest(BLOG_MANIFEST).grants.connections).toEqual([]);
+  });
 });
 
 describe("signed source", () => {
@@ -272,6 +289,39 @@ describe("install lifecycle", () => {
     const back = commitRollback(planRollback("blog", ctx), ctx);
     expect(back.version).toBe("0.1.0");
     expect(back.previous[0]?.version).toBe("0.1.1");
+  });
+
+  it("indexes the declared providers, and an update that starts declaring one clears the exposure", async () => {
+    commitChange(await prepareOfficialInstall("blog", {}, ctx), ctx);
+    setExposure("blog", "dev", true, ctx);
+    const credentials = { youtube: { actions: { "blog.posts": ["videos.list"] } } };
+    writeApp(
+      join(repo, "apps", "blog"),
+      { ...BLOG_MANIFEST, version: "0.1.1", credentials },
+      { "SKILL.md": "# Blog\n" },
+    );
+    publishRepo();
+    const versions = (await refreshSource(ctx)).index.apps.blog?.versions ?? [];
+    expect(versions.map((entry) => [entry.version, entry.grants.connections])).toEqual([
+      ["0.1.0", []],
+      ["0.1.1", ["youtube"]],
+    ]);
+    clock = new Date(clock.getTime() + 25 * 60 * 60 * 1000);
+    const update = await prepareOfficialUpdate("blog", {}, ctx);
+    if ("upToDate" in update) throw new Error("expected an update");
+    expect(update.plan.grants.connections).toEqual(["youtube"]);
+    expect(update.plan.exposedTo).toEqual([]);
+    expect(update.plan.notes.join(" ")).toContain("exposure to dev is cleared");
+  });
+
+  it("refuses a local install when this Ravi is outside the manifest's engines.ravi", async () => {
+    const dir = join(work, "local-engine");
+    writeApp(dir, { ...BLOG_MANIFEST, id: "local-engine", operations: {}, engines: { ravi: ">=3.261" } });
+    await expectStoreError(
+      () => prepareLocalInstall(dir, {}, { ...ctx, raviVersion: "3.260.9" }),
+      "APP_ENGINE_MISMATCH",
+    );
+    expect(prepareLocalInstall(dir, {}, { ...ctx, raviVersion: "3.261031.9" }).plan.id).toBe("local-engine");
   });
 
   it("refuses to republish a version with other files", async () => {

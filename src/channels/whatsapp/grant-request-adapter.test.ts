@@ -257,6 +257,42 @@ describe("whatsapp grant request adapter", () => {
       }
     });
 
+    it("asks for an app that gains 150 credential providers in one message that names every provider", async () => {
+      const providers = Array.from({ length: 150 }, (_, index) => `provider_${String(index + 1).padStart(3, "0")}`);
+      const asked = await requestGrant(
+        {
+          plan: {
+            profile: "app-install",
+            origin: "official",
+            appId: "blog",
+            appLabel: "Blog",
+            sourceDir: "/store/staging/blog/1.0.0",
+            version: "1.0.0",
+            treeHash: "a".repeat(64),
+            appClass: "compose",
+            allowCode: false,
+            from: null,
+            grantsAdded: ["operation blog.read"],
+            grantsRemoved: [],
+            credentialProviders: { added: providers, removed: [] },
+            allowAgents: ["nba"],
+            trust: false,
+          },
+          requester: { agentId: "nba", channel: "slack" },
+        },
+        serviceDeps(),
+      );
+
+      // One message, never split: the owner answers by quoting it. It is longer than the WhatsApp Cloud API's 4,096
+      // characters; this channel goes through WhatsApp Web, whose messages take up to 65,536.
+      expect(sent).toHaveLength(1);
+      expect(listGrantRequestDeliveries(asked.request.id)).toHaveLength(1);
+      const text = String(sent[0]?.data.text);
+      expect(text.length).toBeGreaterThan(4096);
+      expect([...text.matchAll(/credential provider (provider_\d{3})/g)].map((match) => match[1])).toEqual(providers);
+      expect(text).toContain("Responda a *esta mensagem* com *aprovo* ou *nego*.");
+    });
+
     it("a request with no agent behind it tells the owner the session, channel and contact it came from", async () => {
       addContactTag(APPROVAL_TEST_SLACK_OWNER_PHONE, "permission-owner");
       const oldCwd = process.cwd();
