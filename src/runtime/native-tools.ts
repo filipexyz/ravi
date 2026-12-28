@@ -34,12 +34,7 @@ import type {
 const log = logger.child("runtime:native-tools");
 
 /** The Ravi commands Claude and Codex may get as native tools. */
-export const RAVI_NATIVE_TOOL_NAMES: readonly string[] = Object.freeze([
-  "media_send",
-  "pages_ship",
-  "stickers_send",
-  "apps_run",
-]);
+export const RAVI_NATIVE_TOOL_NAMES: readonly string[] = Object.freeze(["media_send", "pages_ship", "apps_run"]);
 
 export { RAVI_NATIVE_MCP_SERVER_NAME };
 

@@ -101,7 +101,11 @@ import {
   restrictedLiteralArgv,
 } from "../apps/restricted-turn.js";
 import { resolveRuntimeContext } from "./context-registry.js";
-import { RAVI_TURN_HELD_BELOW_AGENT_ENV, RAVI_TURN_OWNER_AUTHORITY_ENV } from "../permissions/source/hold.js";
+import {
+  RAVI_TURN_HELD_BELOW_AGENT_ENV,
+  RAVI_TURN_NO_SHELL_ENV,
+  RAVI_TURN_OWNER_AUTHORITY_ENV,
+} from "../permissions/source/hold.js";
 import type { ChildProcess, ChildProcessWithoutNullStreams } from "node:child_process";
 import {
   providerUnavailableTerminalInput,
@@ -320,7 +324,20 @@ export function confinedCodexToolConfig(env: Record<string, string | undefined> 
   return {
     "tools.view_image": false,
     ...Object.fromEntries(CONFINED_CODEX_FEATURES_OFF.map((feature) => [`features.${feature}`, false])),
+    ...codexNoShellToolConfig(env),
   };
+}
+
+/** Codex's shell tools, not shown to a confined turn without shell (`RAVI_TURN_NO_SHELL_ENV`). */
+export const CODEX_SHELL_FEATURES: readonly string[] = ["shell_tool", "unified_exec"];
+
+/**
+ * A confined turn without shell does not see Codex's shell at all: it reaches Ravi through the native tools the turn
+ * may use (spec runtime/native-tools). A change of the mark respawns the app-server (`RAVI_*` is in the env signature).
+ */
+export function codexNoShellToolConfig(env: Record<string, string | undefined> | undefined): Record<string, unknown> {
+  if (env?.[RAVI_TURN_NO_SHELL_ENV] !== "1") return {};
+  return Object.fromEntries(CODEX_SHELL_FEATURES.map((feature) => [`features.${feature}`, false]));
 }
 
 /**

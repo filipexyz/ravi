@@ -33,9 +33,10 @@ import {
   confinedToSessionWorkspace,
   isTurnHeldBelowAgent,
   RAVI_TURN_HELD_BELOW_AGENT_ENV,
+  RAVI_TURN_NO_SHELL_ENV,
   RAVI_TURN_OWNER_AUTHORITY_ENV,
 } from "../permissions/source/hold.js";
-import { ensureSessionScratchDir } from "../permissions/provider-config-paths.js";
+import { confinedShellDenial, contextCan, ensureSessionScratchDir } from "../permissions/provider-config-paths.js";
 import { isActorBreakGlassDeny } from "../permissions/actor-break-glass.js";
 import { consoleIdentityFromBinding, readActorBindingForActiveLogin } from "../cloud-auth/actor-bindings.js";
 import { dbResolveActiveTaskBindingForSession } from "../tasks/task-db.js";
@@ -1268,6 +1269,7 @@ function buildContextSource(resolvedSource?: RuntimeMessageTarget) {
 const MANAGED_RAVI_RUNTIME_ENV_KEYS = [
   "RAVI_CONTEXT_KEY",
   RAVI_TURN_HELD_BELOW_AGENT_ENV,
+  RAVI_TURN_NO_SHELL_ENV,
   RAVI_TURN_OWNER_AUTHORITY_ENV,
   "RAVI_SESSION_KEY",
   "RAVI_SESSION_NAME",
@@ -1501,7 +1503,11 @@ function buildRaviRuntimeEnv(options: {
   }
 
   // A confined person writes only in the session's scratch directory: it exists before the first write.
-  if (confinedToSessionWorkspace(runtimeContext)) ensureSessionScratchDir(runtimeContext.sessionKey ?? dbSessionKey);
+  if (confinedToSessionWorkspace(runtimeContext)) {
+    ensureSessionScratchDir(runtimeContext.sessionKey ?? dbSessionKey);
+    // Without shell the provider does not even show it (spec runtime/native-tools).
+    if (confinedShellDenial({ can: contextCan(runtimeContext) })) raviEnv[RAVI_TURN_NO_SHELL_ENV] = "1";
+  }
 
   Object.assign(raviEnv, buildTaskRuntimeEnv(sessionName, sessionCwd, prompt.taskBarrierTaskId));
   return raviEnv;

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
@@ -6,8 +6,22 @@ import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-
 import type { ContextCapability } from "../router/router-db.js";
 import { dbCreateAgent } from "../router/router-db.js";
 import { getOrCreateSession } from "../router/index.js";
-import { withRaviNativeServer } from "./claude-provider.js";
-import { codexDynamicToolsSignature, codexThreadDynamicTools, readCodexTurnDynamicTools } from "./codex-provider.js";
+import { MediaCommands } from "../cli/commands/media.js";
+import { PagesCommands } from "../cli/commands/pages.js";
+import { confinedShellDenial, contextCan } from "../permissions/provider-config-paths.js";
+import {
+  confinedToSessionWorkspace,
+  RAVI_TURN_HELD_BELOW_AGENT_ENV,
+  RAVI_TURN_NO_SHELL_ENV,
+} from "../permissions/source/hold.js";
+import { buildClaudeQueryOptions, claudeNoShellToolOptions, withRaviNativeServer } from "./claude-provider.js";
+import {
+  codexDynamicToolsSignature,
+  codexNoShellToolConfig,
+  codexThreadDynamicTools,
+  confinedCodexToolConfig,
+  readCodexTurnDynamicTools,
+} from "./codex-provider.js";
 import { createRuntimeContext } from "./context-registry.js";
 import { createRuntimeHostServices } from "./host-services.js";
 import { HOST_MCP_SERVER_NAMES } from "./host-mcp-server-names.js";
@@ -18,7 +32,12 @@ import {
   RAVI_NATIVE_MCP_SERVER_NAME,
   RAVI_NATIVE_TOOL_NAMES,
 } from "./native-tools.js";
-import type { RuntimeDynamicToolCallRequest, RuntimeDynamicToolSpec } from "./types.js";
+import type {
+  RuntimeDynamicToolCallRequest,
+  RuntimeDynamicToolCallResult,
+  RuntimeDynamicToolSpec,
+  RuntimeStartRequest,
+} from "./types.js";
 
 function spec(name: string): RuntimeDynamicToolSpec {
   return { name, description: `${name} tool`, inputSchema: { type: "object", properties: {} } };
@@ -35,7 +54,7 @@ describe("native tool set", () => {
   });
 
   it("is a short set the host reserves as a server name", () => {
-    expect(RAVI_NATIVE_TOOL_NAMES).toEqual(["media_send", "pages_ship", "stickers_send", "apps_run"]);
+    expect(RAVI_NATIVE_TOOL_NAMES).toEqual(["media_send", "pages_ship", "apps_run"]);
     expect(HOST_MCP_SERVER_NAMES).toContain(RAVI_NATIVE_MCP_SERVER_NAME);
   });
 });
@@ -199,4 +218,167 @@ describe("host services list the native tools of the turn's authority", () => {
     expect(names.every((name) => RAVI_NATIVE_TOOL_NAMES.includes(name))).toBe(true);
     expect(full.listDynamicTools().length).toBeGreaterThan(names.length);
   });
+});
+
+describe("a turn without shell does not see the shell", () => {
+  const noShellEnv = { [RAVI_TURN_HELD_BELOW_AGENT_ENV]: "1", [RAVI_TURN_NO_SHELL_ENV]: "1" };
+
+  it("Codex switches its shell tools off only for that turn", () => {
+    expect(confinedCodexToolConfig(noShellEnv)).toMatchObject({
+      "features.shell_tool": false,
+      "features.unified_exec": false,
+    });
+    const withShell = confinedCodexToolConfig({ [RAVI_TURN_HELD_BELOW_AGENT_ENV]: "1" });
+    expect(withShell["features.shell_tool"]).toBeUndefined();
+    expect(withShell["features.unified_exec"]).toBeUndefined();
+    expect(codexNoShellToolConfig({})).toEqual({});
+  });
+
+  it("Claude drops Bash only for that turn, keeping the tools already refused", () => {
+    expect(claudeNoShellToolOptions({ env: noShellEnv })).toEqual({ disallowedTools: ["Bash"] });
+    expect(
+      claudeNoShellToolOptions({ env: noShellEnv, permissionOptions: { disallowedTools: ["WebSearch", "Bash"] } }),
+    ).toEqual({ disallowedTools: ["WebSearch", "Bash"] });
+    expect(claudeNoShellToolOptions({ env: { [RAVI_TURN_HELD_BELOW_AGENT_ENV]: "1" } })).toEqual({});
+
+    const base = { cwd: "/tmp/x", abortController: new AbortController() } as unknown as RuntimeStartRequest;
+    expect(buildClaudeQueryOptions({ ...base, env: noShellEnv }, {}, {}).disallowedTools).toContain("Bash");
+    expect(buildClaudeQueryOptions({ ...base, env: {} }, {}, {}).disallowedTools).toBeUndefined();
+  });
+});
+
+describe("a contact turn without shell sends a file and publishes a Page through the native tools", () => {
+  let stateDir: string | null = null;
+
+  beforeEach(async () => {
+    stateDir = await createIsolatedRaviState("ravi-native-contact-");
+  });
+
+  afterEach(async () => {
+    await cleanupIsolatedRaviState(stateDir);
+    stateDir = null;
+  });
+
+  function contactTurn() {
+    const agentId = "native-contact";
+    dbCreateAgent({ id: agentId, cwd: `/tmp/${agentId}` });
+    getOrCreateSession(`agent:${agentId}:main`, agentId, stateDir!, { name: `${agentId}-main` });
+    // A person held below the agent (break-glass withheld), with the rights to send media and ship a page, and no
+    // shell permission.
+    const context = createRuntimeContext({
+      kind: "agent-runtime",
+      agentId,
+      sessionKey: `agent:${agentId}:main`,
+      sessionName: `${agentId}-main`,
+      metadata: { actorBreakGlassWithheld: ["execute:executable:*"] },
+      capabilities: [
+        cap("use", "tool", "media_send"),
+        cap("execute", "group", "media"),
+        cap("mutate", "media", "send"),
+        cap("use", "tool", "pages_ship"),
+        cap("execute", "group", "pages"),
+        cap("mutate", "pages", "ship"),
+      ],
+    });
+    const toolContext = { contextId: context.contextId, context, agentId, sessionName: `${agentId}-main` };
+    const services = createRuntimeHostServices({ context, agentId, sessionName: `${agentId}-main`, toolContext });
+    return { context, services };
+  }
+
+  function stubCommands() {
+    const send = spyOn(MediaCommands.prototype, "send").mockImplementation(
+      async () =>
+        ({
+          success: true,
+          media: {
+            filePath: "report.pdf",
+            filename: "report.pdf",
+            mimeType: "application/pdf",
+            type: "document",
+            voiceNote: false,
+          },
+          target: { accountId: "a", instanceId: "i", chatId: "c" },
+          delivery: { status: "delivered" },
+        }) as never,
+    );
+    const ship = spyOn(PagesCommands.prototype, "ship").mockImplementation(
+      async () => ({ success: true, url: "https://example.ravi.page/relatorio" }) as never,
+    );
+    return { send, ship };
+  }
+
+  /** One call as the model makes it; a skill the gate asks for is loaded by the first call, as in a real turn. */
+  async function callPastSkillGate(
+    run: () => Promise<RuntimeDynamicToolCallResult>,
+  ): Promise<RuntimeDynamicToolCallResult> {
+    const first = await run();
+    const text = first.contentItems.map((item) => ("text" in item ? item.text : "")).join("");
+    return !first.success && text.includes("RAVI_SKILL_REQUIRED") ? run() : first;
+  }
+
+  it("the turn is confined and has no shell", () => {
+    const { context } = contactTurn();
+    expect(confinedToSessionWorkspace(context)).toBe(true);
+    expect(confinedShellDenial({ can: contextCan(context) })).toBeDefined();
+  });
+
+  it("Claude: the ravi server lists both tools and runs them", async () => {
+    const { services } = contactTurn();
+    const { send, ship } = stubCommands();
+    try {
+      const listTools = () => services.listNativeDynamicTools();
+      const servers = withRaviNativeServer({
+        listDynamicTools: listTools,
+        handleRuntimeToolCall: guardNativeToolCalls(listTools, (request) => services.executeDynamicTool(request)),
+      }) as Record<string, ReturnType<typeof createRaviNativeMcpServer>>;
+      const config = servers[RAVI_NATIVE_MCP_SERVER_NAME]!;
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      await config.instance.connect(serverTransport);
+      const client = new Client({ name: "test", version: "1.0.0" });
+      await client.connect(clientTransport);
+
+      expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(["media_send", "pages_ship"]);
+      const call = async (name: string, args: Record<string, unknown>) => {
+        const result = await client.callTool({ name, arguments: args });
+        const text = (result.content as Array<{ text?: string }>).map((item) => item.text ?? "").join("");
+        return { success: !result.isError, contentItems: [{ type: "inputText" as const, text }] };
+      };
+      const sent = await callPastSkillGate(() => call("media_send", { filePath: "report.pdf" }));
+      expect(sent.success, JSON.stringify(sent)).toBe(true);
+      const shipped = await callPastSkillGate(() => call("pages_ship", { body: "<p>relatório</p>" }));
+      expect(shipped.success, JSON.stringify(shipped)).toBe(true);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(ship).toHaveBeenCalledTimes(1);
+      // A tool outside the turn's list is refused before the host.
+      expect((await client.callTool({ name: "apps_run", arguments: {} })).isError).toBe(true);
+    } finally {
+      send.mockRestore();
+      ship.mockRestore();
+    }
+  }, 60_000);
+
+  it("Codex: the thread opens with both tools and the turn's handler runs them", async () => {
+    const { services } = contactTurn();
+    const { send, ship } = stubCommands();
+    try {
+      const listTools = () => services.listNativeDynamicTools();
+      const turnTools = readCodexTurnDynamicTools({ listDynamicTools: listTools });
+      expect(codexThreadDynamicTools(turnTools)?.map((tool) => tool.name)).toEqual(["media_send", "pages_ship"]);
+      const handler = guardNativeToolCalls(listTools, (request) => services.executeDynamicTool(request));
+      const sent = await callPastSkillGate(() =>
+        handler({ toolName: "media_send", arguments: { filePath: "report.pdf" } }),
+      );
+      expect(sent.success, JSON.stringify(sent)).toBe(true);
+      const shipped = await callPastSkillGate(() =>
+        handler({ toolName: "pages_ship", arguments: { body: "<p>relatório</p>" } }),
+      );
+      expect(shipped.success, JSON.stringify(shipped)).toBe(true);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(ship).toHaveBeenCalledTimes(1);
+      expect((await handler({ toolName: "apps_run", arguments: {} })).success).toBe(false);
+    } finally {
+      send.mockRestore();
+      ship.mockRestore();
+    }
+  }, 60_000);
 });

@@ -207,16 +207,15 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   command then still needs its executable. Without it, every shell command of
   every provider is refused with one sentence in Portuguese that gives the
   reason and says to use the file tools. A chat grant of executables alone does
-  not bring the shell back; the shell permission or break-glass does. The exceptions are the escalations a
-  held turn already had, which never grant shell authority
-  (`isConfinedShellException`): one literal `ravi apps run|show` of an
-  operator-trusted app (`authorizeRestrictedAppCommand`), and one literal call
-  to the host's own Ravi CLI (`restrictedRaviCliArgv`), which the daemon
-  authorizes as that person and whose file reads stay in the session
-  workspace. In Claude's tool hook a held person (the shell withheld) gets
-  only the trusted app call through, as before; a person narrowed to chat
-  grants whose grants include the shell tool reaches the shell decision, where
-  the literal Ravi CLI call passes too. The owner's own turns are not held and
+  not bring the shell back; the shell permission or break-glass does. There is
+  no exception for a turn without shell, a literal `ravi` call or a trusted app
+  call included: the provider does not show the shell to that turn
+  (`RAVI_TURN_NO_SHELL_ENV`: Claude drops `Bash`, Codex switches `shell_tool`
+  and `unified_exec` off), and the person reaches Ravi through the native tools
+  the turn may use (spec `runtime/native-tools`: `media_send`, `pages_ship`,
+  `apps_run`). The operator removed the shell exceptions on 28/12/2026 (Slack
+  DM, 12:20Z: the Ravi tools "não devem nem aparecer na lista de ferramentas se
+  não tiver a permissão"). The owner's own turns are not held and
   keep the shell, unless a chat narrows the owner to its grants. The refusal
   plans the shell permission in that chat as its fix (`deniedCapabilities`).
 - Reads and writes for that person use one predicate
