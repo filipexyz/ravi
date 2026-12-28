@@ -6,6 +6,7 @@ import { findAccessibleProjectRecord, type ProjectAccessWorkspace } from "@/serv
 import { db, schema } from "@/server/db";
 import { createPageCapture, defaultThumbnailConfigHash } from "./captures";
 import { effectiveVisibility } from "./resolve";
+import { safeErrorSummary, safeRequestRef } from "./stage-timings";
 
 /** Routes one request may ask about; the Pages screen sends its pages in batches of this size. */
 export const MAX_THUMBNAIL_ROUTES = 6;
@@ -156,9 +157,9 @@ export async function requestPageThumbnails({
           if (error instanceof ConsoleApiError && error.payload.error === "page_changed") return;
           // A failed capture is recorded as failed on its capture set; the page keeps its placeholder.
           console.warn("Ravi Pages thumbnail capture failed", {
-            requestId,
+            requestRef: safeRequestRef(requestId),
             routeId: job.routeId,
-            error: error instanceof ConsoleApiError ? error.payload : String(error),
+            error: error instanceof ConsoleApiError ? error.payload : safeErrorSummary(error),
           });
         });
       }),

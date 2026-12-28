@@ -289,8 +289,11 @@ publication logs one `Ravi Pages publish timings` line (operation, `requestRef`,
 create-release return `timingsMs` in the result (the CLI route payload carries it
 through). Names and milliseconds only: no path, hostname, file name, token or
 content, and the request id (the caller's own `x-request-id` when it sends one)
-is never copied: `requestRef` is the id only when it has the shape of a UUID,
-else a short sha256 digest, on success and on failure. A reused upload session
+is never copied as free text: `requestRef` is the id only when it has the shape of a UUID
+(the server's own ids, and a caller's UUID, which is kept for correlation), else a short sha256
+digest, on success and on failure. The same `requestRef` replaces the raw id in every publish error
+log and in the Sentry event of a failed publication (the CLI and Console route failure logs, the thumbnail and Knowledge warnings after a publish, and the Sentry context); the `x-request-id` request header is stripped from every server-side Sentry event before it is sent (every `Sentry.init` of the Console server, including the lazy ones in the Console routes, carries the scrub), and an unexpected Console failure is also sanitized before the SDK captures it (no `cause`, `params` or `query`, message cut before `params:`), and the exception values, chained causes and message of every event are cut before Drizzle's `params:` section again on the way out. The SQL text before `params:` (placeholders only) is kept on purpose (`src/lib/sentry-scrub.ts`; limits are listed in that file: a driver message that repeats a rejected value outside `params:`, the browser client not covered; the span attribute `http.request.header.x_request_id` the Next SDK writes on a sampled root span is removed, by exact name, and proved with the attributes the SDK itself produces), and a log of a failed statement that carried the id as a parameter records the error kind only, never its message; any other logged error message is cut before Drizzle's `params:` section, because a failed statement repeats its parameters and the request id is one. The digest has no salt and 48 bits: it
+correlates, it does not hide a guessable id from someone who can read the log. A reused upload session
 reports `upload_policy` too. The clock is invisible to the stages (an `AsyncLocalStorage`), so outside
 a publication a stage just runs, and two publications at once keep their own
 clocks. Timings change no behavior: a failure is logged as `failed` and rethrown

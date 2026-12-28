@@ -30,7 +30,7 @@ import {
   type PagesPasswordAccessRepository,
 } from "./password-access";
 import { isFinalObjectKeyForArtifact } from "./storage-keys";
-import { runTimed, timed, type StageTimingsMs } from "./stage-timings";
+import { runTimed, safeRequestRef, timed, withoutStatementParams, type StageTimingsMs } from "./stage-timings";
 import {
   diffReleaseRoutes,
   diffTextLines,
@@ -1641,8 +1641,8 @@ async function persistFinalizeFailure({
     });
   } catch (failureError) {
     console.error("Failed to persist Ravi Pages publish failure", {
-      error: failureError,
-      requestId,
+      internalError: errorKindOnly(failureError),
+      requestRef: safeRequestRef(requestId),
     });
   }
 }
@@ -1846,6 +1846,8 @@ async function finalizePageUploadSessionUntimed({
   requestId: string;
 } & PublishServices): Promise<PagePublishResult> {
   assertCanPublish(context);
+  // A session id that is not a UUID can never exist; asking the database would file the caller's text as a storage failure.
+  if (!input || typeof input !== "object" || typeof input.uploadSessionId !== "string" || !isUuidRef(input.uploadSessionId)) throw publishError(404, "publish_upload_missing");
   // A bad allowlist is the caller's error; the catch below would file it as a
   // storage failure.
   snapshotConnectorUsesFromManifest(input.publish?.uses);
@@ -2028,7 +2030,7 @@ async function finalizePageUploadSessionUntimed({
     const code = publicPublishErrorCode(error);
     const durationMs = Date.now() - finalizeStartedAt;
     console.error("Ravi Pages publish finalize failed", {
-      requestId,
+      requestRef: safeRequestRef(requestId),
       code,
       phase,
       durationMs,
@@ -2106,6 +2108,10 @@ async function createPageSiteReleaseUntimed({
   requestId: string;
 } & PublishServices): Promise<PageSiteReleaseResult> {
   assertCanPublish(context);
+  // The body is the caller's JSON cast to a type: a missing or malformed route list is the caller's error, not an unexpected failure.
+  if (!input || typeof input !== "object" || !Array.isArray(input.routes) || input.routes.some((route) => !route || typeof route !== "object" || Array.isArray(route))) {
+    throw publishError(400, "publish_validation_failed");
+  }
   if (input.activate !== false) {
     await assertNoUnreadPageCommentsForReleaseInput({
       context,
@@ -2995,7 +3001,7 @@ async function writeActiveSiteEdgeManifest({
     }
   } catch (error) {
     console.error("Ravi Pages active edge manifest write failed", {
-      requestId,
+      requestRef: safeRequestRef(requestId),
       siteId: site.id,
       releaseId: release.id,
       internalError: safeErrorDetails(error),
@@ -3049,7 +3055,7 @@ async function writeActiveSiteEdgeManifest({
       });
     } catch (stateError) {
       console.error("Ravi Pages active edge manifest failure state persist failed", {
-        requestId,
+        requestRef: safeRequestRef(requestId),
         siteId: site.id,
         releaseId: release.id,
         internalError: safeErrorDetails(stateError),
@@ -3099,7 +3105,7 @@ async function writeActiveSiteEdgeManifest({
     });
   } catch (error) {
     console.error("Ravi Pages active edge manifest ready state persist failed", {
-      requestId,
+      requestRef: safeRequestRef(requestId),
       siteId: site.id,
       releaseId: release.id,
       manifestKey: written.r2Key,
@@ -3111,7 +3117,7 @@ async function writeActiveSiteEdgeManifest({
     knowledgeHook({ siteId: site.id, releaseId: release.id, requestId });
   } catch (error) {
     console.error("Ravi Pages knowledge capture hook failed", {
-      requestId,
+      requestRef: safeRequestRef(requestId),
       siteId: site.id,
       releaseId: release.id,
       internalError: safeErrorDetails(error),
@@ -3155,7 +3161,7 @@ async function writeSupersededSiteEdgeManifestBarrier({
     });
   } catch (error) {
     console.error("Ravi Pages superseded edge manifest barrier write failed", {
-      requestId,
+      requestRef: safeRequestRef(requestId),
       siteId: site.id,
       releaseId: activeRelease.id,
       internalError: safeErrorDetails(error),
@@ -3213,7 +3219,7 @@ async function repairCurrentActiveSiteEdgeManifest({
     });
   } catch (error) {
     console.error("Ravi Pages active edge manifest repair failed", {
-      requestId,
+      requestRef: safeRequestRef(requestId),
       siteId: site.id,
       internalError: safeErrorDetails(error),
     });
@@ -3249,7 +3255,7 @@ async function writePendingSiteEdgeManifest({
     });
   } catch (error) {
     console.error("Ravi Pages pending edge manifest write failed", {
-      requestId,
+      requestRef: safeRequestRef(requestId),
       siteId: site.id,
       releaseId: release.id,
       internalError: safeErrorDetails(error),
@@ -4035,8 +4041,8 @@ async function markArtifactVersionFailed(input: {
   } catch (error) {
     console.error("Failed to mark Ravi Pages artifact version as failed", {
       artifactVersionId: input.artifactVersionId,
-      error,
-      requestId: input.requestId,
+      internalError: errorKindOnly(error),
+      requestRef: safeRequestRef(input.requestId),
     });
   }
 }
@@ -4719,6 +4725,19 @@ async function mapWithConcurrency<T, R>(
   return results;
 }
 
+/**
+ * For failures of a statement that carried the request id as a parameter: a database error message repeats its
+ * parameters, so only the kind is logged, never the message.
+ */
+function errorKindOnly(error: unknown) {
+  const details = record(error);
+  return {
+    name: error instanceof Error ? error.name : "unknown",
+    reason: typeof details.reason === "string" ? details.reason : undefined,
+    status: typeof details.status === "number" ? details.status : undefined,
+  };
+}
+
 function safeErrorDetails(error: unknown) {
   const details = record(error);
   return {
@@ -4770,7 +4789,7 @@ async function capturePagesPublishDiagnostic(input: {
           projectId: input.projectId,
           publishId: input.publishId,
           releaseId: input.releaseId,
-          requestId: input.requestId,
+          requestRef: safeRequestRef(input.requestId),
           routeCount: input.routeCount,
           siteId: input.siteId,
           totalBytes: input.totalBytes,
@@ -4790,8 +4809,8 @@ async function capturePagesPublishDiagnostic(input: {
     await Sentry.flush(1500);
   } catch (diagnosticError) {
     console.error("Ravi Pages publish diagnostic capture failed", {
-      requestId: input.requestId,
-      internalError: safeErrorDetails(diagnosticError),
+      requestRef: safeRequestRef(input.requestId),
+      internalError: errorKindOnly(diagnosticError),
     });
   }
 }
@@ -4809,7 +4828,7 @@ function compactSentryRecord(input: Record<string, unknown>) {
 }
 
 function sanitizeInternalErrorMessage(message: string) {
-  let sanitized = message;
+  let sanitized = withoutStatementParams(message);
   for (const secret of [
     process.env.RAVI_PAGES_R2_ACCESS_KEY_ID,
     process.env.RAVI_PAGES_R2_SECRET_ACCESS_KEY,

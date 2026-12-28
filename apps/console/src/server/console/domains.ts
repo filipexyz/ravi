@@ -3,6 +3,7 @@ import { resolveCname, resolveTxt } from "node:dns/promises";
 import { isIP } from "node:net";
 import { domainToASCII } from "node:url";
 import * as Sentry from "@sentry/nextjs";
+import { scrubRequestIdFromEvent } from "@/lib/sentry-scrub";
 import { and, eq, ne } from "drizzle-orm";
 import { getDomain } from "tldts";
 import { z } from "zod";
@@ -1269,6 +1270,8 @@ function ensureSentryServerClient() {
   Sentry.init({
     dsn,
     enableLogs: true,
+    beforeSend: scrubRequestIdFromEvent,
+    beforeSendTransaction: scrubRequestIdFromEvent,
     environment: process.env.VERCEL_ENV ?? process.env.NODE_ENV,
     tracesSampleRate: Number.parseFloat(process.env.SENTRY_TRACES_SAMPLE_RATE ?? "0.1"),
   });
