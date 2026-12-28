@@ -245,11 +245,13 @@ CLI that run installed.
 
 ## Snapshot and rollback (supervisor)
 
-- An update can roll back when the target is a global install (bun or npm),
-  the daemon that was running proved its release with a boot receipt and ran
-  from that same install, and that release is not the target. Any other update
-  MUST run as before: no snapshot, no rollback, coordinated replacement where
-  it applied. Source checkouts keep that behaviour.
+- An update can roll back when the target is a release of the signed GitHub
+  distribution (its retained package and release store), the daemon that was
+  running proved its release with a boot receipt and ran from that same
+  install, and that release is not the target. A bun or npm global install in
+  that position is refused, not rolled back (see the refusal below). Any
+  other update (no daemon with a boot receipt, a source checkout) MUST run as
+  before: no snapshot, no rollback, coordinated replacement where it applied.
 - One update supervisor MUST run per state directory: it holds
   `<state>/updates/update.lock` for its whole life, and a second one MUST
   refuse with `UPDATE_IN_PROGRESS` before any stop (recorded and read back like
@@ -286,7 +288,9 @@ CLI that run installed.
     next to a store on another disk), and the snapshot files move into place.
     `restore.json` MUST list every move and whether it was done, updated after
     each one; a restore that stops MUST end the rollback with commands (`mv -n`)
-    that finish it, followed by the install and start of the previous release;
+    that finish it, followed by a guard that names the release `ravi --version`
+    must print before the start lines (the start runs the installed package;
+    nothing reinstalls the previous release from npm) and by those start lines;
   - settle thread fence leftovers;
   - put the previous exact release back from its retained signed release (a bun/npm install never gets here:
     it is refused before any stop, see below);
@@ -319,10 +323,25 @@ CLI that run installed.
 
 ## Operator rollback (`ravi update --rollback`)
 
-- `ravi update --rollback` MUST go back to the release before the last update,
-  with its state as of that update's snapshot, through the update's own
-  rollback: stop both processes, restore under the store locks, put back
-  the exact previous release from its retained signed release, start it through
+- `ravi update --rollback` has two protocols, and the supervisor tells them
+  apart by its request. (1) An interrupted transaction of the signed GitHub
+  distribution that can be recovered locally: the CLI plans the recovery from
+  the retained releases, shows `recover-local` in its preview and, with
+  `--execute`, sends the supervisor a request of schema 3 carrying the
+  `recoveryId` of the transaction it read; the supervisor MUST refuse a
+  `recoveryId` that no longer names the pending transaction and records the
+  outcome with that id. (2) The snapshot rollback of the last update, a request
+  of schema 2 carrying the snapshot's id: it is the path of an install that is
+  not a managed GitHub install (a managed install with no recoverable
+  transaction answers that it has no retained rollback receipt), and the only
+  installs that reach it are bun and npm global installs, which it refuses
+  (below). Hence no run of `ravi update --rollback` that starts from a stable
+  bun or npm install succeeds; the way back that runs is (1), and the update's
+  own automatic rollback on a signed GitHub release, which has no operator
+  command of its own. The rollback of protocol (1), and the automatic one,
+  MUST go back to the release before the last update, with its state as of the
+  snapshot: stop both processes, restore under the store locks, put back the
+  exact previous release from its retained signed release, start it through
   its own CLI, and hold it for the stability window. With `--execute` all of
   it MUST run in the update supervisor, the same detached process as an
   update's rebind, which outlives the command: a closed terminal, a lost SSH
@@ -343,9 +362,10 @@ CLI that run installed.
   where the daemon runs from (the rollback runs in that install's supervisor),
   or when the caller runs inside the daemon's process tree. The rollback
   itself, automatic or not, MUST check the snapshot's copies again before its
-  first `pm2 delete` and stop nothing when one is gone. Its request to the
-  supervisor MUST be schema 2, which a supervisor from before
-  `ravi update --rollback` refuses instead of reading it as a rebind. Before
+  first `pm2 delete` and stop nothing when one is gone. The snapshot
+  request (protocol 2) to the supervisor MUST be schema 2, which a supervisor
+  from before `ravi update --rollback` refuses instead of reading it as a
+  rebind. Before
   planning, it MUST refuse with `UPDATE_IN_PROGRESS` while another process's
   supervisor holds the update lock (an update, or a rollback whose command was
   cut), pointing at `supervisor-result.json` and `supervisor.log`; that probe
@@ -353,20 +373,29 @@ CLI that run installed.
   unused snapshot (a rollback cut after its stop), the refusal MUST say so,
   MUST say not to run its commands as printed (keep the state as it is, start
   nothing, escalate: a snapshot copy may change after the check; "refuses with
-  the commands to finish by hand when nothing runs next to an unused
-  snapshot"), and give the commands for whoever recovers the host: the snapshot's restore and the
-  previous release's install and start, or, once a restore ran, its
-  `restore.json` and the install and start; a snapshot that cannot be put back
-  gives only the start of the release that wrote the state. Commands in a refusal or a failure
+  nothing stopped when it cannot go back from here"), and give the commands for
+  whoever recovers the host: the snapshot's restore, the version guard
+  (`ravi --version` must print the previous release, or the target's when the
+  snapshot cannot be put back) and the start lines; once a restore ran, its
+  `restore.json` and the guard and the start lines. No command reinstalls a
+  release, and the cut rollback of a signed GitHub release says only to
+  inspect `restore.json` and both retained releases and to start nothing. Commands in a refusal or a failure
   MUST come one per line after where they are kept (`finish-by-hand.txt` next to
   the snapshot, written by a run with `--execute` and never by the preview, or
   `supervisor-result.json`): a message line past 2048
   characters reaches the operator as `[redacted:oversize]`. A result the
   supervisor cannot write MUST NOT turn a rollback that ran into a failure.
 - An update that can roll back and `ravi update --rollback` MUST refuse a bun or
-  npm global install before any stop, restore or write, because the way back
-  would reinstall the previous release from npm, where Ravi is no longer
-  published. The update refuses with `UPDATE_PREVIOUS_RELEASE_UNAVAILABLE`;
+  npm global install before any stop, restore, install or snapshot, because the
+  way back would reinstall the previous release from npm, where Ravi is no
+  longer published. The protected state is the stores, the snapshots, the
+  retained packages, PM2's list and the processes; what the refusal may still
+  do is read PM2 and the state, hold the update lock for the length of the
+  check, and record the refusal in `<state>/updates/supervisor-refused.json`.
+  This change removed the registry probe that ran before the stop
+  (`releaseInRegistry`: a request to the registry for `ravi.bot@<previous>`)
+  and the waypoint's `install -g`; no update step reads a registry now, and
+  every path that is not a bun or npm global install keeps its behaviour. The update refuses with `UPDATE_PREVIOUS_RELEASE_UNAVAILABLE`;
   `ravi update --rollback` refuses with `UPDATE_NPM_UNSUPPORTED` in its preview,
   its run and its supervisor's plan under the update lock; `rollBackUpdate`
   returns a failed outcome with no commands and the waypoint hop refuses at

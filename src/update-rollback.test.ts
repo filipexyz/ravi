@@ -590,25 +590,27 @@ describe("update rollback", () => {
 
 describe("update waypoint", () => {
   it("refuses before installing, stopping or starting anything: the waypoint came from npm", async () => {
-    const { install } = rollbackFixture();
-    const calls: string[] = [];
-    const outcome = await hopThroughWaypoint({
-      stateDir: tempDir("ravi-waypoint-state-"),
-      waypoint: "3.261113.3",
-      target: install.target,
-      method: "bun",
-      packageRoot: install.root,
-      bunPath: "/usr/local/bin/bun",
-      run: async (command, args) => {
-        calls.push([command, ...args].join(" "));
-        return { success: true, output: "" };
-      },
-      getProcesses: () => [],
-      log: () => {},
-    });
+    for (const method of ["bun", "npm"] as const) {
+      const { install } = rollbackFixture();
+      const calls: string[] = [];
+      const outcome = await hopThroughWaypoint({
+        stateDir: tempDir("ravi-waypoint-state-"),
+        waypoint: "3.261113.3",
+        target: install.target,
+        method,
+        packageRoot: install.root,
+        bunPath: "/usr/local/bin/bun",
+        run: async (command, args) => {
+          calls.push([command, ...args].join(" "));
+          return { success: true, output: "" };
+        },
+        getProcesses: () => [],
+        log: () => {},
+      });
 
-    expect(outcome).toEqual({ ok: false, step: "install", message: NPM_ROLLBACK_UNSUPPORTED });
-    expect(calls).toEqual([]);
+      expect(outcome, method).toEqual({ ok: false, step: "install", message: NPM_ROLLBACK_UNSUPPORTED });
+      expect(calls, method).toEqual([]);
+    }
   });
 
   it("counts the state prepared only with the markers and a boot record of both processes from the waypoint", () => {
@@ -662,7 +664,11 @@ describe("update supervisor with a rollback plan", () => {
     const rolledBack: (UpdateSnapshotManifest | null)[] = [];
     const rolledBackPlans: UpdateRollbackPlan[] = [];
     const rolledBackPids: (number[] | undefined)[] = [];
-    const run = async (_command: string, args: string[]) => {
+    // EVERY subprocess the rebind runs, whatever it is (an `install -g` the events below would not name).
+    const calls: string[] = [];
+    let snapshotsPlanned = 0;
+    const run = async (command: string, args: string[]) => {
+      calls.push([command, ...args].join(" "));
       if (args[0] === "delete") {
         const current = processes.find((process) => String(process.pm_id) === args[1]);
         events.push(`delete:${current?.name}`);
@@ -718,7 +724,10 @@ describe("update supervisor with a rollback plan", () => {
           storePaths: () => [ravi],
           // No pre-PM2 service on the test host, whatever the machine running the tests has.
           legacyServices: () => [],
-          planSnapshot: (plan) => planUpdateSnapshot({ ...plan, reflink: () => false, free: () => 1e12 }),
+          planSnapshot: (plan) => {
+            snapshotsPlanned += 1;
+            return planUpdateSnapshot({ ...plan, reflink: () => false, free: () => 1e12 });
+          },
           rollBack: async (dependencies) => {
             rolledBack.push(dependencies.manifest);
             rolledBackPlans.push(dependencies.plan);
@@ -752,6 +761,8 @@ describe("update supervisor with a rollback plan", () => {
       stateDir,
       installRoot: install.root,
       events,
+      calls,
+      snapshotsPlanned: () => snapshotsPlanned,
       rolledBack,
       rolledBackPlans,
       rolledBackPids,
@@ -1098,6 +1109,9 @@ describe("update supervisor with a rollback plan", () => {
       // Not one `pm2 delete`, `pm2 start` or `install -g`, and no rollback attempted.
       expect(fixture.events, method).toEqual([]);
       expect(fixture.rolledBack, method).toEqual([]);
+      // Not one subprocess of any kind (an `npm install -g` would show here, and in no event), no snapshot planned.
+      expect(fixture.calls, method).toEqual([]);
+      expect(fixture.snapshotsPlanned(), method).toBe(0);
     }
   });
 
@@ -1290,6 +1304,34 @@ describe("ravi update --rollback", () => {
     expect(cut?.message).toContain("\nravi daemon start\nravi channels start\nravi daemon status\n");
     expect(cut?.message).not.toContain("mv -n");
     expect(cut?.message).not.toContain("install -g");
+    // The state is still the target's (no copy to restore): the guard before the start names the TARGET.
+    const lines = (cut?.message ?? "").split("\n");
+    const guard = lines.findIndex((line) => line.startsWith("# Stop here unless `ravi --version` prints "));
+    expect(guard).toBeGreaterThan(-1);
+    expect(lines[guard + 1]).toBe("ravi daemon start");
+    expect(lines[guard]).toContain("is no longer served from npm");
+  });
+
+  it("puts the version guard before the first start in the kept commands, with the copy intact and after a restore", () => {
+    for (const restored of [false, true]) {
+      const { stateDir, manifest } = operatorRollbackFixture({ restored });
+      const refusal = (() => {
+        try {
+          planOperatorRollback({ legacyServices: () => [], stateDir, processes: [], keepCommands: true });
+          return null;
+        } catch (error) {
+          return error as Error;
+        }
+      })();
+      const file = readFileSync(join(updateSnapshotsDir(stateDir), manifest!.id, "finish-by-hand.txt"), "utf8");
+      const lines = file.trimEnd().split("\n");
+      const firstStart = lines.indexOf("ravi daemon start");
+      expect(firstStart).toBeGreaterThan(0);
+      // Not the release the update left: the start would run the installed package on the previous state.
+      expect(lines[firstStart - 1]).toContain(`prints ${manifest!.previousRelease}`);
+      expect(lines[firstStart - 1]).toContain("is no longer served from npm");
+      expect(refusal?.message).toContain(lines[firstStart - 1]);
+    }
   });
 
   it("refuses with nothing stopped when it cannot go back from here", () => {

@@ -497,15 +497,26 @@ function cutShort(
   const directory = join(updateSnapshotsDir(stateDir), manifest.id);
   if (manifest.distribution)
     return "Interrupted local restore. Inspect restore.json and both retained releases. Start nothing.";
-  const start = ["ravi daemon start", "ravi channels start", "ravi daemon status"];
   const restored = existsSync(join(directory, "restore.json"));
   // Without its copies the snapshot cannot come back, and its restore never began: the state and the installed
   // package are the ones the update left, so the release that wrote the state starts again on it.
   const unusable = restored ? null : updateSnapshotUnusable(stateDir, manifest);
+  // The start commands run the PACKAGE THAT IS INSTALLED, which is not the release whose state they open once a
+  // restore ran or can run, and Ravi no longer serves the previous release from npm: the file says so itself, before
+  // the first start, because it is what whoever recovers the host reads.
+  const expected = unusable ? manifest.targetRelease : manifest.previousRelease;
+  const start = [
+    `# Stop here unless \`ravi --version\` prints ${expected}: the lines below start the installed package. Ravi ` +
+      `${manifest.previousRelease} is no longer served from npm, and a fresh install does not bring this state ` +
+      "back: escalate instead of installing (signed GitHub release: docs/start/install).",
+    "ravi daemon start",
+    "ravi channels start",
+    "ravi daemon status",
+  ];
   const commands = restored
     ? start
     : unusable
-      ? ["ravi daemon start", "ravi channels start", "ravi daemon status"]
+      ? start
       : [...updateSnapshotManualRestoreCommands(stateDir, manifest), ...start];
   // One command per line, and, by a run that executes, kept next to the snapshot: a message line past 2048
   // characters reaches the operator as "[redacted:oversize]", and a long message is cut.
