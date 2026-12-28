@@ -61,8 +61,20 @@ sudo install -d -o ravi-event-plane -g ravi-event-plane -m 0700 \
   /var/lib/ravi-event-plane/.local/bin
 ```
 
-Then place `controller.env` (from `controller.env.example`, mode 0600) and the
-controller, `nsc` and `nats` binaries under that home before enabling the unit.
+Then place `controller.env` (from `controller.env.example`) and the controller,
+`nsc` and `nats` binaries under that home, and fix ownership and modes before
+enabling the unit (`install -d` only sets them on the last directory of each
+path, and copied files keep root as owner):
+
+```bash
+sudo chown -R ravi-event-plane:ravi-event-plane /var/lib/ravi-event-plane
+sudo chmod 0700 /var/lib/ravi-event-plane /var/lib/ravi-event-plane/.ravi /var/lib/ravi-event-plane/.ravi/secrets
+sudo chmod 0600 /var/lib/ravi-event-plane/.ravi/event-plane-controller/controller.env
+```
+
+The three `ReadWritePaths=` directories of the unit must exist before the first
+start: if one is missing, systemd cannot set up the service namespace and the
+unit fails to start.
 
 Host that already runs the controller as another login user (for example the
 image's default user):

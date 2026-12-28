@@ -48,6 +48,13 @@ describe("Event Plane controller boundary", () => {
     expect(config.natsServers).toHaveLength(3);
   });
 
+  test("refuses to start without the cell's NATS servers instead of assuming a topology", () => {
+    expect(() => controllerConfigFromEnv(controllerEnv({ RAVI_EVENT_PLANE_NATS_SERVERS: undefined })))
+      .toThrow("controller_ravi_event_plane_nats_servers_required");
+    expect(() => controllerConfigFromEnv(controllerEnv({ RAVI_EVENT_PLANE_NATS_SERVERS: "  " })))
+      .toThrow("controller_ravi_event_plane_nats_servers_required");
+  });
+
   test("defaults every controller path under HOME when it is set", () => {
     const config = controllerConfigFromEnv(
       controllerEnv({ HOME: "/var/lib/ravi-event-plane" }),
@@ -123,7 +130,7 @@ describe("Event Plane controller boundary", () => {
     expect(accountJwtPushArgs(config, "ORG_SYNTH_CTRL_ALPHA")).toEqual([
       "push",
       "--account", "ORG_SYNTH_CTRL_ALPHA",
-      "--account-jwt-server-url", "nats://172.16.30.2:4222",
+      "--account-jwt-server-url", "nats://nats-1.example.internal:4222",
       "--ca-cert", config.tlsCaFile,
       "--timeout", "5",
     ]);
@@ -363,6 +370,7 @@ function controllerEnv(
     RAVI_EVENT_PLANE_ROLLOUT_MODE: "p0_synthetic_only",
     RAVI_EVENT_PLANE_CONTROL_TOKEN_FILE: "/tmp/control-token",
     RAVI_EVENT_PLANE_CELL_ID: "cell-p0",
+    RAVI_EVENT_PLANE_NATS_SERVERS: "tls://nats-1.example.internal:4222,tls://nats-2.example.internal:4222,tls://nats-3.example.internal:4222",
     ...overrides,
   };
 }

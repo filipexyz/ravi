@@ -889,7 +889,8 @@ export function controllerConfigFromEnv(
 ): ControllerConfig {
   const rolloutMode = requiredEnv(env, "RAVI_EVENT_PLANE_ROLLOUT_MODE");
   if (rolloutMode !== "p0_synthetic_only") throw new ControllerError("controller_rollout_mode_forbidden");
-  const natsServers = csvEnv(env.RAVI_EVENT_PLANE_NATS_SERVERS ?? "tls://172.16.30.2:4222,tls://172.16.31.2:4222,tls://172.16.32.2:4222");
+  // The cell nodes come from configuration; there is no built-in default topology.
+  const natsServers = csvEnv(requiredEnv(env, "RAVI_EVENT_PLANE_NATS_SERVERS"));
   if (natsServers.length !== 3) throw new ControllerError("controller_three_node_cell_required");
   // Paths default under the service user's home; every one can be set explicitly.
   const serviceHome = env.HOME?.trim() || homeDir();
