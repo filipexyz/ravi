@@ -243,6 +243,9 @@ describe("a held contact turn on a provider that does not resume held turns", ()
 
     // The stored thread is still handed to the provider: only the held turn's own input gains the history.
     expect(resume).toBe(STORED_THREAD);
+    // It is this conversation's history, not a failed resume.
+    expect(first).toContain("This is the recent history of this conversation in this chat");
+    expect(first).not.toContain("could not be safely resumed");
     expect(first).toContain("preciso do relatório de vendas");
     expect(first).toContain("De qual período?");
     expect(first).toContain("do mês passado");
@@ -458,6 +461,8 @@ describe("a later held turn in the same live session", () => {
     expect(prompt).toContain("Qual mês você quer no relatório?");
     expect(prompt).toContain("preciso do relatório de vendas");
     expect(prompt).not.toContain("novembro de 2026");
+    expect(prompt).toContain("This is the recent history of this conversation in this chat");
+    expect(prompt).not.toContain("could not be safely resumed");
   });
 
   it("adds nothing for a provider that resumes held turns, a turn that is not held, or a stateless observer", () => {

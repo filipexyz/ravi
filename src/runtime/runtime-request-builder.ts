@@ -918,7 +918,7 @@ async function buildRuntimeStartRequestInternal(
       ? buildRuntimeContextRecoveryPrompt({
           sessionName,
           history: recoveryHistory,
-          recoveryKind: "cold_start",
+          recoveryKind: heldTurnStartsFresh ? "held_turn" : "cold_start",
           latestUserRequest: "Use the current request after the recovered context below.",
         })
       : undefined;
@@ -1975,7 +1975,7 @@ export function buildHeldTurnHistoryRecovery(input: {
   return buildRuntimeContextRecoveryPrompt({
     sessionName: input.sessionName,
     history: turnHistory,
-    recoveryKind: "cold_start",
+    recoveryKind: "held_turn",
     latestUserRequest: "Use the current request after the recovered context below.",
   }).prompt;
 }
