@@ -2,12 +2,13 @@
 
     python3 -I verify-backup.py <archive.tar.gz> <backup.json>
 
-Exit 0 when the archive holds only files, directories and symbolic links, every name is in the installation layout and
-has no `..` segment, the backup.json inside is byte for byte the one given, every file has the SHA-256 backup.json
+Exit 0 when the archive is a complete gzip stream, holds only files, directories and symbolic links, every name is in
+the installation layout and has no `..` segment, the backup.json inside is byte for byte the one given, every file has the SHA-256 backup.json
 records and no file is missing or extra, and the links are the ones backup.json lists. backup.sh runs it before the
 archive gets its name, so a backup that says it is done has been read back whole.
 """
 
+import gzip
 import hashlib
 import json
 import re
@@ -28,6 +29,14 @@ def main() -> None:
     files: dict[str, str] = {}
     links: dict[str, str] = {}
     inner_manifest = None
+    # The whole gzip stream first, to its trailer (CRC and length): tarfile stops at the end-of-archive marker and would
+    # accept an archive cut after it.
+    try:
+        with gzip.open(archive, "rb") as stream:
+            while stream.read(1 << 20):
+                pass
+    except (OSError, EOFError) as error:
+        fail(f"the archive is not a complete gzip stream: {error}")
     with tarfile.open(archive, "r:gz") as tar:
         for member in tar:
             name = member.name.removeprefix("./")

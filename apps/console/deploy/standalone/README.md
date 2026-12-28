@@ -211,9 +211,10 @@ and `keycloak` databases, Keycloak, and with Pages the store and the Pages runti
 also when writing fails. A hard-linked file is archived under each of its names as a regular file. Its `backup.json`
 records the root, the address, for every service its image reference, the local id of that image and of the image its
 container ran, and the SHA-256 of every file. Before the archive gets its name, `backup.sh` reads it back
-(`verify-backup.py`): only files, directories and links, every name in the installation layout, every file with the
+(`verify-backup.py`): the whole gzip stream, only files, directories and links, every name in the installation layout, every file with the
 recorded SHA-256 and none missing or extra, the same links and the same `backup.json`; an archive that does not match is
-not kept. The SHA-256 of the archive goes to `<archive>.sha256`. The archive holds the secrets: keep it like `secrets/`. It
+not kept. The SHA-256 of the archive goes to `<archive>.sha256`. The archive's directory must be owned by root and
+writable by root only, so no other user can swap a name for a link while root writes there. The archive holds the secrets: keep it like `secrets/`. It
 does not hold `logs/` nor the Ravi daemon state of the invoking user (`~/.ravi`). One backup or certificate renewal runs at a
 time on the host (a lock in `/run/ravi-standalone/`, a directory only root can open); a second one is refused before it changes anything.
 

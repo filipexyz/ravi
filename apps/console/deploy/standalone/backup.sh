@@ -25,8 +25,8 @@ usage() {
   cat <<'EOF'
 Usage: sudo ./deploy/standalone/backup.sh --out <file.tar.gz> [--root <dir>]
 
-  --out <file>   Archive to write. Must not exist; its directory must exist. Written with mode 0600, and its SHA-256
-                 next to it in <file>.sha256.
+  --out <file>   Archive to write. Must not exist; its directory must exist, be owned by root and be writable by
+                 root only. Written with mode 0600, and its SHA-256 next to it in <file>.sha256.
   --root <dir>   Installation directory (default: /opt/ravi-standalone)
 
 The services of the installation stop while the archive is written and start again after it.
@@ -72,6 +72,13 @@ OUT_DIR="$(dirname "$OUT")"
 REAL_ROOT="$(realpath -e "$ROOT")"
 REAL_OUT_DIR="$(realpath -e "$OUT_DIR")"
 case "$REAL_OUT_DIR/" in "$REAL_ROOT"/*) fail "--out must be outside $ROOT. Nothing was changed." ;; esac
+# Only root may change names in that directory: root writes the archive and its .sha256 there, and no other user may swap
+# a name for a link while it does.
+OUT_DIR_MODE="$(stat -c '%u %a' "$REAL_OUT_DIR")"
+case "$OUT_DIR_MODE" in
+  "0 "*) [ $((8#${OUT_DIR_MODE#0 } & 8#022)) -eq 0 ] || fail "$OUT_DIR can be written by users other than root; use a directory only root can write. Nothing was changed." ;;
+  *) fail "$OUT_DIR is not owned by root; use a directory only root can write. Nothing was changed." ;;
+esac
 # What the installation's profile needs, checked before anything stops: a backup without one of these would not bring the
 # installation back.
 for item in "${CONTENTS[@]}"; do

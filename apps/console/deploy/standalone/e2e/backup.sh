@@ -7,13 +7,14 @@
 #   backup     back up the running installation (given with a trailing slash): mode 0600, the .sha256 next to it, a
 #              SHA-256 for every file, every service with its image and the image its container ran, a hard-linked file
 #              archived under both names as regular files, and config/ and secrets/ equal to the installation's
-#   refusals   backup.sh refuses an existing archive or .sha256 (also as a dangling link), a missing directory, a destination inside the root,
+#   refusals   backup.sh refuses an existing archive or .sha256 (also as a dangling link), a missing directory, a destination inside the root, a directory
+#              others can write or root does not own,
 #              another installation in the host record, and an installation missing what its profile needs; each time
 #              the installation runs exactly as before (the same containers) and no archive is left
 #   lock       while a backup runs, a second backup and a certificate renewal are refused, changing nothing; the lock
 #              is in a directory only root can open, and an unprivileged user cannot open it
 #   verify     a tar that leaves one file out: the backup reads its archive back, refuses it, keeps nothing and the
-#              services run again
+#              services run again; and an archive cut before its gzip trailer fails the check
 # The standalone-e2e workflow runs it on a fresh installation with Pages, and reads the published page after it.
 set -euo pipefail
 
@@ -48,11 +49,16 @@ services_run() {
   ! grep -q unhealthy <<<"$health"
 }
 
-# The containers by id (so nothing was restarted) and the archives in the scratch directory.
+# The containers by id and start time (a stop and start keeps the id, not the start time) and the files in the scratch
+# directory.
 state() {
   local ids
   ids="$(docker ps -q --no-trunc --filter "label=com.docker.compose.project=$PROJECT")" || die "docker ps failed"
-  sort <<<"$ids"
+  if [ -n "$ids" ]; then
+    local -a list
+    readarray -t list <<<"$ids"
+    docker inspect --format '{{.Id}} {{.State.StartedAt}}' "${list[@]}" | sort || die "docker inspect failed"
+  fi
   find "$SCRATCH/refused" -type f | sort
 }
 
@@ -63,6 +69,7 @@ refused() {
   before="$(state)"
   if "$@" >"$SCRATCH/refused.txt" 2>&1; then cat "$SCRATCH/refused.txt"; die "expected a refusal: $want"; fi
   grep -qF -- "$want" "$SCRATCH/refused.txt" || { cat "$SCRATCH/refused.txt"; die "expected: $want"; }
+  if grep -q '^==> stopping the services' "$SCRATCH/refused.txt"; then cat "$SCRATCH/refused.txt"; die "refused only after stopping the services: $want"; fi
   after="$(state)"
   [ "$before" = "$after" ] || { printf 'before:\n%s\nafter:\n%s\n' "$before" "$after"; die "a refused run changed the installation: $want"; }
   services_run || die "the services do not all run after a refused run: $want"
@@ -146,6 +153,16 @@ part_refusals() {
   rm -f "$out.sha256"
   refused "does not exist" bash "$DIR/backup.sh" --root "$ROOT" --out "$SCRATCH/refused/missing/archive.tar.gz"
   refused "--out must be outside" bash "$DIR/backup.sh" --root "$ROOT" --out "$ROOT/config/archive.tar.gz"
+  # A destination directory another user can write: a name there could be swapped for a link while root writes.
+  mkdir -p "$SCRATCH/refused/open"
+  chmod 0777 "$SCRATCH/refused/open"
+  refused "can be written by users other than root" bash "$DIR/backup.sh" --root "$ROOT" --out "$SCRATCH/refused/open/archive.tar.gz"
+  chmod 1777 "$SCRATCH/refused/open"
+  refused "can be written by users other than root" bash "$DIR/backup.sh" --root "$ROOT" --out "$SCRATCH/refused/open/archive.tar.gz"
+  chown nobody "$SCRATCH/refused/open"
+  chmod 0700 "$SCRATCH/refused/open"
+  refused "is not owned by root" bash "$DIR/backup.sh" --root "$ROOT" --out "$SCRATCH/refused/open/archive.tar.gz"
+  rm -rf "$SCRATCH/refused/open"
   [ ! -e "$ROOT/config/archive.tar.gz" ] || die "an archive was written inside the installation"
   # Globals and an EXIT trap: a refusal that fails must not leave the host record naming another installation.
   SAVED_HOST_RECORD="$(cat "$HOST_RECORD_FILE")"
@@ -217,6 +234,16 @@ part_verify() {
   [ -z "$(find "$SCRATCH/refused" -name '.ravi-standalone-backup.*')" ] || die "a temporary archive was left"
   services_run || die "the services do not all run after a refused backup"
   echo "refused as expected: an archive that does not match backup.json"
+  # An archive cut before its gzip trailer: the tar part reads whole, the stream does not.
+  [ -f "$ARCHIVE" ] || part_backup
+  tar -xzf "$ARCHIVE" -C "$SCRATCH" backup.json
+  head -c "$(($(stat -c %s "$ARCHIVE") - 4))" "$ARCHIVE" >"$SCRATCH/cut.tar.gz"
+  if python3 -I "$DIR/verify-backup.py" "$SCRATCH/cut.tar.gz" "$SCRATCH/backup.json" >"$SCRATCH/cut.txt" 2>&1; then
+    cat "$SCRATCH/cut.txt"; die "an archive cut before its gzip trailer passed the check"
+  fi
+  grep -qF "not a complete gzip stream" "$SCRATCH/cut.txt" || { cat "$SCRATCH/cut.txt"; die "the cut archive was refused for another reason"; }
+  python3 -I "$DIR/verify-backup.py" "$ARCHIVE" "$SCRATCH/backup.json" >/dev/null || die "the whole archive did not pass the check"
+  echo "refused as expected: an archive cut before its gzip trailer"
 }
 
 for part in "${PARTS[@]}"; do
