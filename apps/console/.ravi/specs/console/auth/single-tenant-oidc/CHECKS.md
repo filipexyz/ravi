@@ -36,9 +36,9 @@
     never rewrites an existing subject's email or role, and a subject with whitespace at
     either end is refused instead of trimmed.
   User and organization suspension, bootstrap re-runs, logout replay and restart have no
-  test that runs in CI. `scripts/test-oidc-store.ts` was written for them, but it runs in no
-  job and installs an older schema (only migrations 0000 and 0071, without the role tables the
-  bootstrap needs now), so it is not evidence for them.
+  test that runs in CI. `scripts/test-oidc-store.ts` was written for them, but the store
+  harness does not run in CI, it references a missing migration and it omits the role schema
+  required by bootstrap, so it provides no evidence for these cases.
 - Real IdP acceptance: seeded owner and viewer sign in through Keycloak code flow,
   callback host matches canonical origin, Secure/HttpOnly/__Host cookies are set,
   no IdP tokens appear in client props/network payloads beyond the OIDC exchange.
