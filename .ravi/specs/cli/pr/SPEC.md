@@ -136,7 +136,10 @@ a success claim.
   Existing remote ancestry may contain these commits without reconstruction.
 - A missing commit whose author or committer e-mail has no dotted domain (for
   example `r@x`) is refused with `COMMIT_IDENTITY_INVALID` before any write; the
-  details carry the commit SHA and the role. Remote ancestry is not checked.
+  details carry the SHA of the first refused commit and, only when every refused
+  commit has the same single bad role, that role; with both roles in one commit
+  or different roles across commits the role is omitted (the "two bad commits"
+  case covers the mixed one). Remote ancestry is not checked.
   The scope is the placeholder identity, not equality with the operator's
   e-mail. The walk collects every refused commit before any write. The local
   text lists up to three of them by short SHA, counts the rest, names the role
