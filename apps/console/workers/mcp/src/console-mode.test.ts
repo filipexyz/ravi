@@ -21,6 +21,7 @@ type ConsoleCall = { url: string; headers: Headers; body: Record<string, unknown
 function setup(input: {
   token?: OAuthAccessTokenRecord | null;
   console?: (call: ConsoleCall) => Response | Promise<Response>;
+  env?: Parameters<typeof makeEnv>[0];
 } = {}) {
   const bridge = makeBridge();
   const token = input.token === undefined ? makeAccessToken() : input.token;
@@ -39,7 +40,7 @@ function setup(input: {
     if (!input.console) return Response.json({ error: "not_configured" }, { status: 500 });
     return input.console(call);
   }) as typeof fetch;
-  const env = makeEnv();
+  const env = makeEnv(input.env);
   const send = (url: string, body?: unknown, init: { method?: string; authorization?: string | null } = {}) => {
     const headers = new Headers({ "content-type": "application/json" });
     const authorization = init.authorization === undefined ? "Bearer mcp_at_secret" : init.authorization;
@@ -180,6 +181,27 @@ describe("Console mode transport", () => {
     expect(call.headers.get("x-ravi-hmac-key-id")).toBe("worker-k1");
     expect(call.headers.get("x-ravi-hmac-signature")).toBe(
       await hmacSha256Base64({ key: env.RAVI_MCP_WORKER_HMAC_KEY_CURRENT, message: signingString }),
+    );
+  });
+
+  it("keeps a path prefix on the Console base URL and signs the bare route path", async () => {
+    const { send, consoleCalls } = setup({
+      env: { RAVI_CONSOLE_BASE_URL: "https://console.plataforma.example.test/gateway/" },
+      console: () => Response.json({ tools: [] }),
+    });
+    await send(CONSOLE_URL, rpc("tools/list"));
+
+    expect(consoleCalls).toHaveLength(1);
+    const call = consoleCalls[0]!;
+    expect(call.url).toBe("https://console.plataforma.example.test/gateway/api/internal/mcp/console/tools/list");
+    const signingString = [
+      call.headers.get("x-ravi-hmac-timestamp")!,
+      "POST",
+      "/api/internal/mcp/console/tools/list",
+      await sha256Hex(JSON.stringify(call.body)),
+    ].join("\n");
+    expect(call.headers.get("x-ravi-hmac-signature")).toBe(
+      await hmacSha256Base64({ key: "worker-hmac-secret", message: signingString }),
     );
   });
 

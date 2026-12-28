@@ -123,3 +123,11 @@ Before implementing or changing Ravi Pages, verify:
 - Public Pages security headers do not block first-party camera/microphone
   requests at the Permissions-Policy layer; the browser permission prompt remains
   the authorization boundary for those device APIs.
+- Every Pages Worker request that carries `RAVI_PAGES_CONTROL_TOKEN` builds its
+  Console URL with `consoleEndpoint` and goes only to the origin of
+  `RAVI_CONSOLE_API_URL`: a path variable that resolves to another origin, or to a
+  URL with userinfo, is refused before the request. This judges the URL of the
+  first request, not redirects. The copies of `console-endpoint.ts` in the Pages,
+  Mail and MCP Workers stay byte-identical. Guard:
+  `workers/pages/src/console-endpoint.test.ts` (behavior, copies and the scan for
+  `new URL(` over a `*_PATH` variable).
