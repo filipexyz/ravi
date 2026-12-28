@@ -20,7 +20,7 @@ import { accessActorFromWorkspace } from "./common";
 import { createOrganizationInvite } from "./invites";
 
 // `console/auth/single-tenant-oidc` (SPEC.md and CHECKS.md): the three identity flows of a standalone installation
-// (`RAVI_AUTH_MODE=oidc`), through the code the Console runs and a real database, with no WorkOS variable and no network.
+// (`RAVI_AUTH_MODE=oidc`), through the code the Console runs and a real database, with no WorkOS variable and no global `fetch`.
 // - Invite: an owner signed in through OIDC issues one; the invited person, signing in at the IdP with the invited and
 //   verified email, is refused and nothing links them, because only identities provisioned by issuer and subject sign in.
 // - Revocation: removing a member in the Console refuses their open browser session and their `ravi login` token on the
@@ -127,7 +127,8 @@ describeDb("single-tenant OIDC: invite, revocation and member link (db)", () => 
       savedEnv.set(key, process.env[key]);
       process.env[key] = value;
     }
-    // No flow below may reach the network (WorkOS or anything else): every call is recorded and fails.
+    // No flow below may call the global `fetch` (WorkOS or anything else): every call is recorded and fails. A client that
+    // opens its own socket is not caught by this.
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       fetched.push(String(input));
       throw new Error("network is not allowed in this suite");
@@ -174,10 +175,14 @@ describeDb("single-tenant OIDC: invite, revocation and member link (db)", () => 
     expect(created.invite).toMatchObject({ email: invitee.email, role: "viewer" });
 
     // The IdP account exists and its email is the invited one, verified; its subject was never provisioned. Accepting
-    // needs a Console session, and no session opens: the invite cannot link an identity by email.
+    // needs a Console session, and no session opens.
+    // MUST STAY, whatever happens to invites: an identity that was not provisioned is refused and nothing is created
+    // for it, so no identity is ever linked by email.
     await expect(createOidcBrowserSession(identityOf(invitee), config())).rejects.toBeInstanceOf(OidcAccessDeniedError);
     expect(await db.select().from(schema.users).where(eq(schema.users.primaryEmail, invitee.email))).toEqual([]);
     expect(await db.select().from(schema.authIdentities).where(eq(schema.authIdentities.providerUserId, invitee.subject))).toEqual([]);
+    // CHANGES with how OIDC installations add people: today an invite can be issued (above) and stays pending, because
+    // nobody new can accept it. The pull request that changes invites replaces only these parts, never the MUST STAY one.
     const [invite] = await db.select({ status: schema.organizationInvites.status }).from(schema.organizationInvites)
       .where(and(eq(schema.organizationInvites.organizationId, organizationId), eq(schema.organizationInvites.email, invitee.email)));
     expect(invite?.status).toBe("pending");
@@ -217,7 +222,8 @@ describeDb("single-tenant OIDC: invite, revocation and member link (db)", () => 
     expect(await db.select().from(schema.authIdentities).where(eq(schema.authIdentities.providerUserId, `kc-other-${suffix}`))).toEqual([]);
     expect(await db.select().from(schema.users).where(eq(schema.users.primaryEmail, linked.email))).toHaveLength(1);
 
-    // The same subject from another issuer is someone else.
+    // The same subject from another issuer is someone else: the identity lookup by issuer (`oidc-store.ts`, the
+    // `provider` filter) refuses it. The earlier issuer check of `resolveOidcWorkspace` is defence in depth, not proven here.
     await expect(createOidcBrowserSession(identityOf(linked, { issuer: `https://other-${suffix}.example.test/realms/ravi` }), config()))
       .rejects.toBeInstanceOf(OidcAccessDeniedError);
 
@@ -231,7 +237,7 @@ describeDb("single-tenant OIDC: invite, revocation and member link (db)", () => 
       .where(eq(schema.authIdentities.providerUserId, linked.subject));
     expect(identity?.email).toBe(linked.email);
 
-    // A new email the IdP has not verified signs in nobody.
+    // An email the IdP has not verified never opens a session.
     await expect(createOidcBrowserSession({ ...identityOf(linked, { email: changed }), emailVerified: false as never }, config()))
       .rejects.toBeInstanceOf(OidcAccessDeniedError);
     expect(fetched).toEqual([]);
