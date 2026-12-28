@@ -98,11 +98,10 @@
   - the release that last prepared the state, read from its readiness markers,
     and null without a database or markers;
   - the waypoint refusal for a pre-fence state from a release older than
-    3.261113.2 or without markers, with the exact commands of the waypoint
-    3.261113.3, and no refusal for
+    3.261113.2 or without markers, naming the waypoint 3.261113.3 and giving no
+    `ravi update --version` step to an installed Ravi, and no refusal for
     a fenced state or one prepared by 3.261113.2 or later, and checkout steps
-    instead of `--version` for a source checkout (quoted path, `fetch --tags`,
-    `daemon restart -m`);
+    for a source checkout (quoted path, `fetch --tags`, `daemon restart -m`);
   - a supervisor that refuses such a state before any stop, records the
     refusal, and consumes its request and budget variables;
   - the stability window: success when the same processes stay online,
@@ -160,11 +159,12 @@
   - a rollback cut short that runs nothing: its commands never tell the
     operator to run `install -g`, and the kept `finish-by-hand.txt` puts a
     version guard (`ravi --version` must print the release named there, and
-    Ravi is no longer served from npm) before the first start, with the copy
-    intact, after a restore and with no copy ("refuses with nothing stopped
-    when it cannot go back from here", "puts the version guard before the
-    first start in the kept commands, with the copy intact and after a
-    restore");
+    Ravi is no longer served from npm) before the first start: the previous
+    release's with the copy intact and after a restore, the target's with no
+    copy, in the file as well as in the message ("refuses before any stop when
+    a copy of the snapshot is gone, in the preview and under the lock", "puts
+    the version guard before the first start in the kept commands, with the
+    copy intact and after a restore");
   - a supervisor with a rollback plan on a signed GitHub release, the rollback
     itself replaced by a stub: it stops both before starting the target,
     snapshots, rolls back and records `rolled-back` when the target never gets
@@ -212,17 +212,17 @@
   npm install, which is refused now, and no GitHub fixture reproduces them):
   the manual restore commands that move the live WAL and shared memory aside
   before a snapshot file comes back, and commands for a restore that stopped
-  handed over before an install and a start (a GitHub retained release gives
-  "Inspect restore.json and both retained releases. Start nothing." and no
-  commands); the daemon of a release older than the schema phase records
+  handed over before an install and a start; the text a failed rollback of a
+  signed GitHub release hands the operator and the one a cut rollback of it
+  gives (no test reads either); the daemon of a release older than the schema phase records
   (3.261109.1) counting by its boot receipt and the window alone (every GitHub
   fixture here is newer, so the phase is always read).
 - `bun test src/update-rollback.test.ts` MUST also prove the waypoint: the rule
   (the waypoint 3.261113.3, never 3.261113.2, only for a pre-fence state
   prepared by an older release than 3.261113.2 or none); the hop function that
   is refused at once (it came from npm: nothing installed, stopped or started);
-  the prepared state counted only with the markers and a boot
-  record of both processes from the waypoint; in the supervisor, an update
+  `waypointPreparedState` answering not prepared for an empty state directory
+  (the markers-and-boot-record rule beyond that has no test); in the supervisor, an update
   that would go through the waypoint refused before any stop and before the
   hop, for a daemon with a boot record, without one, and with
   `--running-release`, in Portuguese with the steps by hand ("refuses an
@@ -231,9 +231,11 @@
   so not required of this release: the hop's supervisor path, its second pass,
   and the judgement of a daemon with no boot record from PM2's record or
   `--running-release` (whose only consumer is that path; the flag is accepted
-  and has no effect); the processes checked again before any stop (a PM2 restart refused as
-  `UPDATE_RUNTIME_CHANGED`, recorded through the supervisor's entry; a failed
-  read tried once more); a pre-PM2 service found on disk, absent only when the
+  and has no effect); the processes checked again before any stop (a PM2
+  restart refused as `UPDATE_RUNTIME_CHANGED` before the snapshot: "refuses
+  before the snapshot when PM2 starts the daemon again between the update's
+  first read and its stop"; the record through the supervisor's entry and the
+  second read are not proven by a test of their own); a pre-PM2 service found on disk, absent only when the
   filesystem says so and present when its path cannot be inspected ("finds a
   service file, says absent only when the filesystem says so, and fails closed
   otherwise"); an update that can roll back refused with
@@ -277,8 +279,8 @@
   "stableWorkingDirectory", "describePm2ReadFailure", "pm2JlistOptions").
 - `bun test src/update-rollback.test.ts` MUST also prove `ravi update
   --rollback` where it still refuses or records, with nothing stopped: no
-  snapshot and an already restored one ("refuses with nothing stopped when it
-  cannot go back from here"); a missing snapshot copy refused in the preview
+  snapshot, an already restored one and a daemon on another release ("refuses
+  with nothing stopped when it cannot go back from here"); a missing snapshot copy refused in the preview
   and again under the lock ("refuses before any stop when a copy of the
   snapshot is gone, in the preview and under the lock"); a cut-short rollback
   reported with its commands one per line, redacted nowhere, kept in

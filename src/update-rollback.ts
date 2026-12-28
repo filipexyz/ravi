@@ -937,14 +937,12 @@ export async function rollBackUpdate(deps: UpdateRollbackDependencies): Promise<
     manifest
       ? unrestoredSnapshot(reason, manifest)
       : `${reason} The state is untouched: no snapshot was taken and nothing ran on it after Ravi ` +
-        `${plan.previousRelease}. Remove what PM2 still lists, wait until every stopped process has exited` +
-        `${exitCheck()}, then install and start Ravi ${plan.previousRelease}: nothing may start beside a live one.`;
+        `${plan.previousRelease}. Inspect distribution/pending.json and the restore journal, and wait until ` +
+        `every stopped process has exited${exitCheck()}. Start nothing meanwhile.`;
   const unrestoredSnapshot = (reason: string, manifest: UpdateSnapshotManifest) =>
     `${reason} Nothing was restored: the state is still what Ravi ${manifest.targetRelease} wrote. ` +
-    `The snapshot of Ravi ${plan.previousRelease}'s state is intact in ${snapshotDir}. The commands stop both ` +
-    "processes, move every live file of each store aside (its WAL and shared memory too, so none is left next " +
-    `to a restored database), put the snapshot files back, then install and start Ravi ${plan.previousRelease}. ` +
-    `Do not start Ravi ${plan.previousRelease} on the current state.`;
+    `The snapshot of Ravi ${plan.previousRelease}'s state is intact in ${snapshotDir}. Inspect ` +
+    "distribution/pending.json and the restore journal before resuming offline. Start nothing on the current state.";
 
   const outcome = await attempt();
   // A legacy A that came back stays in PM2's saved list even when a later check failed: a host
@@ -1011,8 +1009,8 @@ export async function rollBackUpdate(deps: UpdateRollbackDependencies): Promise<
             ? `The state is restored to the snapshot of ${manifest.createdAt}.`
             : manifest
               ? `The state may still be what Ravi ${manifest.targetRelease} wrote; the snapshot is in ${snapshotDir}.`
-              : `The state is untouched; remove what PM2 still lists, wait until every stopped process has exited` +
-                `${exitCheck()}, then install and start Ravi ${plan.previousRelease}.`),
+              : `The state is untouched; inspect distribution/pending.json and the restore journal, and wait ` +
+                `until every stopped process has exited${exitCheck()}. Start nothing meanwhile.`),
         commands,
       );
     }
@@ -1039,9 +1037,8 @@ export async function rollBackUpdate(deps: UpdateRollbackDependencies): Promise<
       // A restore that stopped knows what it moved: its commands finish it, then the previous release comes back.
       return failed(
         "restore",
-        `The snapshot could not be put back (${describe(cause)}). Do not start any release before the restore is ` +
-          `finished: ${snapshotDir}/restore.json lists every move and whether it was done, and the commands finish ` +
-          `it, then install and start Ravi ${plan.previousRelease}.`,
+        `The snapshot could not be put back (${describe(cause)}). Start nothing: ${snapshotDir}/restore.json ` +
+          "lists every move and whether it was done; inspect it and distribution/pending.json before resuming offline.",
         cause instanceof UpdateSnapshotRestoreError ? [...cause.commands, install, ...startCommands] : [],
       );
     } finally {

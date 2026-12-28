@@ -804,7 +804,7 @@ describe("update supervisor with a rollback plan", () => {
         );
       expect(refusal?.code, label).toBe(UPDATE_WAYPOINT_REQUIRED);
       expect(refusal?.message, label).toContain("O update não passa mais por essa versão intermediária sozinho");
-      expect(refusal?.message, label).toContain("`ravi update --version 3.261113.3`");
+      expect(refusal?.message, label).not.toContain("ravi update --version");
       expect(refusal?.message, label).toContain('O RUNBOOK do update (seção "Waypoint")');
       expect(hopped, label).toBe(false);
       expect(fixture.events, label).toEqual([]);
@@ -1294,7 +1294,7 @@ describe("ravi update --rollback", () => {
     // PM2 empty (a rollback cut after its stops): no command moves a file; the release that wrote the state starts.
     const cut = (() => {
       try {
-        planOperatorRollback({ legacyServices: () => [], stateDir, processes: [] });
+        planOperatorRollback({ legacyServices: () => [], stateDir, processes: [], keepCommands: true });
         return null;
       } catch (error) {
         return error as Error;
@@ -1310,6 +1310,15 @@ describe("ravi update --rollback", () => {
     expect(guard).toBeGreaterThan(-1);
     expect(lines[guard + 1]).toBe("ravi daemon start");
     expect(lines[guard]).toContain("is no longer served from npm");
+    // The file kept for whoever recovers the host names the TARGET's release before the first start, never the previous one.
+    const kept = readFileSync(join(updateSnapshotsDir(stateDir), manifest!.id, "finish-by-hand.txt"), "utf8")
+      .trimEnd()
+      .split("\n");
+    const keptStart = kept.indexOf("ravi daemon start");
+    expect(keptStart).toBeGreaterThan(0);
+    expect(kept[keptStart - 1]).toContain(`prints ${manifest!.targetRelease}`);
+    expect(kept[keptStart - 1]).not.toContain(`prints ${manifest!.previousRelease}`);
+    expect(manifest!.targetRelease).not.toBe(manifest!.previousRelease);
   });
 
   it("puts the version guard before the first start in the kept commands, with the copy intact and after a restore", () => {

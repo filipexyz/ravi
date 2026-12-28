@@ -90,8 +90,8 @@ no restart) or restart it from a login shell (`bash -lc 'ravi daemon restart -m 
     '<checkout>' switch --detach v3.261113.3`, build, `ravi daemon restart -m
     "waypoint"`, `ravi channels restart`; `ravi daemon status` must show both
     processes on 3.261113.3 (wait for the daemon to be ready: it adopts the
-    state when it starts); then `ravi update --next` (or `--version
-    <target>`).
+    state when it starts); then `ravi update --next` (a source
+    checkout does not accept `--version`).
   - A **bun or npm global install**: there is no waypoint step to take. `ravi
     update` refuses first with `UPDATE_NPM_UNSUPPORTED` (Ravi is no longer
     updated from npm), before it reads PM2, and `ravi update --version
@@ -137,9 +137,11 @@ no restart) or restart it from a login shell (`bash -lc 'ravi daemon restart -m 
 - `UPDATE_NPM_UNSUPPORTED`: from `ravi update --rollback`, the same install
   kind (`ravi update` itself gives it too, with its own text, for a bun or
   npm global install). The preview, the run and the supervisor's plan under the
-  update lock all refuse before any stop, restore, install or snapshot; the
-  snapshot is untouched, and what the refusal leaves is the update lock held
-  while it checked and `<state>/updates/supervisor-refused.json`. Nothing here
+  update lock all refuse before any stop, restore, install or snapshot, and
+  run no subprocess; the snapshot is untouched. Only the supervisor's own
+  refusal holds the update lock while it checks and leaves
+  `<state>/updates/supervisor-refused.json`; the preview and the run refuse in
+  the CLI and leave neither. Nothing here
   goes back to a previous release by itself: reinstall from a signed GitHub
   release (`docs/start/install`). An interrupted update of a signed GitHub
   release install is recovered from its own retained releases, with no

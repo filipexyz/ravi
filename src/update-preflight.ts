@@ -110,10 +110,10 @@ function waypointRequiredMessage(
       "`bun install` and `bun run build` in that checkout, then " +
       '`ravi daemon restart -m "waypoint"` and `ravi channels restart`; ' +
       "confirm both processes are online on it with `ravi daemon status`, then run `ravi update --next`."
-    : `From a terminal, run \`ravi update --version ${FENCE_ADOPTION_WAYPOINT_RELEASE}\` now, confirm both ` +
-      "processes are online on it with `ravi daemon status`, then run `ravi update --next`. If that last " +
-      "command says the runtime did not converge, run `ravi daemon status` and wait for the daemon to be ready " +
-      "before you restart anything: the daemon adopts the state when it starts.";
+    : "No `ravi update` command takes this step for an installed Ravi (a global install is not updated from npm any " +
+      "more, and `--version` is refused): ask the operator for a separately authorized waypoint " +
+      "(`docs/start/install`), confirm with `ravi daemon status` that both processes are online on it, then run " +
+      "`ravi update --next`.";
   return (
     `${UPDATE_WAYPOINT_REQUIRED}: this state was last prepared by ` +
     `${preparedRelease ? `Ravi ${preparedRelease}` : `a Ravi release older than ${FENCE_ADOPTION_MINIMUM_RELEASE}`}, ` +
@@ -150,8 +150,9 @@ function waypointByHandMessage(
       `v${FENCE_ADOPTION_WAYPOINT_RELEASE}\`, \`bun install\` e \`bun run build\` nesse checkout, depois ` +
       '`ravi daemon restart -m "waypoint"` e `ravi channels restart`; confira com `ravi daemon status` que os dois ' +
       "processos rodam nela e só então rode `ravi update --next`."
-    : `De um terminal: \`ravi update --version ${FENCE_ADOPTION_WAYPOINT_RELEASE}\`, confira com ` +
-      "`ravi daemon status` que os dois processos rodam nela e só então rode `ravi update --next`.";
+    : "Nenhum comando `ravi update` dá esse passo num Ravi instalado (a instalação global não é mais atualizada " +
+      "pelo npm e `--version` é recusado): peça ao operador um waypoint autorizado à parte (`docs/start/install`), " +
+      "confira com `ravi daemon status` que os dois processos rodam nela e só então rode `ravi update --next`.";
   return (
     `${UPDATE_WAYPOINT_REQUIRED}: este estado foi preparado por ${prepared}, e o Ravi ${targetVersion} só adota um ` +
     `estado anterior à cerca de threads depois que o Ravi ${FENCE_ADOPTION_WAYPOINT_RELEASE} o preparar. O update não ` +

@@ -112,7 +112,7 @@ describe("fence adoption waypoint", () => {
         "only once Ravi 3.261113.2 or later prepared it; this state goes through Ravi 3.261113.3",
       );
       expect(message).not.toContain("ravi update --version 3.261113.2");
-      expect(message).toContain(`ravi update --version 3.261113.3`);
+      expect(message).not.toContain("ravi update --version");
       expect(message).toContain("ravi update --next");
       expect(message).toContain("installed package is already Ravi 3.261119.9");
     }
@@ -129,7 +129,7 @@ describe("waypoint for a daemon with no boot record", () => {
       "That daemon wrote no boot record (releases before 3.261104.2), and PM2 recorded no version for the daemon.",
     );
     expect(asks).toContain("run the same `ravi update` from a terminal with `--running-release <release>`");
-    expect(asks).toContain(`ravi update --version 3.261113.3`);
+    expect(asks).not.toContain("ravi update --version");
 
     const refuses = new UpdateWaypointRequiredError(null, "3.261120.1", null, {
       reason: "PM2 recorded Ravi 3.261105.0 for the daemon, a release that writes a boot record",
@@ -137,7 +137,7 @@ describe("waypoint for a daemon with no boot record", () => {
     }).message;
     expect(refuses).toContain("a release that writes a boot record.");
     expect(refuses).not.toContain("--running-release <release>");
-    expect(refuses).toContain(`ravi update --version 3.261113.3`);
+    expect(refuses).not.toContain("ravi update --version");
 
     expect(new UpdateWaypointRequiredError(null, "3.261120.1").message).not.toContain("boot record");
   });
@@ -542,7 +542,7 @@ describe("supervisor refusal reaches the CLI", () => {
     expect(process.env[MANAGED_RUNTIME_SUPERVISOR_BUDGET_ENV]).toBeUndefined();
     const refusal = readSupervisorRefusal(since, stateDir);
     expect(refusal?.code).toBe(UPDATE_WAYPOINT_REQUIRED);
-    expect(refusal?.message).toContain(`ravi update --version 3.261113.3`);
+    expect(refusal?.message).not.toContain("ravi update --version");
     expect(existsSync(join(stateDir, "ravi.db"))).toBe(true);
   });
 });
