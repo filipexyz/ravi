@@ -1,0 +1,38 @@
+name: Console standalone bare Ubuntu
+
+# What the end-to-end run cannot see: a GitHub runner has a recent Node.js, a stock Ubuntu 24.04 image has none, and the
+# installer takes the `nodejs` of the distribution (18.x) for PM2. This runs the daemon's prerequisites in a bare
+# ubuntu:24.04 container: Node.js from apt, Bun, PM2, and the pinned nats-server under PM2 on the loopback.
+
+on:
+  pull_request:
+    paths:
+      - "apps/console/deploy/standalone/install.sh"
+      - "apps/console/deploy/standalone/e2e/bare-ubuntu-pm2.sh"
+      - ".github/workflows/console-standalone-bare-ubuntu.yml"
+  push:
+    branches: [dev]
+    paths:
+      - "apps/console/deploy/standalone/install.sh"
+      - "apps/console/deploy/standalone/e2e/bare-ubuntu-pm2.sh"
+      - ".github/workflows/console-standalone-bare-ubuntu.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: standalone-bare-ubuntu-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  bare-ubuntu:
+    name: Node.js and PM2 on a bare Ubuntu
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Shell check
+        run: shellcheck -x apps/console/deploy/standalone/e2e/bare-ubuntu-pm2.sh
+      - name: Run in a bare container
+        run: docker run --rm -v "$PWD/apps/console/deploy/standalone:/standalone:ro" ubuntu:24.04 bash /standalone/e2e/bare-ubuntu-pm2.sh

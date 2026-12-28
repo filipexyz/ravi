@@ -1,0 +1,43 @@
+name: Console standalone proof tools
+
+# apps/console/deploy/aws/standalone/proof/browser-tools.sh puts a Node.js 22, Playwright and Chromium on the EC2 for the scripted
+# browser flows of the proof. A runner already has a recent Node.js, which hides what breaks on the EC2 (the installer
+# leaves the distribution's Node.js 18, and Playwright 1.64.1 needs 20), so the check runs in a bare ubuntu:24.04:
+# first the failure, then the script, then a headless Chromium that loads a page. It needs no secret and no AWS.
+
+on:
+  pull_request:
+    paths:
+      - "apps/console/deploy/aws/standalone/proof/**"
+      - "apps/console/deploy/standalone/e2e/flows.mjs"
+      - ".github/workflows/console-standalone-proof-tools.yml"
+  push:
+    branches: [dev]
+    paths:
+      - "apps/console/deploy/aws/standalone/proof/**"
+      - "apps/console/deploy/standalone/e2e/flows.mjs"
+      - ".github/workflows/console-standalone-proof-tools.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: standalone-proof-tools-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  bare-machine:
+    name: Browser tools on a bare Ubuntu 24.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Shell checks
+        run: shellcheck -x apps/console/deploy/aws/standalone/proof/browser-tools.sh apps/console/deploy/aws/standalone/proof/test-bare-machine.sh
+
+      - name: The EC2 as the proof finds it
+        run: |
+          docker run --rm --shm-size=1g -v "$PWD:/repo:ro" ubuntu:24.04 \
+            bash /repo/apps/console/deploy/aws/standalone/proof/test-bare-machine.sh /repo

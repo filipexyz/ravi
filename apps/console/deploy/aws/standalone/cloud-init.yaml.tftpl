@@ -1,0 +1,11 @@
+#cloud-config
+# First boot only. Docker, the Console stack and Ravi are installed by the
+# standalone installer, not here, so the proof runs it on a plain Ubuntu.
+hostname: ${hostname}
+package_update: true
+packages:
+  - ca-certificates
+  - curl
+  - git
+  - jq
+  - unzip
