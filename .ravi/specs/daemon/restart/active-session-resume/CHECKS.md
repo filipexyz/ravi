@@ -135,7 +135,7 @@ For 5039701130, begin with the live execution and either a snapshot without an e
 
 ### Native task origin
 
-Run `bun test src/cron/closed-run-turn-gate.test.ts -t "native task outcomes keep the execution of their origin"` and `bun test src/runtime/session-trace.test.ts -t "fixes the owner and execution of a native task"` in the isolated test environment.
+Run `bun test src/cron/closed-run-turn-gate.test.ts -t "native task (outcomes keep the execution of their origin|origin edge cases)"`, `bun test src/runtime/session-trace.test.ts -t "#1500"` and `bun test src/runtime/background-work.test.ts` in the isolated test environment.
 
 - "fences an outcome of a pruned execution and never lends it to the next one": a task started under visible execution A finishes after A is closed and pruned. The real dispatcher starts no turn. After execution C opens on the same key, the old outcome stays refused, also when it names C as producer. A task of C starts once with C's execution.
 - "admits a task started after pruning as independent work, and fences it once a run appears": a task started after pruning records no execution and is admitted; once an execution exists on its key, the same outcome is refused.
@@ -143,3 +143,7 @@ Run `bun test src/cron/closed-run-turn-gate.test.ts -t "native task outcomes kee
 - "splits a boot report by origin execution and fences the pruned one": one lost task of pruned A and one independent task on the same session produce two wakes; only the independent one starts a turn.
 - "reports to the persisted owner while a fallback executor runs, live and at boot": the origin names the persisted owner, not the executor; publication reaches the owner's name once; after the name changes owner the publisher refuses once, before any send, without retry; at boot a start recorded by the executor still resolves to the owner and the restart turn's report covers it.
 - "fixes the owner and execution of a native task at its start and wakes that owner": through the real host loop, the start event records the owner and execution, and the wake published after the turn names the same origin.
+- "refuses an outcome whose origin execution could not be read at start": an unread origin is refused at admission; the same wake without the mark is admitted.
+- "keeps an unread start origin refused when the task is recovered at boot": a start recorded as unread and an independent start on the same session give two boot wakes; only the independent one starts a turn.
+- "records an unread start origin so a restart still refuses it": through the real host loop, a failed execution lookup at start is recorded on the start event and on the published wake.
+- "marks a notification unresolved when its ended task was evicted before the notification" (`bun test src/runtime/background-work.test.ts`): after 64 more ended tasks evict the first, its notification carries an unread origin; a retained task keeps its start origin and a start never observed reads at the notification.
