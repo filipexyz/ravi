@@ -352,7 +352,7 @@ jobs:
             --idempotency-key e2e-base --json | tee "$RUNNER_TEMP/evidence/bases-create.json"
           marker="ravi-standalone-bases-$(openssl rand -hex 6)"
           ravi bases rows add e2e --project standalone --console "$console" --set "titulo=$marker" --set 'horas:=3' \
-            --idempotency-key e2e-row --json | tee "$RUNNER_TEMP/evidence/bases-row.json"
+            --idempotency-key e2e-row-0001 --json | tee "$RUNNER_TEMP/evidence/bases-row.json"
           ravi bases rows query e2e --project standalone --console "$console" --json | tee "$RUNNER_TEMP/evidence/bases-query.json"
           grep -q "$marker" "$RUNNER_TEMP/evidence/bases-query.json"
           # The scheduler, not a person, runs the Bases job against this Console: --run exits 0 only on a 2xx.
