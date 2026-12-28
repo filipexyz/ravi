@@ -134,6 +134,9 @@ a success claim.
 - Missing signed/noncanonical commits, non-UTF-8 paths/messages, new gitlinks,
   LFS pointer uploads, SHA-256 repos and new root history are refused in v1.
   Existing remote ancestry may contain these commits without reconstruction.
+- A missing commit whose author or committer e-mail has no dotted domain (for
+  example `r@x`) is refused with `COMMIT_IDENTITY_INVALID` before any write; the
+  details carry the commit SHA and the role. Remote ancestry is not checked.
 - Bounds: 100 missing commits, 5,000 objects, 50 MiB total, 8 MiB per blob.
   Exceeding them fails.
 - The time budget scales with the upload and is never unbounded. The preflight

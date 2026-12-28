@@ -108,3 +108,6 @@
   simulated GitHub requests and an injected runtime probe.
 - In `src/cli/remote-gateway.test.ts`, verify the pause headline, phase, PR
   number and packaged guide. Reject string flags and private remote text.
+- In `src/pr/service.test.ts`, the "commit identity guard" cases prove that a
+  bad author or a bad committer e-mail alone is refused with its own role and
+  no mutating GitHub call, and that noreply `[bot]` addresses are accepted.

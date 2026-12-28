@@ -225,7 +225,7 @@ export async function planObjects(
         throw prError(
           "COMMIT_IDENTITY_INVALID",
           `Commit ${sha.slice(0, 12)} has ${role} e-mail "${email}", which has no real domain; recommit with the operator identity.`,
-          { sha, role },
+          { actualSha: sha, identityRole: role },
         );
     }
     for (const parent of parsed.parents) await walkCommit(parent);

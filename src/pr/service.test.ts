@@ -881,12 +881,39 @@ describe("verified Git Data API publication", () => {
 });
 
 describe("commit identity guard", () => {
-  it("refuses a commit whose e-mail has no real domain, before any remote write", async () => {
+  const withIdentity = (author: string, committer: string) => {
+    f.git([
+      "-c",
+      "user.name=c",
+      "-c",
+      `user.email=${committer}`,
+      "commit",
+      "--allow-empty",
+      "-m",
+      "identity case",
+      `--author=a <${author}>`,
+    ]);
+  };
+
+  it.each([
+    ["author", "r@x", "ok@example.test"],
+    ["committer", "ok@example.test", "r@x"],
+  ])("refuses a bad %s e-mail alone, naming the role, before any remote write", async (role, author, committer) => {
     f = publicationFixture();
-    f.git(["-c", "user.name=r", "-c", "user.email=r@x", "commit", "--allow-empty", "-m", "bad identity"]);
+    withIdentity(author, committer);
     f.calls.length = 0;
-    await expect(publish()).rejects.toMatchObject({ code: "COMMIT_IDENTITY_INVALID" });
+    await expect(publish()).rejects.toMatchObject({
+      code: "COMMIT_IDENTITY_INVALID",
+      details: { identityRole: role, actualSha: f.sha() },
+    });
     expect(f.calls.filter((c) => c.method !== "GET")).toHaveLength(0);
+  });
+
+  it("accepts noreply bot addresses", async () => {
+    f = publicationFixture();
+    const bot = "286731866+ravi-in-git[bot]@users.noreply.github.com";
+    withIdentity(bot, bot);
+    await expect(publish()).resolves.toBeDefined();
   });
 });
 

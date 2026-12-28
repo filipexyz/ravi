@@ -245,8 +245,11 @@ export function publicationFailureHeadline(code: string, details: Record<string,
       return "The branch exceeds a publication limit (commits, objects or bytes).";
     case "GIT_FORMAT_UNSUPPORTED":
       return "The branch uses a git format pr publish does not support.";
-    case "COMMIT_IDENTITY_INVALID":
-      return "A commit to publish has an author or committer e-mail without a real domain (for example r@x), so pr publish did not start.";
+    case "COMMIT_IDENTITY_INVALID": {
+      const role = details.identityRole === "author" || details.identityRole === "committer" ? details.identityRole : null;
+      const sha = typeof details.actualSha === "string" && SHA.test(details.actualSha) ? details.actualSha.slice(0, 12) : null;
+      return `${sha ? `Commit ${sha}` : "A commit to publish"} has ${role ? `a ${role}` : "an author or committer"} e-mail without a real domain (for example r@x), so pr publish did not start.`;
+    }
     case "PR_CONFLICT":
       return "An existing PR for this branch does not fit this publication; there is no automatic retarget or reopen.";
     case "PUBLICATION_BUSY":
@@ -275,6 +278,7 @@ export function projectPublicationDetails(value: Record<string, unknown>): Recor
   if (timeout.success) result.timeout = timeout.data;
   for (const key of ["expectedSha", "actualSha"])
     if (typeof value[key] === "string" && SHA.test(value[key] as string)) result[key] = value[key];
+  if (value.identityRole === "author" || value.identityRole === "committer") result.identityRole = value.identityRole;
   if (["blob", "tree", "commit"].includes(String(value.objectType))) result.objectType = value.objectType;
   return result;
 }
