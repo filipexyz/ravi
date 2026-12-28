@@ -10,6 +10,7 @@ import {
   createPageSiteRelease,
   finalizePageUploadSession,
 } from "@/server/console/pages/publish";
+import { safeErrorSummary, safeRequestRef } from "@/server/console/pages/stage-timings";
 import { refreshSiteThumbnails } from "@/server/console/pages/thumbnails";
 
 export const runtime = "nodejs";
@@ -81,7 +82,7 @@ function scheduleThumbnails(
         user: { id: auth.user.id },
       },
     }).catch((error: unknown) => {
-      console.warn("Ravi Pages thumbnails after publish failed", { requestId, error: String(error) });
+      console.warn("Ravi Pages thumbnails after publish failed", { requestRef: safeRequestRef(requestId), error: safeErrorSummary(error) });
     }),
   );
 }

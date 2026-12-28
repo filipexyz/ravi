@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
-import * as Sentry from "@sentry/nextjs";
+import { captureConsoleApiException } from "@/server/console/capture-exception";
 
 import { getConsoleApiAuthState, getConsoleAuthState } from "@/lib/auth/session";
 import {
@@ -108,6 +108,7 @@ import {
   getConsoleWorkspace,
 } from "@/server/console/workspace";
 import { requestOrganizationRef } from "@/server/console/request-workspace";
+import { safeRequestRef, withoutStatementParams } from "@/server/console/pages/stage-timings";
 import { runConsoleApiRead, runConsoleApiWrite } from "@/server/console/console-api/dispatch";
 import { findConsoleApiRoute } from "@/server/console/console-api/routes";
 
@@ -171,7 +172,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
         },
       },
     });
-    console.error("Console read failed", { error, segments });
+    console.error("Console read failed", { error: error instanceof Error ? { name: error.name, message: withoutStatementParams(error.message) } : "unknown", segments });
     return NextResponse.json({ error: "internal_error", eventId }, { status: 500 });
   }
 }
@@ -502,12 +503,12 @@ export async function POST(request: NextRequest, context: RouteContext) {
         consoleApi: {
           method: request.method,
           path: request.nextUrl.pathname,
-          requestId,
+          requestRef: safeRequestRef(requestId),
           segments,
         },
       },
     });
-    console.error("Console mutation failed", { error, requestId, segments });
+    console.error("Console mutation failed", { error: error instanceof Error ? { name: error.name, message: withoutStatementParams(error.message) } : "unknown", requestRef: safeRequestRef(requestId), segments });
     return NextResponse.json({ error: "internal_error", eventId }, { status: 500 });
   }
 }
@@ -596,12 +597,12 @@ export async function DELETE(request: NextRequest, context: RouteContext) {
         consoleApi: {
           method: request.method,
           path: request.nextUrl.pathname,
-          requestId,
+          requestRef: safeRequestRef(requestId),
           segments,
         },
       },
     });
-    console.error("Console delete failed", { error, requestId, segments });
+    console.error("Console delete failed", { error: error instanceof Error ? { name: error.name, message: withoutStatementParams(error.message) } : "unknown", requestRef: safeRequestRef(requestId), segments });
     return NextResponse.json({ error: "internal_error", eventId }, { status: 500 });
   }
 }
@@ -798,27 +799,5 @@ async function routeManageBugsDelete(segments: string[], requestId: string, acto
     requestId,
     actorType: "user",
     actorId,
-  });
-}
-
-async function captureConsoleApiException(
-  error: unknown,
-  context: Parameters<typeof Sentry.captureException>[1],
-) {
-  ensureSentryServerClient();
-  const eventId = Sentry.captureException(error, context);
-  await Sentry.flush(2000);
-  return eventId;
-}
-
-function ensureSentryServerClient() {
-  if (Sentry.getClient()) return;
-  const dsn = process.env.SENTRY_DSN;
-  if (!dsn) return;
-  Sentry.init({
-    dsn,
-    environment: process.env.VERCEL_ENV ?? process.env.NODE_ENV,
-    tracesSampleRate: Number.parseFloat(process.env.SENTRY_TRACES_SAMPLE_RATE ?? "0.1"),
-    enableLogs: true,
   });
 }
