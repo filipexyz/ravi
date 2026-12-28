@@ -12,6 +12,7 @@ import {
   prError,
   projectPublicationDetails,
   publicationFailureHeadline,
+  COMMIT_IDENTITY_RECOVERY_ACTION,
   publicationRecoveryAction,
 } from "./contracts.js";
 import { githubClient, GithubError, parseGithubErrorBody, type GithubRequest } from "./github.js";
@@ -907,6 +908,36 @@ describe("commit identity guard", () => {
       details: { identityRole: role, actualSha: f.sha() },
     });
     expect(f.calls.filter((c) => c.method !== "GET")).toHaveLength(0);
+  });
+
+  it("tells the one fix, and the amended commit publishes with the new --expect-sha while the old one is refused", async () => {
+    f = publicationFixture();
+    withIdentity("leak@x", "leak@x");
+    const oldSha = f.sha();
+    const refused = await publish().catch((error) => error);
+    expect(refused.details.suggestedAction).toBe(COMMIT_IDENTITY_RECOVERY_ACTION);
+    expect(publicationRecoveryAction("COMMIT_IDENTITY_INVALID")).toBe(COMMIT_IDENTITY_RECOVERY_ACTION);
+    expect(refused.message).not.toContain("leak@x");
+    expect(refused.details.suggestedAction).toContain("--reset-author");
+    expect(refused.details.suggestedAction).toContain("--expect-sha <new HEAD>");
+    expect(refused.details.suggestedAction).not.toContain("same expected SHA");
+    f.git([
+      "-c",
+      "user.name=c",
+      "-c",
+      "user.email=ok@example.test",
+      "commit",
+      "--amend",
+      "--allow-empty",
+      "--reset-author",
+      "--no-edit",
+    ]);
+    const newSha = f.sha();
+    expect(newSha).not.toBe(oldSha);
+    await expect(preparePublication({ ...f.input(), expectSha: oldSha }, f.request)).rejects.toMatchObject({
+      code: "LOCAL_HEAD_CHANGED",
+    });
+    await expect(preparePublication({ ...f.input(), expectSha: newSha }, f.request)).resolves.toBeDefined();
   });
 
   it("accepts noreply bot addresses", async () => {

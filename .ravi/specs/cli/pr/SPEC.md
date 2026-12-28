@@ -137,6 +137,12 @@ a success claim.
 - A missing commit whose author or committer e-mail has no dotted domain (for
   example `r@x`) is refused with `COMMIT_IDENTITY_INVALID` before any write; the
   details carry the commit SHA and the role. Remote ancestry is not checked.
+  The scope is the placeholder identity, not equality with the operator's
+  e-mail. The refusal never echoes the e-mail. Its next step is one text shared
+  by the terminal and the gateway: amend the commit with
+  `commit --amend --reset-author --no-edit` under `git -c`, read the new HEAD
+  and rerun with `--expect-sha <new HEAD>`; the old SHA no longer matches and no
+  rebase is advised.
 - Bounds: 100 missing commits, 5,000 objects, 50 MiB total, 8 MiB per blob.
   Exceeding them fails.
 - The time budget scales with the upload and is never unbounded. The preflight

@@ -106,6 +106,16 @@ export function prError(
   });
 }
 
+/**
+ * One text for the terminal and the gateway. Amending changes the commit SHA, so the old --expect-sha can no
+ * longer match: the step ends with reading the new HEAD and repeating with it.
+ */
+export const COMMIT_IDENTITY_RECOVERY_ACTION =
+  "Fix the commit named above, with it checked out: git -c user.name=<operator name> -c user.email=<operator e-mail> commit --amend --reset-author --no-edit " +
+  "(--reset-author sets the author and the same command sets the committer, so this fixes either role). " +
+  "The commit SHA changes, so read the new one with git rev-parse HEAD and rerun ravi pr publish with --expect-sha <new HEAD>. " +
+  "Never run git config user.* in a shared checkout, and do not rebase to fix this.";
+
 /** Next step per failed-publication code; a code without one gets the generic step. */
 const PUBLICATION_RECOVERY_ACTIONS: ReadonlyMap<string, string> = new Map([
   ["GIT_OBJECT_MISMATCH", "Compare local and remote object hashes; never accept a replacement SHA or move the ref."],
@@ -156,10 +166,7 @@ const PUBLICATION_RECOVERY_ACTIONS: ReadonlyMap<string, string> = new Map([
     "GIT_FORMAT_UNSUPPORTED",
     "Publish a branch without the unsupported git feature (signed or nonstandard commits, new submodules, LFS, SHA-256).",
   ],
-  [
-    "COMMIT_IDENTITY_INVALID",
-    "Recommit with the verified operator identity per command (git -c user.name=... -c user.email=...); never run git config user.* in a shared checkout.",
-  ],
+  ["COMMIT_IDENTITY_INVALID", COMMIT_IDENTITY_RECOVERY_ACTION],
   [
     "PUBLICATION_BUSY",
     "Wait for the other publication of this branch to finish, then rerun with the same --expect-sha.",

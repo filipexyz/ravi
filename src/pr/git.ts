@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { LIMITS, prError, SHA } from "./contracts.js";
+import { COMMIT_IDENTITY_RECOVERY_ACTION, LIMITS, prError, SHA } from "./contracts.js";
 import { commitSchema, oidSchema, optionalRequest, parseGithub, type GithubRequest } from "./github.js";
 import { runProcess } from "./process.js";
 
@@ -224,8 +224,8 @@ export async function planObjects(
       if (!REAL_EMAIL.test(email))
         throw prError(
           "COMMIT_IDENTITY_INVALID",
-          `Commit ${sha.slice(0, 12)} has ${role} e-mail "${email}", which has no real domain; recommit with the operator identity.`,
-          { actualSha: sha, identityRole: role },
+          `Commit ${sha.slice(0, 12)} has a ${role} e-mail without a real domain (a placeholder such as r@x); fix that commit and rerun with its new SHA.`,
+          { actualSha: sha, identityRole: role, suggestedAction: COMMIT_IDENTITY_RECOVERY_ACTION },
         );
     }
     for (const parent of parsed.parents) await walkCommit(parent);
