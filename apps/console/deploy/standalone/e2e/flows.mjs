@@ -2,6 +2,7 @@
 //
 //   node flows.mjs onboarding   first sign-in of the owner with the temporary password, forced password change
 //   node flows.mjs approve      approve the device code `ravi login` printed
+//   node flows.mjs messages     open the private page, ask in its text conversation, wait for the agent's reply, reopen
 //
 // Inputs come from the environment, never from argv, so no secret lands in a process list:
 //   ORIGIN          https://<address>
@@ -10,6 +11,8 @@
 //   OUT_DIR         screenshots and page text, kept as the run's artifact
 //   STORAGE_STATE   where the signed-in session is written (onboarding) and read (approve)
 //   USER_CODE       the code of `ravi login` (approve)
+//   PAGE_URL, PAGE_MARKER  the published page and the text it shows (messages)
+//   EXPECT_REPLY    a regular expression the agent's reply must match (messages)
 //
 // Run from a directory that has `playwright` in its node_modules.
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -122,7 +125,61 @@ async function approve() {
   }
 }
 
-const flows = { onboarding, approve };
+// The text conversation of a page, through the Pages runtime's own chat endpoints, from the page itself: same origin, the
+// owner's Pages session cookie, no token in the script. The agent of this machine answers through a Library request.
+async function messages() {
+  const { browser, context } = await launch({ storageState: env("STORAGE_STATE") });
+  try {
+    const target = new URL(env("PAGE_URL"));
+    const page = await context.newPage();
+    await page.goto(target.toString());
+    await page.waitForURL((url) => url.host === target.host && url.pathname === target.pathname, { timeout: 90_000 });
+    await page.getByText(env("PAGE_MARKER")).waitFor();
+    await snapshot(page, "20-page");
+    const question = `Pergunta de teste ${Date.now()}`;
+    const result = await page.evaluate(async ({ question, waitMs }) => {
+      const post = async (name, body) => {
+        const response = await fetch(`/_ravi/chat/${name}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+        return { status: response.status, json: await response.json().catch(() => null) };
+      };
+      const opened = await post("open", { path: location.pathname, kind: "private" });
+      if (opened.status !== 200) return { step: "open", status: opened.status, json: opened.json };
+      const roomId = opened.json.room.id;
+      const sent = await post("send", { roomId, clientMessageId: crypto.randomUUID(), text: question });
+      if (sent.status !== 200) return { step: "send", status: sent.status, json: sent.json };
+      const deadline = Date.now() + waitMs;
+      while (Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 5_000));
+        const listed = await post("list", { roomId, limit: 50 });
+        const messages = listed.json?.messages ?? [];
+        const reply = messages.find((message) => message.author?.type === "agent" && message.status !== "streaming" && message.body);
+        if (reply) return { step: "replied", roomId, turn: sent.json?.turn ?? null, reply: reply.body, messages: messages.map((m) => ({ author: m.author?.type, status: m.status, body: m.body })) };
+      }
+      return { step: "timeout", roomId, turn: sent.json?.turn ?? null };
+    }, { question, waitMs: 240_000 });
+    writeFileSync(join(outDir, "21-conversation.json"), `${JSON.stringify(result, null, 2)}\n`);
+    check(result.step === "replied", `the agent replied in the conversation (${result.step}${result.status ? ` ${result.status} ${JSON.stringify(result.json)}` : ""})`);
+    check(new RegExp(env("EXPECT_REPLY")).test(result.reply), `the reply matches ${env("EXPECT_REPLY")}: ${JSON.stringify(result.reply)}`);
+    check(Boolean(result.turn?.id), "the message started a turn");
+
+    // Another tab with the same sign-in: the conversation is still there.
+    const again = await context.newPage();
+    await again.goto(target.toString());
+    await again.getByText(env("PAGE_MARKER")).waitFor();
+    const reopened = await again.evaluate(async () => {
+      const response = await fetch("/_ravi/chat/open", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ path: location.pathname, kind: "private" }) });
+      const json = await response.json().catch(() => null);
+      return { status: response.status, roomId: json?.room?.id ?? null, bodies: (json?.messages ?? []).map((m) => m.body) };
+    });
+    writeFileSync(join(outDir, "22-reopened.json"), `${JSON.stringify(reopened, null, 2)}\n`);
+    check(reopened.status === 200 && reopened.roomId === result.roomId, "reopening finds the same conversation");
+    check(reopened.bodies.includes(question) && reopened.bodies.includes(result.reply), "the question and the reply are both there after reopening");
+  } finally {
+    await browser.close();
+  }
+}
+
+const flows = { onboarding, approve, messages };
 const flow = flows[process.argv[2]];
 if (!flow) {
   console.error(`usage: flows.mjs ${Object.keys(flows).join("|")}`);

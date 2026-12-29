@@ -25,7 +25,8 @@ stays as it is.
 With `--pages-domain` it also runs **Pages** (see [Pages](#pages)): the Pages runtime, an S3-compatible store and a
 small resolver. Pages is the only piece that needs DNS: one name per site, under the domain you give.
 
-Not here yet: Ravi Messages, the Cloudflare Workers, Omni and the channels that need it (WhatsApp), and removal. A
+With Pages it also offers a text conversation with the Ravi agent of this machine (see [Messages](#messages)). Not here
+yet: the Cloudflare Workers, Omni and the channels that need it (WhatsApp), and removal. A
 verified backup is below ([Backup](#backup)), and an in-place upgrade of the Console and Pages images
 ([Upgrade](#upgrade)); going back after an upgrade, or restoring a backup, is not a command yet. See [Limits](#limits).
 
@@ -231,6 +232,33 @@ for these sites.
 The choice is made once: a run that resumes keeps the domain the files were generated with, and a different one is refused.
 Port 9443 joins 443 and 8443 as a port only the people who administer the machine should reach; the store answers only
 signed requests and the bucket is never public (the installer checks that an unsigned request for the bucket is refused).
+
+## Messages
+
+With `--pages-domain`, every site has a text conversation: the panel of the Pages toolbar and `<ravi-chat>` in a page. It
+is answered by the Ravi agent of this machine, never by a model in the Console: the installer sets
+`RAVI_PAGES_RAVI_CHAT_ENABLED=1` and keeps `RAVI_PAGES_AI_ENABLED=0` for the Console and Pages, so voice stays off. A
+person's message (with the last messages of the conversation) goes to the agent as one request of the organization's
+Library; the agent answers in a session of its own, as that person, and the answer appears in the conversation. Reopening
+the conversation shows the same exchange: it is stored in the Console's Postgres.
+
+To turn it on for a site, as the user who runs the daemon, after `ravi login` and a model credential
+(see [The Ravi daemon](#the-ravi-daemon)):
+
+```
+ravi agents requests main on --execute
+ravi agents directory --json
+ravi pages chat set <site> --project <project> --ravi-agent <installationId>/main --execute
+```
+
+`ravi agents directory --json` shows the installation id of this machine next to `main`. The daemon looks for new requests
+every 30 seconds while an agent takes them, so an answer can take up to that long plus the agent's turn. The
+conversation waits five minutes; a later answer is posted in it as a new message.
+
+A site without an agent gets a notice instead of an answer. Only a member of the organization gets an answer; a guest
+of a site gets a refusal and no request is sent.
+An installation upgraded from before this has neither variable: add `RAVI_PAGES_RAVI_CHAT_ENABLED="1"` to
+`secrets/console.env` and `secrets/pages.env` and restart those two containers.
 
 ## Backup
 

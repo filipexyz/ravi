@@ -332,12 +332,19 @@ class PagesInstallationTest(unittest.TestCase):
             values[key] = json.loads(value)
         return values
 
+    def test_the_text_chat_is_answered_by_this_machines_ravi_and_no_model_runs(self):
+        for name in ["console", "pages"]:
+            values = self.env(name)
+            self.assertEqual(values["RAVI_PAGES_RAVI_CHAT_ENABLED"], "1", name)
+            self.assertEqual(values["RAVI_PAGES_AI_ENABLED"], "0", name)
+
     def test_without_pages_nothing_of_it_is_generated(self):
         root = self.tmp / "plain"
         prepare.prepare(root, "203.0.113.10", REPO, "ravi-console:test", "boss@example.com", "Acme", tls_run=fake_openssl)
         self.assertFalse((root / "config/Corefile").exists())
         self.assertFalse((root / "secrets/pages.env").exists())
         self.assertNotIn("RAVI_PAGES_HOSTED_DOMAIN", (root / "secrets/console.env").read_text())
+        self.assertNotIn("RAVI_PAGES_RAVI_CHAT_ENABLED", (root / "secrets/console.env").read_text())
         self.assertNotIn("9443", (root / "config/Caddyfile").read_text())
 
     def test_both_the_domain_and_the_image_are_required(self):

@@ -404,6 +404,58 @@ jobs:
           sudo docker compose -p ravi-standalone -f "$ROOT/compose.json" exec -T scheduler \
             node /opt/standalone/scheduler.mjs --run bases.tick | tee "$RUNNER_TEMP/evidence/bases-tick.json"
 
+      - name: messages
+        run: |
+          set -euo pipefail
+          export NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/ravi-standalone.crt
+          console="https://$ADDRESS"
+          # The daemon's own login: the release CLI of the runner user, its state in ~/.ravi (the daemon reads it), approved
+          # in the browser like the owner's. Only then can its agent take requests from the Console.
+          daemon_ravi() { env -u RAVI_STATE_DIR PATH="$HOME/.ravi/distribution/current/bin:$HOME/.bun/bin:$PATH" ravi "$@"; }
+          # With no model credential the agent's turn cannot finish; a one-minute request limit (default ten) makes the daemon
+          # report that failure while the conversation still waits for it.
+          printf 'RAVI_LIBRARY_REQUEST_TIMEOUT_MS=60000\n' >>"$HOME/.ravi/.env"
+          daemon_ravi daemon restart -m "e2e: library request limit"
+          bash apps/console/deploy/standalone/e2e/daemon.sh --wait "$RAVI_RELEASE"
+          login_out="$(mktemp "$RUNNER_TEMP/ravi-daemon-login.XXXXXX")"
+          trap 'rm -f "$login_out"' EXIT
+          daemon_ravi login --console "$console" --no-open >"$login_out" 2>&1 &
+          login_pid=$!
+          code=""
+          for _ in $(seq 1 90); do
+            code="$(sed -n 's/^Code: //p' "$login_out" | head -n 1)"
+            [ -n "$code" ] && break
+            kill -0 "$login_pid" 2>/dev/null || break
+            sleep 1
+          done
+          [ -n "$code" ] || { echo "ravi login of the daemon printed no code"; sed -n '1,40p' "$login_out"; exit 1; }
+          (cd "$RUNNER_TEMP/pw" && ORIGIN="$console" SPKI="$SPKI" USER_CODE="$code" OUT_DIR="$RUNNER_TEMP/evidence/browser-daemon" \
+            STORAGE_STATE="$RUNNER_TEMP/owner-session.json" node flows.mjs approve)
+          wait "$login_pid"
+          daemon_ravi agents requests main on --execute --json | tee "$RUNNER_TEMP/evidence/agents-requests.json"
+          installation=""
+          for _ in $(seq 1 24); do
+            daemon_ravi agents directory --json >"$RUNNER_TEMP/evidence/agents-directory.json" || true
+            installation="$(jq -r 'first(.agents[]? | select(.self and .agent.id == "main" and .acceptsRequests) | .installation.id) // empty' \
+              "$RUNNER_TEMP/evidence/agents-directory.json")"
+            [ -n "$installation" ] && break
+            sleep 5
+          done
+          [ -n "$installation" ] || { echo "the directory never listed main as taking requests"; cat "$RUNNER_TEMP/evidence/agents-directory.json"; exit 1; }
+
+          # The owner names that agent for the site's text conversation (the checkout CLI, already logged in as the owner).
+          site="${PAGE_HOST%%.*}"
+          RAVI_STATE_DIR="$RUNNER_TEMP/ravi-state" bun "$GITHUB_WORKSPACE/src/cli/index.ts" pages chat set "$site" --project standalone \
+            --ravi-agent "$installation/main" --console "$console" --execute --json | tee "$RUNNER_TEMP/evidence/pages-chat-set.json"
+
+          # The owner asks in the page; no model credential is configured in this run, so the agent's turn fails on the daemon
+          # and that failure is what comes back. The round trip is real: Console -> Library request -> daemon -> agent turn
+          # -> reply posted -> the conversation, without a model in the Console and with the containers cut off.
+          (cd "$RUNNER_TEMP/pw" && ORIGIN="$console" SPKI="$SPKI" PAGE_URL="$PAGE_URL" PAGE_MARKER="$PAGE_MARKER" \
+            EXPECT_REPLY='não conseguiu responder' OUT_DIR="$RUNNER_TEMP/evidence/browser-messages" \
+            STORAGE_STATE="$RUNNER_TEMP/owner-session.json" node flows.mjs messages)
+          daemon_ravi agents requests list --all --json >"$RUNNER_TEMP/evidence/agents-requests-list.json" || true
+
       - name: tls-renew
         run: |
           set -euo pipefail
