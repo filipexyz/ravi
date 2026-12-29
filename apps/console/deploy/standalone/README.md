@@ -360,7 +360,7 @@ tar --numeric-owner --same-owner -xzpf "$A/backup.tar.gz" -C "$ROOT" --anchored 
 
 # 4. Every reference names again the image its service ran before the upgrade. Only Postgres starts, and every authority
 #    document gets an epoch above what a Ravi daemon may hold.
-python3 -I -c 'import json,sys; [print(p["id"], p["ref"]) for p in json.load(open(sys.argv[1]))["pins"].values()]' "$A/attempt.json" \
+python3 -I -c 'import json,sys; [print(p["id"], p["ref"]) for p in json.load(open(sys.argv[1]))["pins"].values() if "@" not in p["ref"]]' "$A/attempt.json" \
   | while read -r id ref; do docker tag "$id" "$ref" || exit 1; done
 compose up -d --wait --wait-timeout 420 postgres
 before="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("authorityEpochBefore") or 0)' "$A/attempt.json")"
@@ -374,8 +374,9 @@ curl -sS -o /dev/null -w '%{http_code}\n' --cacert "$ROOT/secrets/tls/ca.crt" "h
 echo restored >"$A/state"
 ```
 
-Step 4 points every reference back at the image it named before the upgrade, so the restored `compose.json` starts
-exactly those images even when the new version was loaded under the same tags; if the tags of the attempt were removed and
+Step 4 points every tag reference back at the image it named before the upgrade (a reference by digest, as the
+third-party images use, cannot move and is left as it is), so the restored `compose.json` starts exactly those images even
+when the new version was loaded under the same tags; if the tags of the attempt were removed and
 those images pruned, `docker tag` fails and nothing starts. Signing in and opening a page or
 a base you know is the check that it is back. Keep `$ROOT.failed-upgrade-<attempt>` until you no longer need what the new
 version wrote; remove it by hand.
