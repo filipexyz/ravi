@@ -222,5 +222,7 @@ same_daemon "at the end" "$second"
 echo "after pm2 restart ravi: a new daemon ($second, was $first) wrote its own readiness receipt, and the process read then is the one read at the end, with its way out cut"
 for family in "${families[@]}"; do
   read -r flag tool iface host <<<"$family"
-  echo "packets of the unit dropped on $iface by the general rule, not matched by the probe's rule ($tool; destination not recorded): $(counter "$tool" "$COMMENT_ALL")"
+  # Read before the echo: a failure inside $(...) as an argument of echo would not stop the script.
+  dropped="$(counter "$tool" "$COMMENT_ALL")"
+  echo "packets of the unit dropped on $iface by the general rule, not matched by the probe's rule ($tool; destination not recorded): $dropped"
 done
