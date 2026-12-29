@@ -49,25 +49,78 @@ canonical_root() {
   printf '%s' "$path"
 }
 
-# take_host_lock: the lock lives in a directory only root can open, so no other user can hold it and stall a backup or a
-# renewal. Exclusive and without waiting: a second operation is refused before it changes anything.
+# The host lock, the record of upgrade attempts and where an installation may not live, as in host-lock.sh. This script
+# is also run as a single copied file (root's crontab, README "Certificate renewal"), so it carries its own copy; a test
+# keeps the two the same.
+# --- host-lock (same as host-lock.sh) ---
+RAVI_RUN_DIR=/run/ravi-standalone
+RAVI_LOCK="$RAVI_RUN_DIR/lock"
+RAVI_STATE_BASE=/var/lib/ravi-standalone
+RAVI_UPGRADES="$RAVI_STATE_BASE/upgrade"
+# open_host_lock: fd 9 is the lock file, a regular file of root's, mode 0600, in a directory of root's, mode 0700. No other
+# user can open it, so none can hold it and stall a backup, a renewal or an upgrade; its mode does not depend on the umask
+# or on an ACL of the host.
+open_host_lock() {
+  install -d -m 0700 "$RAVI_RUN_DIR" || fail "could not create $RAVI_RUN_DIR. Nothing was changed."
+  if [ -L "$RAVI_RUN_DIR" ] || [ "$(stat -c '%u %a %F' "$RAVI_RUN_DIR")" != "0 700 directory" ]; then
+    fail "$RAVI_RUN_DIR is not root's own 0700 directory. Nothing was changed."
+  fi
+  [ ! -L "$RAVI_LOCK" ] || fail "$RAVI_LOCK is a symbolic link. Nothing was changed."
+  local mask
+  mask="$(umask)"
+  umask 077
+  exec 9>>"$RAVI_LOCK"
+  umask "$mask"
+  chmod 0600 "$RAVI_LOCK" || fail "could not set the mode of $RAVI_LOCK. Nothing was changed."
+  if [ "$(stat -c '%u %a %F' "$RAVI_LOCK")" != "0 600 regular file" ] || ! [ /proc/self/fd/9 -ef "$RAVI_LOCK" ]; then
+    fail "$RAVI_LOCK is not root's own 0600 regular file. Nothing was changed."
+  fi
+}
+
+# take_host_lock: one backup, certificate renewal or upgrade at a time on this host, without waiting. An upgrade holds the
+# lock for its whole run and calls backup.sh with it on fd 9 (RAVI_STANDALONE_LOCK_FD=9): the inherited descriptor is used
+# when it is the lock file itself, since reopening would contend with the upgrade's own lock.
 take_host_lock() {
-  install -d -m 0700 /run/ravi-standalone || fail "could not create /run/ravi-standalone. Nothing was changed."
-  [ "$(stat -c '%u %a' /run/ravi-standalone)" = "0 700" ] || fail "/run/ravi-standalone is not root's own 0700 directory. Nothing was changed."
-  exec 9>/run/ravi-standalone/lock
+  if [ "${RAVI_STANDALONE_LOCK_FD:-}" = 9 ] && [ -e /proc/self/fd/9 ] && [ /proc/self/fd/9 -ef "$RAVI_LOCK" ]; then
+    flock -n 9 || fail "another backup, certificate renewal or upgrade is running on this host. Nothing was changed."
+    return 0
+  fi
+  open_host_lock
   flock -n 9 || fail "another backup, certificate renewal or upgrade is running on this host. Nothing was changed."
-  # An upgrade that stopped half way leaves its attempt open; the certificate is not renewed under it.
+  refuse_open_upgrade
+}
+
+# refuse_open_upgrade: an upgrade that did not finish leaves its attempt open; nothing else runs on the installation until
+# the README's steps close it.
+refuse_open_upgrade() {
   local state
-  for state in /var/lib/ravi-standalone/upgrade/*/state; do
+  for state in "$RAVI_UPGRADES"/*/state; do
     [ -f "$state" ] || continue
-    case "$(cat "$state")" in done | refused | restored) ;; *) fail "the upgrade in ${state%/state} is not closed (state: $(cat "$state")); see the README, Upgrade. Nothing was changed." ;; esac
+    case "$(cat "$state")" in done | refused | restored) ;; *) fail "the upgrade in ${state%/state} is not closed (state: $(cat "$state")); see the README, Upgrade, "The state of an attempt". Nothing was changed." ;; esac
   done
 }
+
+# refuse_overlap <root>: the installation may not be, contain or be inside the lock's directory nor the directory where
+# upgrades are recorded; moving or restoring the root would carry them along. Compared after resolving links and `..`,
+# with a slash after each path, so a sibling with a longer name is not taken for a descendant.
+refuse_overlap() {
+  local root other
+  root="$(realpath -m -- "$1")"
+  root="${root%/}/"
+  for other in "$RAVI_RUN_DIR" "$RAVI_STATE_BASE"; do
+    other="$(realpath -m -- "$other")"
+    other="${other%/}/"
+    case "$root" in "$other"*) fail "the installation $1 is or is inside $other. Nothing was changed." ;; esac
+    case "$other" in "$root"*) fail "$other is inside the installation $1. Nothing was changed." ;; esac
+  done
+}
+# --- end host-lock ---
 
 [ "$(id -u)" -eq 0 ] || fail "run as root (sudo ./deploy/standalone/renew-tls.sh ...)"
 [ "$(uname -s)" = Linux ] || fail "Linux only"
 case "$ROOT" in /*) ;; *) fail "--root must be an absolute path" ;; esac
 ROOT="$(canonical_root "$ROOT")"
+refuse_overlap "$ROOT"
 case "$WITHIN_DAYS" in '' | *[!0-9]*) fail "--within-days must be a whole number of days" ;; esac
 [ "${#WITHIN_DAYS}" -le 4 ] || fail "--within-days must be at most 9999"
 WITHIN_DAYS=$((10#$WITHIN_DAYS))

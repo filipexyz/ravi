@@ -10,6 +10,8 @@ from pathlib import Path
 
 import prepare
 
+HERE = Path(__file__).resolve().parent
+
 REPO = Path(__file__).resolve().parents[2]
 
 
@@ -602,6 +604,20 @@ class RealPagesCertificateTest(RealCertificateTest):
         der = subprocess.run(["openssl", "pkey", "-pubin", "-outform", "der"], input=key.encode(), capture_output=True, check=True).stdout
         import hashlib
         self.assertEqual(pin, base64.b64encode(hashlib.sha256(der).digest()).decode())
+
+
+class HostLockCopyTest(unittest.TestCase):
+    """renew-tls.sh also runs as a single copied file, so it carries host-lock.sh's functions: the two stay the same."""
+
+    def test_renew_tls_carries_the_same_host_lock(self):
+        lib = (HERE / "host-lock.sh").read_text()
+        renew = (HERE / "renew-tls.sh").read_text()
+        body = lib[lib.index("# open_host_lock:"):].rstrip("\n") + "\n"
+        copy = renew[renew.index("# open_host_lock:"):renew.index("# --- end host-lock ---")]
+        self.assertEqual(copy, body)
+        for name in ("RAVI_RUN_DIR=", "RAVI_LOCK=", "RAVI_STATE_BASE=", "RAVI_UPGRADES="):
+            line = next(l for l in lib.splitlines() if l.startswith(name))
+            self.assertIn(line + "\n", renew)
 
 
 class ModesWithoutUmaskTest(unittest.TestCase):

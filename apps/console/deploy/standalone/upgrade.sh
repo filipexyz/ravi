@@ -3,19 +3,19 @@
 #
 #   sudo ./deploy/standalone/upgrade.sh --image-tar console.tar [--pages-image-tar pages.tar] [--root /opt/ravi-standalone]
 #
-# Run it from the bundle of the new version. While the installation still runs, it checks that this bundle changes only
-# the images of the Console and of Pages (prepare.py --upgrade-plan: the same third-party images, the same derived files,
-# no key or file the installation lacks), that every service runs and is healthy, that the new images' migrations extend
-# the ones the database already has, and that there is room for a backup. It records the running images by their ids,
-# with a tag of this attempt per service, so the README's way back can start exactly those images even when the new ones
-# were loaded under the same tags. Then it stops the whole installation and keeps it stopped:
-# a verified backup with nothing running, the new Compose file, the Console migrations, the services of the new version
-# and their checks, and the two manifests.
+# Run it from the bundle of the new version. While the installation still runs, it checks that it is the host's
+# installation and does not overlap the lock's directory or the record of upgrades, that every service runs and is
+# healthy, that it holds what a backup needs (backup.sh --check-inputs), that this bundle changes only the images of the
+# Console and of Pages (prepare.py --upgrade-plan), that the new images' migrations extend the ones the database has, and
+# that there is room. It records the running images by id (a tag of this attempt per service) and the bundle's helpers.
+# Then it stops the whole installation: a verified backup with nothing running, the new Compose file, the Console
+# migrations, the services nothing outside reaches (no proxy, no scheduler), their images, the two manifests. Only then
+# is the new version accepted, and the scheduler and the proxy start.
 #
-# If a step after the stop fails, it stops everything again, starts nothing, and prints where the backup is and the README
-# section that goes back to the previous version by hand. It never goes back by itself. Each attempt is recorded outside
-# the installation directory, in /var/lib/ravi-standalone/upgrade/<attempt>/ (state, attempt.json, the backup); while an
-# attempt is not closed, backup.sh, renew-tls.sh and another upgrade refuse to run.
+# Before the acceptance, a failure stops everything again and starts nothing; after it, a failure stops nothing (the new
+# version is the installation). It prints the README section to follow. It never goes back by itself. Each attempt is
+# recorded outside the installation directory, in /var/lib/ravi-standalone/upgrade/<attempt>/; while one is not closed,
+# backup.sh, renew-tls.sh and another upgrade refuse to run.
 set -euo pipefail
 
 ROOT=/opt/ravi-standalone
@@ -25,8 +25,6 @@ PAGES_IMAGE=""
 PAGES_IMAGE_TAR=""
 PROJECT=ravi-standalone
 HOST_RECORD=/etc/ravi-standalone-root
-STATE_BASE=/var/lib/ravi-standalone
-UPGRADES="$STATE_BASE/upgrade"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 usage() {
@@ -39,8 +37,8 @@ Usage: sudo ./deploy/standalone/upgrade.sh (--image-tar <file> | --image <ref>) 
   --pages-image <ref>      Pages image of the new version, already on this host
   --root <dir>             Installation directory (default: /opt/ravi-standalone)
 
-Run it from the bundle of the new version. Forward only: if it fails after stopping the installation, the installation
-stays stopped and the README (Upgrade, "Going back by hand") restores the backup it took.
+Run it from the bundle of the new version. Forward only: it never goes back by itself. If it fails, it says which
+section of the README (Upgrade) to follow; "The state of an attempt" lists them.
 EOF
 }
 
@@ -72,7 +70,8 @@ ROOT="$(canonical_root "$ROOT")"
 for tool in docker python3 flock sha256sum tar curl sync stat realpath; do
   command -v "$tool" >/dev/null || fail "$tool is not installed. Nothing was changed."
 done
-for file in prepare.py backup.sh verify-backup.py; do
+HELPERS=(prepare.py backup.sh verify-backup.py host-lock.sh raise-authority-epoch.sql)
+for file in "${HELPERS[@]}"; do
   [ -f "$HERE/$file" ] || fail "$HERE/$file is missing; run upgrade.sh from the bundle of the new version. Nothing was changed."
 done
 [ -n "$IMAGE$IMAGE_TAR" ] || { usage >&2; exit 2; }
@@ -83,28 +82,26 @@ if [ ! -d "$ROOT" ] || [ -L "$ROOT" ]; then fail "$ROOT is not a directory. Noth
 [ -e "$HOST_RECORD" ] || fail "this host has no installation record ($HOST_RECORD). Nothing was changed."
 [ "$(canonical_root "$(cat "$HOST_RECORD")")" = "$ROOT" ] || fail "this host's installation is $(cat "$HOST_RECORD"), not $ROOT. Nothing was changed."
 
+# shellcheck source=host-lock.sh
+. "$HERE/host-lock.sh"
+STATE_BASE="$RAVI_STATE_BASE"
+UPGRADES="$RAVI_UPGRADES"
+# Before anything is written: the installation may not be, hold or sit inside the lock's directory or the record of
+# upgrades, which a move of the root (the README's way back) would carry along.
+refuse_overlap "$ROOT"
+
 # The record of each attempt lives outside the installation directory, in directories only root can open.
 install -d -m 0700 "$STATE_BASE" "$UPGRADES" || fail "could not create $UPGRADES. Nothing was changed."
 for dir in "$STATE_BASE" "$UPGRADES"; do
-  [ "$(stat -c '%u %a' "$dir")" = "0 700" ] || fail "$dir is not root's own 0700 directory. Nothing was changed."
+  if [ -L "$dir" ] || [ "$(stat -c '%u %a %F' "$dir")" != "0 700 directory" ]; then fail "$dir is not root's own 0700 directory. Nothing was changed."; fi
 done
-REAL_ROOT="$(realpath -e "$ROOT")"
-REAL_BASE="$(realpath -e "$STATE_BASE")"
-case "$REAL_BASE/" in "$REAL_ROOT"/*) fail "$STATE_BASE is inside the installation $ROOT. Nothing was changed." ;; esac
-case "$REAL_ROOT/" in "$REAL_BASE"/*) fail "the installation $ROOT is inside $STATE_BASE, where upgrades are recorded. Nothing was changed." ;; esac
 
-# One operation at a time on this host, the same lock as backup.sh and renew-tls.sh, held until this script exits.
-# backup.sh, called below, keeps this descriptor instead of reopening the lock.
-install -d -m 0700 /run/ravi-standalone || fail "could not create /run/ravi-standalone. Nothing was changed."
-[ "$(stat -c '%u %a' /run/ravi-standalone)" = "0 700" ] || fail "/run/ravi-standalone is not root's own 0700 directory. Nothing was changed."
-exec 9>/run/ravi-standalone/lock
+# One operation at a time on this host, the same lock as backup.sh and renew-tls.sh (host-lock.sh), held until this
+# script exits. backup.sh, called below, keeps this descriptor instead of reopening the lock.
+open_host_lock
 flock -n 9 || fail "another backup, certificate renewal or upgrade is running on this host. Nothing was changed."
 export RAVI_STANDALONE_LOCK_FD=9
-
-for state in "$UPGRADES"/*/state; do
-  [ -f "$state" ] || continue
-  case "$(cat "$state")" in done | refused | restored) ;; *) fail "the upgrade in ${state%/state} is not closed (state: $(cat "$state")); see the README, Upgrade. Nothing was changed." ;; esac
-done
+refuse_open_upgrade
 
 PAGES_DOMAIN="$(python3 -I -c 'import json,sys; print((json.load(open(sys.argv[1])).get("pages") or {}).get("domain") or "")' "$ROOT/installed.json")" \
   || fail "$ROOT/installed.json cannot be read. Nothing was changed."
@@ -179,22 +176,42 @@ on_exit() {
         # Refused before the stop: the installation runs as it did. Loading the new images may have moved a tag the
         # installation uses (the new version shipped under the same tag): every tag reference names again the image it
         # named when it was recorded. Then the tags of this attempt go away.
+        local pending="" id ref
         if [ -n "${PINS:-}" ] && [ "$PINS" != "{}" ]; then
-          python3 -I -c 'import json,sys; [print(p["id"], p["ref"]) for p in json.loads(sys.argv[1]).values() if "@" not in p["ref"]]' "$PINS" \
-            | while read -r id ref; do
-                docker tag "$id" "$ref" || printf 'upgrade.sh: could not point %s back at %s\n' "$ref" "$id" >&2
-              done
+          while read -r id ref; do
+            docker tag "$id" "$ref" >/dev/null 2>&1
+            [ "$(docker image inspect --format '{{.Id}}' "$ref" 2>/dev/null)" = "$id" ] || pending="$pending$ref $id"$'\n'
+          done < <(python3 -I -c 'import json,sys; [print(p["id"], p["ref"]) for p in json.loads(sys.argv[1]).values() if "@" not in p["ref"]]' "$PINS")
         fi
-        docker image ls --format '{{.Repository}}:{{.Tag}}' | grep -F ":$ATTEMPT_ID" | grep '^ravi-standalone-pin/' | xargs -r docker rmi >/dev/null 2>&1
-        set_state refused
+        if [ -n "$pending" ]; then
+          # A reference does not name the image it named before: the tags of the attempt keep those images, and the
+          # attempt stays open until the operator points the references back.
+          record retagPending "$(printf '%s' "$pending" | python3 -I -c 'import json,sys; print(json.dumps([dict(zip(("ref", "id"), l.split())) for l in sys.stdin.read().splitlines() if l]))')"
+          set_state "refused:tags-pending"
+          printf 'upgrade.sh: refused, but these references could not be pointed back at the images they named; the installation runs, and a restart of its containers would take the other image:\n' >&2
+          printf '%s' "$pending" | while read -r ref id; do printf '  docker tag %s %s\n' "$id" "$ref" >&2; done
+          printf 'upgrade.sh: run those, then follow the README, Upgrade, "A refusal that left a tag behind", with the attempt %s.\n' "$ATTEMPT" >&2
+        else
+          docker image ls --format '{{.Repository}}:{{.Tag}}' | grep -F ":$ATTEMPT_ID" | grep '^ravi-standalone-pin/' | xargs -r docker rmi >/dev/null 2>&1
+          set_state refused
+        fi
         ;;
-      refused | done | failed:*) ;;
+      refused | done | failed:* | refused:*) ;;
+      accepted)
+        # The new version was accepted: it is the installation now, and its proxy or scheduler may already serve. Nothing
+        # is stopped; the README says how to finish.
+        set_state "failed:after-accept"
+        printf 'upgrade.sh: the new version was accepted but did not finish starting; it is the installation now and may be serving.\n' >&2
+        printf 'upgrade.sh: follow the README, Upgrade, "A failure after the new version was accepted", with the attempt %s.\n' "$ATTEMPT" >&2
+        ;;
       *)
         local failed="$STATE"
         if stop_everything; then
           printf 'upgrade.sh: the installation is stopped and nothing was started.\n' >&2
+          record stopConfirmed true
         else
-          printf 'upgrade.sh: some containers of the installation could not be stopped: %s\n' "$(project_running | tr '\n' ' ')" >&2
+          printf 'upgrade.sh: the stop is NOT confirmed: Docker did not list the containers, or some still run: %s\n' "$(project_running 2>&1 | tr '\n' ' ')" >&2
+          record stopConfirmed false
         fi
         set_state "failed:$failed"
         case "$failed" in
@@ -221,6 +238,10 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 set_state checking
 record root "\"$ROOT\""
+# The bundle this attempt ran from and its helpers, so the README's way back runs with the same ones.
+record bundle "$(python3 -I -c 'import hashlib, json, os, sys
+here, names = sys.argv[1], sys.argv[2:]
+print(json.dumps({"dir": here, "sha256": {n: hashlib.sha256(open(os.path.join(here, n), "rb").read()).hexdigest() for n in names}}))' "$HERE" "${HELPERS[@]}")"
 
 # -------------------------------------------------------------- checks, with the installation running and unchanged
 # Every service of the installation runs, and is healthy when it has a health check.
@@ -239,6 +260,10 @@ for line in bad:
     print(line, file=sys.stderr)
 sys.exit(1 if bad else 0)
 PY
+
+# What a backup needs (backup.sh's own checks, run again when it backs up the stopped installation): refused here, while
+# the installation still runs, rather than after it stopped.
+"$HERE/backup.sh" --root "$ROOT" --check-inputs || fail "the installation does not hold what a backup needs (above). Nothing was changed."
 
 # tar_ref <archive>: the one tag a `docker save` archive gives its image.
 tar_ref() {
@@ -366,7 +391,8 @@ stop_everything || fail "the installation did not stop: $(project_running | tr '
 log "backing up the stopped installation"
 set_state backing-up
 "$HERE/backup.sh" --root "$ROOT" --out "$BACKUP" || fail "the backup failed"
-[ -z "$(project_running)" ] || fail "a service of the installation runs again after the backup"
+left="$(project_running)" || fail "Docker did not list the containers after the backup"
+[ -z "$left" ] || fail "a service of the installation runs again after the backup: $(tr '\n' ' ' <<<"$left")"
 SUM="$(sha256sum "$BACKUP" | cut -d' ' -f1)"
 [ "$SUM" = "$(cut -d' ' -f1 "$BACKUP.sha256")" ] || fail "the backup's sha256 does not match $BACKUP.sha256"
 if ! { sync "$BACKUP" "$BACKUP.sha256" && sync "$ATTEMPT"; }; then fail "could not write the backup to disk"; fi
@@ -390,39 +416,37 @@ sys.exit(0 if applied == whens else f"the database has {len(applied)} migrations
   "$ATTEMPT/journal.json" "$ATTEMPT/applied-after.txt" || fail "the migrations did not all apply"
 compose run --rm -T --no-deps console node node_modules/@workflow/world-postgres/bin/setup.js || fail "the workflow schema setup failed"
 
-log "starting the new version"
+log "starting the new version, without the proxy and the scheduler"
 set_state starting
+# Only the services nothing outside reaches: no proxy (the published ports) and no scheduler (the jobs) until the new
+# version is accepted, so nothing writes to it before.
 if [ -n "$PAGES_DOMAIN" ]; then
-  compose up -d --wait --wait-timeout 300 resolver s3 capture console scheduler pages proxy || fail "the services did not start"
+  INTERNAL=(resolver s3 capture console pages)
 else
-  compose up -d --wait --wait-timeout 240 console scheduler proxy || fail "the services did not start"
+  INTERNAL=(console)
 fi
-# Every container runs the image the plan says: the new Console and Pages images, the others the ones they ran before.
-while IFS=$'\t' read -r service _; do
-  [ -n "$service" ] || continue
-  container="$(compose ps -q "$service")"
-  [ -n "$container" ] || fail "$service has no container after starting"
-  ran="$(docker inspect --format '{{.Image}}' "$container")"
-  case "$service" in
+EXPOSING=(scheduler proxy)
+compose up -d --wait --wait-timeout 300 --no-deps "${INTERNAL[@]}" || fail "the services did not start"
+# check_image <service>: its container runs the image the plan says (the new Console and Pages images, the others the
+# ones they ran before).
+check_image() {
+  local container ran want
+  container="$(compose ps -q "$1")" || return 1
+  [ -n "$container" ] || { echo "$1 has no container" >&2; return 1; }
+  ran="$(docker inspect --format '{{.Image}}' "$container")" || return 1
+  case "$1" in
     console | scheduler) want="$NEW_ID" ;;
     pages | capture) want="$NEW_PAGES_ID" ;;
-    *) want="$(python3 -I -c 'import json,sys; print(json.loads(sys.argv[1])[sys.argv[2]]["id"])' "$PINS" "$service")" ;;
+    *) want="$(python3 -I -c 'import json,sys; print(json.loads(sys.argv[1])[sys.argv[2]]["id"])' "$PINS" "$1")" ;;
   esac
-  [ "$ran" = "$want" ] || fail "$service runs $ran, not $want"
-done <"$ATTEMPT/services.tsv"
-wait_for_http() {
-  local url="$1" ok_codes="$2" code="" i
-  for ((i = 0; i < 60; i++)); do
-    code="$(curl -sS -o /dev/null -w '%{http_code}' --cacert "$ROOT/secrets/tls/ca.crt" -m 5 "$url" 2>/dev/null || true)"
-    case " $ok_codes " in *" $code "*) return 0 ;; esac
-    sleep 3
-  done
-  echo "$url answered '$code', expected one of: $ok_codes" >&2
-  return 1
+  [ "$ran" = "$want" ] || { echo "$1 runs $ran, not $want" >&2; return 1; }
 }
-wait_for_http "https://${ADDRESS}/login" "200 302 303 307 308" || fail "the Console does not answer"
-wait_for_http "https://${ADDRESS}:8443/realms/ravi/.well-known/openid-configuration" "200" || fail "the identity provider does not answer"
-[ -z "$PAGES_DOMAIN" ] || wait_for_http "https://${ADDRESS}:9443/pages/" "403" || fail "the Pages storage does not answer as expected"
+for service in postgres keycloak "${INTERNAL[@]}"; do check_image "$service" || fail "$service does not run its planned image"; done
+for service in "${EXPOSING[@]}"; do
+  left="$(docker ps -q --filter "label=com.docker.compose.project=$PROJECT" --filter "label=com.docker.compose.service=$service")" \
+    || fail "Docker did not list the $service"
+  [ -z "$left" ] || fail "the $service runs before the new version was accepted"
+done
 
 # -------------------------------------------------------------- the record of the new version
 log "recording the new version"
@@ -443,6 +467,31 @@ fd = os.open(root, os.O_RDONLY)
 os.fsync(fd)
 os.close(fd)
 PY
+python3 -I -c 'import json,sys
+m = json.load(open(sys.argv[1]))["manifest"]
+sys.exit(0 if all(json.load(open(sys.argv[2] + "/" + n)) == m for n in ("installation.json", "installed.json")) else "the manifests on disk are not the new version")' \
+  "$ATTEMPT/plan.json" "$ROOT" || fail "the manifests of the new version did not read back"
+
+# -------------------------------------------------------------- the acceptance, then the proxy and the scheduler
+# From here the new version is the installation: a failure no longer stops it (see on_exit).
+record acceptedAt "\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\""
+set_state accepted
+log "accepted; starting the proxy and the scheduler"
+compose up -d --wait --wait-timeout 240 --no-deps "${EXPOSING[@]}" || fail "the proxy and the scheduler did not start"
+for service in "${EXPOSING[@]}"; do check_image "$service" || fail "$service does not run its planned image"; done
+wait_for_http() {
+  local url="$1" ok_codes="$2" code="" i
+  for ((i = 0; i < 60; i++)); do
+    code="$(curl -sS -o /dev/null -w '%{http_code}' --cacert "$ROOT/secrets/tls/ca.crt" -m 5 "$url" 2>/dev/null || true)"
+    case " $ok_codes " in *" $code "*) return 0 ;; esac
+    sleep 3
+  done
+  echo "$url answered '$code', expected one of: $ok_codes" >&2
+  return 1
+}
+wait_for_http "https://${ADDRESS}/login" "200 302 303 307 308" || fail "the Console does not answer"
+wait_for_http "https://${ADDRESS}:8443/realms/ravi/.well-known/openid-configuration" "200" || fail "the identity provider does not answer"
+[ -z "$PAGES_DOMAIN" ] || wait_for_http "https://${ADDRESS}:9443/pages/" "403" || fail "the Pages storage does not answer as expected"
 set_state "done"
 log "upgraded to $IMAGE${PAGES_IMAGE:+ and $PAGES_IMAGE}"
 printf '\nThe backup taken before the upgrade is %s (sha256 %s). Keep it until you are sure of the new version; the\n' "$BACKUP" "$SUM"

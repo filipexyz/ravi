@@ -2,26 +2,29 @@
 -- (spec console/authority, rule 7). No script runs it.
 --
 -- A restored database serves authority documents with the version of the backup, lower than the one a Ravi daemon may
--- already hold, and a daemon refuses a lower version unless the epoch is higher (spec cloud/authority, rule 3). So every
--- document gets an epoch above both its own and __EPOCH_FLOOR__, which the README sets to the highest of the epoch
--- upgrade.sh recorded before the upgrade and the current Unix time in minutes. The signed copies are dropped, so the next
--- read signs again with the new epoch instead of handing out the old JWS. A document created later gets an epoch above the
--- floor too: the column default is raised with it.
+-- already hold from the version that was going back, and a daemon refuses a lower version unless the epoch is higher
+-- (spec cloud/authority, rule 3). So every document gets an epoch above both its own and __EPOCH_FLOOR__, which the README
+-- sets to the highest of: the highest epoch and the column default of the database being left (what it may have served),
+-- the epoch upgrade.sh recorded before the upgrade, and the current Unix time in minutes. The signed copies are dropped,
+-- so the next read signs again with the new epoch instead of handing out the old JWS. A document created later gets an
+-- epoch above the floor too: the column default is raised with it, as a plain number (__EPOCH_DEFAULT__, the floor plus
+-- one), so the next way back can read it.
 --
--- __EPOCH_FLOOR__ is replaced by a whole number before this runs; this file is never run with the placeholder in it.
+-- __EPOCH_FLOOR__ and __EPOCH_DEFAULT__ are replaced by whole numbers before this runs; it is never run with them in it.
+-- Without the table there is nothing to keep above what a daemon holds: it stops, and the README stops before the Console
+-- starts.
 DO $$
 BEGIN
-  IF to_regclass('public.authority_documents') IS NOT NULL THEN
-    UPDATE authority_documents
-       SET epoch = GREATEST(epoch + 1, __EPOCH_FLOOR__ + 1),
-           signed_jws = NULL,
-           signed_version = NULL,
-           signed_kid = NULL,
-           signed_expires_at = NULL,
-           updated_at = now();
-    -- A document the restored database does not hold yet (an installation whose daemon first asked after the backup)
-    -- is created with this default, above the epoch that daemon may hold, instead of the schema's 1.
-    ALTER TABLE authority_documents ALTER COLUMN epoch SET DEFAULT (__EPOCH_FLOOR__ + 1);
+  IF to_regclass('public.authority_documents') IS NULL THEN
+    RAISE EXCEPTION 'authority_documents does not exist in the restored database';
   END IF;
+  UPDATE authority_documents
+     SET epoch = GREATEST(epoch + 1, __EPOCH_FLOOR__ + 1),
+         signed_jws = NULL,
+         signed_version = NULL,
+         signed_kid = NULL,
+         signed_expires_at = NULL,
+         updated_at = now();
+  ALTER TABLE authority_documents ALTER COLUMN epoch SET DEFAULT __EPOCH_DEFAULT__;
 END
 $$;

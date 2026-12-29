@@ -283,151 +283,294 @@ sudo ./deploy/standalone/upgrade.sh --image-tar console.tar.gz [--pages-image-ta
 ```
 
 Run it from the bundle of the new version, with the image archives of that version (`--image` and `--pages-image` take
-images already on the host; nothing is pulled). It upgrades the installation in place, forward only.
+images already on the host, under a reference other than the installed one; nothing is pulled). It upgrades the
+installation in place, forward only.
 
 While the installation still runs and before it changes anything, `upgrade.sh` refuses when:
 
-- the host record names another root, the root holds no finished installation, or an earlier upgrade is not closed
-  (see "Going back by hand");
-- a backup, a certificate renewal or another upgrade runs (the same host lock as `backup.sh`);
+- the root is, holds or sits inside `/run/ravi-standalone` (the host lock) or `/var/lib/ravi-standalone` (the record of
+  upgrades), compared after resolving links;
+- the host record names another root, the root holds no finished installation, or an earlier upgrade is not closed (see
+  "The state of an attempt");
+- a backup, a certificate renewal or another upgrade runs (the same host lock as `backup.sh`: a regular file of root's,
+  mode 0600, in a directory of root's, mode 0700, both checked);
 - a service of the installation is not running, or not healthy when it has a health check;
+- the installation does not hold what a backup needs: `backup.sh --check-inputs`, the checks a backup makes before it
+  stops the services (every file its profile needs, no symbolic link on the way or in `config/` and `secrets/`, a
+  regular file where one is needed, a `RAVI_AUTHORITY_SIGNING_KEY` with a value, the root, `config/`, `secrets/` and
+  `data/` root's own and 0700, the manifests and `compose.json` root's own and not writable by others);
 - this bundle changes anything other than the images of the Console and of Pages (`prepare.py --upgrade-plan`): another
   image of Postgres, Keycloak, the proxy or the Pages services, a derived file of `config/` (the Caddyfile, the jobs, the
   scheduler, the Postgres init script, the resolver, the capture seccomp profile) different from the installation's, a key
   of an env file or of a JSON file the installation lacks, a file it lacks, or one with another mode or owner. Keys the
   installation has and the bundle does not stay; nothing is regenerated. An installation made before the installer set
   every mode itself, on a host whose `/opt` has a default ACL, has `secrets/` and `data/` open (777) and
-  `secrets/tls/openssl.cnf`, `server.csr` and `ca.srl` 666: the plan names them, and `chmod 700` on the two directories
-  and `chmod 600` on the three files makes it pass;
+  `secrets/tls/openssl.cnf`, `server.csr` and `ca.srl` 666: the checks name them, and `chmod 700` on the two
+  directories and `chmod 600` on the three files makes them pass;
 - the Pages images given do not match the installation (Pages images for an installation without Pages, or none for one
   with Pages);
 - a container runs an image other than the one its reference names now;
-- the migrations of the new Console image do not start with the ones the database has applied, in the same order;
-- there is no room for the backup or for the new images.
+- the migrations of the new Console image do not start with the ones the database has applied, in the same order (their
+  dates, as Drizzle records them);
+- there is no room for the backup or for the new images, measured again after the new images are loaded.
 
 Then it records every running image by its id, in `attempt.json` with the reference that named it, and keeps it on the
 host with a tag of this attempt per service (`ravi-standalone-pin/<service>:<attempt>`). Neither the containers nor
 `compose.json` change; the record is what lets "Going back by hand" start exactly those images, even when the new images
-were loaded under the same tags. A refusal after this step points every tag reference the new images moved back at the
-recorded image, and removes the tags of the attempt.
+were loaded under the same tags. It also records the bundle it runs from and the SHA-256 of its helpers, which the way
+back checks. A refusal after this step points every tag reference the new images moved back at the recorded image, reads
+each one back, and removes the tags of the attempt; if a reference does not name its image again, it keeps the tags,
+leaves the attempt open (`refused:tags-pending`) and prints the commands that finish it.
 
-From here the installation is stopped and stays stopped until the new version is up:
+From here the installation is stopped, and nothing outside reaches it until the new version is accepted:
 
-1. every container of the installation stops, and none may still run;
+1. every container of the installation stops, and Docker must list none (a listing that fails is not a stop);
 2. `backup.sh` takes a verified backup of the stopped installation into the attempt's directory (the services that ran
-   were none, so it starts none), and `upgrade.sh` checks its SHA-256 again;
+   were none, so it starts none), Docker must again list no container, and `upgrade.sh` checks the SHA-256 again;
 3. the new `compose.json` replaces the old one; Postgres and Keycloak start with the same images as before; the Console
    migrations and the workflow schema setup run, and the database must then have every migration of the new image;
-4. the services start; each container must run the planned image (the new Console image for `console` and `scheduler`,
-   the new Pages image for `pages` and `capture`, and for the others the image it ran before), the Console must answer
-   `/login`, the identity provider its discovery document, and with Pages the store must refuse an anonymous read;
-5. `installation.json` and `installed.json` get the new images and revision.
+4. the services nothing outside reaches start, without the proxy (the published ports) and without the scheduler (the
+   jobs): the Console and, with Pages, the Pages runtime, the capture browser, the store and the resolver. Each
+   container must run the planned image (the new Console image for `console`, the new Pages image for `pages` and
+   `capture`, and for the others the image it ran before), and the proxy and the scheduler must not run;
+5. `installation.json` and `installed.json` get the new images and revision, and are read back;
+6. the attempt is **accepted** (`accepted`, with the time in `attempt.json`): the new version is the installation now;
+7. the scheduler and the proxy start, run their planned images, the Console answers `/login`, the identity provider its
+   discovery document, and with Pages the store refuses an anonymous read; the attempt is `done`.
 
-If any of these fails, `upgrade.sh` stops every container of the installation again, starts nothing, and prints the
-attempt and which section to follow. **It never goes back by itself.** The installation stays stopped until you follow
-that section. A failure in step 1 or 2 (`failed:stopping`, `failed:backing-up`) changed nothing in the installation
-directory: follow "Starting again after a failure before the new version". A failure from step 3 on (`failed:migrating`,
-`failed:starting`, `failed:publishing`) may have changed the database or `compose.json`: follow "Going back by hand".
+A failure in steps 1 to 5 stops every container of the installation again and starts nothing; nothing outside reached
+the new version, so nothing was written to it from outside. A failure in step 7 stops nothing: the new version is the
+installation and may already serve (`failed:after-accept`). In every case `upgrade.sh` prints the attempt and which
+section to follow. **It never goes back by itself.**
+
+### The state of an attempt
 
 Each attempt is recorded outside the installation, in `/var/lib/ravi-standalone/upgrade/<attempt>/` (root only, mode
-0700): `state` (`checking`, `refused`, `stopping`, `backing-up`, `migrating`, `starting`, `publishing`, `done`, or
-`failed:<step>`), `attempt.json` (the root, the images by id before and after, the backup and its SHA-256, the authority
-epoch before the upgrade), the backup and its `.sha256`, the plan, and the Compose files before and after. While one
-attempt is in any state other than `done`, `refused` or `restored`, `backup.sh`, `renew-tls.sh` and `upgrade.sh` refuse
-to run. After a successful upgrade, keep the attempt's backup until you are sure of the new version, and with it the
-tags of the attempt, which keep the previous images on the host; remove them together
+0700): `state`, `attempt.json` (the root, the bundle and the SHA-256 of its helpers, the images by id before and after,
+the backup and its SHA-256, the authority epoch before the upgrade, whether a failed run confirmed its stop, the time of
+the acceptance), the backup and its `.sha256`, the plan and the new Compose file (`compose.new.json`; the previous one is
+in the backup). While an attempt is in any state other than `done`, `refused` or `restored`, `backup.sh`, `renew-tls.sh`
+and `upgrade.sh` refuse to run. The state says what to do, also when `upgrade.sh` was killed or the host rebooted
+mid-way and the state is not a `failed:` one (check what runs with `docker ps` first):
+
+| State | The installation | Follow |
+|---|---|---|
+| `checking`, `refused:tags-pending` | runs as before; a tag it uses may name the new image | "A refusal that left a tag behind" |
+| `stopping`, `backing-up`, `failed:stopping`, `failed:backing-up` | stopped, its directory unchanged | "Starting again after a failure before the new version" |
+| `migrating`, `starting`, `publishing`, and their `failed:` | stopped (or never accepted), its database or `compose.json` may be the new version's | "Going back by hand", then "Closing the way back" |
+| `accepted`, `failed:after-accept` | the new version, maybe serving | "A failure after the new version was accepted" |
+
+After a successful upgrade, keep the attempt's backup until you are sure of the new version, and with it the tags of the
+attempt, which keep the previous images on the host; remove them together
 (`docker rmi ravi-standalone-pin/<service>:<attempt>`).
 
-### Starting again after a failure before the new version
+Every block below is documented, not a command, and not a guarantee. Run it as root, in one shell, from the bundle the
+attempt ran from (`bundle.dir` in its `attempt.json`), with `A` the attempt `upgrade.sh` printed. Each one stops at the
+first step that fails (`set -euo pipefail`), checks that the attempt is in a state it handles, and holds the host lock
+until the shell exits, so no backup, renewal or upgrade runs meanwhile.
 
-Documented, not a command. The installation directory is as it was: only the images the references name may have moved
-(the new images were loaded before the stop). Run it as root, in one shell, with `A` the attempt `upgrade.sh` printed:
+### A refusal that left a tag behind
 
 ```
 set -euo pipefail
 A=/var/lib/ravi-standalone/upgrade/<attempt>
-ROOT=/opt/ravi-standalone
-compose() { docker compose -p ravi-standalone -f "$ROOT/compose.json" "$@"; }
+attempt() { python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1]))
+for k in sys.argv[2].split("/"): d=d[k]
+print(d)' "$A/attempt.json" "$1"; }
+case "$(cat "$A/state")" in checking | refused:tags-pending) ;; *) echo "not this section: the attempt is $(cat "$A/state")"; exit 1 ;; esac
 install -d -m 0700 /run/ravi-standalone
-exec 9>/run/ravi-standalone/lock
+umask 077
+exec 9>>/run/ravi-standalone/lock
+chmod 0600 /run/ravi-standalone/lock
+test "$(stat -c '%u %a %F' /run/ravi-standalone /run/ravi-standalone/lock | tr '\n' ' ')" = "0 700 directory 0 600 regular file "
 flock -n 9
-case "$(cat "$A/state")" in failed:stopping | failed:backing-up) ;; *) echo "not this section: $(cat "$A/state")"; exit 1 ;; esac
 python3 -I -c 'import json,sys; [print(p["id"], p["ref"]) for p in json.load(open(sys.argv[1]))["pins"].values() if "@" not in p["ref"]]' "$A/attempt.json" \
-  | while read -r id ref; do docker tag "$id" "$ref" || exit 1; done
-compose up -d --wait --wait-timeout 420
+  | while read -r id ref; do docker tag "$id" "$ref"; test "$(docker image inspect --format '{{.Id}}' "$ref")" = "$id"; done
+docker image ls --format '{{.Repository}}:{{.Tag}}' | grep -F ":$(basename "$A")" | grep '^ravi-standalone-pin/' | xargs -r docker rmi
 echo refused >"$A/state"
 ```
 
-The end-to-end workflow does not exercise this section.
+### Starting again after a failure before the new version
+
+The installation directory is as it was: only the images the references name may have moved (the new images were loaded
+before the stop).
+
+```
+set -euo pipefail
+A=/var/lib/ravi-standalone/upgrade/<attempt>
+attempt() { python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1]))
+for k in sys.argv[2].split("/"): d=d[k]
+print(d)' "$A/attempt.json" "$1"; }
+ROOT="$(attempt root)"
+compose() { docker compose -p ravi-standalone -f "$ROOT/compose.json" "$@"; }
+case "$(cat "$A/state")" in stopping | backing-up | failed:stopping | failed:backing-up) ;; *) echo "not this section: the attempt is $(cat "$A/state")"; exit 1 ;; esac
+test "$(sed -e 's:/\{2,\}:/:g' -e 's:\(.\)/$:\1:' /etc/ravi-standalone-root)" = "$ROOT"
+install -d -m 0700 /run/ravi-standalone
+umask 077
+exec 9>>/run/ravi-standalone/lock
+chmod 0600 /run/ravi-standalone/lock
+test "$(stat -c '%u %a %F' /run/ravi-standalone /run/ravi-standalone/lock | tr '\n' ' ')" = "0 700 directory 0 600 regular file "
+flock -n 9
+running="$(docker ps -q --filter label=com.docker.compose.project=ravi-standalone)"
+test -z "$running"
+python3 -I -c 'import json,sys; [print(p["id"], p["ref"]) for p in json.load(open(sys.argv[1]))["pins"].values() if "@" not in p["ref"]]' "$A/attempt.json" \
+  | while read -r id ref; do docker tag "$id" "$ref"; test "$(docker image inspect --format '{{.Id}}' "$ref")" = "$id"; done
+compose up -d --wait --wait-timeout 420
+docker image ls --format '{{.Repository}}:{{.Tag}}' | grep -F ":$(basename "$A")" | grep '^ravi-standalone-pin/' | xargs -r docker rmi
+echo refused >"$A/state"
+```
 
 ### Going back by hand
 
-This is a documented procedure, not a command and not a guarantee. It puts back the backup that `upgrade.sh` took with the
-installation stopped, in the same root on the same host, with the images it ran before. Anything the new version wrote
-after it started is lost. Run it as root, in one shell, from the bundle of either version, with `A` the attempt
-`upgrade.sh` printed. It stops at the first step that fails (`set -euo pipefail`), and it holds the host lock, so no
-backup, renewal or upgrade runs meanwhile:
+This puts back the backup that `upgrade.sh` took with the installation stopped, in the same root on the same host, with
+the images it ran before. Anything the new version wrote after the stop is lost (nothing outside reached it before the
+acceptance). It does not handle an accepted attempt.
 
 ```
-set -euo pipefail   # in one root shell: any failed step stops here, before anything starts
+set -euo pipefail
 A=/var/lib/ravi-standalone/upgrade/<attempt>
-ROOT=/opt/ravi-standalone
+attempt() { python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1]))
+for k in sys.argv[2].split("/"): d=d[k]
+print(d)' "$A/attempt.json" "$1"; }
+ROOT="$(attempt root)"
 compose() { docker compose -p ravi-standalone -f "$ROOT/compose.json" "$@"; }
 
-# 0. The host lock of backup.sh, renew-tls.sh and upgrade.sh, held by this shell until it exits.
+# 0. This attempt, this host's installation, the bundle of the attempt, nothing in the way of the move; the host lock.
+case "$(cat "$A/state")" in migrating | starting | publishing | failed:migrating | failed:starting | failed:publishing) ;; *) echo "not this section: the attempt is $(cat "$A/state")"; exit 1 ;; esac
+test "$(sed -e 's:/\{2,\}:/:g' -e 's:\(.\)/$:\1:' /etc/ravi-standalone-root)" = "$ROOT"
+for f in verify-backup.py raise-authority-epoch.sql; do test "$(sha256sum "deploy/standalone/$f" | cut -d' ' -f1)" = "$(attempt "bundle/sha256/$f")"; done
+test ! -e "$ROOT.failed-upgrade-$(basename "$A")"
 install -d -m 0700 /run/ravi-standalone
-exec 9>/run/ravi-standalone/lock
+umask 077
+exec 9>>/run/ravi-standalone/lock
+chmod 0600 /run/ravi-standalone/lock
+test "$(stat -c '%u %a %F' /run/ravi-standalone /run/ravi-standalone/lock | tr '\n' ' ')" = "0 700 directory 0 600 regular file "
 flock -n 9
 
 # 1. The backup is the one this attempt recorded and reads back whole.
 (cd "$A" && sha256sum -c backup.tar.gz.sha256)
-test "$(cut -d' ' -f1 "$A/backup.tar.gz.sha256")" = "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["backup"]["sha256"])' "$A/attempt.json")"
-W="$(mktemp -d)" && tar -xzf "$A/backup.tar.gz" -C "$W" backup.json
+test "$(cut -d' ' -f1 "$A/backup.tar.gz.sha256")" = "$(attempt backup/sha256)"
+W="$(mktemp -d -p "$A")"
+tar -xzf "$A/backup.tar.gz" -C "$W" backup.json
 python3 -I deploy/standalone/verify-backup.py "$A/backup.tar.gz" "$W/backup.json"
+rm -rf "$W"
 
-# 2. Nothing of the installation runs.
+# 2. The highest authority epoch the version being left may have served: its documents and the column's default. The
+#    restored documents get an epoch above it (and above the one recorded before the upgrade, and the Unix time in
+#    minutes). If it cannot be read, nothing more happens.
+compose up -d --wait --wait-timeout 420 postgres
+left_max="$(compose exec -T postgres psql -v ON_ERROR_STOP=1 -U postgres -d console -Atc 'select coalesce(max(epoch), 0) from authority_documents')"
+left_default="$(compose exec -T postgres psql -v ON_ERROR_STOP=1 -U postgres -d console -Atc "select column_default from information_schema.columns where table_schema = 'public' and table_name = 'authority_documents' and column_name = 'epoch'")"
+floor="$(python3 -I -c 'import re,sys,time
+m, d, b = sys.argv[1:4]
+if not m.isdigit(): sys.exit(f"the highest epoch read is {m!r}")
+g = re.fullmatch(r"\(?\s*(\d+)\s*(?:\+\s*(\d+))?\s*\)?(?:::integer)?", d)
+if not g: sys.exit(f"the default of the epoch column is {d!r}, not a number")
+print(max(int(m), int(g[1]) + int(g[2] or 0), int(b) if b.isdigit() else 0, int(time.time()) // 60))' "$left_max" "$left_default" "$(attempt authorityEpochBefore)")"
+
+# 3. Nothing of the installation runs (a listing that fails stops here).
 compose down
-test -z "$(docker ps -q --filter label=com.docker.compose.project=ravi-standalone)"
+running="$(docker ps -q --filter label=com.docker.compose.project=ravi-standalone)"
+test -z "$running"
 
-# 3. The failed root moves aside (it is never deleted) and the backup is put back in its place.
-mv "$ROOT" "$ROOT.failed-upgrade-$(basename "$A")"
+# 4. The root moves aside (it is never deleted) and the backup is put back in its place.
+mv -T "$ROOT" "$ROOT.failed-upgrade-$(basename "$A")"
 install -d -m 0700 "$ROOT"
 tar --numeric-owner --same-owner -xzpf "$A/backup.tar.gz" -C "$ROOT" --anchored --exclude=backup.json
 install -d -m 0700 "$ROOT/logs"
 
-# 4. Every reference names again the image its service ran before the upgrade. Only Postgres starts, and every authority
-#    document gets an epoch above what a Ravi daemon may hold.
+# 5. Every reference names again the image its service ran before the upgrade. Only Postgres starts, every authority
+#    document gets an epoch above the floor, the column's default too, and both are read back.
 python3 -I -c 'import json,sys; [print(p["id"], p["ref"]) for p in json.load(open(sys.argv[1]))["pins"].values() if "@" not in p["ref"]]' "$A/attempt.json" \
-  | while read -r id ref; do docker tag "$id" "$ref" || exit 1; done
+  | while read -r id ref; do docker tag "$id" "$ref"; test "$(docker image inspect --format '{{.Id}}' "$ref")" = "$id"; done
 compose up -d --wait --wait-timeout 420 postgres
-before="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("authorityEpochBefore") or 0)' "$A/attempt.json")"
-floor=$(( $(date +%s) / 60 )); [ "$before" -le "$floor" ] || floor="$before"
-sed "s/__EPOCH_FLOOR__/$floor/g" deploy/standalone/raise-authority-epoch.sql \
+sed -e "s/__EPOCH_FLOOR__/$floor/g" -e "s/__EPOCH_DEFAULT__/$((floor + 1))/g" deploy/standalone/raise-authority-epoch.sql \
   | compose exec -T postgres psql -v ON_ERROR_STOP=1 -q -U postgres -d console -f -
+test "$(compose exec -T postgres psql -v ON_ERROR_STOP=1 -U postgres -d console -Atc "select count(*) from authority_documents where epoch <= $floor")" = 0
+test "$(compose exec -T postgres psql -v ON_ERROR_STOP=1 -U postgres -d console -Atc "select column_default from information_schema.columns where table_schema = 'public' and table_name = 'authority_documents' and column_name = 'epoch'")" = "$((floor + 1))"
 
-# 5. Everything starts with the images of before, and the attempt is closed.
+# 6. Everything starts with the images of before.
 compose up -d --wait --wait-timeout 420
-curl -sS -o /dev/null -w '%{http_code}\n' --cacert "$ROOT/secrets/tls/ca.crt" "https://$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["address"])' "$ROOT/installed.json")/login"
+```
+
+Step 5 points every tag reference back at the image it named before the upgrade (a reference by digest, as the
+third-party images use, cannot move and is left as it is), so the restored `compose.json` starts exactly those images even
+when the new version was loaded under the same tags; if the tags of the attempt were removed and those images pruned,
+`docker tag` fails and nothing starts. Keep `$ROOT.failed-upgrade-<attempt>` until you no longer need what the new version
+wrote; remove it by hand.
+
+### Closing the way back
+
+```
+set -euo pipefail
+A=/var/lib/ravi-standalone/upgrade/<attempt>
+attempt() { python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1]))
+for k in sys.argv[2].split("/"): d=d[k]
+print(d)' "$A/attempt.json" "$1"; }
+ROOT="$(attempt root)"
+case "$(cat "$A/state")" in migrating | starting | publishing | failed:migrating | failed:starting | failed:publishing) ;; *) echo "not this section: the attempt is $(cat "$A/state")"; exit 1 ;; esac
+address="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["address"])' "$ROOT/installed.json")"
+code="$(curl -sS -o /dev/null -w '%{http_code}' --cacert "$ROOT/secrets/tls/ca.crt" -m 10 "https://$address/login")"
+case "$code" in 200 | 302 | 303 | 307 | 308) ;; *) echo "the Console answers $code: the attempt stays open"; exit 1 ;; esac
 echo restored >"$A/state"
 ```
 
-Step 4 points every tag reference back at the image it named before the upgrade (a reference by digest, as the
-third-party images use, cannot move and is left as it is), so the restored `compose.json` starts exactly those images even
-when the new version was loaded under the same tags; if the tags of the attempt were removed and
-those images pruned, `docker tag` fails and nothing starts. Signing in and opening a page or
-a base you know is the check that it is back. Keep `$ROOT.failed-upgrade-<attempt>` until you no longer need what the new
-version wrote; remove it by hand.
+Signing in and opening a page or a base you know is the check that it is back.
 
-The end-to-end workflow proves the upgrade on the installation it built (`e2e/upgrade.sh`), with a Console image derived from
-the installed one that adds a migration: a refusal after the images were recorded (a new image whose migrations do not start with the database's) that leaves the
-same containers running, `compose.json` as it was, the installed Console tag naming the installed image again (the refused
-image shipped under it) and no tag of the attempt; a migration that fails after the stop, which leaves no container of the installation running, the attempt
-`failed:migrating`, the backup matching its SHA-256 and reading back, and `backup.sh` and `upgrade.sh` refused while the
-attempt is open; then the steps of "Going back by hand" above, with the previous images running again; then the upgrade
-that goes through, with the new migration applied, its row in the database, every container on its planned image, both
-manifests on the new image and the attempt `done`. After it, the page and the base published before read back with the
-owner's same login. On a host of the pilot, "Going back by hand" was also run once by hand; the pull request that added
-this section records the commands and their output.
+### A failure after the new version was accepted
+
+The new version is the installation (both manifests name it) and its proxy or scheduler may already serve. This starts
+what is missing and closes the attempt. Going back from here would lose what was written to the new version; it is not a
+procedure of this README.
+
+```
+set -euo pipefail
+A=/var/lib/ravi-standalone/upgrade/<attempt>
+attempt() { python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1]))
+for k in sys.argv[2].split("/"): d=d[k]
+print(d)' "$A/attempt.json" "$1"; }
+ROOT="$(attempt root)"
+compose() { docker compose -p ravi-standalone -f "$ROOT/compose.json" "$@"; }
+case "$(cat "$A/state")" in accepted | failed:after-accept) ;; *) echo "not this section: the attempt is $(cat "$A/state")"; exit 1 ;; esac
+install -d -m 0700 /run/ravi-standalone
+umask 077
+exec 9>>/run/ravi-standalone/lock
+chmod 0600 /run/ravi-standalone/lock
+test "$(stat -c '%u %a %F' /run/ravi-standalone /run/ravi-standalone/lock | tr '\n' ' ')" = "0 700 directory 0 600 regular file "
+flock -n 9
+compose up -d --wait --wait-timeout 420
+address="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["address"])' "$ROOT/installed.json")"
+code="$(curl -sS -o /dev/null -w '%{http_code}' --cacert "$ROOT/secrets/tls/ca.crt" -m 10 "https://$address/login")"
+case "$code" in 200 | 302 | 303 | 307 | 308) ;; *) echo "the Console answers $code: the attempt stays open"; exit 1 ;; esac
+echo "done" >"$A/state"
+```
+
+### What the end-to-end workflow proves
+
+`e2e/upgrade.sh`, on the installation the workflow built, with a Console image derived from the installed one that adds
+a migration (a table and a row):
+
+- refusals with the installation unchanged (the same containers running since the same time, `compose.json` and both
+  manifests byte for byte the same): `installation.json` replaced by a symbolic link, a `RAVI_AUTHORITY_SIGNING_KEY`
+  without a value, and a new image whose migrations do not start with the database's shipped under the installed Console
+  tag (the tag names the installed image again and no tag of the attempt is left); the same refusal when pointing the
+  tag back fails, which leaves `refused:tags-pending`, then "A refusal that left a tag behind" as written;
+- a Docker listing that fails after the backup: no migration, `failed:backing-up` with the stop not confirmed, then
+  "Starting again after a failure before the new version" as written;
+- a failure after the migration and the start of the internal services: the proxy and the scheduler were never started,
+  no container runs, `failed:starting`, the backup matches its SHA-256 and reads back; `backup.sh` and `upgrade.sh` are
+  refused while the attempt is open;
+- "Going back by hand" as written: refused from a bundle that lacks a helper and when the Docker listing fails, with the
+  root not moved; then the previous images run again, the new table is gone, and every authority document and the
+  column's default are above an epoch the new version's database was given (40000000); "Closing the way back" refuses a
+  Console that answers 500 and then closes the attempt;
+- the upgrade that goes through: the new migration and its row, every container on its planned image, the acceptance
+  recorded, both manifests on the new images, the attempt `done`. After it, the page and the base published before read
+  back with the owner's same login.
+
+It does not exercise a failure after the acceptance, a kill or a reboot mid-way, an installation without Pages, nor a
+real reader of the authority documents (the daemon's rule for a lower version with a higher epoch has its own test in
+`src/cloud-auth/authority-reader.test.ts`).
 
 ## Why the address is made local
 
