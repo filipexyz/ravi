@@ -42,6 +42,12 @@ import {
   OMNI_AUTH_FAILED_SUGGESTED_ACTION,
 } from "./media-send-auth.js";
 import {
+  MEDIA_TARGET_NO_TURN_CHAT_ACTION,
+  MEDIA_TARGET_NOT_TURN_CHAT,
+  MEDIA_TARGET_NOT_TURN_CHAT_ACTION,
+  MEDIA_TARGET_NOT_TURN_CHAT_MESSAGE,
+} from "./media-target-copy.js";
+import {
   CALLER_CWD_HEADER,
   CALLER_PROCESS_COST_HEADER_NAMES,
   cliOnlyCommandError,
@@ -2105,6 +2111,46 @@ describe("remote gateway exit taxonomy", () => {
       expect(error?.details.context).toMatchObject({ provider: "omni", code: "UNSUPPORTED_MEDIA", status: 415 });
     },
   );
+
+  it.each([
+    ["media send", "to", MEDIA_TARGET_NOT_TURN_CHAT_ACTION],
+    ["stickers send", "to", MEDIA_TARGET_NOT_TURN_CHAT_ACTION],
+    ["image generate", "thread", MEDIA_TARGET_NOT_TURN_CHAT_ACTION],
+    ["media send", "source", MEDIA_TARGET_NO_TURN_CHAT_ACTION],
+  ] as const)("projects the %s turn-chat refusal (field %s) with the local Portuguese copy", (op, field, action) => {
+    const error = remoteGatewayErrorToContractError(
+      op,
+      result({
+        status: 409,
+        body: JSON.stringify({
+          success: false,
+          op,
+          exitCode: 3,
+          outcome: "blocked",
+          error: {
+            code: MEDIA_TARGET_NOT_TURN_CHAT,
+            message: "PRIVATE_MESSAGE_8K2R OTHER-CHAT-8K2R",
+            retryable: false,
+            suggestedAction: "PRIVATE_ACTION_8K2R",
+            field,
+          },
+        }),
+      }),
+    );
+
+    expect(error).toMatchObject({
+      op,
+      code: MEDIA_TARGET_NOT_TURN_CHAT,
+      exitCode: 3,
+      message: MEDIA_TARGET_NOT_TURN_CHAT_MESSAGE,
+      details: { suggestedAction: action, field },
+    });
+    expect(error?.message).not.toBe("Remote command was blocked by policy.");
+    const serialized = JSON.stringify(error?.envelope());
+    expect(serialized).not.toContain("PRIVATE_MESSAGE_8K2R");
+    expect(serialized).not.toContain("PRIVATE_ACTION_8K2R");
+    expect(serialized).not.toContain("OTHER-CHAT-8K2R");
+  });
 
   it("preserves unknown media failure causes", () => {
     const error = remoteGatewayErrorToContractError(

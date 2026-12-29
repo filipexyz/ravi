@@ -43,13 +43,22 @@
 - `bun test src/cli/commands/media-json.test.ts src/cli/media-send.test.ts src/cli/media-send-auth.test.ts src/cli/media-send-access.test.ts src/cli/omni-executable.test.ts src/cli/remote-gateway.test.ts src/omni-config.test.ts`
   SHOULD pass after any change to the media contract, Omni CLI auth wiring, or
   isolated remote projection.
-- In a contact's turn, `sendMediaWithOmniCli` with `--to` of another chat MUST
-  throw `MEDIA_TARGET_NOT_TURN_CHAT` (exit 3, `field: "to"`) with zero sends;
-  without a target it MUST send to the turn's own chat; with `--to` equal to the
-  turn's chat it MUST send; another `--account`, `--channel` or `--thread` MUST
-  be refused; a command source that differs from the chat recorded on the turn's
-  context MUST be refused; and `sendStickerThroughNativeChannel` to another chat
-  MUST be refused before the route is read. The owner's turn, an agent's own
-  turn and the operator with no runtime turn MUST send to any chat
-  (`src/cli/media-send-turn-chat.test.ts`). Removing the call at the top of
-  `sendMediaWithOmniCli` MUST fail the first case.
+- The turn-chat rule (SPEC invariant 9). Each row says what is contract, what
+  a test observed in the simulated transport, and what a test exercised
+  through the command. A blank cell means no test covers that column.
+
+  | Case | Contract | Observed in the simulated transport (`src/cli/media-send-turn-chat.test.ts`) | Exercised through the command |
+  |---|---|---|---|
+  | contact's turn, target in another chat | refused, `MEDIA_TARGET_NOT_TURN_CHAT`, exit 3, `field: "to"` | `sendMediaWithOmniCli` throws, zero calls to the simulated Slack sender | `media send` (`src/cli/daemon-file-read-access.test.ts`) and `stickers send` (`src/cli/commands/stickers.test.ts`) throw this code, not `WRITE_REQUIRES_EXECUTE`, with no plan; the sticker case prints nothing and emits nothing |
+  | contact's turn, no target | sent to the turn's own chat | one call to the simulated sender with the turn's account, chat and thread | |
+  | contact's turn, `--to` equal to the turn's chat | sent | one call to the simulated sender | `media send` reaches the ordinary dry-run (`daemon-file-read-access.test.ts`) |
+  | contact's turn, another account, channel or thread id | refused, `field` names it | zero calls | |
+  | command source differs from the chat recorded on the turn | refused | `assertMediaTargetIsTurnChat` throws | |
+  | turn recorded no chat of its own | refused, `field: "source"` | `assertMediaTargetIsTurnChat` throws | |
+  | sticker to another chat | refused before the route is read | `sendStickerThroughNativeChannel` throws, route read zero times | |
+  | `stickers send` with a source and `--session` | `--session` not read; the turn's chat is compared | | reaches the ordinary dry-run |
+  | owner's turn, agent's own turn, operator with no runtime turn | previous target and delivery rules kept | one call to the simulated sender with the other chat | |
+  | remote projection of the refusal | fixed Portuguese message and action, not the generic policy line | | `remoteGatewayErrorToContractError` for `media send`, `stickers send` and `image generate` (`src/cli/remote-gateway.test.ts`) |
+
+  Mutants (removing each call to `assertMediaTargetIsTurnChat`) are declared,
+  not yet run; no row above claims a mutant was killed.

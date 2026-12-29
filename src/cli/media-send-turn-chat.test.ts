@@ -139,7 +139,7 @@ describe("media send from a contact's turn", () => {
     expect(sender.calls).toEqual([{ accountId: "acct-a", chatId: "C-TURN", threadId: "111.222" }]);
   });
 
-  it("refuses another --account, another --channel and another --thread", async () => {
+  it("refuses another accountId, another channel and another threadId", async () => {
     for (const [target, field] of [
       [{ accountId: "acct-b", chatId: "C-TURN" }, "account"],
       [{ channel: "whatsapp" }, "channel"],

@@ -143,6 +143,31 @@ describe("daemon-side file reads follow the caller's file authority", () => {
     expect(home.code).toBe("PERMISSION_DENIED");
   });
 
+  it("refuses, through the command, a held reader's send to another chat with the policy code and no plan", async () => {
+    // Same file and same person as the case below; only the target differs. The ordinary dry-run of the case below is
+    // WRITE_REQUIRES_EXECUTE with a plan; this one stops earlier, with the turn-chat code and no plan.
+    const error = (await failure(() =>
+      runWithContext(heldReader(), () =>
+        new MediaCommands().send(
+          inside,
+          undefined,
+          undefined,
+          "OTHER-CHAT@s.whatsapp.net",
+          "acct",
+          undefined,
+          false,
+          true,
+          false,
+        ),
+      ),
+    )) as { code?: string; exitCode?: number; details?: Record<string, unknown> };
+    expect(error.code).toBe("MEDIA_TARGET_NOT_TURN_CHAT");
+    expect(error.code).not.toBe("WRITE_REQUIRES_EXECUTE");
+    expect(error.exitCode).toBe(3);
+    expect(error.details).toEqual({ field: "to" });
+    expect(error.details).not.toHaveProperty("plan");
+  });
+
   it("lets a held reader send a file of its own workspace (reaches the write brake)", async () => {
     for (const path of [inside, "report.pdf"]) {
       const error = await failure(() => runWithContext(heldReader(), () => send(path)));

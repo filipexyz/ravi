@@ -96,7 +96,7 @@ export class MediaCommands {
     const mimeType = inferMediaMimeType(absPath);
     const type = inferMediaType(mimeType);
     const source = getContext()?.source;
-    // A person's turn sends media only to its own chat: refused here, before the dry-run plan and any delivery.
+    // A person's turn sends media only to its own chat: refused here, before the dry-run plan and the send.
     const explicitTarget = {
       ...(channel ? { channel } : {}),
       ...(account ? { accountId: account } : {}),

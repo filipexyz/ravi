@@ -85,19 +85,35 @@ live channel (WhatsApp/Slack) and cannot be unsent.
    NOT say only "not found in PATH". An ENOENT after the binary was found MUST
    name the path and point at the interpreter, not claim the CLI is missing.
 9. In a turn a contact is behind, media MUST go only to that turn's own chat.
-   `assertMediaTargetIsTurnChat` (`src/cli/media-send-turn-chat.ts`) decides,
-   from the runtime's marks on the turn's context and never from text: a turn
-   confined to the session workspace, or one whose `actorPrincipal` or
-   `relayCallerContactId` names a contact other than the owner acting with
-   `ownerAuthority`, is held. In a held turn, a target whose channel, account,
-   chat or thread differs from the chat recorded on the turn's context (or any
-   target when the turn recorded no chat of its own) MUST be refused with
-   `MEDIA_TARGET_NOT_TURN_CHAT`, exit 3, before the file is routed, staged or
-   sent. `sendMediaWithOmniCli` (used by `media send`, `image ... --send` and
-   `audio ... --send`) and
-   `sendStickerThroughNativeChannel` call it first; the `media send` and
-   `stickers send` commands also call it before their dry-run. The operator's
-   own turn and a turn no person is behind are unchanged.
+   Who is held is decided in one place, from the runtime's marks on the turn's
+   context and never from text: `mediaTargetLockedToTurnChat`
+   (`src/permissions/source/media-target-hold.ts`). A turn confined to the
+   session workspace, or one whose `actorPrincipal` or `relayCallerContactId`
+   names a contact other than the owner acting with `ownerAuthority`, is held.
+   `assertMediaTargetIsTurnChat` (`src/cli/media-send-turn-chat.ts`) compares
+   the target the sender resolved (explicit `--channel`, `--account`, `--to`,
+   `--thread-id` over the command's source) with the chat recorded on the
+   turn's context. In a held turn, a target whose channel, account, chat or
+   thread differs from that chat (or any target when the turn recorded no chat
+   of its own) MUST be refused with `MEDIA_TARGET_NOT_TURN_CHAT`, exit 3, and
+   the refusal's `field` (`channel`, `account`, `to`, `thread`, `source`).
+   The check sits before routing, staging for transport and sending the file:
+   `sendMediaWithOmniCli` (used by `media send`, `image ... --send` and
+   `audio ... --send`) and `sendStickerThroughNativeChannel` call it first;
+   the `media send` and `stickers send` commands also call it before their
+   dry-run. Producing the file (an image or audio generation, an atlas split)
+   happens before and is not covered. `stickers send` resolves its target
+   first: an explicit target, else the command's own source, else `--session`;
+   with a source present `--session` is not read, and the resolved target is
+   what is compared. The words are fixed local copy
+   (`src/cli/media-target-copy.ts`), in Portuguese, and echo no identifier,
+   file name or caption; the remote gateway projects the same message and
+   action for this code instead of the generic policy line, and for `source`
+   the action says to start the request in the chat where the media must
+   arrive or ask the operator. The operator's own turn and a turn no person is
+   behind keep the previous target and delivery rules, subject to each channel.
+   Target spellings other than an exact chat id (an alias, a contact name, an
+   empty value, a different case or padding) are not exercised by the tests.
 
 ## Write classification (brake decision per op)
 

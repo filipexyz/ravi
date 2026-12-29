@@ -461,7 +461,8 @@ export class StickerCommands {
     }
 
     const target = resolveSendTarget({ channel, account, to, session });
-    // A person's turn sends a sticker only to its own chat (an explicit target or another session's chat is refused).
+    // A person's turn sends a sticker only to its own chat: the resolved target (explicit, else the command's source,
+    // else --session) is compared with the turn's recorded chat.
     assertMediaTargetIsTurnChat(target);
     const eventPayload = buildStickerSendEvent(sticker, target);
 

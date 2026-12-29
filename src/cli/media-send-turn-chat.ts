@@ -2,11 +2,12 @@
  * A person's turn sends media only to the chat of that turn.
  *
  * `ravi media send`, `ravi image ... --send`, `ravi audio ... --send` and `ravi stickers send` accept an explicit target
- * (`--channel`, `--account`, `--to`, `--thread`, a sticker's `--session`). Who is held is decided by the permission
- * source (`mediaTargetLockedToTurnChat`); here a held turn's target is compared with the chat recorded on the turn's
- * context and refused, before anything is resolved, staged or sent, when it leaves that chat.
+ * (`--channel`, `--account`, `--to`, `--thread-id`; a sticker's `--session` is read only when the command has no source
+ * of its own). Who is held is decided by the permission source (`mediaTargetLockedToTurnChat`); here a held turn's
+ * resolved target is compared with the chat recorded on the turn's context and refused when it leaves that chat.
  *
- * One place for the check: every sender above calls `assertMediaTargetIsTurnChat` before its first side effect.
+ * Where the check sits: before routing, staging for transport and sending the file. Producing the file (an image or
+ * audio generation, an atlas split) and resolving a sticker's target from a session happen earlier and are not covered.
  */
 
 import { mediaTargetLockedToTurnChat } from "../permissions/source/media-target-hold.js";
@@ -15,13 +16,19 @@ import { runtimeCommandSource } from "../runtime/context-source.js";
 import { getContext, type ToolContext } from "./context.js";
 import { CliExpectedError } from "./expected-error.js";
 
-export const MEDIA_TARGET_NOT_TURN_CHAT = "MEDIA_TARGET_NOT_TURN_CHAT";
-
-export const MEDIA_TARGET_NOT_TURN_CHAT_MESSAGE =
-  "Nesta conversa com uma pessoa, a mídia só pode ir para o chat desta conversa. O envio para outro chat foi recusado e nada foi enviado.";
-
-export const MEDIA_TARGET_NOT_TURN_CHAT_ACTION =
-  "Envie sem --to, --account, --channel, --thread e --session para responder neste chat. Para outro chat, peça ao operador.";
+import {
+  MEDIA_TARGET_NO_TURN_CHAT_ACTION,
+  MEDIA_TARGET_NOT_TURN_CHAT,
+  MEDIA_TARGET_NOT_TURN_CHAT_ACTION,
+  MEDIA_TARGET_NOT_TURN_CHAT_MESSAGE,
+  mediaTargetNotTurnChatAction,
+} from "./media-target-copy.js";
+export {
+  MEDIA_TARGET_NO_TURN_CHAT_ACTION,
+  MEDIA_TARGET_NOT_TURN_CHAT,
+  MEDIA_TARGET_NOT_TURN_CHAT_ACTION,
+  MEDIA_TARGET_NOT_TURN_CHAT_MESSAGE,
+};
 
 export interface MediaTargetCandidate {
   channel?: string;
@@ -58,7 +65,7 @@ export function mediaTargetMismatch(
   const accountId = present(candidate.accountId) ? candidate.accountId.trim() : commandSource?.accountId;
   const chatId = present(candidate.chatId) ? candidate.chatId.trim() : commandSource?.chatId;
   const threadId = present(candidate.threadId) ? candidate.threadId.trim() : commandSource?.threadId;
-  // Nothing to send to: the sender fails on its own, before any side effect, as it always did.
+  // No chat and no account resolved: this check has nothing to compare; the sender's own rules decide, as before.
   if (!present(chatId) && !present(accountId)) return null;
   if (!turnChat) return "source";
   if (present(channel) && channel.toLowerCase() !== turnChat.channel.trim().toLowerCase()) return "channel";
@@ -69,7 +76,7 @@ export function mediaTargetMismatch(
 }
 
 /**
- * Refuse, before any side effect, a person's turn whose target is not its own chat. `candidate` holds only what the
+ * Refuse, before routing and sending, a person's turn whose target is not its own chat. `candidate` holds only what the
  * caller asked for explicitly; an empty candidate resolves to the command's source, and that source is checked too.
  */
 export function assertMediaTargetIsTurnChat(
@@ -86,7 +93,7 @@ export function assertMediaTargetIsTurnChat(
     MEDIA_TARGET_NOT_TURN_CHAT,
     // The policy exit (`CONTRACT_EXIT_POLICY`): a refusal by rule, not a failure to retry.
     3,
-    MEDIA_TARGET_NOT_TURN_CHAT_ACTION,
+    mediaTargetNotTurnChatAction(field),
     { field },
   );
 }

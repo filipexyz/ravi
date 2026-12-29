@@ -55,6 +55,11 @@ import { cloudContractCatalogCopy, LOGIN_RENEWAL_NEXT_STEP, safeDomainSetupMessa
 import { plannedPageDomainDns, plannedPageDomainDnsLines, projectPageDomainSetups } from "../pages/domain-setup.js";
 import { localMediaSendCatalogCopy } from "./media-send-auth.js";
 import {
+  MEDIA_TARGET_NOT_TURN_CHAT,
+  MEDIA_TARGET_NOT_TURN_CHAT_MESSAGE,
+  mediaTargetNotTurnChatAction,
+} from "./media-target-copy.js";
+import {
   RUNTIME_CONTROL_DISABLED_REASON,
   isRetryableRuntimeControlCode,
   runtimeControlCatalogCopy,
@@ -1438,6 +1443,8 @@ function remoteContractFailureMessage(
   }
   // The write brake is a dry-run, not a policy denial: say how to proceed with local copy.
   if (outcome === "blocked" && code === "WRITE_REQUIRES_EXECUTE") return REMOTE_DRY_RUN_MESSAGE;
+  // The turn-chat refusal of a media sender: fixed local copy, whatever the daemon wrote and whichever sender met it.
+  if (outcome === "blocked" && code === MEDIA_TARGET_NOT_TURN_CHAT) return MEDIA_TARGET_NOT_TURN_CHAT_MESSAGE;
   if (outcome === "blocked") return REMOTE_GENERIC_BLOCKED;
   if (issues?.[0]) return remoteValidationFailureMessage(issues, sourceMessage);
   if (code === "PAYLOAD_INVALID") return remoteValidationFailureMessage(issues, sourceMessage);
@@ -1689,6 +1696,8 @@ function projectRemoteContractDetails(
     details.suggestedAction = DOMAIN_SETUP_SUGGESTED_ACTION;
     const domainSetup = projectPageDomainSetups(remote.domainSetup);
     if (domainSetup) details.domainSetup = domainSetup;
+  } else if (body.outcome === "blocked" && remote.code === MEDIA_TARGET_NOT_TURN_CHAT) {
+    details.suggestedAction = mediaTargetNotTurnChatAction(remote.field);
   } else if (mediaCatalog) {
     details.suggestedAction = mediaCatalog.suggestedAction;
   } else if (runtimeCatalog) {

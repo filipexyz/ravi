@@ -8,7 +8,11 @@ import { noopDecorators } from "../../test/noop-decorators.js";
 afterAll(() => mock.restore());
 
 const emittedEvents: Array<{ topic: string; payload: Record<string, unknown> }> = [];
-const runtimeContext = {
+const runtimeContext: {
+  agentId: string;
+  source: { channel: string; accountId: string; chatId: string };
+  context?: Record<string, unknown>;
+} = {
   agentId: "dev",
   source: {
     channel: "whatsapp-baileys",
@@ -81,6 +85,7 @@ beforeEach(() => {
     accountId: "main",
     chatId: "5511999999999",
   };
+  delete runtimeContext.context;
   emittedEvents.length = 0;
   nativeStickerCalls.length = 0;
   nativeSticker = null;
@@ -336,6 +341,51 @@ async function expectContractError(
   expect(contractError.exitCode).toBe(exitCode);
   return contractError;
 }
+
+// A contact's turn recorded in that chat (synthetic ids): `stickers send` holds it to the turn's chat.
+function contactTurnInSourceChat() {
+  runtimeContext.context = {
+    contextId: "ctx-sticker-turn",
+    metadata: { actorPrincipal: "contact:person-1", actorResolution: "resolved" },
+    capabilities: [],
+    source: { ...runtimeContext.source },
+  };
+}
+
+describe("stickers send from a contact's turn", () => {
+  it("refuses an explicit target in another chat with the policy code, before the dry-run plan and the emit", async () => {
+    seedSticker("wave");
+    contactTurnInSourceChat();
+    let caught: unknown;
+    const { output } = await captureConsole(async () => {
+      try {
+        await new StickerCommands().send("wave", undefined, "whatsapp-baileys", "main", "OTHER-CHAT", true, true);
+      } catch (error) {
+        caught = error;
+      }
+    });
+    const error = caught as { code?: string; exitCode?: number; details?: Record<string, unknown> };
+    expect(error.code).toBe("MEDIA_TARGET_NOT_TURN_CHAT");
+    expect(error.code).not.toBe("WRITE_REQUIRES_EXECUTE");
+    expect(error.exitCode).toBe(3);
+    expect(error.details).toEqual({ field: "to" });
+    expect(output).toBe("");
+    expect(emittedEvents).toHaveLength(0);
+    expect(nativeStickerCalls).toHaveLength(0);
+  });
+
+  it("with a source of its own, ignores --session and reaches the ordinary dry-run in the turn's chat", async () => {
+    seedSticker("wave");
+    contactTurnInSourceChat();
+    const error = await expectContractError(
+      () => new StickerCommands().send("wave", "another-session", undefined, undefined, undefined, true, undefined),
+      "WRITE_REQUIRES_EXECUTE",
+      3,
+    );
+    expect(error.details.dryRun).toBe(true);
+    expect(emittedEvents).toHaveLength(0);
+  });
+});
 
 describe("stickers contract", () => {
   it("send without --execute is a dry-run: exit 3 and NO NATS emit", async () => {
