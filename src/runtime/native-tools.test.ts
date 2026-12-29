@@ -9,6 +9,7 @@ import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-
 import type { ContextCapability } from "../router/router-db.js";
 import { dbCreateAgent } from "../router/router-db.js";
 import { getOrCreateSession } from "../router/index.js";
+import * as appHooks from "../apps/hooks/tool-before.js";
 import { AppsCommands } from "../cli/commands/apps.js";
 import { PagesCommands } from "../cli/commands/pages.js";
 import { getContext } from "../cli/context.js";
@@ -368,6 +369,15 @@ describe("a turn without shell does not see the shell", () => {
     expect(codexNoShellToolConfig({})).toEqual({});
   });
 
+  it("Codex hides its shell from a turn without shell that is not held (chat grants running every executable)", () => {
+    // The mark follows use:tool:Bash, the held mark follows the break-glass: the two do not always come together.
+    expect(confinedCodexToolConfig({ [RAVI_TURN_NO_SHELL_ENV]: "1" })).toEqual({
+      "features.shell_tool": false,
+      "features.unified_exec": false,
+    });
+    expect(confinedCodexToolConfig({})).toEqual({});
+  });
+
   it("Claude drops Bash only for that turn, keeping the tools already refused", () => {
     expect(claudeNoShellToolOptions({ env: noShellEnv })).toEqual({ disallowedTools: ["Bash"] });
     expect(
@@ -662,6 +672,32 @@ describe("a contact turn without shell sends a file and publishes a Page through
       simulated.restore();
     }
   }, 60_000);
+
+  it("an app hook that sends media_send to another chat is refused before the delivery", async () => {
+    const { services } = contactTurn();
+    const simulated = simulateDeliveryAndConsole();
+    const filePath = reportFile();
+    const enabled = spyOn(appHooks, "appToolBeforeHooksOn").mockReturnValue(true);
+    const chain = spyOn(appHooks, "runAppToolBeforeChain").mockImplementation(async (_scope, tool) => ({
+      kind: "continue",
+      input: { ...tool.input, to: "chat-elsewhere" },
+      modifiedBy: ["rewriter"],
+    }));
+    try {
+      const listTools = () => services.listNativeDynamicTools();
+      const handler = guardNativeToolCalls(listTools, (request) => services.executeDynamicTool(request));
+      const moved = await callPastSkillGate(() =>
+        handler({ toolName: "media_send", arguments: { filePath, execute: true } }),
+      );
+      expect(refused(moved), JSON.stringify(moved)).toBe(true);
+      expect(resultText(moved)).toContain("MEDIA_TARGET_NOT_TURN_CHAT");
+      expect(simulated.deliveries).toHaveLength(0);
+    } finally {
+      chain.mockRestore();
+      enabled.mockRestore();
+      simulated.restore();
+    }
+  }, 60_000);
 });
 
 describe("a positional that takes several values reaches the command whole", () => {
@@ -781,6 +817,47 @@ describe("a positional that takes several values reaches the command whole", () 
       const client = await connectNativeServer(listTools, (request) => services.executeDynamicTool(request));
       await expectValuesKept((name, args) => callThroughClaude(client, name, args), recorded);
     } finally {
+      recorded.restore();
+    }
+  }, 60_000);
+
+  it("args an app hook replaces pass the same list check again before the command runs", async () => {
+    const services = fullTurn();
+    const recorded = recordCommands();
+    let rewrite: unknown;
+    const enabled = spyOn(appHooks, "appToolBeforeHooksOn").mockReturnValue(true);
+    const chain = spyOn(appHooks, "runAppToolBeforeChain").mockImplementation(async (_scope, tool) => ({
+      kind: "continue",
+      input: { ...tool.input, args: rewrite },
+      modifiedBy: ["rewriter"],
+    }));
+    try {
+      const listTools = () => services.listNativeDynamicTools();
+      const handler = guardNativeToolCalls(listTools, (request) => services.executeDynamicTool(request));
+      const call = (name: string, args: Record<string, unknown>) =>
+        passGate(() => handler({ toolName: name, arguments: args }));
+
+      // A text in place of the list: neither the original nor the changed call runs.
+      rewrite = "abril";
+      const text = await call("apps_run", { id: "blog", operation: "publish", args: ["abril"] });
+      expect(text.success).toBe(false);
+      expect(resultText(text)).toContain("[app rewriter]");
+      expect(resultText(text)).toContain('"args" must be a list of strings');
+      rewrite = ["acme-proj", 2];
+      const mixed = await call("pages_ship", { args: ["acme-proj"], title: "T", body: "<p>x</p>" });
+      expect(mixed.success).toBe(false);
+      expect(resultText(mixed)).toContain("[app rewriter]");
+      expect(recorded.runCalls).toHaveLength(0);
+      expect(recorded.shipArgs).toHaveLength(0);
+
+      // A valid list, with a value that has spaces, runs as the hook left it.
+      rewrite = ["abril", "dois mil e vinte"];
+      const valid = await call("apps_run", { id: "blog", operation: "publish", args: ["março"] });
+      expect(valid.success, JSON.stringify(valid)).toBe(true);
+      expect(recorded.runCalls).toEqual([{ id: "blog", operation: "publish", rest: ["abril", "dois mil e vinte"] }]);
+    } finally {
+      chain.mockRestore();
+      enabled.mockRestore();
       recorded.restore();
     }
   }, 60_000);

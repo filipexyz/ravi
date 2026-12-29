@@ -320,21 +320,24 @@ export function isConfinedCodexTurn(env: Record<string, string | undefined> | un
 }
 
 export function confinedCodexToolConfig(env: Record<string, string | undefined> | undefined): Record<string, unknown> {
-  if (!isConfinedCodexTurn(env)) return {};
+  // The shell follows the turn's shell permission, not the held mark: a contact narrowed to chat grants that run every
+  // executable but without `use:tool:Bash` is not held, and still does not see the shell (spec runtime/native-tools).
+  const noShell = codexNoShellToolConfig(env);
+  if (!isConfinedCodexTurn(env)) return noShell;
   // Every native feature that outlives the turn or acts outside the host's checks is off: goals, memories, subagents,
   // plugins, apps, automations, browser and computer use... (`CONFINED_CODEX_FEATURES_OFF`).
   return {
     "tools.view_image": false,
     ...Object.fromEntries(CONFINED_CODEX_FEATURES_OFF.map((feature) => [`features.${feature}`, false])),
-    ...codexNoShellToolConfig(env),
+    ...noShell,
   };
 }
 
-/** Codex's shell tools, not shown to a confined turn without shell (`RAVI_TURN_NO_SHELL_ENV`). */
+/** Codex's shell tools, not shown to a turn the daemon marked without shell (`RAVI_TURN_NO_SHELL_ENV`). */
 export const CODEX_SHELL_FEATURES: readonly string[] = ["shell_tool", "unified_exec"];
 
 /**
- * A confined turn without shell does not see Codex's shell at all: it reaches Ravi through the native tools the turn
+ * A turn without shell does not see Codex's shell at all, held or not: it reaches Ravi through the native tools the turn
  * may use (spec runtime/native-tools). A change of the mark respawns the app-server (`RAVI_*` is in the env signature).
  */
 export function codexNoShellToolConfig(env: Record<string, string | undefined> | undefined): Record<string, unknown> {

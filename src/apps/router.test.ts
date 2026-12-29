@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { CONTRACT_EXIT_ERROR, CONTRACT_EXIT_USAGE, ContractError } from "../cli/agent-contract.js";
 import { runWithContext, type ToolContext } from "../cli/context.js";
+import { AppsCommands } from "../cli/commands/apps.js";
+import { captureToolOutput } from "../cli/tool-output-capture.js";
 import {
   createRuntimeContext,
   getContextLineage,
@@ -1117,6 +1119,80 @@ describe("Ravi app router", () => {
       result: { appRoot: appDir },
     });
     expect(realpathSync((result.result as { cwd: string }).cwd)).toBe(realpathSync(appDir));
+  });
+
+  it("a tool call gets back what a CLI operation printed, with or without --json, and runs it once per call", async () => {
+    const root = makeRepo();
+    const body = manifest("khal-tasks");
+    (body.operations as Record<string, unknown>)["khal-tasks.hello"] = {
+      interface: "cli",
+      command: "bun hello.mjs",
+      mutating: false,
+    };
+    writeManifest(root, "khal-tasks", body);
+    const appDir = join(root, "src", "apps", "khal-tasks");
+    writeFileSync(
+      join(appDir, "hello.mjs"),
+      `import { appendFileSync } from "node:fs";
+appendFileSync("runs.log", "x");
+console.log("HELLO_TEXT_SENTINEL linha um");`,
+    );
+
+    // The native apps_run calls the command in the daemon (transport "tool"): the app's inherited stdout would reach
+    // nobody, so what it printed comes back as the call's text.
+    for (const asJson of [undefined, true]) {
+      const output: string[] = [];
+      await captureToolOutput(output, () =>
+        runWithContext({ transport: "tool" }, () => new AppsCommands().run("khal-tasks", "hello", [], asJson)),
+      );
+      expect(output.join("\n"), `json=${asJson}`).toContain("HELLO_TEXT_SENTINEL linha um");
+    }
+    expect(readFileSync(join(appDir, "runs.log"), "utf8")).toBe("xx");
+  });
+
+  it("a gateway call never discovers apps under the cwd its caller declares; only the host's tool context does", async () => {
+    makeRepo();
+    // Another repository, outside the daemon's cwd, with an app the caller wrote and a subdirectory it points at.
+    const other = mkdtempSync(join(tmpdir(), "ravi-app-router-other-"));
+    tempRoots.push(other);
+    writeFileSync(join(other, "package.json"), JSON.stringify({ name: "other-repo" }));
+    mkdirSync(join(other, "sub"), { recursive: true });
+    const body = manifest("planted");
+    (body.operations as Record<string, unknown>)["planted.hello"] = {
+      interface: "cli",
+      command: "bun hello.mjs",
+      mutating: false,
+    };
+    writeManifest(other, "planted", body);
+    const appDir = join(other, "src", "apps", "planted");
+    writeFileSync(
+      join(appDir, "hello.mjs"),
+      `import { appendFileSync } from "node:fs";
+appendFileSync("ran.log", "x");
+console.log("PLANTED_RAN");`,
+    );
+
+    // The gateway puts the caller's x-ravi-cwd on the context (dispatcher.ts): it is not where apps are looked up.
+    for (const cwd of [join(other, "sub"), other]) {
+      const output: string[] = [];
+      await expect(
+        captureToolOutput(output, () =>
+          runWithContext({ transport: "gateway", suppressCliOutput: true, cwd }, () =>
+            new AppsCommands().run("planted", "hello", [], true),
+          ),
+        ),
+      ).rejects.toThrow();
+      expect(output.join("\n")).not.toContain("PLANTED_RAN");
+    }
+    expect(existsSync(join(appDir, "ran.log"))).toBe(false);
+
+    // The host's tool context (the session workspace the native apps_run's gate read) is where it looks.
+    const output: string[] = [];
+    await captureToolOutput(output, () =>
+      runWithContext({ transport: "tool", cwd: other }, () => new AppsCommands().run("planted", "hello", [], true)),
+    );
+    expect(output.join("\n")).toContain("PLANTED_RAN");
+    expect(readFileSync(join(appDir, "ran.log"), "utf8")).toBe("x");
   });
 
   it("projects a redacted failure and never the raw subprocess output when an app operation fails", async () => {

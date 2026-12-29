@@ -123,7 +123,6 @@ describe("restricted app sandbox exception", () => {
     // A held turn with its own key can always ask for the literal Ravi CLI exception.
     expect(restrictedCodexApprovalPolicy(true, env, dir)).toBe("on-request");
     trustApp(record(), env);
-    expect(call().approved).toBe(true);
     expect(call("ravi apps show sample --json").approved).toBe(true);
     expect(call("ravi apps run sample read -- 'a; b | c'").approved).toBe(true);
     expect(hasCallableRestrictedApp(context, { cwd: join(dir, "workspace"), env })).toBe(true);
@@ -541,6 +540,18 @@ it("a held turn's native apps_run runs only an app trusted for restricted turns"
   expect(heldTurnAppRunDenial(undefined, context, options)).toContain("trusted for restricted turns");
   untrustApp("sample", env);
   expect(heldTurnAppRunDenial("sample", context, options)).toContain("trusted for restricted turns");
+});
+
+it("a held human-bridge turn's native apps_run gets no trusted-app exception, as through Bash", () => {
+  const options = { cwd: join(dir, "workspace"), env };
+  trustApp(record(), env);
+  const bridge = { ...context, metadata: { ...context.metadata, bridgeTurnId: "bridge_turn_fixture" } };
+  expect(heldTurnAppRunDenial("sample", context, options)).toBeUndefined();
+  expect(heldTurnAppRunDenial("sample", bridge, options)).toContain("human-bridge turn");
+  expect(call().approved).toBe(true);
+  expect(
+    authorizeRestrictedAppCommand("ravi apps run sample read --json", bridge, { ...options, raviBin }).approved,
+  ).toBe(false);
 });
 
 it("Bash hook gives a person without shell no exception, a trusted app call included", async () => {

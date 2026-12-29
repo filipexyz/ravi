@@ -13,7 +13,12 @@ import {
 import { evaluateHeavyDiskCommand } from "./disk-guard.js";
 import { withDynamicToolTimeout } from "./dynamic-tool-timeout.js";
 import { heldTurnAppRunDenial } from "../apps/restricted-turn.js";
-import { filterNativeDynamicTools, nativeToolSpec } from "./native-tools.js";
+import {
+  filterNativeDynamicTools,
+  isRaviNativeToolName,
+  nativeToolArgumentsRefusal,
+  nativeToolSpec,
+} from "./native-tools.js";
 
 const log = logger.child("runtime:host-services");
 import {
@@ -151,15 +156,34 @@ function getRuntimeDynamicToolSpecsForContext(context: ContextRecord): RuntimeDy
   return getRuntimeDynamicToolSpecs().filter((tool) => allowedToolNames.has(tool.name));
 }
 
+/** The schema a native tool is listed with: each positional that takes several values is a list of strings. */
+function listedNativeToolSpec(spec: RuntimeDynamicToolSpec, definitions: Map<string, ExportedTool>) {
+  return nativeToolSpec(
+    spec,
+    (definitions.get(spec.name)?.metadata.args ?? []).filter((arg) => arg.variadic === true).map((arg) => arg.name),
+  );
+}
+
 /** The native set of the turn, each positional that takes several values listed as a list of strings. */
 function listNativeDynamicToolsForContext(context: ContextRecord): RuntimeDynamicToolSpec[] {
   const definitions = new Map(getRuntimeDynamicToolDefinitions().map((tool) => [tool.name, tool]));
   return filterNativeDynamicTools(getRuntimeDynamicToolSpecsForContext(context)).map((spec) =>
-    nativeToolSpec(
-      spec,
-      (definitions.get(spec.name)?.metadata.args ?? []).filter((arg) => arg.variadic === true).map((arg) => arg.name),
-    ),
+    listedNativeToolSpec(spec, definitions),
   );
+}
+
+/**
+ * Why a native call's input an app hook replaced cannot run, or null when it passes the same shape check the
+ * provider's input passed (`nativeToolArgumentsRefusal`). An input that is not an object, or a native tool whose
+ * listed schema cannot be found, is refused too: the call never runs with an input nobody checked.
+ */
+export function hookChangedNativeArgumentsReason(toolName: string, input: unknown): string | null {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return `${toolName} input is not an object.`;
+  const definitions = new Map(getRuntimeDynamicToolDefinitions().map((tool) => [tool.name, tool]));
+  const spec = getRuntimeDynamicToolSpecs().find((candidate) => candidate.name === toolName);
+  if (!spec) return `${toolName} has no listed schema to check the new input against.`;
+  const refusal = nativeToolArgumentsRefusal(listedNativeToolSpec(spec, definitions), input);
+  return refusal ? (refusal.reason ?? `${toolName} input has the wrong shape.`) : null;
 }
 
 function canAdvertiseRuntimeDynamicTool(context: ContextRecord, tool: ExportedTool): boolean {
@@ -380,7 +404,24 @@ async function executeRuntimeDynamicTool(
       });
       return { success: true, contentItems: [{ type: "inputText", text }] };
     }
-    if (chain.kind === "continue") dynamicArguments = chain.input;
+    if (chain.kind === "continue") {
+      // A native tool's input was checked before the hooks ran (guardNativeToolCalls); an input an app replaced gets
+      // the same check again here, before anything runs (spec apps/hooks: a changed input passes every check again).
+      if (chain.modifiedBy.length > 0 && isRaviNativeToolName(tool.name)) {
+        const shape = hookChangedNativeArgumentsReason(tool.name, chain.input);
+        if (shape) {
+          const reason = appChangedInputRefusal(chain.modifiedBy, shape, tool.name);
+          recordAppHookDenial(options, {
+            toolName: tool.name,
+            appId: chain.modifiedBy.at(-1) ?? "unknown",
+            reason,
+            blockType: "app_hook_changed_input_denied",
+          });
+          return { success: false, reason, contentItems: [{ type: "inputText", text: reason }] };
+        }
+      }
+      dynamicArguments = chain.input;
+    }
   }
 
   const authorization = await authorizeRuntimeDynamicToolCall(options, tool, executionOptions?.eventData);

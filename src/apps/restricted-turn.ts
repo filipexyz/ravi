@@ -204,6 +204,11 @@ export function heldTurnAppRunDenial(
 ): string | undefined {
   if (!context || !isTurnHeldBelowAgent(context)) return undefined;
   const id = typeof appId === "string" ? appId.trim() : "";
+  // A human-bridge turn keeps its own protocol (spec apps/manifest): the trusted-app exception was never its own, as
+  // in `authorizeRestrictedAppCommand` and `hasCallableRestrictedApp`.
+  if (context.metadata?.bridgeTurnId !== undefined) {
+    return `apps_run did not run ${id || "the app"}: a human-bridge turn does not run apps through the trusted-app exception. Nothing was run.`;
+  }
   let record: RaviAppManifestRecord | null = null;
   try {
     record = id ? getAppManifest(id, options) : null;

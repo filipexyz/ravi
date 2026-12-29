@@ -27,7 +27,13 @@ import {
   restrictedCodexApprovalPolicy,
   toCodexSandboxPolicy,
 } from "./codex-provider.js";
-import type { RuntimeEvent, RuntimeHostServices, RuntimePromptMessage, RuntimeStartRequest } from "./types.js";
+import type {
+  RuntimeDynamicToolSpec,
+  RuntimeEvent,
+  RuntimeHostServices,
+  RuntimePromptMessage,
+  RuntimeStartRequest,
+} from "./types.js";
 import { CodexBashGateUnverifiedError, ensureCodexHookGuard } from "./codex-hook-guard.js";
 import { buildRaviCodexHookCommand, ensureCodexBashHookConfig, RAVI_CODEX_BASH_HOOK_MATCHER } from "./codex-hooks.js";
 
@@ -587,6 +593,89 @@ rl.on("line", (line) => {
     expect(threadRequests[0]?.params.threadId).toBe("thread_prev");
     expect(threadRequests[0]?.params.dynamicTools).toBeNull();
   }, 20_000);
+
+  it("opens the thread with the turn's native list and reopens it when the next turn's list changes", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-native-list-"));
+    const command = join(cwd, "fake-codex-app-server.mjs");
+    const requestsPath = join(cwd, "thread-requests.jsonl");
+
+    writeFileSync(
+      command,
+      `#!/usr/bin/env node
+import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+
+const requestsPath = ${JSON.stringify(requestsPath)};
+const rl = createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+let threadId = "thread_native";
+let turns = 0;
+
+rl.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.id && message.method === "mcpServerStatus/list") { send({ id: message.id, result: { data: [], nextCursor: null } }); return; }
+  if (message.id && message.method === "initialize") { send({ id: message.id, result: {} }); return; }
+  if (message.id && message.method === "thread/goal/get") { send({ id: message.id, result: { goal: null } }); return; }
+  if (message.method === "initialized") return;
+  if (message.id && (message.method === "thread/start" || message.method === "thread/resume")) {
+    appendFileSync(requestsPath, JSON.stringify({ method: message.method, params: message.params }) + "\\n");
+    threadId = message.params.threadId ?? "thread_native";
+    send({ id: message.id, result: { thread: { id: threadId }, model: "gpt-5.4", modelProvider: "openai" } });
+    return;
+  }
+  if (message.id && message.method === "turn/start") {
+    turns += 1;
+    const turnId = "turn_" + turns + "_" + process.pid;
+    send({ id: message.id, result: {} });
+    send({ jsonrpc: "2.0", method: "turn/started", params: { threadId, turn: { id: turnId, status: "inProgress" } } });
+    send({ jsonrpc: "2.0", method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed" } } });
+  }
+});
+`,
+    );
+    chmodSync(command, 0o755);
+
+    const mediaSend = { name: "media_send", description: "media_send tool", inputSchema: { type: "object" } };
+    let turnList: RuntimeDynamicToolSpec[] = [mediaSend];
+    const provider = createCodexRuntimeProvider({ command, defaultModel: "gpt-5" });
+    const session = provider.startSession(
+      makeStartRequest([], {
+        cwd,
+        listDynamicTools: () => turnList,
+        handleRuntimeToolCall: async () => ({ success: true, contentItems: [] }),
+        prompt: (async function* () {
+          yield {
+            type: "user" as const,
+            message: { role: "user" as const, content: "first" },
+            session_id: "",
+            parent_tool_use_id: null,
+          };
+          // The next speaker may use no native tool.
+          turnList = [];
+          yield {
+            type: "user" as const,
+            message: { role: "user" as const, content: "second" },
+            session_id: "",
+            parent_tool_use_id: null,
+          };
+        })(),
+      }),
+    );
+
+    const events = await collectEvents(session.events);
+    const threadRequests = readFileSync(requestsPath, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+
+    expect(findEventsByType(events, "turn.complete")).toHaveLength(2);
+    // The first turn's thread carries its list; the change reopens the thread on a new app-server without it.
+    expect(threadRequests).toHaveLength(2);
+    expect(threadRequests[0]?.method).toBe("thread/start");
+    expect(threadRequests[0]?.params.dynamicTools?.map((tool: { name: string }) => tool.name)).toEqual(["media_send"]);
+    expect(["thread/start", "thread/resume"]).toContain(threadRequests[1]?.method);
+    expect(threadRequests[1]?.params.dynamicTools).toBeNull();
+  }, 30_000);
 
   it("resumes a thread when the app-server never answers thread/goal/get", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-resume-silent-goal-"));
