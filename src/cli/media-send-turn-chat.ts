@@ -12,6 +12,7 @@
 
 import { mediaTargetLockedToTurnChat } from "../permissions/source/media-target-hold.js";
 export { mediaTargetLockedToTurnChat };
+import { canonicalChannelId } from "../channels/capabilities.js";
 import { runtimeCommandSource } from "../runtime/context-source.js";
 import { getContext, type ToolContext } from "./context.js";
 import { CliExpectedError } from "./expected-error.js";
@@ -68,7 +69,8 @@ export function mediaTargetMismatch(
   // No chat and no account resolved: this check has nothing to compare; the sender's own rules decide, as before.
   if (!present(chatId) && !present(accountId)) return null;
   if (!turnChat) return "source";
-  if (present(channel) && channel.toLowerCase() !== turnChat.channel.trim().toLowerCase()) return "channel";
+  // Channel names compare by their canonical id (`whatsapp-baileys` and `whatsapp` are the same channel).
+  if (present(channel) && canonicalChannelId(channel) !== canonicalChannelId(turnChat.channel)) return "channel";
   if (present(accountId) && accountId !== turnChat.accountId && accountId !== turnChat.instanceId) return "account";
   if (!present(chatId) || !sameChat(chatId, turnChat.chatId)) return "to";
   if ((threadId ?? "") !== (turnChat.threadId ?? "")) return "thread";

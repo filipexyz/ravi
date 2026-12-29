@@ -186,6 +186,50 @@ describe("media send from a contact's turn", () => {
   });
 });
 
+describe("channel names compare by their canonical id", () => {
+  const WHATSAPP_TURN = { channel: "whatsapp-baileys", accountId: "acct-w", chatId: "TURN-CHAT@s.whatsapp.net" };
+  function whatsappTurn(): ToolContext {
+    return {
+      contextId: "ctx-test",
+      agentId: "agent-test",
+      sessionName: "session-test",
+      source: WHATSAPP_TURN,
+      context: {
+        contextId: "ctx-test",
+        metadata: CONTACT_TURN,
+        capabilities: [],
+        source: WHATSAPP_TURN,
+      } as unknown as NonNullable<ToolContext["context"]>,
+    };
+  }
+
+  it("a sticker to the same chat spelled `whatsapp` from a `whatsapp-baileys` turn reaches the route", async () => {
+    let routed = 0;
+    const result = await runWithContext(whatsappTurn(), () =>
+      sendStickerThroughNativeChannel(
+        { filePath: file, target: { channel: "whatsapp", accountId: "acct-w", chatId: "TURN-CHAT@s.whatsapp.net" } },
+        {
+          routeMedia: (() => {
+            routed += 1;
+            return { kind: "event" };
+          }) as never,
+        },
+      ),
+    );
+    expect(result).toBeNull();
+    expect(routed).toBe(1);
+  });
+
+  it("an explicit `whatsapp` channel on the same chat passes; another channel or chat is still refused", () => {
+    expect(() => assertMediaTargetIsTurnChat({ channel: "whatsapp" }, whatsappTurn())).not.toThrow();
+    expect(() => assertMediaTargetIsTurnChat({ channel: "WhatsApp Baileys" }, whatsappTurn())).not.toThrow();
+    expect(() => assertMediaTargetIsTurnChat({ channel: "slack" }, whatsappTurn())).toThrow(CliExpectedError);
+    expect(() =>
+      assertMediaTargetIsTurnChat({ channel: "whatsapp", chatId: "OTHER@s.whatsapp.net" }, whatsappTurn()),
+    ).toThrow(CliExpectedError);
+  });
+});
+
 describe("media send outside a person's turn is unchanged", () => {
   it("the owner's turn sends to any chat", async () => {
     const sender = slackSender();

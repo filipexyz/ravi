@@ -93,8 +93,9 @@ live channel (WhatsApp/Slack) and cannot be unsent.
    `assertMediaTargetIsTurnChat` (`src/cli/media-send-turn-chat.ts`) compares
    the target the sender resolved (explicit `--channel`, `--account`, `--to`,
    `--thread-id` over the command's source) with the chat recorded on the
-   turn's context. In a held turn, a target whose channel, account, chat or
-   thread differs from that chat (or any target when the turn recorded no chat
+   turn's context (the channel by its canonical id, so `whatsapp-baileys` and
+   `whatsapp` are the same). In a held turn, a target whose channel, account,
+   chat or thread differs from that chat (or any target when the turn recorded no chat
    of its own) MUST be refused with `MEDIA_TARGET_NOT_TURN_CHAT`, exit 3, and
    the refusal's `field` (`channel`, `account`, `to`, `thread`, `source`).
    The check sits before routing, staging for transport and sending the file:
