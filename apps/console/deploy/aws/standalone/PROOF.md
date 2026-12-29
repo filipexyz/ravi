@@ -18,9 +18,12 @@ manifest checked against pinned sha256 and the trust anchor against `main`, with
 installer starts the daemon with it (`e2e/daemon.sh`, on a GitHub runner, without a reboot and without a model
 credential: the daemon receives `NODE_EXTRA_CA_CERTS` pointing at the private CA, and no TLS call of the daemon is
 checked). Then `e2e/daemon-offline.sh` cuts the daemon's direct IPv4 connections out of the runner's default route
-interface and checks that the daemon stays ready and starts again under that cut; the loopback, the host's resolver,
-other interfaces, processes outside the PM2 unit and IPv6 are not cut or not proven there (see the standalone README). Here the machine is a real EC2, the address is its Elastic IP, and Ravi comes from a signed release, checked as
-step 4 of docs/start/install.mdx says.
+interface and checks that the daemon is ready at two reads and starts again under that cut; the loopback, the host's
+resolver, other interfaces, processes outside the PM2 unit and IPv6 are not cut or not proven there (see the standalone
+README).
+
+Here the machine is a real EC2, the address is its Elastic IP, and Ravi comes from a signed release, checked as step 4
+of docs/start/install.mdx says.
 
 Not proven anywhere yet:
 

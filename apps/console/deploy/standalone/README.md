@@ -757,17 +757,18 @@ script stops if there is more than one). Before the rules, the PM2 daemon, `nats
 runner user in that cgroup, read from `/proc` at every check. A probe started under the same PM2, checked the same way,
 reaches an outside address before the rules. After them, for each blocked probe: the unit's probe must time out and the
 packet counter of the rule for the unit's TCP packets to that address and port must go up between a read just before it
-and one just after; then, as a separate control, a probe from the job's shell must reach the same address. The two run
-one after the other, so the step does not prove the address was reachable at the very moment the unit's probe was cut,
-only right after it. The Ravi daemon is ready and the same process (pid and start time) right after the cut and again
-after a second blocked probe; after `pm2 restart ravi` a new process becomes ready, and the process read then is the one
-read at the end. The general rule also counts the unit's packets it drops that the probe's rule does not match; the run
-prints that number, without their destination. What is not cut: the loopback (NATS, the local Console address), the
-Docker bridges, other interfaces and processes outside the unit, so a name the daemon looks up through the host's
-resolver can still be resolved. The CI runner has no IPv6 default route, so the IPv4 way out is cut and nothing about
-IPv6 is proven there (with an IPv6 route the same checks would run against an IPv6 address). It does not cover anything
-a turn with a model would need. What it proves is the installer and these scripts with that pinned release: a change to
-the release tools or to PM2 handling in `src/` is not proven by it.
+and one just after (the counter shows packets of the unit that the rule dropped; it does not prove they were the probe's
+own); then, as a separate control, a probe from the job's shell must reach the same address. The two run one after the
+other, so the step does not prove the address was reachable at the very moment the unit's probe was cut, only right
+after it. The Ravi daemon is ready and the same process (pid and start time) right after the cut and again after a
+second blocked probe; after `pm2 restart ravi` a new process becomes ready, and the process read then is the one read at
+the end. The general rule also counts the unit's packets it drops that the probe's rule does not match; the run prints
+that number, without their destination. What is not cut: the loopback (NATS, the local Console address), the Docker
+bridges, other interfaces and processes outside the unit, so a name the daemon looks up through the host's resolver can
+still be resolved. The CI runner has no IPv6 default route, so the IPv4 way out is cut and nothing about IPv6 is proven
+there (with an IPv6 route the same checks would run against an IPv6 address). It does not cover anything a turn with a
+model would need. What it proves is the installer and these scripts with that pinned release: a change to the release
+tools or to PM2 handling in `src/` is not proven by it.
 
 ## Limits
 

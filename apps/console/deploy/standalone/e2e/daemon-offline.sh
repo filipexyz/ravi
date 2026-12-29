@@ -19,9 +19,11 @@
 #     port, one for everything else; the rules stay for the rest of the job;
 #   - for every blocked probe: the probe in the unit must time out (the rule drops silently, so a socket error is another
 #     cause) and the packet counter of the probe's rule, read just before it and just after, must go up (a timeout without
-#     dropped packets is not the rule's); then, as a separate control, a probe from this shell, outside the unit, must
-#     reach the same address. The two probes run one after the other: this does not prove that the address was reachable
-#     at the very moment the probe in the unit was cut, only that it was reachable from outside the unit right after;
+#     dropped packets is not the rule's; the counter shows packets of the unit to that address and port that the rule
+#     dropped, it does not prove they were the probe's own); then, as a separate control, a probe from this shell, outside
+#     the unit, must reach the same address. The two probes run one after the other: this does not prove that the address
+#     was reachable at the very moment the probe in the unit was cut, only that it was reachable from outside the unit
+#     right after;
 #   - checks that the Ravi daemon is ready (its own readiness receipt, exact version, verified identity) right after the
 #     cut and again after a second blocked probe, the same process (pid and start time) at both reads; then restarts it
 #     under PM2 and checks that a new process becomes ready with the way out still cut, and that the process read then is
@@ -144,7 +146,8 @@ counter() {
 }
 
 # A blocked probe: the probe in the unit times out and its rule's counter goes up across it; then, separately, this
-# shell reaches the same address. Not checked: that the two happened at the same moment.
+# shell reaches the same address. Not checked: that the two happened at the same moment, or that the packets the
+# counter shows were the probe's own.
 blocked() {
   local label="$1" tool="$2" host="$3" c0 c1 here verdict
   c0="$(counter "$tool" "$COMMENT_PROBE")"
