@@ -5,6 +5,7 @@
 import { z } from "zod";
 
 import { cliApiError } from "@/server/cli/errors";
+import { captureConsoleApiException } from "@/server/console/capture-exception";
 import { getConsoleFeatureAccessForOrganizationRole } from "@/server/console/feature-access";
 import {
   dbMeetingKnowledgeStore,
@@ -31,6 +32,7 @@ import {
   type RecallClient,
   type RecallRecording,
 } from "./recall";
+import { buildMeetingRecordingInboxItem } from "./webhook";
 import { dbMeetingBotStore, OPEN_MEETING_BOT_STATUSES, type MeetingBotRow, type MeetingBotStore } from "./store";
 import {
   normalizeRecallChatMessages,
@@ -61,7 +63,34 @@ export type MeetingsDeps = {
   now?: () => Date;
   /** Stored transcripts, retention and capture repair (Knowledge). */
   knowledge?: MeetingKnowledgeStore;
+  /** Reports a provider failure the caller cannot fix (default: Sentry). */
+  reportProviderFailure?: (error: unknown, context: MeetingProviderFailureContext) => unknown;
 };
+
+export type MeetingProviderFailureContext = {
+  operation: "create_bot";
+  provider: "recall";
+  status: number | null;
+  meetingBotId: string;
+  organizationId: string;
+};
+
+// A typed cliApiError is returned as a handled response, so the router never
+// sends it to Sentry. Provider failures the user cannot fix (billing, auth,
+// outage) must be reported here, or they stay invisible. The error goes through
+// the sanitizing capture helper.
+async function reportProviderFailureToSentry(error: unknown, context: MeetingProviderFailureContext) {
+  await captureConsoleApiException(error, {
+    level: "error",
+    tags: {
+      feature: "meetings",
+      provider: context.provider,
+      operation: context.operation,
+      provider_status: context.status === null ? "none" : String(context.status),
+    },
+    contexts: { meetingBot: { id: context.meetingBotId, organizationId: context.organizationId } },
+  });
+}
 
 export const MEETING_BOT_NAME_DEFAULT = "Ravi";
 export const MEETING_LANGUAGE_DEFAULT = "pt";
@@ -224,9 +253,20 @@ export async function createMeetingBot(
     });
   } catch (error) {
     const reason = error instanceof RecallApiError ? error.message : "The meeting bot provider is unavailable.";
-    await store.update(row.id, { status: "failed", failureReason: reason });
+    const failed = await store.update(row.id, { status: "failed", failureReason: reason });
+    // The caller of a CLI join sees the error; a calendar auto-join has no
+    // caller, so the owner hears about it through the inbox.
+    const notice = buildMeetingRecordingInboxItem(failed, "failed", input.requestId);
+    if (notice) await store.recordInboxItem(notice);
     if (error instanceof RecallApiError && error.status === 507) throw cliApiError(429, "RATE_LIMITED", reason);
     if (error instanceof RecallApiError && error.status === 400) throw cliApiError(400, "PAYLOAD_INVALID", reason);
+    await (deps.reportProviderFailure ?? reportProviderFailureToSentry)(error, {
+      operation: "create_bot",
+      provider: "recall",
+      status: error instanceof RecallApiError ? error.status : null,
+      meetingBotId: row.id,
+      organizationId,
+    });
     throw cliApiError(503, "SERVER_UNAVAILABLE", reason);
   }
 

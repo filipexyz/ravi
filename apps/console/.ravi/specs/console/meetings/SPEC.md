@@ -80,6 +80,21 @@ vendor refusal), `403 PROJECT_ACCESS_DENIED`, `403 ORG_ACCESS_DENIED` (feature
 off), `404 NOT_FOUND`, `409 CONFLICT`, `429 RATE_LIMITED` (limits, or no vendor
 bot available), `503 SERVER_UNAVAILABLE` (vendor not configured or failing).
 
+A vendor failure the user cannot fix by retrying (billing `402`, credentials
+`401`/`403`, outage `5xx`, timeout, unknown error) MUST be reported to Sentry
+from the service, tagged `feature=meetings`, `provider`, `operation` and
+`provider_status`, with the meeting row id and no URL, key or vendor body. A
+typed CLI error is a handled response, so the router never reports it: a
+failure that is only turned into `503` is invisible (30/11: every join failed
+with the vendor's `402` and nothing reached Sentry). Vendor `400` and `507` are
+the caller's to fix or retry and are not reported. A `402` says in the message
+that the provider account needs payment and that a Console admin must settle it.
+
+A bot that fails, on join or later, MUST leave a `meetings.recording.failed`
+inbox item: for the installation that asked for it, or, when no installation
+asked (calendar auto-join, Console UI), for the member who requested it. A
+ready recording still goes only to the installation that will fetch it.
+
 The recording response is Ravi's shape, never the vendor's:
 
 ```ts

@@ -9,7 +9,7 @@ import type { RecallBot, RecallClient, RecallCreateBotInput, RecallWebhookEvent 
 import { createRecallClient, RecallApiError } from "./recall";
 import type { MeetingsDeps } from "./service";
 import { OPEN_MEETING_BOT_STATUSES, type MeetingBotRow, type MeetingBotStore, type MeetingInboxItem } from "./store";
-import { processRecallWebhook, queueMeetingKnowledgeAfterWebhook, type RecallWebhookResult } from "./webhook";
+import { buildMeetingRecordingInboxItem, processRecallWebhook, queueMeetingKnowledgeAfterWebhook, type RecallWebhookResult } from "./webhook";
 import type { MeetingKnowledgeStore } from "@/server/console/knowledge/producers/meeting";
 import { testRole } from "@/server/console/authorization/test-helpers";
 
@@ -312,6 +312,81 @@ describe("meetings CLI", () => {
     const error = await handleMeetingsCliRequest(request("POST", [], { meetingUrl: "abc-defg-hij" }), deps(store, recall)).catch((caught) => caught);
     expect([error.status, error.code]).toEqual([429, "RATE_LIMITED"]);
     expect([...rows.values()][0]).toMatchObject({ status: "failed" });
+  });
+
+  test("a provider billing refusal (402) is reported and says what to do", async () => {
+    const { store, rows, inbox } = memoryStore();
+    const reports: unknown[] = [];
+    const recall: RecallClient = {
+      ...fakeRecall().recall,
+      async createBot() {
+        throw new RecallApiError(402, "The meeting bot provider account needs payment or credit (402). A Console admin must settle the provider billing.");
+      },
+    };
+    const error = await handleMeetingsCliRequest(request("POST", [], { meetingUrl: "abc-defg-hij" }), {
+      ...deps(store, recall),
+      reportProviderFailure: (_error, context) => reports.push(context),
+    }).catch((caught) => caught);
+    expect([error.status, error.code]).toEqual([503, "SERVER_UNAVAILABLE"]);
+    expect(error.message).toContain("402");
+    const row = [...rows.values()][0]!;
+    expect(row).toMatchObject({ status: "failed" });
+    expect(reports).toEqual([
+      { operation: "create_bot", provider: "recall", status: 402, meetingBotId: row.id, organizationId: expect.any(String) },
+    ]);
+    // The owner hears about it even when no daemon is waiting (calendar auto-join).
+    expect(inbox).toHaveLength(1);
+    expect(inbox[0]).toMatchObject({
+      eventType: "meetings.recording.failed",
+      severity: "warning",
+      sourceId: row.id,
+    });
+    expect(inbox[0]!.summary).toContain("needs payment or credit (402)");
+    expect(JSON.stringify(inbox[0])).not.toMatch(/recall/i);
+  });
+
+  test("a failed bot nobody's installation asked for tells its owner; a ready one tells no one", () => {
+    const row = {
+      id: "m1",
+      organizationId: "org",
+      projectId: "p",
+      localInstallationId: null,
+      requestedByUserId: "user_1",
+      failureReason: "The meeting bot provider account needs payment or credit (402). A Console admin must settle the provider billing.",
+      title: "Weekly",
+    } as unknown as MeetingBotRow;
+    expect(buildMeetingRecordingInboxItem(row, "failed", "r")).toMatchObject({ targetType: "user", targetId: "user_1" });
+    expect(buildMeetingRecordingInboxItem(row, "ready", "r")).toBeNull();
+    const fromDaemon = { ...row, localInstallationId: "inst_1" } as MeetingBotRow;
+    expect(buildMeetingRecordingInboxItem(fromDaemon, "failed", "r")).toMatchObject({ targetType: "local_installation", targetId: "inst_1" });
+  });
+
+  test("a rate limit (507) is the user's to retry and is not reported", async () => {
+    const { store } = memoryStore();
+    const reports: unknown[] = [];
+    const recall: RecallClient = {
+      ...fakeRecall().recall,
+      async createBot() {
+        throw new RecallApiError(507, "No cloud meeting bot is available right now. Try again in a few minutes.");
+      },
+    };
+    await handleMeetingsCliRequest(request("POST", [], { meetingUrl: "abc-defg-hij" }), {
+      ...deps(store, recall),
+      reportProviderFailure: (_error, context) => reports.push(context),
+    }).catch(() => null);
+    expect(reports).toEqual([]);
+  });
+
+  test("the provider client names a 402 as billing", async () => {
+    const client = createRecallClient(
+      { baseUrl: "https://vendor.test", apiKey: "k" } as Parameters<typeof createRecallClient>[0],
+      (async () => new Response("{\"detail\":\"payment required\"}", { status: 402 })) as unknown as typeof fetch,
+    );
+    const caught = await client.getBot("bot_1").catch((error) => error);
+    expect([caught.status, caught.message]).toEqual([
+      402,
+      "The meeting bot provider account needs payment or credit (402). A Console admin must settle the provider billing.",
+    ]);
   });
 
   test("recording is refused until done, then comes back in Ravi's shape", async () => {

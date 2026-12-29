@@ -38,3 +38,5 @@ status: draft
 - `meetings.external_agents` is off by default, only owners and admins change it, and a no-op change writes no audit.
 - A cross-organization CLI read is refused with `external_agents_disabled` unless the meeting's organization allows it, and both outcomes are audited there; a same-organization read writes no audit.
 - `/api/cli/meetings/read` returns no media paths and names no vendor.
+- A vendor `402` on join marks the row failed, answers `503` with a message naming `402` and billing, and calls `reportProviderFailure` once with the row id; a `507` calls it zero times (`flows.test.ts`).
+- A join that fails at the vendor records one `meetings.recording.failed` inbox item that names no vendor; a failed bot with no installation targets its requesting member, a ready one targets no one (`flows.test.ts`).
