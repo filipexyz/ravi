@@ -53,6 +53,16 @@ export function raviNativeMcpRuntimeTimeoutMs(): number {
   return DYNAMIC_TOOL_MAX_TIMEOUT_MS + RAVI_NATIVE_MCP_TIMEOUT_MARGIN_MS;
 }
 
+/**
+ * The sentence the model gets for a native call that threw, in Claude and in
+ * Codex alike: a host timeout may have run; any other error is closed and
+ * never carries the error's own text.
+ */
+export function nativeToolErrorText(toolName: string, error: unknown): string {
+  if (error instanceof DynamicToolTimeoutError) return nativeToolTimedOutText(toolName, error.timeoutMs);
+  return `${toolName} failed inside Ravi, so it was not completed.`;
+}
+
 /** The answer to a call the host timed out: it was not cancelled, so it may have run. */
 export function nativeToolTimedOutText(toolName: string, timeoutMs: number): string {
   return (
@@ -262,7 +272,7 @@ export function createRaviNativeMcpServer(options: {
           timeoutMs: error.timeoutMs,
         });
         return {
-          content: [{ type: "text", text: nativeToolTimedOutText(request.params.name, error.timeoutMs) }],
+          content: [{ type: "text", text: nativeToolErrorText(request.params.name, error) }],
           isError: true,
         };
       }
@@ -272,7 +282,7 @@ export function createRaviNativeMcpServer(options: {
         error,
       });
       return {
-        content: [{ type: "text", text: `${request.params.name} failed inside Ravi, so it was not completed.` }],
+        content: [{ type: "text", text: nativeToolErrorText(request.params.name, error) }],
         isError: true,
       };
     }

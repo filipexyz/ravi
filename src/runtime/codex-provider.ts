@@ -14,7 +14,7 @@ import {
   getAgentRuntimePermissionsConfigFromDefaults,
   type AgentRuntimePermissionsConfig,
 } from "../permissions/agent-default-capabilities-provider.js";
-import { dbGetAgent } from "../router/router-db.js";
+import { type ContextRecord, dbGetAgent } from "../router/router-db.js";
 import { logger } from "../utils/logger.js";
 import { errorDiagnostic, redactDiagnosticText } from "../utils/error-diagnostic.js";
 import { ensureCodexBashHookConfig } from "./codex-hooks.js";
@@ -100,8 +100,9 @@ import {
   hasCallableRestrictedApp,
   restrictedLiteralArgv,
 } from "../apps/restricted-turn.js";
+import { confinedShellDenial, contextCan } from "../permissions/provider-config-paths.js";
 import { resolveRuntimeContext } from "./context-registry.js";
-import { filterNativeDynamicTools } from "./native-tools.js";
+import { filterNativeDynamicTools, nativeToolErrorText } from "./native-tools.js";
 import {
   RAVI_TURN_HELD_BELOW_AGENT_ENV,
   RAVI_TURN_NO_SHELL_ENV,
@@ -1919,19 +1920,23 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
         const sameCwd = params.cwd === undefined || params.cwd === activeTurn.cwd;
         const shell = restrictedCodexApprovalShell(params.command);
         const options = { cwd: activeTurn.cwd, env: activeTurn.heldEnv, ...(shell ? { shell } : {}) };
+        // Only a held turn that has the shell may take an exception out of the sandbox (spec apps/manifest).
+        const shellDenial = heldCodexEscalationShellDenial(context);
         const appResult =
-          sameTurn && sameCwd && request.kind === "command_execution" && command
+          !shellDenial && sameTurn && sameCwd && request.kind === "command_execution" && command
             ? authorizeRestrictedAppCommand(command, context, options)
             : null;
         // A literal Ravi CLI call is the other exception: the daemon still authorizes it as the held person.
-        approvalResult = !appResult
-          ? {
-              approved: false,
-              reason: "Only a trusted app command or a literal Ravi CLI call may leave a restricted turn's sandbox.",
-            }
-          : appResult.approved
-            ? appResult
-            : authorizeRestrictedRaviCommand(command!, context, options);
+        approvalResult = shellDenial
+          ? { approved: false, reason: shellDenial }
+          : !appResult
+            ? {
+                approved: false,
+                reason: "Only a trusted app command or a literal Ravi CLI call may leave a restricted turn's sandbox.",
+              }
+            : appResult.approved
+              ? appResult
+              : authorizeRestrictedRaviCommand(command!, context, options);
       } else if (!activeTurn?.approveRuntimeRequest) {
         approvalResult = {
           approved: false,
@@ -1989,10 +1994,7 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
       try {
         result = await activeTurn.handleRuntimeToolCall(request);
       } catch (error) {
-        result = {
-          success: false,
-          contentItems: [{ type: "inputText", text: error instanceof Error ? error.message : String(error) }],
-        };
+        result = codexDynamicToolErrorResult(request.toolName, error);
       }
     }
 
@@ -4253,6 +4255,28 @@ export function readCodexTurnDynamicTools(
     });
     return [];
   }
+}
+
+/**
+ * The result the model gets for a dynamic tool call that threw: the same
+ * sentence Claude's `ravi` server answers, never the error's own text.
+ */
+export function codexDynamicToolErrorResult(toolName: string, error: unknown): RuntimeDynamicToolCallResult {
+  log.warn("codex dynamic tool call failed", {
+    toolName,
+    errorType: error instanceof Error ? error.name : typeof error,
+  });
+  return { success: false, contentItems: [{ type: "inputText", text: nativeToolErrorText(toolName, error) }] };
+}
+
+/**
+ * Whether a held turn's command may leave the sandbox at all: only a turn that
+ * has the shell (spec `apps/manifest`). A turn without shell, or one whose
+ * context cannot be read, is refused before any exception is considered.
+ */
+export function heldCodexEscalationShellDenial(context: ContextRecord | null | undefined): string | undefined {
+  if (!context) return "This held turn's context cannot be read, so nothing may leave its sandbox.";
+  return confinedShellDenial({ can: contextCan(context) });
 }
 
 /** The tools a Codex thread is opened with, or null when the turn has none. */

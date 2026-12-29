@@ -23,14 +23,17 @@ import {
 import { buildClaudeQueryOptions, claudeNoShellToolOptions, withRaviNativeServer } from "./claude-provider.js";
 import {
   CODEX_FORKED_THREAD_TOOLS_SIGNATURE,
+  codexDynamicToolErrorResult,
   codexDynamicToolsSignature,
   codexNoShellToolConfig,
   codexThreadDynamicTools,
   codexThreadOpenedToolsSignature,
   confinedCodexToolConfig,
+  heldCodexEscalationShellDenial,
   readCodexTurnDynamicTools,
 } from "./codex-provider.js";
 import { createRuntimeContext } from "./context-registry.js";
+import { replaceRuntimeContextSnapshot } from "./runtime-request-context.js";
 import {
   DYNAMIC_TOOL_MAX_TIMEOUT_MS,
   DynamicToolTimeoutError,
@@ -43,6 +46,7 @@ import {
   createRaviNativeMcpServer,
   filterNativeDynamicTools,
   guardNativeToolCalls,
+  nativeToolErrorText,
   nativeToolSpec,
   RAVI_NATIVE_MCP_SERVER_NAME,
   RAVI_NATIVE_TOOL_NAMES,
@@ -764,3 +768,160 @@ async function callThroughClaude(
   const text = (result.content as Array<{ text?: string }>).map((item) => item.text ?? "").join("");
   return { success: !result.isError, contentItems: [{ type: "inputText", text }] };
 }
+
+describe("a native call keeps the authority of the turn that made it", () => {
+  let stateDir: string | null = null;
+
+  beforeEach(async () => {
+    stateDir = await createIsolatedRaviState("ravi-native-snapshot-");
+  });
+
+  afterEach(async () => {
+    await cleanupIsolatedRaviState(stateDir);
+    stateDir = null;
+  });
+
+  it("apps_run parked in an await while the next turn starts still runs with the caller's turn", async () => {
+    const agentId = "native-snapshot";
+    dbCreateAgent({ id: agentId, cwd: `/tmp/${agentId}` });
+    getOrCreateSession(`agent:${agentId}:main`, agentId, stateDir!, { name: `${agentId}-main` });
+    const turnCaps = [cap("use", "tool", "apps_run"), cap("execute", "group", "apps"), cap("mutate", "apps", "run")];
+    const context = createRuntimeContext({
+      kind: "agent-runtime",
+      agentId,
+      sessionKey: `agent:${agentId}:main`,
+      sessionName: `${agentId}-main`,
+      metadata: { actor: "caller" },
+      capabilities: turnCaps,
+    });
+    const callerContextId = context.contextId;
+    const toolContext: Record<string, unknown> = {
+      contextId: context.contextId,
+      context,
+      agentId,
+      sessionName: `${agentId}-main`,
+      source: { channel: "whatsapp", accountId: "acct-caller", chatId: "chat-caller" },
+    };
+    const services = createRuntimeHostServices({ context, agentId, sessionName: `${agentId}-main`, toolContext });
+
+    let release!: () => void;
+    const parked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let entered!: () => void;
+    const inHandler = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const seen: Array<{ contextId?: string; actor?: unknown; chatId?: string; admin: boolean }> = [];
+    const run = spyOn(AppsCommands.prototype, "run").mockImplementation(async () => {
+      entered();
+      await parked;
+      const ctx = getContext();
+      seen.push({
+        contextId: ctx?.context?.contextId,
+        actor: ctx?.context?.metadata?.actor,
+        chatId: ctx?.source?.chatId,
+        admin: (ctx?.context?.capabilities ?? []).some((c) => c.permission === "admin"),
+      });
+      return { ok: true } as never;
+    });
+    try {
+      const handler = guardNativeToolCalls(
+        () => services.listNativeDynamicTools(),
+        (request) => services.executeDynamicTool(request),
+      );
+      const call = async () => {
+        const first = handler({ toolName: "apps_run", arguments: { id: "blog", operation: "list" } });
+        return first;
+      };
+      let pending = call();
+      // A skill the gate asks for is loaded by the first call, as in a real turn.
+      const raced = await Promise.race([pending.then((result) => ({ done: result })), inHandler.then(() => null)]);
+      if (raced && "done" in raced) {
+        expect(resultText(raced.done)).toContain("RAVI_SKILL_REQUIRED");
+        pending = call();
+        await inHandler;
+      }
+
+      // The next turn starts: the turn's record and tool context are rewritten in place, as the host does.
+      const next = createRuntimeContext({
+        kind: "agent-runtime",
+        agentId,
+        sessionKey: `agent:${agentId}:main`,
+        sessionName: `${agentId}-main`,
+        metadata: { actor: "next-speaker" },
+        capabilities: [...turnCaps, cap("admin", "system", "*")],
+      });
+      replaceRuntimeContextSnapshot(context, next);
+      toolContext.contextId = context.contextId;
+      toolContext.context = context;
+      toolContext.source = { channel: "whatsapp", accountId: "acct-next", chatId: "chat-next" };
+      expect(context.contextId).not.toBe(callerContextId);
+
+      release();
+      const result = await pending;
+      expect(result.success, JSON.stringify(result)).toBe(true);
+      expect(seen).toEqual([{ contextId: callerContextId, actor: "caller", chatId: "chat-caller", admin: false }]);
+    } finally {
+      run.mockRestore();
+    }
+  }, 60_000);
+});
+
+describe("a held Codex turn without shell takes nothing out of the sandbox", () => {
+  let stateDir: string | null = null;
+
+  beforeEach(async () => {
+    stateDir = await createIsolatedRaviState("ravi-native-escalation-");
+  });
+
+  afterEach(async () => {
+    await cleanupIsolatedRaviState(stateDir);
+    stateDir = null;
+  });
+
+  function heldContext(capabilities: ContextCapability[]) {
+    return createRuntimeContext({
+      kind: "agent-runtime",
+      agentId: "native-escalation",
+      sessionKey: "agent:native-escalation:main",
+      sessionName: "native-escalation-main",
+      metadata: { actorBreakGlassWithheld: ["execute:executable:*"] },
+      capabilities,
+    });
+  }
+
+  it("refuses the escalation without the shell permission or without a readable context, and allows it with the shell", () => {
+    expect(heldCodexEscalationShellDenial(null)).toBeDefined();
+    expect(heldCodexEscalationShellDenial(heldContext([cap("use", "tool", "apps_run")]))).toBeDefined();
+    expect(heldCodexEscalationShellDenial(heldContext([cap("use", "tool", "Bash")]))).toBeUndefined();
+  });
+});
+
+describe("a native call that throws gets the same closed sentence in Claude and Codex", () => {
+  it("never passes the error's own text, and says a timed-out call may have run", () => {
+    const leaked = new Error("ENOENT /Users/someone/private/path secret-token");
+    const codex = codexDynamicToolErrorResult("apps_run", leaked);
+    expect(codex.success).toBe(false);
+    expect(resultText(codex)).toBe("apps_run failed inside Ravi, so it was not completed.");
+    expect(resultText(codex)).toBe(nativeToolErrorText("apps_run", leaked));
+    expect(resultText(codex)).not.toContain("secret");
+
+    const timeout = new DynamicToolTimeoutError("apps_run", 120_000);
+    expect(resultText(codexDynamicToolErrorResult("apps_run", timeout))).toBe(
+      "apps_run took longer than 120 s inside Ravi. It was not cancelled and may have run: check its effect before calling it again.",
+    );
+  });
+
+  it("Claude's ravi server answers a thrown error with the same sentence", async () => {
+    const client = await connectNativeServer(
+      () => [spec("media_send")],
+      async () => {
+        throw new Error("ENOENT /Users/someone/private/path secret-token");
+      },
+    );
+    const result = await callThroughClaude(client, "media_send", {});
+    expect(result.success).toBe(false);
+    expect(resultText(result)).toBe(nativeToolErrorText("media_send", new Error("x")));
+  });
+});

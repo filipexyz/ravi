@@ -556,7 +556,7 @@ function persistRuntimeContextInPlace(
 }
 
 /** Keep host service references, but never inherit omitted fields from the previous turn. */
-function replaceRuntimeContextSnapshot(target: ContextRecord, snapshot: ContextRecord): void {
+export function replaceRuntimeContextSnapshot(target: ContextRecord, snapshot: ContextRecord): void {
   // The registry stores only key hashes: a snapshot read back for the same
   // context carries no key, so the key already held in memory is kept.
   const keptKey = !snapshot.contextKey && snapshot.contextId === target.contextId ? target.contextKey : undefined;

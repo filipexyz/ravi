@@ -312,14 +312,35 @@ async function authorizeRuntimeCapability(
   });
 }
 
+type DynamicToolCallOptions = Pick<
+  RuntimeHostServicesOptions,
+  "context" | "agentId" | "sessionName" | "toolContext" | "onSkillGatePersisted"
+>;
+
+/**
+ * The authority one call runs with, copied when the call starts. The turn's
+ * record and tool context are rewritten in place when the next turn starts
+ * (`refreshRuntimeRequestContextForTurn`), and a call can still be running
+ * then (a host timeout does not cancel it, an interrupted turn does not wait
+ * for it). Every check and the handler read this copy, so a call keeps the
+ * authority, actor and origin of the turn that made it.
+ */
+export function snapshotDynamicToolCallOptions<T extends DynamicToolCallOptions>(options: T): T {
+  const context = structuredClone(options.context);
+  const toolContext: Record<string, unknown> = { ...options.toolContext };
+  if (toolContext.context === options.context) toolContext.context = context;
+  if (toolContext.source && typeof toolContext.source === "object") {
+    toolContext.source = structuredClone(toolContext.source);
+  }
+  return { ...options, context, toolContext };
+}
+
 async function executeRuntimeDynamicTool(
-  options: Pick<
-    RuntimeHostServicesOptions,
-    "context" | "agentId" | "sessionName" | "toolContext" | "onSkillGatePersisted"
-  >,
+  liveOptions: DynamicToolCallOptions,
   request: RuntimeDynamicToolCallRequest,
   executionOptions?: RuntimeDynamicToolExecutionOptions,
 ): Promise<RuntimeDynamicToolCallResult> {
+  const options = snapshotDynamicToolCallOptions(liveOptions);
   const tool = getRuntimeDynamicToolDefinitions().find((candidate) => candidate.name === request.toolName);
   if (!tool) {
     return {

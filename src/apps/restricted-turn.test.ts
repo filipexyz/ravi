@@ -5,7 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeFifo, probeInChild } from "../fs/fifo-probe.js";
 import { createIsolatedRaviState, cleanupIsolatedRaviState } from "../test/ravi-state.js";
-import { dbCreateAgent, dbCreateContext, dbUpdateAgent, type ContextRecord } from "../router/router-db.js";
+import {
+  dbCreateAgent,
+  dbCreateContext,
+  dbUpdateContextCapabilities,
+  dbUpdateAgent,
+  type ContextRecord,
+} from "../router/router-db.js";
 import {
   appLivesInHeldWorkspace,
   authorizeRestrictedAppCommand,
@@ -557,6 +563,12 @@ it("a person with no shell has no shell exception: no trusted app call and no li
 });
 
 it("Codex transport approves once, keeps read-only, and refuses unrelated requests even with a permissive fallback", async () => {
+  // Only a held turn that has the shell may take an exception out of the sandbox (spec apps/manifest); a turn
+  // without shell is refused before the matcher (native-tools.test.ts, "refuses the escalation…").
+  dbUpdateContextCapabilities(context.contextId, [
+    ...caps,
+    { permission: "use", objectType: "tool", objectId: "Bash" },
+  ]);
   trustApp(record(), env);
   // The held turn's login shell resolves a bare `ravi` to the host's CLI.
   const loginShell = join(dir, "login-sh");
