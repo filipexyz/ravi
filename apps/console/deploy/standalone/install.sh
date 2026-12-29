@@ -105,7 +105,7 @@ canonical_root() {
 case "$ROOT" in /*) ;; *) fail "--root must be an absolute path" ;; esac
 ROOT="$(canonical_root "$ROOT")"
 if [ -e "$ROOT/installed.json" ]; then
-  fail "$ROOT is already installed. Nothing was changed. Upgrades and removal are not automated yet."
+  fail "$ROOT is already installed. Nothing was changed. To upgrade it, run deploy/standalone/upgrade.sh from the new bundle (README, Upgrade); removal is not automated yet."
 fi
 # One installation per host. The Compose project, ports 443 and 8443, the address unit and the Ravi processes belong to
 # the host, not to --root: a second installation in another directory would take them over and stop the first one.

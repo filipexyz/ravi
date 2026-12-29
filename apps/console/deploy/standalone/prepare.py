@@ -501,6 +501,11 @@ def tls(root: Path, address: str, run=None, pages_domain: str | None = None) -> 
          "-keyout", str(directory / "server.key"), "-out", str(directory / "server.csr"), "-subj", "/O=Ravi Standalone"])
     run(["openssl", "x509", "-req", "-in", str(directory / "server.csr"), "-CA", str(directory / "ca.crt"), "-CAkey", str(directory / "ca.key"),
          "-CAcreateserial", "-out", str(directory / "server.crt"), "-days", "397", "-sha256", "-extfile", str(directory / "openssl.cnf"), "-extensions", "leaf"])
+    # Every file gets its mode here, not from the umask: under a directory with a default ACL (as some hosts give /opt) the
+    # umask is ignored and a file is created as the program asks, 0666 for these three.
+    for name in ("openssl.cnf", "server.csr", "ca.srl"):
+        if (directory / name).exists():
+            (directory / name).chmod(0o600)
     (directory / "ca.crt").chmod(0o444)
     (directory / "server.crt").chmod(0o444)
     (directory / "ca.key").chmod(0o400)
@@ -551,14 +556,19 @@ def prepare(root: Path, address: str, source_root: Path, console_image: str, own
 
     os.umask(0o077)
     root.mkdir(parents=True, mode=0o700)
-    for directory in ["secrets/tls", "config", "logs"]:
-        (root / directory).mkdir(parents=True, mode=0o700)
+    root.chmod(0o700)
+    # Each directory gets its mode explicitly, parents too: under a directory with a default ACL the umask is ignored and a
+    # parent made by mkdir(parents=True) would be 0777.
+    for directory in ["secrets", "secrets/tls", "config", "logs", "data"]:
+        (root / directory).mkdir(mode=0o700)
+        (root / directory).chmod(0o700)
     data_dirs = [("postgres", UIDS["postgres"]), ("keycloak", UIDS["keycloak"])]
     if pages_domain:
         data_dirs += [("s3", UIDS["s3"]), ("pages", UIDS["pages"])]
     for name, uid in data_dirs:
         path = root / "data" / name
-        path.mkdir(parents=True, mode=0o700)
+        path.mkdir(mode=0o700)
+        path.chmod(0o700)
         if os.geteuid() == 0:
             os.chown(path, uid, uid)
 

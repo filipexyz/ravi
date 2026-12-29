@@ -295,7 +295,10 @@ While the installation still runs and before it changes anything, `upgrade.sh` r
   image of Postgres, Keycloak, the proxy or the Pages services, a derived file of `config/` (the Caddyfile, the jobs, the
   scheduler, the Postgres init script, the resolver, the capture seccomp profile) different from the installation's, a key
   of an env file or of a JSON file the installation lacks, a file it lacks, or one with another mode or owner. Keys the
-  installation has and the bundle does not stay; nothing is regenerated;
+  installation has and the bundle does not stay; nothing is regenerated. An installation made before the installer set
+  every mode itself, on a host whose `/opt` has a default ACL, has `secrets/` and `data/` open (777) and
+  `secrets/tls/openssl.cnf`, `server.csr` and `ca.srl` 666: the plan names them, and `chmod 700` on the two directories
+  and `chmod 600` on the three files makes it pass;
 - the Pages images given do not match the installation (Pages images for an installation without Pages, or none for one
   with Pages);
 - a container runs an image other than the one its reference names now;

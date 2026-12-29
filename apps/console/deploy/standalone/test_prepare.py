@@ -604,6 +604,43 @@ class RealPagesCertificateTest(RealCertificateTest):
         self.assertEqual(pin, base64.b64encode(hashlib.sha256(der).digest()).decode())
 
 
+class ModesWithoutUmaskTest(unittest.TestCase):
+    """Under a directory with a default ACL the umask is ignored: every mode must come from prepare itself."""
+
+    PUBLIC = {"installation.json": 0o644, "secrets/tls/ca.crt": 0o444, "secrets/tls/server.crt": 0o444}
+
+    def test_nothing_is_open_to_others_when_the_umask_does_not_apply(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        source = tmp / "source"
+        shutil.copytree(REPO / "modules", source / "modules")
+        old = os.umask(0)
+        self.addCleanup(os.umask, old)
+        real_umask = prepare.os.umask
+        prepare.os.umask = lambda mask: 0
+        self.addCleanup(setattr, prepare.os, "umask", real_umask)
+
+        def openssl_writing_0666(args):
+            fake_openssl(args)
+            if "-CAcreateserial" in args:
+                (Path(args[args.index("-out") + 1]).parent / "ca.srl").write_text("01\n")
+
+        root = tmp / "install"
+        prepare.prepare(root, "203.0.113.10", source, "ravi-console:a", "boss@example.com", "Acme", tls_run=openssl_writing_0666,
+                        pages_domain="pages.example.test", pages_image="ravi-pages:a")
+        for path in [root, *root.rglob("*")]:
+            rel = path.relative_to(root).as_posix() if path != root else "."
+            mode = path.stat().st_mode & 0o7777
+            if path.is_dir():
+                self.assertEqual(mode, 0o700, rel)
+            elif rel in self.PUBLIC:
+                self.assertEqual(mode, self.PUBLIC[rel], rel)
+            elif rel.startswith("config/"):
+                self.assertEqual(mode & 0o022, 0, rel)
+            else:
+                self.assertEqual(mode & 0o077, 0, rel)
+
+
 class UpgradePlanTest(unittest.TestCase):
     """An upgrade asks the new bundle what it would change; any change but the images of the Console and Pages is refused."""
 

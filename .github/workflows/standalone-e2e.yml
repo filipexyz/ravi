@@ -150,8 +150,11 @@ jobs:
           sudo cat "$ROOT/installation.json" | jq -e --arg d "$PAGES_DOMAIN" '.pages.domain == $d and (.pages.storage | endswith(":9443"))'
           test "$(cat /etc/ravi-standalone-root)" = "$ROOT"
           # The installer's secrets and data are root's own: nobody else may list or open them.
+          # A default ACL on /opt (the runner has one) makes the umask not apply: the installer sets every mode itself.
+          getfacl -p /opt 2>/dev/null || true
           sudo stat -c '%a %U %n' "$ROOT" "$ROOT/secrets" "$ROOT/secrets/tls" "$ROOT/data" "$ROOT/secrets/tls/openssl.cnf"
           for path in "$ROOT/secrets" "$ROOT/secrets/tls" "$ROOT/data"; do test "$(sudo stat -c '%a' "$path")" = 700; done
+          test "$(sudo stat -c '%a' "$ROOT/secrets/tls/openssl.cnf")" = 600
 
       - name: daemon
         id: daemon
