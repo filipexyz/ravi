@@ -305,7 +305,8 @@ While the installation still runs and before it changes anything, `upgrade.sh` r
 Then it records every running image by its id, in `attempt.json` with the reference that named it, and keeps it on the
 host with a tag of this attempt per service (`ravi-standalone-pin/<service>:<attempt>`). Neither the containers nor
 `compose.json` change; the record is what lets "Going back by hand" start exactly those images, even when the new images
-were loaded under the same tags. A refusal after this step removes those tags.
+were loaded under the same tags. A refusal after this step points every tag reference the new images moved back at the
+recorded image, and removes the tags of the attempt.
 
 From here the installation is stopped and stays stopped until the new version is up:
 
@@ -336,12 +337,20 @@ tags of the attempt, which keep the previous images on the host; remove them tog
 
 This is a documented procedure, not a command and not a guarantee. It puts back the backup that `upgrade.sh` took with the
 installation stopped, in the same root on the same host, with the images it ran before. Anything the new version wrote
-after it started is lost. Run it as root, from the bundle of either version, with `A` the attempt `upgrade.sh` printed:
+after it started is lost. Run it as root, in one shell, from the bundle of either version, with `A` the attempt
+`upgrade.sh` printed. It stops at the first step that fails (`set -euo pipefail`), and it holds the host lock, so no
+backup, renewal or upgrade runs meanwhile:
 
 ```
+set -euo pipefail   # in one root shell: any failed step stops here, before anything starts
 A=/var/lib/ravi-standalone/upgrade/<attempt>
 ROOT=/opt/ravi-standalone
 compose() { docker compose -p ravi-standalone -f "$ROOT/compose.json" "$@"; }
+
+# 0. The host lock of backup.sh, renew-tls.sh and upgrade.sh, held by this shell until it exits.
+install -d -m 0700 /run/ravi-standalone
+exec 9>/run/ravi-standalone/lock
+flock -n 9
 
 # 1. The backup is the one this attempt recorded and reads back whole.
 (cd "$A" && sha256sum -c backup.tar.gz.sha256)
@@ -384,7 +393,8 @@ version wrote; remove it by hand.
 
 The end-to-end workflow proves the upgrade on the installation it built (`e2e/upgrade.sh`), with a Console image derived from
 the installed one that adds a migration: a refusal after the images were recorded (a new image whose migrations do not start with the database's) that leaves the
-same containers running, `compose.json` as it was and no tag of the attempt; a migration that fails after the stop, which leaves no container of the installation running, the attempt
+same containers running, `compose.json` as it was, the installed Console tag naming the installed image again (the refused
+image shipped under it) and no tag of the attempt; a migration that fails after the stop, which leaves no container of the installation running, the attempt
 `failed:migrating`, the backup matching its SHA-256 and reading back, and `backup.sh` and `upgrade.sh` refused while the
 attempt is open; then the steps of "Going back by hand" above, with the previous images running again; then the upgrade
 that goes through, with the new migration applied, its row in the database, every container on its planned image, both

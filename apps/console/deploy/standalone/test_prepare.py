@@ -604,7 +604,6 @@ class RealPagesCertificateTest(RealCertificateTest):
         self.assertEqual(pin, base64.b64encode(hashlib.sha256(der).digest()).decode())
 
 
-@unittest.skipUnless(openssl_is_3(), "needs OpenSSL 3 (the installer's target); LibreSSL differs")
 class UpgradePlanTest(unittest.TestCase):
     """An upgrade asks the new bundle what it would change; any change but the images of the Console and Pages is refused."""
 
@@ -705,6 +704,7 @@ class UpgradePlanTest(unittest.TestCase):
         self.assertEqual(plan["manifest"]["pages"]["image"], "ravi-pages:b")
 
 
+@unittest.skipUnless(openssl_is_3(), "needs OpenSSL 3 (the installer's target); LibreSSL differs")
 class BundleTest(unittest.TestCase):
     """bundle.sh packs what the installer needs; the machine has no repository, only that archive."""
 

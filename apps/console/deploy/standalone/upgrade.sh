@@ -137,7 +137,8 @@ put_file() {
   chmod --reference="$2" "$tmp" && chown --reference="$2" "$tmp" && sync "$tmp" && mv -f "$tmp" "$2" && sync "$(dirname "$2")"
 }
 STATE=""
-set_state() { STATE="$1"; put_durable "$ATTEMPT/state" "$1" || { printf 'upgrade.sh: could not record the state %s in %s\n' "$1" "$ATTEMPT" >&2; return 1; }; }
+# set_state <state>: STATE changes only once the state is on disk, so a failed write keeps the cleanup of the step before.
+set_state() { put_durable "$ATTEMPT/state" "$1" || { printf 'upgrade.sh: could not record the state %s in %s\n' "$1" "$ATTEMPT" >&2; return 1; }; STATE="$1"; }
 # record <key> <JSON value>: one more fact of this attempt in attempt.json.
 record() {
   python3 -I - "$ATTEMPT/attempt.json" "$1" "$2" <<'PY'
@@ -175,7 +176,15 @@ on_exit() {
   if [ "$status" -ne 0 ] && [ -n "$STATE" ]; then
     case "$STATE" in
       checking)
-        # Refused before the stop: the installation runs as it did, and the tags of this attempt go away.
+        # Refused before the stop: the installation runs as it did. Loading the new images may have moved a tag the
+        # installation uses (the new version shipped under the same tag): every tag reference names again the image it
+        # named when it was recorded. Then the tags of this attempt go away.
+        if [ -n "${PINS:-}" ] && [ "$PINS" != "{}" ]; then
+          python3 -I -c 'import json,sys; [print(p["id"], p["ref"]) for p in json.loads(sys.argv[1]).values() if "@" not in p["ref"]]' "$PINS" \
+            | while read -r id ref; do
+                docker tag "$id" "$ref" || printf 'upgrade.sh: could not point %s back at %s\n' "$ref" "$id" >&2
+              done
+        fi
         docker image ls --format '{{.Repository}}:{{.Tag}}' | grep -F ":$ATTEMPT_ID" | grep '^ravi-standalone-pin/' | xargs -r docker rmi >/dev/null 2>&1
         set_state refused
         ;;
@@ -201,6 +210,10 @@ on_exit() {
   exit "$status"
 }
 trap on_exit EXIT
+# A signal ends the run with a failure status, so the EXIT trap cleans up as for any other failure.
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 set_state checking
 record root "\"$ROOT\""
 
@@ -256,15 +269,23 @@ for line in d:
 sys.exit(1 if d else 0)' "$ATTEMPT/plan.json" \
   || fail "this bundle changes more than the images of the Console and Pages (above); this upgrade does not migrate that. Nothing was changed."
 
-# Room for the backup (at most the size of the installation) and for the new images, with a margin.
-need_backup=$(($(du -sxb "$ROOT" | cut -f1) + 536870912))
-free_backup=$(($(stat -f -c '%a * %S' "$UPGRADES")))
-[ "$free_backup" -ge "$need_backup" ] || fail "$UPGRADES has $free_backup bytes free; the backup needs about $need_backup. Nothing was changed."
+# Room for the backup (at most the size of the installation) and for the new images (twice the archives: compressed and
+# unpacked), with a margin each. When both live on the same filesystem, the two are counted together.
+margin=536870912
+need_backup=$(($(du -sxb "$ROOT" | cut -f1) + margin))
 images_size=0
 for tarball in "$IMAGE_TAR" "$PAGES_IMAGE_TAR"; do [ -z "$tarball" ] || images_size=$((images_size + $(stat -c %s "$tarball"))); done
+need_images=$((images_size * 2 + margin))
 docker_root="$(docker info --format '{{.DockerRootDir}}')" || fail "Docker did not say where it keeps images. Nothing was changed."
+free_backup=$(($(stat -f -c '%a * %S' "$UPGRADES")))
 free_docker=$(($(stat -f -c '%a * %S' "$docker_root")))
-[ "$free_docker" -ge $((images_size * 2 + 536870912)) ] || fail "$docker_root has $free_docker bytes free; the new images need about $((images_size * 2 + 536870912)). Nothing was changed."
+if [ "$(stat -c %d "$UPGRADES")" = "$(stat -c %d "$docker_root")" ]; then
+  [ "$free_backup" -ge $((need_backup + need_images)) ] \
+    || fail "$UPGRADES and $docker_root share a filesystem with $free_backup bytes free; the backup and the new images need about $((need_backup + need_images)). Nothing was changed."
+else
+  [ "$free_backup" -ge "$need_backup" ] || fail "$UPGRADES has $free_backup bytes free; the backup needs about $need_backup. Nothing was changed."
+  [ "$free_docker" -ge "$need_images" ] || fail "$docker_root has $free_docker bytes free; the new images need about $need_images. Nothing was changed."
+fi
 
 # The highest authority epoch the Console served, for the README's way back (it raises the epoch above it).
 EPOCH="$(compose exec -T postgres psql -U postgres -d console -Atc 'select coalesce(max(epoch), 0) from authority_documents' 2>/dev/null | tr -d '[:space:]')" || EPOCH=""

@@ -5,9 +5,9 @@
 #
 # The new version is a Console image derived from the installed one with one more migration (a table and a row), and the
 # Pages image under a new tag (same id). In order:
-#   1. a refusal after the images were recorded: a new image whose migrations do not start with the database's. The same
-#      containers run since the same time, compose.json is byte for byte the same, no tag of the attempt is left, the
-#      attempt is "refused";
+#   1. a refusal after the images were recorded: a new image whose migrations do not start with the database's, shipped
+#      under the installed Console tag. The same containers run since the same time, compose.json is byte for byte the
+#      same, the installed tag names the installed image again, no tag of the attempt is left, the attempt is "refused";
 #   2. a migration that fails after the stop (a docker stand-in fails `migrate-with-lock.ts`): no container of the
 #      installation runs, the attempt is "failed:migrating", its backup matches its SHA-256 and reads back, and backup.sh
 #      and upgrade.sh refuse while it is open;
@@ -37,6 +37,12 @@ containers() {
     | while read -r id; do docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}} {{.Id}} {{.Image}} {{.State.Status}} {{.State.StartedAt}}' "$id"; done | sort
 }
 running() { docker ps -q --filter "label=com.docker.compose.project=$PROJECT"; }
+# none_running <what>: Docker answered, and no container of the installation runs.
+none_running() {
+  local left
+  left="$(running)" || fail "Docker did not list the containers ($1)"
+  [ -z "$left" ] || fail "containers of the installation run $1: $(tr '\n' ' ' <<<"$left")"
+}
 # latest_attempt: attempts are named by their UTC start time, so the last name is the newest.
 latest_attempt() { printf '%s/%s\n' "$UPGRADES" "$(find "$UPGRADES" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort | tail -n 1)"; }
 login_code() {
@@ -81,7 +87,12 @@ derive ravi-console:e2e-b "$WORK/journal-b.json" "$WORK/9990_upgrade_e2e_marker.
 derive ravi-console:e2e-bad "$WORK/journal-bad.json" ""
 docker tag "$A_PAGES_ID" ravi-pages:e2e-b
 docker save ravi-console:e2e-b | gzip >"$WORK/console-b.tar.gz"
-docker save ravi-console:e2e-bad | gzip >"$WORK/console-bad.tar.gz"
+# The refused image ships under the installed Console tag, as a new version may: loading it moves that tag, and the
+# refusal must point it back at the installed image.
+docker tag ravi-console:e2e-bad "$A_CONSOLE"
+docker save "$A_CONSOLE" | gzip >"$WORK/console-bad.tar.gz"
+docker tag "$A_ID" "$A_CONSOLE"
+BAD_ID="$(docker image inspect --format '{{.Id}}' ravi-console:e2e-bad)"
 docker rmi ravi-console:e2e-b ravi-console:e2e-bad >/dev/null
 B_ID="$(docker load -i "$WORK/console-b.tar.gz" | sed -n 's/^Loaded image: //p' | head -n 1 | xargs docker image inspect --format '{{.Id}}')"
 docker rmi ravi-console:e2e-b >/dev/null
@@ -105,7 +116,8 @@ grep -q '"pins"' "$ATTEMPT/attempt.json" || fail "the refusal came before the im
 containers >"$WORK/containers-after-refusal.txt"
 diff -u "$WORK/containers-before.txt" "$WORK/containers-after-refusal.txt" || fail "the containers changed after a refusal"
 sha256sum -c "$WORK/manifests-before.sha256" || fail "compose.json or a manifest changed after a refusal"
-docker rmi ravi-console:e2e-bad >/dev/null
+[ "$(docker image inspect --format '{{.Id}}' "$A_CONSOLE")" = "$A_ID" ] || fail "after the refusal $A_CONSOLE does not name the installed image"
+docker rmi "$BAD_ID" >/dev/null
 
 # ------------------------------------------------------------------------------------------------ 2. failure after the stop
 step "2. a migration that fails after the stop leaves the installation stopped and the backup good"
@@ -131,7 +143,7 @@ grep -q "this migration fails on purpose" "$WORK/failed.txt" || fail "the inject
 grep -q 'Going back by hand' "$WORK/failed.txt" || fail "upgrade.sh did not point at the README's way back"
 ATTEMPT="$(latest_attempt)"
 [ "$(cat "$ATTEMPT/state")" = "failed:migrating" ] || fail "the attempt is $(cat "$ATTEMPT/state"), not failed:migrating"
-[ -z "$(running)" ] || fail "containers of the installation run after the failure: $(running | tr '\n' ' ')"
+none_running "after the failure"
 (cd "$ATTEMPT" && sha256sum -c backup.tar.gz.sha256) || fail "the backup does not match its SHA-256"
 [ "$(cut -d' ' -f1 "$ATTEMPT/backup.tar.gz.sha256")" = "$(json "$ATTEMPT/attempt.json" backup.sha256)" ] \
   || fail "the backup's .sha256 is not the one attempt.json recorded"
@@ -150,7 +162,7 @@ if "$BUNDLE/upgrade.sh" --root "$ROOT" --image-tar "$WORK/console-b.tar.gz" --pa
   fail "upgrade.sh ran with an open upgrade"
 fi
 grep -q 'is not closed' "$WORK/upgrade-open.txt" || { cat "$WORK/upgrade-open.txt"; fail "upgrade.sh did not name the open upgrade"; }
-[ -z "$(running)" ] || fail "a refused command started containers"
+none_running "after the refused commands"
 
 # ------------------------------------------------------------------------------------------------ 3. the README's way back
 step "3. Going back by hand, the README's code block as written"
