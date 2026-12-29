@@ -169,8 +169,10 @@ The Worker side (routes, room Durable Object, panel) is `WORKER.md` in this fold
      guest's earlier messages can still reach a member's request as context:
      each history line is one line (every line break in the name or text,
      CR, LF, VT, FF, NEL, U+001C to U+001E, U+2028 and U+2029, becomes a
-     space), names its author's kind (membro, convidado or agente), and the
-     request says a guest's text is context, not the asker's request.
+     space) and starts with its author's kind from the server, before the
+     name: `- [membro] <nome>: <texto>`, `[convidado]` or `[agente]`; the
+     name loses brackets and colons, so it cannot read as another author;
+     the request says a guest's text is context, not the asker's request.
 22e. Metering records the turn like any other, with model `ravi:<agentId>`
      naming the agent the request went to (the site's agent when the request
      is made, not when the turn was queued) and no tokens or cost; the daily

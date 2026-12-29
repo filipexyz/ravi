@@ -270,7 +270,8 @@ block makes it look right away; run it again after the first `ravi login` if the
 
 A site without an agent gets a notice instead of an answer. Only a member of the organization gets an answer; a guest
 of a site gets a refusal and no request is sent. In a shared conversation a guest's earlier messages can still reach a
-member's request as context, each marked as a guest's, one line per message.
+member's request as context, one line per message, each starting with `[convidado]`; a name cannot imitate another
+author's mark.
 
 Without `RAVI_PAGES_CHAT_ORIGIN` the conversation runs on the page's own origin, so the code of any page published on
 the site acts as the person visiting it: it can read that person's private conversation and send in it. Publish only
