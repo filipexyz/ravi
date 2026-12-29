@@ -40,9 +40,9 @@
   `ravi media send "<file-path>" --execute`.
 - The `sendCommand` field returned by `image generate` and `audio generate`
   MUST include `--execute`.
-- `bun test src/cli/commands/media-json.test.ts src/cli/media-send.test.ts src/cli/media-send-auth.test.ts src/cli/media-send-access.test.ts src/cli/omni-executable.test.ts src/cli/remote-gateway.test.ts src/omni-config.test.ts`
-  SHOULD pass after any change to the media contract, Omni CLI auth wiring, or
-  isolated remote projection.
+- `bun test src/cli/commands/media-json.test.ts src/cli/media-send.test.ts src/cli/media-send-auth.test.ts src/cli/media-send-access.test.ts src/cli/omni-executable.test.ts src/cli/remote-gateway.test.ts src/omni-config.test.ts src/cli/media-send-turn-chat.test.ts src/cli/commands/stickers.test.ts src/permissions/source/media-target-hold.test.ts`
+  SHOULD pass after any change to the media contract, Omni CLI auth wiring,
+  isolated remote projection, or the turn-chat rule.
 - The turn-chat rule (SPEC invariant 9). Each row says what is contract, what
   a test observed in the simulated transport, and what a test exercised
   through the command. A blank cell means no test covers that column.
