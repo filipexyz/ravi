@@ -239,26 +239,37 @@ With `--pages-domain`, every site has a text conversation: the panel of the Page
 is answered by the Ravi agent of this machine, never by a model in the Console: the installer sets
 `RAVI_PAGES_RAVI_CHAT_ENABLED=1` and keeps `RAVI_PAGES_AI_ENABLED=0` for the Console and Pages, so voice stays off. A
 person's message (with the last messages of the conversation) goes to the agent as one request of the organization's
-Library; the agent answers in a session of its own, as that person, and the answer appears in the conversation. Reopening
+Library; the agent answers in a session of its own and the answer appears in the conversation. The request names who
+asked, but the agent does not act as that person: it runs as an unknown sender from outside the machine, with no
+capabilities and no tool that needs authority, so it answers without acting on their behalf. Reopening
 the conversation shows the same exchange: it is stored in the Console's Postgres.
 
 To turn it on for a site, as the user who runs the daemon, after `ravi login` and a model credential
 (see [The Ravi daemon](#the-ravi-daemon)):
 
 ```
-ravi agents requests main on --execute
+ravi agents requests pages on --execute
 ravi agents directory --json
-ravi pages chat set <site> --project <project> --ravi-agent <installationId>/main --execute
+ravi pages chat set <site> --project <project> --ravi-agent <installationId>/pages --execute
 ```
 
-`ravi agents directory --json` shows the installation id of this machine next to `main`. The daemon looks for new requests
-every 30 seconds while an agent takes them, so an answer can take up to that long plus the agent's turn. The
+Use an agent made for the Pages (here `pages`, created with `ravi agents create pages <dir>`), not `main`: every member
+who can chat on the site talks to it, and its workspace instructions go to the model with each request, so they can
+show up in an answer. `ravi agents directory --json` shows the installation id of this machine next to the agent. The
+daemon looks for new requests every 30 seconds while an agent takes them, so an answer can take up to that long plus the agent's turn. The
 conversation waits five minutes; a later answer is posted in it as a new message. A daemon that started before its
 `ravi login` waits a full pin interval (five minutes by default) before it first looks, so run
 `ravi daemon restart -m "logged in"` after the first login.
 
 A site without an agent gets a notice instead of an answer. Only a member of the organization gets an answer; a guest
-of a site gets a refusal and no request is sent.
+of a site gets a refusal and no request is sent. In a shared conversation a guest's earlier messages can still reach a
+member's request as context, each marked as a guest's, one line per message. When the agent fails, the conversation
+shows only "não conseguiu responder (falhou)"; the detail stays in the daemon's log and `ravi agents requests list`.
+
+Without `RAVI_PAGES_CHAT_ORIGIN` the conversation runs on the page's own origin, so the code of any page published on
+the site acts as the person visiting it: it can read that person's private conversation and send in it. Publish only
+pages you trust on a site with conversations on; an isolated chat origin is a follow-up.
+
 `RAVI_PAGES_RAVI_CHAT_ENABLED` is optional: `upgrade.sh` accepts an installation made before it and leaves its files as
 they are, so that installation keeps this chat off. To turn it on, add `RAVI_PAGES_RAVI_CHAT_ENABLED="1"` to
 `secrets/console.env` and `secrets/pages.env`, then recreate those two containers so they read the new files (a restart

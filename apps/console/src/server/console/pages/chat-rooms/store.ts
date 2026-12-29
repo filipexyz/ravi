@@ -108,6 +108,7 @@ export type ChatTurnPatch = Partial<
     | "replyMessageId"
     | "status"
     | "runId"
+    | "model"
     | "state"
     | "inputTokens"
     | "cachedInputTokens"

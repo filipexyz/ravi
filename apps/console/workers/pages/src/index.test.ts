@@ -3091,6 +3091,22 @@ describe("Page chat rooms", () => {
     expect(guest).toContain("dock.toggle(link)");
     expect(html).not.toContain("ravi-pages-toolbar\"");
   });
+
+  test("a guest gets the text panel when only the installation's Ravi answers, with no voice link or framing", async () => {
+    const response = await servePage("<!doctype html><head></head><body><ravi-chat></ravi-chat></body>", {
+      guestChat: true, aiFlag: "0", raviChatFlag: "1",
+    });
+    const html = await response.text();
+    expect(response.headers.get("x-ravi-pages-guest-chat")).toBe("1");
+    expect(html).toContain('<script data-ravi-chat-dock="1">');
+    expect(html).toContain('<iframe class="ravi-chat-frame" src="/_ravi/chat?mode=page');
+    const guest = html.match(/<script data-ravi-page-guest-chat="1">([\s\S]*?)<\/script>/)?.[1] ?? "";
+    expect(guest).toContain("dock.toggle(link)");
+    expect(() => new Function(guest)).not.toThrow();
+    expect(html).not.toContain("/_ravi/page-chat");
+    expect(html).not.toContain("r.pageChat=r.pageChat");
+    expect(response.headers.get("content-security-policy") ?? "").not.toContain("frame-ancestors 'self'");
+  });
 });
 
 describe("public page link previews", () => {
