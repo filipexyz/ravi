@@ -147,8 +147,10 @@ WhatsApp nor Omni ("Run without Omni"), and does not run the setup wizard:
    environment a process is started with. The `ravi` CLI loads `~/.ravi/.env` into its environment and hands it to PM2
    whenever it starts or restarts the daemon, and `pm2 save` keeps it for a reboot; without this line an agent's call to
    the Console fails the TLS check of the private CA. Restart the daemon with `ravi daemon restart`, which does that;
-   `pm2 restart ravi --update-env` from a shell without the variable would lose it. No workflow checks the daemon process
-   or the saved PM2 dump.
+   `pm2 restart ravi --update-env` from a shell without the variable would lose it. The Standalone E2E reads the variable
+   from the daemon process's environment after the install and after PM2 is brought back by its unit (see
+   [Checks](#checks)); no workflow reads the saved PM2 dump directly, and none checks that the daemon trusts the CA in a
+   TLS call.
 5. `ravi daemon start` and a wait for the daemon's own `Daemon ready` line (PM2 saying `online` only says it was
    launched), then `ravi settings set defaultTimezone`. The order matters: the daemon creates the state database as it
    starts, and the CLI refuses to create one (`STATE_SCHEMA_NOT_READY`). The Ravi docs list the settings first, which
@@ -320,8 +322,8 @@ without spending retries on the queued reports. To turn it on, add `RAVI_BUG_TRI
 
 ```
 python3 -m unittest discover -s deploy/standalone -p 'test_*.py'
-node --test deploy/standalone/scheduler.check.mjs
-shellcheck -x deploy/standalone/install.sh deploy/standalone/bundle.sh deploy/standalone/renew-tls.sh deploy/standalone/backup.sh deploy/standalone/e2e/backup.sh
+node --test deploy/standalone/scheduler.check.mjs deploy/standalone/e2e/daemon-state.check.mjs
+shellcheck -x deploy/standalone/install.sh deploy/standalone/bundle.sh deploy/standalone/renew-tls.sh deploy/standalone/backup.sh deploy/standalone/e2e/backup.sh deploy/standalone/e2e/ravi-release.sh deploy/standalone/e2e/daemon.sh
 ```
 
 `.github/workflows/standalone-e2e.yml` runs them, and the installer with Pages on a clean runner. `ci.yml` calls it, and
@@ -331,11 +333,19 @@ containers off from the internet, signs in through the browser flows of `e2e/flo
 publishes a private page, reads it back, takes a thumbnail capture of it, creates a base with a row and reads it back,
 runs the Bases job through the scheduler, renews the server certificate, reading the page with the CLI before and
 after the proxy restarts, then takes a verified backup and reads the page again. Before the installer runs, the runner user gets a
-Ravi CLI from a signed release (`e2e/ravi-release.sh`, its trust anchor compared with the one on `main`), and the installer
-starts the daemon with it: `e2e/daemon.sh` checks that the daemon of that release is ready, that PM2 holds `nats` and
-`ravi` online, that NATS listens on `127.0.0.1:4222` only, that the daemon was started with the private CA, and that after
-PM2 and everything it runs is killed, the `pm2-<user>` systemd unit brings `nats` and `ravi` back with the daemon ready.
-It does not reboot the runner, and no model credential is configured, so no agent answers a turn.
+Ravi CLI from a pinned signed release (`e2e/ravi-release.sh`), and the installer starts the daemon with it. The release
+is a `next` pre-release, not the stable channel. Before anything from the release runs, the sha256 of its two tools and
+of its manifest must match the values pinned in the workflow, its catalog must name that version as the head of `next`,
+and its trust anchor must equal the one on `main`; `gh attestation verify` is not run (the pinned sha256 stand in for it).
+`e2e/daemon.sh` then checks, after the install and again after PM2 and everything it runs is killed and the `pm2-<user>`
+systemd unit brings them back: that the daemon process PM2 runs wrote its own readiness receipt after it started (a log
+line of an earlier process does not count, and after the restart it is a new process); that the CLI and the running
+daemon are exactly that release, with a verified identity, matching the CLI and not stale; that PM2 holds one `nats` and
+one `ravi`, online; that NATS listens on `127.0.0.1:4222` only; that the daemon received `NODE_EXTRA_CA_CERTS` pointing at
+the private CA; and, after the restart, that the unit is active with the PM2 daemon as its main process. It does not reboot
+the runner, does not check that the daemon trusts the CA in a TLS call, and configures no model credential, so no agent
+answers a turn. What it proves is the installer and these scripts with that pinned release: a change to the release
+tools or to PM2 handling in `src/` is not proven by it.
 
 ## Limits
 

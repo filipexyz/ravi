@@ -37,9 +37,14 @@ env:
   ROOT: /opt/ravi-standalone
   OWNER_EMAIL: owner@example.com
   PAGES_DOMAIN: pages.ravi.internal
-  # The signed release whose Ravi the installer starts as the daemon (docs/start/install.mdx). Pinned, so a new release
-  # does not change what this run proves; bump it when a newer release is published.
+  # The signed release whose Ravi the installer starts as the daemon (docs/start/install.mdx): a `next` pre-release, not
+  # the stable channel. The version and the sha256 of its two tools and of its linux-x64-gnu manifest are pinned, so a new
+  # or replaced release does not change what this run proves; e2e/ravi-release.sh checks them before running anything
+  # from the release. Bump the four together when a newer release is published (its catalog expires 2027-03-22).
   RAVI_RELEASE: 3.261222.4
+  RAVI_RELEASE_BOOTSTRAP_SHA256: 9b1990816fbce5ea26bd9a9ae2a73fc8cd35240cbac0531746054e16508be4ff
+  RAVI_RELEASE_STAGE_SHA256: 27d24d2680061239a0731ea981acdd711592e005484732a29b4538611d064e49
+  RAVI_RELEASE_MANIFEST_SHA256: 86a1c1c273ec4076f7f3fb61758595e6000c083a72d9d9b4cc774d182f4e5c54
 
 jobs:
   checks:
@@ -53,7 +58,7 @@ jobs:
         run: python3 -m unittest discover -s deploy/standalone -p 'test_*.py' -v
       - name: Node checks
         working-directory: apps/console
-        run: node --test deploy/standalone/scheduler.check.mjs
+        run: node --test deploy/standalone/scheduler.check.mjs deploy/standalone/e2e/daemon-state.check.mjs
       - name: Shell checks
         working-directory: apps/console
         run: shellcheck -x deploy/standalone/install.sh deploy/standalone/bundle.sh deploy/standalone/renew-tls.sh deploy/standalone/backup.sh deploy/standalone/e2e/backup.sh deploy/standalone/e2e/ravi-release.sh deploy/standalone/e2e/daemon.sh
@@ -146,6 +151,7 @@ jobs:
           test "$(cat /etc/ravi-standalone-root)" = "$ROOT"
 
       - name: daemon
+        id: daemon
         run: |
           set -euo pipefail
           bash apps/console/deploy/standalone/e2e/daemon.sh "$RAVI_RELEASE" /usr/local/share/ca-certificates/ravi-standalone.crt \
@@ -551,8 +557,16 @@ jobs:
           export PATH="$HOME/.ravi/distribution/current/bin:$HOME/.bun/bin:$PATH"
           cp "$RUNNER_TEMP/evidence-daemon.txt" "$RUNNER_TEMP/evidence/" 2>/dev/null || true
           pm2 jlist 2>/dev/null | jq '[.[] | {name, pid, status: .pm2_env.status, restarts: .pm2_env.restart_time}]' >"$RUNNER_TEMP/evidence/pm2.json" 2>&1 || true
-          ravi daemon logs --tail 200 >"$RUNNER_TEMP/evidence/logs/ravi-daemon.log" 2>&1 || true
+          # logs/ravi-daemon.log is the installer's log of its daemon step; the daemon's own log goes next to it, under
+          # a name of its own. If the daemon step passed, this log must be here.
+          missing=0
+          if ! ravi daemon logs --tail 200 >"$RUNNER_TEMP/evidence/ravi-daemon-runtime.log" 2>&1 \
+            || [ ! -s "$RUNNER_TEMP/evidence/ravi-daemon-runtime.log" ]; then
+            echo "::warning::the daemon log was not collected"
+            if [ "${{ steps.daemon.outcome }}" = success ]; then missing=1; fi
+          fi
           sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/evidence" || true
+          exit "$missing"
 
       - name: Upload evidence
         if: always()
