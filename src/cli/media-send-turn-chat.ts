@@ -1,23 +1,16 @@
 /**
  * A person's turn sends media only to the chat of that turn.
  *
- * `ravi media send`, the native `media_send` tool, `ravi image ... --send`, `ravi audio ... --send` and
- * `ravi stickers send` all accept an explicit target (`--channel`, `--account`, `--to`, `--thread`, a sticker's
- * `--session`). In the operator's own turn and in a turn no person wrote (a routine, a trigger) that stays as it was.
- * In a turn a contact is behind, an explicit target that is not the turn's own chat is refused here, before anything is
- * resolved, staged or sent, so a file never leaves the conversation the person is in.
- *
- * Who counts as "a person's turn" is read from the runtime's own marks on the turn's context, never from text:
- * - a turn confined to the session workspace (a person held below the agent, a held relay, a contact narrowed to the
- *   chat grants), and
- * - any turn with a contact behind it (`actorPrincipal: contact:<id>` or a relay's `relayCallerContactId`), unless
- *   that contact is the installation owner acting with the owner's authority on this turn (`ownerAuthority`).
+ * `ravi media send`, `ravi image ... --send`, `ravi audio ... --send` and `ravi stickers send` accept an explicit target
+ * (`--channel`, `--account`, `--to`, `--thread`, a sticker's `--session`). Who is held is decided by the permission
+ * source (`mediaTargetLockedToTurnChat`); here a held turn's target is compared with the chat recorded on the turn's
+ * context and refused, before anything is resolved, staged or sent, when it leaves that chat.
  *
  * One place for the check: every sender above calls `assertMediaTargetIsTurnChat` before its first side effect.
  */
 
-import { confinedToSessionWorkspace } from "../permissions/source/hold.js";
-import { ownerContactOfTurn, personContactOfTurn } from "../permissions/source/issued-marks.js";
+import { mediaTargetLockedToTurnChat } from "../permissions/source/media-target-hold.js";
+export { mediaTargetLockedToTurnChat };
 import { runtimeCommandSource } from "../runtime/context-source.js";
 import { getContext, type ToolContext } from "./context.js";
 import { CliExpectedError } from "./expected-error.js";
@@ -35,18 +28,6 @@ export interface MediaTargetCandidate {
   accountId?: string;
   chatId?: string;
   threadId?: string;
-}
-
-type TurnRecord = NonNullable<ToolContext["context"]>;
-
-/** Whether the media senders must keep this turn's files in the turn's own chat. */
-export function mediaTargetLockedToTurnChat(record: TurnRecord | null | undefined): boolean {
-  if (!record) return false;
-  if (confinedToSessionWorkspace(record)) return true;
-  const metadata = (record.metadata ?? {}) as Record<string, unknown>;
-  const person = personContactOfTurn(metadata);
-  if (!person) return false;
-  return ownerContactOfTurn(metadata) !== person;
 }
 
 function present(value: string | undefined): value is string {
