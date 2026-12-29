@@ -355,7 +355,7 @@ mid-way and the state is not a `failed:` one (check what runs with `docker ps` f
 
 | State | The installation | Follow |
 |---|---|---|
-| `checking`, `refused:tags-pending` | runs as before; a tag it uses may name the new image | "A refusal that left a tag behind" |
+| `checking`, `refused:tags-pending` | runs as before; a tag it uses may name the new image (with no `pins` recorded yet, nothing was tagged) | "A refusal that left a tag behind" |
 | `stopping`, `backing-up`, `failed:stopping`, `failed:backing-up` | stopped, its directory unchanged | "Starting again after a failure before the new version" |
 | `migrating`, `starting`, `publishing`, and their `failed:` | stopped (or never accepted), its database or `compose.json` may be the new version's | "Going back by hand", then "Closing the way back" |
 | `accepted`, `failed:after-accept` | the new version, maybe serving | "A failure after the new version was accepted" |
@@ -385,16 +385,17 @@ chmod 0600 /run/ravi-standalone/lock
 test -d /run/ravi-standalone && test ! -L /run/ravi-standalone && test -f /run/ravi-standalone/lock && test ! -L /run/ravi-standalone/lock
 test "$(stat -c '%u %a' /run/ravi-standalone /run/ravi-standalone/lock | tr '\n' ' ')" = "0 700 0 600 "
 flock -n 9
-python3 -I -c 'import json,sys; [print(p["id"], p["ref"]) for p in json.load(open(sys.argv[1]))["pins"].values() if "@" not in p["ref"]]' "$A/attempt.json" \
+python3 -I -c 'import json,sys; [print(p["id"], p["ref"]) for p in json.load(open(sys.argv[1])).get("pins", {}).values() if "@" not in p["ref"]]' "$A/attempt.json" \
   | while read -r id ref; do docker tag "$id" "$ref"; test "$(docker image inspect --format '{{.Id}}' "$ref")" = "$id"; done
-docker image ls --format '{{.Repository}}:{{.Tag}}' | grep -F ":$(basename "$A")" | grep '^ravi-standalone-pin/' | xargs -r docker rmi
+docker image ls --filter "reference=ravi-standalone-pin/*:$(basename "$A")" --format '{{.Repository}}:{{.Tag}}' | xargs -r docker rmi
 echo refused >"$A/state"
 ```
 
 ### Starting again after a failure before the new version
 
 The installation directory is as it was: only the images the references name may have moved (the new images were loaded
-before the stop).
+before the stop). It first stops what may still run (a stop that `upgrade.sh` could not confirm), and goes on only once
+Docker lists no container of the installation.
 
 ```
 set -euo pipefail
@@ -413,12 +414,15 @@ chmod 0600 /run/ravi-standalone/lock
 test -d /run/ravi-standalone && test ! -L /run/ravi-standalone && test -f /run/ravi-standalone/lock && test ! -L /run/ravi-standalone/lock
 test "$(stat -c '%u %a' /run/ravi-standalone /run/ravi-standalone/lock | tr '\n' ' ')" = "0 700 0 600 "
 flock -n 9
+compose stop
+running="$(docker ps -q --filter label=com.docker.compose.project=ravi-standalone)"
+[ -z "$running" ] || xargs docker stop <<<"$running"
 running="$(docker ps -q --filter label=com.docker.compose.project=ravi-standalone)"
 test -z "$running"
-python3 -I -c 'import json,sys; [print(p["id"], p["ref"]) for p in json.load(open(sys.argv[1]))["pins"].values() if "@" not in p["ref"]]' "$A/attempt.json" \
+python3 -I -c 'import json,sys; [print(p["id"], p["ref"]) for p in json.load(open(sys.argv[1])).get("pins", {}).values() if "@" not in p["ref"]]' "$A/attempt.json" \
   | while read -r id ref; do docker tag "$id" "$ref"; test "$(docker image inspect --format '{{.Id}}' "$ref")" = "$id"; done
 compose up -d --wait --wait-timeout 420
-docker image ls --format '{{.Repository}}:{{.Tag}}' | grep -F ":$(basename "$A")" | grep '^ravi-standalone-pin/' | xargs -r docker rmi
+docker image ls --filter "reference=ravi-standalone-pin/*:$(basename "$A")" --format '{{.Repository}}:{{.Tag}}' | xargs -r docker rmi
 echo refused >"$A/state"
 ```
 
@@ -484,7 +488,7 @@ install -d -m 0700 "$ROOT/logs"
 
 # 5. Every reference names again the image its service ran before the upgrade. Only Postgres starts, every authority
 #    document gets an epoch above the floor, the column's default too, and both are read back.
-python3 -I -c 'import json,sys; [print(p["id"], p["ref"]) for p in json.load(open(sys.argv[1]))["pins"].values() if "@" not in p["ref"]]' "$A/attempt.json" \
+python3 -I -c 'import json,sys; [print(p["id"], p["ref"]) for p in json.load(open(sys.argv[1])).get("pins", {}).values() if "@" not in p["ref"]]' "$A/attempt.json" \
   | while read -r id ref; do docker tag "$id" "$ref"; test "$(docker image inspect --format '{{.Id}}' "$ref")" = "$id"; done
 compose up -d --wait --wait-timeout 420 postgres
 sed -e "s/__EPOCH_FLOOR__/$floor/g" -e "s/__EPOCH_DEFAULT__/$((floor + 1))/g" deploy/standalone/raise-authority-epoch.sql \

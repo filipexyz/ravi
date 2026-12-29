@@ -115,9 +115,11 @@ fi
 compose() { docker compose -p "$PROJECT" -f "$ROOT/compose.json" "$@"; }
 project_running() { docker ps -q --filter "label=com.docker.compose.project=$PROJECT"; }
 
-ATTEMPT_ID="$(date -u +%Y%m%dt%H%M%Sz)-$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
+# The UTC time to the nanosecond, then random bytes: names in creation order also within one second.
+ATTEMPT_ID="$(date -u +%Y%m%dt%H%M%S%Nz)-$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
 ATTEMPT="$UPGRADES/$ATTEMPT_ID"
 install -d -m 0700 "$ATTEMPT" || fail "could not create $ATTEMPT. Nothing was changed."
+log "attempt $ATTEMPT"
 BACKUP="$ATTEMPT/backup.tar.gz"
 
 # put_durable <file> <text>: written whole or not at all, and on disk before the next step (temp, fsync, rename, fsync of
@@ -192,7 +194,7 @@ on_exit() {
           printf '%s' "$pending" | while read -r ref id; do printf '  docker tag %s %s\n' "$id" "$ref" >&2; done
           printf 'upgrade.sh: run those, then follow the README, Upgrade, "A refusal that left a tag behind", with the attempt %s.\n' "$ATTEMPT" >&2
         else
-          docker image ls --format '{{.Repository}}:{{.Tag}}' | grep -F ":$ATTEMPT_ID" | grep '^ravi-standalone-pin/' | xargs -r docker rmi >/dev/null 2>&1
+          docker image ls --filter "reference=ravi-standalone-pin/*:$ATTEMPT_ID" --format '{{.Repository}}:{{.Tag}}' | xargs -r docker rmi >/dev/null 2>&1
           set_state refused
         fi
         ;;
@@ -270,7 +272,7 @@ tar_ref() {
   tar -xOf "$1" manifest.json | python3 -I -c 'import json,sys
 tags = [t for entry in json.load(sys.stdin) for t in (entry.get("RepoTags") or [])]
 if len(tags) != 1:
-    sys.exit(f"{sys.argv[1]} must hold one image with one tag, it holds {tags or "none"}")
+    sys.exit(sys.argv[1] + " must hold one image with one tag, it holds " + (", ".join(tags) or "none"))
 print(tags[0])' "$1"
 }
 if [ -n "$IMAGE_TAR" ]; then

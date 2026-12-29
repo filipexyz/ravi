@@ -34,8 +34,13 @@ none_running() {
   left="$(running)" || fail "Docker did not list the containers ($1)"
   [ -z "$left" ] || fail "containers of the installation run $1: $(tr '\n' ' ' <<<"$left")"
 }
-# latest_attempt: attempts are named by their UTC start time, so the last name is the newest.
-latest_attempt() { printf '%s/%s\n' "$UPGRADES" "$(find "$UPGRADES" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort | tail -n 1)"; }
+# attempt_of <output>: the attempt upgrade.sh said it created ("==> attempt <dir>").
+attempt_of() {
+  local dir
+  dir="$(sed -n 's/^==> attempt //p' "$1")"
+  if [ -z "$dir" ] || [ "$(printf '%s\n' "$dir" | wc -l)" -ne 1 ] || [ ! -d "$dir" ]; then fail "no single attempt in $1"; fi
+  printf '%s\n' "$dir"
+}
 login_code() {
   curl -sS -o /dev/null -w '%{http_code}' --cacert "$ROOT/secrets/tls/ca.crt" -m 10 "https://$(json "$ROOT/installed.json" address)/login" || true
 }
@@ -149,7 +154,7 @@ if upgrade "$WORK/refused-link.txt" "$WORK/console-b.tar.gz"; then fail "upgrade
 grep -q 'installation.json is a symbolic link' "$WORK/refused-link.txt" || fail "the refusal does not name the link"
 rm "$ROOT/installation.json"
 cp -p "$WORK/installation.json" "$ROOT/installation.json"
-[ "$(cat "$(latest_attempt)/state")" = refused ] || fail "the attempt of the link is not refused"
+[ "$(cat "$(attempt_of "$WORK/refused-link.txt")/state")" = refused ] || fail "the attempt of the link is not refused"
 unchanged "a link refused"
 
 # A signing key without a value.
@@ -163,7 +168,7 @@ unchanged "an empty key refused"
 # A new image whose migrations do not extend the database's, under the installed tag, when pointing the tag back fails.
 TAG_FAILS="$(shim tagfails "[ \"\$1 \$2 \$3\" = \"tag $A_ID $A_CONSOLE\" ] && { echo 'e2e: the tag fails on purpose' >&2; exit 1; }")"
 if upgrade "$WORK/refused-tag.txt" "$WORK/console-bad.tar.gz" "$TAG_FAILS"; then fail "upgrade.sh accepted an image whose migrations do not extend the database's"; fi
-ATTEMPT="$(latest_attempt)"
+ATTEMPT="$(attempt_of "$WORK/refused-tag.txt")"
 [ "$(cat "$ATTEMPT/state")" = "refused:tags-pending" ] || fail "the attempt is $(cat "$ATTEMPT/state"), not refused:tags-pending"
 grep -qF "docker tag $A_ID $A_CONSOLE" "$WORK/refused-tag.txt" || fail "the refusal does not print the command that points the tag back"
 [ "$(docker image inspect --format '{{.Id}}' "$A_CONSOLE")" = "$BAD_ID" ] || fail "the stand-in did not keep the tag on the refused image"
@@ -179,7 +184,7 @@ unchanged "a refusal with a tag pending"
 # The same refusal when the tag is pointed back.
 if upgrade "$WORK/refused.txt" "$WORK/console-bad.tar.gz"; then fail "upgrade.sh accepted an image whose migrations do not extend the database's"; fi
 grep -q "migrations do not extend" "$WORK/refused.txt" || fail "the refusal does not name the migrations"
-ATTEMPT="$(latest_attempt)"
+ATTEMPT="$(attempt_of "$WORK/refused.txt")"
 [ "$(cat "$ATTEMPT/state")" = refused ] || fail "the refused attempt is $(cat "$ATTEMPT/state"), not refused"
 grep -q '"pins"' "$ATTEMPT/attempt.json" || fail "the refusal came before the images were recorded; it must come after"
 [ "$(pins_left "$(basename "$ATTEMPT")")" = 0 ] || fail "tags of the refused attempt are left"
@@ -192,7 +197,7 @@ step "2. a Docker listing that fails after the backup: no migration, the stop no
 # The listing fails once the backup of a backing-up attempt is written, and from then on while that attempt is open.
 AFTER_BACKUP="$(shim afterbackup "for d in $UPGRADES/*/; do [ \"\$(cat \"\$d/state\" 2>/dev/null)\" = backing-up ] && [ -f \"\$d/backup.tar.gz.sha256\" ] && { $LISTING_FAILS; }; done")"
 if upgrade "$WORK/failed-listing.txt" "$WORK/console-b.tar.gz" "$AFTER_BACKUP"; then fail "upgrade.sh went on after a listing that failed"; fi
-ATTEMPT="$(latest_attempt)"
+ATTEMPT="$(attempt_of "$WORK/failed-listing.txt")"
 [ "$(cat "$ATTEMPT/state")" = "failed:backing-up" ] || fail "the attempt is $(cat "$ATTEMPT/state"), not failed:backing-up"
 grep -q "Docker did not list the containers after the backup" "$WORK/failed-listing.txt" || fail "the failure is not the listing"
 grep -q "the stop is NOT confirmed" "$WORK/failed-listing.txt" || fail "upgrade.sh did not say the stop is not confirmed"
@@ -214,7 +219,7 @@ INTERNAL_FAILS="$(shim internalfails "case \" \$* \" in *' up '*' --no-deps '*' 
 if upgrade "$WORK/failed.txt" "$WORK/console-b.tar.gz" "$INTERNAL_FAILS"; then fail "upgrade.sh succeeded with a failing start"; fi
 grep -q "the start fails on purpose" "$WORK/failed.txt" || fail "the injected failure did not run"
 grep -q 'Going back by hand' "$WORK/failed.txt" || fail "upgrade.sh did not point at the README's way back"
-ATTEMPT="$(latest_attempt)"
+ATTEMPT="$(attempt_of "$WORK/failed.txt")"
 [ "$(cat "$ATTEMPT/state")" = "failed:starting" ] || fail "the attempt is $(cat "$ATTEMPT/state"), not failed:starting"
 [ "$(json "$ATTEMPT/attempt.json" stopConfirmed)" = True ] || fail "the stop after the failure is not confirmed"
 if grep -q '"acceptedAt"' "$ATTEMPT/attempt.json"; then fail "the attempt was accepted"; fi
@@ -287,7 +292,7 @@ rm -rf "${ROOT:?}.failed-upgrade-$(basename "$ATTEMPT")"
 # ------------------------------------------------------------------------------------------------ 5. the upgrade
 step "5. the upgrade goes through"
 "$BUNDLE/upgrade.sh" --root "$ROOT" --image-tar "$WORK/console-b.tar.gz" --pages-image ravi-pages:e2e-b 2>&1 | tee "$WORK/upgraded.txt"
-ATTEMPT="$(latest_attempt)"
+ATTEMPT="$(attempt_of "$WORK/upgraded.txt")"
 [ "$(cat "$ATTEMPT/state")" = "done" ] || fail "the attempt is $(cat "$ATTEMPT/state"), not done"
 grep -q '"acceptedAt"' "$ATTEMPT/attempt.json" || fail "the acceptance was not recorded"
 for service in $(python3 -I -c 'import json,sys; print(" ".join(sorted(json.load(open(sys.argv[1]))["services"])))' "$ROOT/compose.json"); do
