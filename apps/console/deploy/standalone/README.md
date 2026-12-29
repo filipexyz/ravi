@@ -757,7 +757,7 @@ script stops if there is more than one). Before the rules, the PM2 daemon, `nats
 runner user in that cgroup, read from `/proc` at every check. A probe started under the same PM2, checked the same way,
 reaches an outside address before the rules. After them, for each blocked probe: while the probe in the unit is pending,
 a probe from the job's shell must reach the same address at a moment (on the same monotonic clock) after the unit's
-probe began and before it timed out; then the unit's probe must time out and the packet counter of the rule for the
+probe had its connect under way and before it timed out; then the unit's probe must time out and the packet counter of the rule for the
 unit's TCP packets to that address and port must go up. The Ravi daemon is ready and the same process (pid and start
 time) right after the cut and again after a second blocked probe; after `pm2 restart ravi` a new process becomes ready,
 and the process read then is the one read at the end. The general rule also counts the unit's packets it drops that the

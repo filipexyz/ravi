@@ -109,22 +109,26 @@ same_daemon() {
 }
 
 # The probe: a raw TCP connection to an address, so neither DNS nor an HTTP client decides the result. It writes its
-# effective uid, its cgroup and `reached` or `blocked <code>` to the file it is given, and nothing else.
+# effective uid, its cgroup, `reached` or `blocked <code>`, and the CLOCK_MONOTONIC ns when its connect was under way and
+# when it ended, to the file it is given; and to `<out>.started`, the first of those times.
 cat >"$work/probe.js" <<'EOF'
-// Lines: effective uid, cgroup v2, verdict, CLOCK_MONOTONIC ns when the connect began, and when it ended (connected,
-// timed out or failed). `<out>.started` is written, with the start, before the connect.
+// Lines: effective uid, cgroup v2, verdict, CLOCK_MONOTONIC ns once the connect was under way, and when it ended
+// (connected, timed out or failed). `<out>.started` gets the start once the connect is under way: net.connect issues the
+// connect from the next tick, so the start is taken in setImmediate, after it, or on the first socket event if earlier.
+// The end is taken first thing in the handler, before the socket is cleaned up.
 const fs = require("fs");
 const [out, host] = process.argv.slice(2);
 const cgroup = fs.readFileSync("/proc/self/cgroup", "utf8").trim().split("\n").find((l) => l.startsWith("0::"));
 const now = () => process.hrtime.bigint().toString();
-const start = now();
-fs.writeFileSync(`${out}.started`, `${start}\n`);
-const done = (verdict) => { fs.writeFileSync(out, `${process.geteuid()}\n${cgroup}\n${verdict}\n${start}\n${now()}\n`); process.exit(0); };
+let start = null;
+const mark = () => { if (start === null) { start = now(); fs.writeFileSync(`${out}.started`, `${start}\n`); } };
+const write = (verdict, end) => { fs.writeFileSync(out, `${process.geteuid()}\n${cgroup}\n${verdict}\n${start}\n${end}\n`); process.exit(0); };
 const s = require("net").connect(443, host);
 s.setTimeout(8000);
-s.on("connect", () => { const t = now(); s.destroy(); fs.writeFileSync(out, `${process.geteuid()}\n${cgroup}\nreached\n${start}\n${t}\n`); process.exit(0); });
-s.on("timeout", () => { s.destroy(); done("blocked timeout"); });
-s.on("error", (e) => done(`blocked ${e.code}`));
+setImmediate(mark);
+s.on("connect", () => { mark(); const t = now(); s.destroy(); write("reached", t); });
+s.on("timeout", () => { mark(); const t = now(); s.destroy(); write("blocked timeout", t); });
+s.on("error", (e) => { mark(); const t = now(); write(`blocked ${e.code}`, t); });
 EOF
 
 # A probe under the PM2 of the unit: start_in_unit returns once its connect has begun; finish_in_unit waits for its
