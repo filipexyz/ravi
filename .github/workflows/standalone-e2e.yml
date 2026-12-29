@@ -507,8 +507,9 @@ jobs:
           export NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/ravi-standalone.crt
           export RAVI_STATE_DIR="$RUNNER_TEMP/ravi-state"
           ravi() { bun "$GITHUB_WORKSPACE/src/cli/index.ts" "$@"; }
-          # A verified backup, every refusal before anything stops, the host lock, and an archive that does not match its
-          # backup.json refused and not kept: deploy/standalone/e2e/backup.sh.
+          # A verified backup, the refusals e2e/backup.sh lists before anything stops, the host lock, archives that do not
+          # match their backup.json refused and not kept, a stopped service left stopped, a good archive kept when the
+          # services do not come back, and a directory swapped above the destination: deploy/standalone/e2e/backup.sh.
           sudo bash "$GITHUB_WORKSPACE/apps/console/deploy/standalone/e2e/backup.sh" \
             "$MACHINE/deploy/standalone" "$ROOT" "$RUNNER_TEMP/backup" | tee "$RUNNER_TEMP/evidence/backup.txt"
           # The services are back after the backups, and the page published before them still opens.

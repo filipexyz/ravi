@@ -239,27 +239,40 @@ sudo ./deploy/standalone/backup.sh --out /root/ravi-standalone-backup.tar.gz
 Before anything stops, `backup.sh` checks that the installation holds what its profile needs: `installation.json`,
 `installed.json`, `compose.json`, `config/`, `secrets/` with the Console's `RAVI_AUTHORITY_SIGNING_KEY` and the Postgres and
 Keycloak env files and CA, the Postgres and Keycloak data, and with Pages the store, the Pages runtime state and their env
-files. Then it stops the services, writes one archive (mode 0600) with those files and `data/` (the `console`, `workflow`
-and `keycloak` databases, Keycloak, and with Pages the store and the Pages runtime state), and starts the services again,
-also when writing fails. A hard-linked file is archived under each of its names as a regular file. Its `backup.json`
-records the root, the address, for every service its image reference, the local id of that image and of the image its
-container ran, and the SHA-256 of every file. Before the archive gets its name, `backup.sh` reads it back
-(`verify-backup.py`): the whole gzip stream, only files, directories and links, every name in the installation layout, every file with the
-recorded SHA-256 and none missing or extra, the same links and the same `backup.json`; an archive that does not match is
-not kept. The SHA-256 of the archive goes to `<archive>.sha256`. The archive's directory must be owned by root and
-writable by root only, so no other user can swap a name for a link while root writes there. The archive holds the secrets: keep it like `secrets/`. It
-does not hold `logs/` nor the Ravi daemon state of the invoking user (`~/.ravi`). One backup or certificate renewal runs at a
-time on the host (a lock in `/run/ravi-standalone/`, a directory only root can open); a second one is refused before it changes anything.
+files. Each of these must be the installation's own file or directory: one that is a symbolic link (or sits under one), or
+a directory where a file should be, is refused, and so is any symbolic link in `config/` or `secrets/`. It also checks
+that `verify-backup.py` is next to it (run `backup.sh` from the bundle) and that it can write in the archive's directory.
+Then it notes which services run, stops them, writes one archive (mode 0600) with those files and `data/` (the `console`,
+`workflow` and `keycloak` databases, Keycloak, and with Pages the store and the Pages runtime state), and starts again only
+the services that ran, also when writing fails: a service you stopped before the backup stays stopped. A hard-linked file
+is archived under each of its names as a regular file. Its `backup.json` records the root, the address, for every service
+its image reference, the local id of that image and of the image its container ran, and the SHA-256 of every file. Before
+the archive gets its name, `backup.sh` reads it back (`verify-backup.py`): the whole gzip stream, only files, directories
+and links, every name in the installation layout, every file with the recorded SHA-256 and none missing or extra, the same
+links and the same `backup.json`; an archive that does not match is not kept. If the services do not come back, the
+archive is still read back and, when it matches, kept, and `backup.sh` fails saying the backup is good and the restart
+is not. The SHA-256 of the archive goes to `<archive>.sha256`. The archive's directory must be owned by root and writable
+by root only, so no other user can swap a name for a link while root writes there; `backup.sh` works inside that
+directory, so renaming a directory above it does not move where the archive is written. The archive holds the secrets:
+keep it like `secrets/`. It does not hold `logs/` nor the Ravi daemon state of the invoking user (`~/.ravi`). One backup or
+certificate renewal runs at a time on the host (a lock in `/run/ravi-standalone/`, a directory only root can open); a
+second one is refused before it changes anything, so a daily renewal that falls during a backup exits 1 and runs again
+the next day.
 
 **Restoring is not supported by a command yet.** The backup is verified as above; a restore that puts it back and keeps the
 Ravi daemons' authority documents valid is separate work.
 
 The end-to-end workflow proves the backup on a fresh installation with Pages (`e2e/backup.sh`): the archive's mode, its
 `.sha256`, `backup.json` with every service, a hard link archived under both names, `config/` and `secrets/` equal to the
-installation's; the refusals of an existing archive or `.sha256`, a missing directory, a destination inside the root,
-another installation in the host record and an installation missing a file its profile needs, each time with the same
-containers running; a second backup and a certificate renewal refused while a backup runs; and a tar that leaves a file
-out, whose archive is refused and not kept. After it, the private page published before opens with the owner's same login.
+installation's; the refusals of an existing archive or `.sha256`, a missing directory, a destination inside the root, a
+`backup.sh` without `verify-backup.py`, another installation in the host record, an installation missing a file its
+profile needs, a needed file that is a link to a file outside the root and a directory where a needed file should be,
+each time with the same containers running since the same time; a second backup and a certificate renewal refused while a
+backup runs; a tar that leaves a file out, whose archive is refused and not kept, and archives with a changed or an added
+file refused by the check; a stopped service that stays stopped after a backup and after one whose writing fails; a good
+archive kept when the services do not come back; and a directory above the destination renamed away by its owner during
+the backup, with the archive in the directory that was checked. After it, the private page published before opens with
+the owner's same login.
 
 ## Why the address is made local
 
