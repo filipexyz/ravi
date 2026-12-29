@@ -78,7 +78,7 @@ done
 [ -n "$IMAGE$IMAGE_TAR" ] || { usage >&2; exit 2; }
 [ -z "$IMAGE" ] || [ -z "$IMAGE_TAR" ] || fail "give --image or --image-tar, not both"
 [ -z "$PAGES_IMAGE" ] || [ -z "$PAGES_IMAGE_TAR" ] || fail "give --pages-image or --pages-image-tar, not both"
-[ -d "$ROOT" ] && [ ! -L "$ROOT" ] || fail "$ROOT is not a directory. Nothing was changed."
+if [ ! -d "$ROOT" ] || [ -L "$ROOT" ]; then fail "$ROOT is not a directory. Nothing was changed."; fi
 [ -e "$ROOT/installed.json" ] || fail "$ROOT holds no finished installation (no installed.json). Nothing was changed."
 [ -e "$HOST_RECORD" ] || fail "this host has no installation record ($HOST_RECORD). Nothing was changed."
 [ "$(canonical_root "$(cat "$HOST_RECORD")")" = "$ROOT" ] || fail "this host's installation is $(cat "$HOST_RECORD"), not $ROOT. Nothing was changed."
@@ -302,7 +302,9 @@ load() { # load <archive> <expected ref>: the id the archive gave that ref
 NEW_ID="$(docker image inspect --format '{{.Id}}' "$IMAGE")" || fail "$IMAGE is not on this host after loading it. The installation still runs."
 NEW_PAGES_ID=""
 [ -z "$PAGES_IMAGE" ] || NEW_PAGES_ID="$(docker image inspect --format '{{.Id}}' "$PAGES_IMAGE")" || fail "$PAGES_IMAGE is not on this host after loading it. The installation still runs."
-record newImages "{\"console\": {\"ref\": \"$IMAGE\", \"id\": \"$NEW_ID\"}, \"pages\": $( [ -n "$PAGES_IMAGE" ] && printf '{"ref": "%s", "id": "%s"}' "$PAGES_IMAGE" "$NEW_PAGES_ID" || printf null)}"
+PAGES_RECORD=null
+[ -z "$PAGES_IMAGE" ] || PAGES_RECORD="$(printf '{"ref": "%s", "id": "%s"}' "$PAGES_IMAGE" "$NEW_PAGES_ID")"
+record newImages "{\"console\": {\"ref\": \"$IMAGE\", \"id\": \"$NEW_ID\"}, \"pages\": $PAGES_RECORD}"
 
 # The migrations of the new image must extend, in order, the ones the database has applied: the same ones first, then new.
 log "checking the migrations of the new image"
