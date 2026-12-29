@@ -636,6 +636,10 @@ class UpgradePlanTest(unittest.TestCase):
         self.assertEqual(plan["manifest"]["consoleImage"], "ravi-console:b")
         self.assertEqual(plan["manifest"]["organization"], json.loads((self.root / "installed.json").read_text())["organization"])
 
+    def test_an_installation_without_logs_like_one_put_back_from_a_backup_is_not_refused(self):
+        shutil.rmtree(self.root / "logs")
+        self.assertEqual(self.plan(self.root)["differences"], [])
+
     def test_a_job_whose_route_changed_is_refused(self):
         manifest_path = next(self.source.glob("modules/*/module.json"))
         for path in self.source.glob("modules/*/module.json"):

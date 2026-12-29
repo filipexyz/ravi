@@ -357,6 +357,7 @@ test -z "$(docker ps -q --filter label=com.docker.compose.project=ravi-standalon
 mv "$ROOT" "$ROOT.failed-upgrade-$(basename "$A")"
 install -d -m 0700 "$ROOT"
 tar --numeric-owner --same-owner -xzpf "$A/backup.tar.gz" -C "$ROOT" --anchored --exclude=backup.json
+install -d -m 0700 "$ROOT/logs"
 
 # 4. Every reference names again the image its service ran before the upgrade. Only Postgres starts, and every authority
 #    document gets an epoch above what a Ravi daemon may hold.

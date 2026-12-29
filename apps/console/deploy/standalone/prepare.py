@@ -731,7 +731,8 @@ def upgrade_plan(root: Path, scratch: Path, source_root: Path, console_image: st
             tls_run=tls_run, pages_domain=pages_domain, pages_image=pages_image)
     for path in sorted(scratch.rglob("*")):
         rel = path.relative_to(scratch).as_posix()
-        if rel in ("compose.json", "installation.json") or rel.startswith(("logs/", "data/")) and path.is_file():
+        # logs/ holds only what install.sh wrote; a backup leaves it out, so an installation put back from one has none.
+        if rel in ("compose.json", "installation.json", "logs") or rel.startswith("logs/") or rel.startswith("data/") and path.is_file():
             continue
         target = root / rel
         if not target.exists() or target.is_symlink():
