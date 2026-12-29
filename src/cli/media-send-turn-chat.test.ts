@@ -166,6 +166,43 @@ describe("media send from a contact's turn", () => {
     expect(() => assertMediaTargetIsTurnChat({ chatId: OTHER_CHAT }, relay)).toThrow(CliExpectedError);
   });
 
+  it("refuses a send with no target when the turn recorded no chat, before any plan", () => {
+    const relay = turn(CONTACT_TURN);
+    relay.source = undefined;
+    (relay.context as unknown as { source?: unknown }).source = undefined;
+    const error = (() => {
+      try {
+        assertMediaTargetIsTurnChat({ channel: "whatsapp" }, relay);
+      } catch (caught) {
+        return caught as CliExpectedError;
+      }
+      return null;
+    })();
+    expect(error?.code).toBe(MEDIA_TARGET_NOT_TURN_CHAT);
+    expect(error?.details).toEqual({ field: "source" });
+  });
+
+  it("compares a fully resolved target without a thread (`null`) as no thread, not as the source's thread", () => {
+    expect(() =>
+      assertMediaTargetIsTurnChat(
+        { channel: "slack", accountId: "acct-a", chatId: "C-TURN", threadId: null },
+        turn(CONTACT_TURN),
+      ),
+    ).toThrow(CliExpectedError);
+    expect(() =>
+      assertMediaTargetIsTurnChat(
+        { channel: "slack", accountId: "acct-a", chatId: "C-TURN", threadId: "111.222" },
+        turn(CONTACT_TURN),
+      ),
+    ).not.toThrow();
+  });
+
+  it("compares the account literally: another case of the same name is refused (declared limit)", () => {
+    expect(() => assertMediaTargetIsTurnChat({ accountId: "ACCT-A", chatId: "C-TURN" }, turn(CONTACT_TURN))).toThrow(
+      CliExpectedError,
+    );
+  });
+
   it("refuses a sticker to another chat before the route is read", async () => {
     let routed = 0;
     const error = await refusal(() =>

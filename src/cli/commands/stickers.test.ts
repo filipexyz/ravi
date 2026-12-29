@@ -387,6 +387,28 @@ describe("stickers send from a contact's turn", () => {
   });
 });
 
+describe("stickers send in a contact's turn recorded in a thread", () => {
+  it("refuses a sticker whose event would carry no thread, before the dry-run plan and the emit", async () => {
+    seedSticker("wave");
+    (runtimeContext.source as Record<string, string>).threadId = "thread-1";
+    contactTurnInSourceChat();
+    let caught: unknown;
+    await captureConsole(async () => {
+      try {
+        await new StickerCommands().send("wave", undefined, undefined, undefined, undefined, true, true);
+      } catch (error) {
+        caught = error;
+      }
+    });
+    const error = caught as { code?: string; exitCode?: number; details?: Record<string, unknown> };
+    expect(error.code).toBe("MEDIA_TARGET_NOT_TURN_CHAT");
+    expect(error.exitCode).toBe(3);
+    expect(error.details).toEqual({ field: "thread" });
+    expect(emittedEvents).toHaveLength(0);
+    expect(nativeStickerCalls).toHaveLength(0);
+  });
+});
+
 describe("stickers contract", () => {
   it("send without --execute is a dry-run: exit 3 and NO NATS emit", async () => {
     const label = "PRIVATE_LABEL_8K2R";

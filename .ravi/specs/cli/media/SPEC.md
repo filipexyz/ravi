@@ -95,8 +95,8 @@ live channel (WhatsApp/Slack) and cannot be unsent.
    `--thread-id` over the command's source) with the chat recorded on the
    turn's context (the channel by its canonical id, so `whatsapp-baileys` and
    `whatsapp` are the same). In a held turn, a target whose channel, account,
-   chat or thread differs from that chat (or any target when the turn recorded no chat
-   of its own) MUST be refused with `MEDIA_TARGET_NOT_TURN_CHAT`, exit 3, and
+   chat or thread differs from that chat (or any send, with or without a
+   target, when the turn recorded no chat of its own) MUST be refused with `MEDIA_TARGET_NOT_TURN_CHAT`, exit 3, and
    the refusal's `field` (`channel`, `account`, `to`, `thread`, `source`).
    The check sits before routing, staging for transport and sending the file:
    `sendMediaWithOmniCli` (used by `media send`, `image ... --send` and
@@ -106,7 +106,8 @@ live channel (WhatsApp/Slack) and cannot be unsent.
    happens before and is not covered. `stickers send` resolves its target
    first: an explicit target, else the command's own source, else `--session`;
    with a source present `--session` is not read, and the resolved target is
-   what is compared. The words are fixed local copy
+   what is compared, thread included: the sticker event carries only the
+   resolved target's thread, so a target without one compares as no thread. The words are fixed local copy
    (`src/cli/media-target-copy.ts`), in Portuguese, and echo no identifier,
    file name or caption; the remote gateway projects the same message and
    action for this code instead of the generic policy line, and for `source`
@@ -115,6 +116,8 @@ live channel (WhatsApp/Slack) and cannot be unsent.
    behind keep the previous target and delivery rules, subject to each channel.
    Target spellings other than an exact chat id (an alias, a contact name, an
    empty value, a different case or padding) are not exercised by the tests.
+   The account compares literally: an account name the channel would resolve
+   case-insensitively (`RAVI-SLACK` for `ravi-slack`) is refused, not sent.
 
 ## Write classification (brake decision per op)
 

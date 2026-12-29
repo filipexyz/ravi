@@ -35,7 +35,8 @@ export interface MediaTargetCandidate {
   channel?: string;
   accountId?: string;
   chatId?: string;
-  threadId?: string;
+  /** `null` = the sender delivers no thread (the target it will use was fully resolved by the caller). */
+  threadId?: string | null;
 }
 
 function present(value: string | undefined): value is string {
@@ -65,10 +66,16 @@ export function mediaTargetMismatch(
   const channel = present(candidate.channel) ? candidate.channel.trim() : commandSource?.channel;
   const accountId = present(candidate.accountId) ? candidate.accountId.trim() : commandSource?.accountId;
   const chatId = present(candidate.chatId) ? candidate.chatId.trim() : commandSource?.chatId;
-  const threadId = present(candidate.threadId) ? candidate.threadId.trim() : commandSource?.threadId;
+  const threadId =
+    candidate.threadId === null
+      ? undefined
+      : present(candidate.threadId)
+        ? candidate.threadId.trim()
+        : commandSource?.threadId;
+  // A held turn with no recorded chat has nothing a send could stay in: refused before any plan is shown.
+  if (!turnChat) return "source";
   // No chat and no account resolved: this check has nothing to compare; the sender's own rules decide, as before.
   if (!present(chatId) && !present(accountId)) return null;
-  if (!turnChat) return "source";
   // Channel names compare by their canonical id (`whatsapp-baileys` and `whatsapp` are the same channel).
   if (present(channel) && canonicalChannelId(channel) !== canonicalChannelId(turnChat.channel)) return "channel";
   if (present(accountId) && accountId !== turnChat.accountId && accountId !== turnChat.instanceId) return "account";
