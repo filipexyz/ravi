@@ -8,11 +8,14 @@ import type { TextTurnReport } from "../usage";
 import {
   applyConfirmation,
   askRavi,
+  askRaviForTurn,
   beginTurn,
+  checkRaviForTurn,
   checkRaviReply,
   finishTurn,
   parseBlocks,
   postRaviFollowUp,
+  RAVI_TURN_PENDING_BODY,
   requestConfirmation,
   runModelRound,
   runToolCall,
@@ -272,5 +275,79 @@ describe("Page chat agent turn", () => {
     expect((await t.store.getMessage(t.reply.id))?.status).toBe("failed");
     expect((await t.store.getMessage(t.reply.id))?.body).toContain("Não consegui responder");
     expect(t.usage[0]?.status).toBe("failed");
+  });
+});
+
+describe("Page chat turn answered by the installation's Ravi", () => {
+  function capture(t: Awaited<ReturnType<typeof setup>>) {
+    const sent: Array<Parameters<NonNullable<TurnDeps["askRavi"]>["createRequest"]>[0]> = [];
+    t.deps.askRavi = {
+      createRequest: async (input) => {
+        sent.push(input);
+        t.requests.set("req-r", { status: "pending", reply: null, failureReason: null });
+        return "req-r";
+      },
+      readRequest: async (id) => t.requests.get(id) ?? null,
+    };
+    return sent;
+  }
+
+  test("sends the question and the earlier messages to the site's agent, with no model call", async () => {
+    const t = await setup();
+    const sent = capture(t);
+    const asked = await askRaviForTurn(t.turn.id, t.deps);
+    expect(asked).toEqual({ ok: true, requestId: "req-r" });
+    expect(t.modelCalls).toHaveLength(0);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({
+      organizationId: site.organizationId,
+      projectId: site.projectId,
+      fromUserId: SPEAKER,
+      toInstallationId: "99999999-9999-4999-8999-999999999999",
+      toAgentId: "main",
+    });
+    expect(sent[0]?.message).toContain("Quantos pedidos abertos?");
+    expect(sent[0]?.message).toContain("Mensagem de Ana");
+    expect(sent[0]?.message.length).toBeLessThanOrEqual(8_000);
+  });
+
+  test("the answer replaces the reply's text", async () => {
+    const t = await setup();
+    capture(t);
+    await askRaviForTurn(t.turn.id, t.deps);
+    expect(await checkRaviForTurn(t.turn.id, "req-r", false, t.deps)).toEqual({ state: "waiting" });
+    t.requests.set("req-r", { status: "answered", reply: "São 12 pedidos.", failureReason: null });
+    expect(await checkRaviForTurn(t.turn.id, "req-r", false, t.deps)).toEqual({ state: "answered" });
+    expect((await t.store.getMessage(t.reply.id))?.body).toBe("São 12 pedidos.");
+    expect(t.events.some((event) => event.type === "message.updated")).toBe(true);
+  });
+
+  test("a failed request writes the reason and a slow one says the answer will come", async () => {
+    const failed = await setup();
+    capture(failed);
+    await askRaviForTurn(failed.turn.id, failed.deps);
+    failed.requests.set("req-r", { status: "failed", reply: null, failureReason: "sem credencial" });
+    expect(await checkRaviForTurn(failed.turn.id, "req-r", false, failed.deps)).toEqual({ state: "failed" });
+    expect((await failed.store.getMessage(failed.reply.id))?.body).toContain("sem credencial");
+
+    const slow = await setup();
+    capture(slow);
+    await askRaviForTurn(slow.turn.id, slow.deps);
+    expect(await checkRaviForTurn(slow.turn.id, "req-r", true, slow.deps)).toEqual({ state: "pending" });
+    expect((await slow.store.getMessage(slow.reply.id))?.body).toBe(RAVI_TURN_PENDING_BODY);
+  });
+
+  test("a member removed since, or an agent that takes no requests, gets a visible refusal and no request", async () => {
+    const removed = await setup();
+    const sentRemoved = capture(removed);
+    removed.deps.speakerRole = async () => null;
+    expect(await askRaviForTurn(removed.turn.id, removed.deps)).toEqual({ ok: false });
+    expect(sentRemoved).toHaveLength(0);
+    expect((await removed.store.getMessage(removed.reply.id))?.body).toContain("não pode responder");
+
+    const closed = await setup();
+    closed.deps.askRavi = { createRequest: async () => null, readRequest: async () => null };
+    expect(await askRaviForTurn(closed.turn.id, closed.deps)).toEqual({ ok: false });
+    expect((await closed.store.getMessage(closed.reply.id))?.body).toContain("não está recebendo pedidos");
   });
 });

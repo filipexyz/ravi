@@ -15,7 +15,7 @@ import {
   verifyPagesSessionForSite,
 } from "@/server/console/pages/auth";
 import { parsePageChatSiteSettings, type PageChatSiteSettings } from "@/server/console/pages/chat/site-settings";
-import { requirePageChatEngine } from "../chat/engine";
+import { requirePageChatRooms } from "../chat/engine";
 import { PAGE_CHAT_FEATURE_KEY } from "@/server/console/pages/chat/usage";
 import { matchPageRoute, validateRoutePath } from "@/server/console/pages/policy";
 import {
@@ -63,7 +63,7 @@ export type ChatAccessDeps = {
 
 /** Resolves the site and its chat settings; refuses when the text chat is off. */
 export async function resolveChatSite(host: string, deps: ChatAccessDeps = {}): Promise<ChatSiteContext> {
-  requirePageChatEngine();
+  requirePageChatRooms();
   const normalized = normalizeHostname(host);
   if (!normalized) throw new ConsoleApiError(400, { error: "payload_invalid" });
   const repository = deps.routeRepository ?? pagesRouteResolveRepositoryForDb();

@@ -8,7 +8,7 @@ import { after } from "next/server";
 
 import { ConsoleApiError } from "@/server/console/api-error";
 import { parsePageChatSiteSettings } from "@/server/console/pages/chat/site-settings";
-import { pageChatEngineEnabled, requirePageChatEngine } from "../chat/engine";
+import { pageChatAnswersWithRavi, pageChatEngineEnabled, requirePageChatEngine, requirePageChatRooms } from "../chat/engine";
 import { findLibrarySource } from "@/server/console/pages/kit/service";
 import { effectiveCompiledTheme } from "@/server/console/widgets/live-theme";
 import { db, schema } from "@/server/db";
@@ -94,7 +94,7 @@ function parse<T>(schemaLike: { safeParse(value: unknown): { success: true; data
 }
 
 export async function openChatRoom(body: unknown, requestId: string, deps: ChatServiceDeps = {}) {
-  requirePageChatEngine();
+  requirePageChatRooms();
   const input = parse(openRoomBodySchema, body);
   const store = storeOf(deps);
   const { site, settings } = await resolveChatSite(input.host, deps);
@@ -135,7 +135,7 @@ export async function openChatRoom(body: unknown, requestId: string, deps: ChatS
 }
 
 export async function sendChatMessage(body: unknown, requestId: string, deps: ChatServiceDeps = {}) {
-  requirePageChatEngine();
+  requirePageChatRooms();
   const input = parse(sendMessageBodySchema, body);
   const store = storeOf(deps);
   const { room, viewer, context } = await authorizeRoom({ ...input, requestId }, store, deps);
@@ -247,7 +247,30 @@ export async function sendChatMessage(body: unknown, requestId: string, deps: Ch
     return { message: toChatMessage(message), turn: null };
   }
 
-  const model = pageChatTextModel(context.settings.textModel);
+  // With the Console model off, the installation's Ravi agent answers (RAVI_PAGES_RAVI_CHAT_ENABLED).
+  const answersWithRavi = pageChatAnswersWithRavi();
+  if (answersWithRavi && !context.settings.raviAgent) {
+    const notice = await store.insertMessage({
+      room,
+      authorType: "system",
+      authorUserId: null,
+      authorName: "Ravi",
+      authorRole: null,
+      body: `O ${assistantName} ainda não tem um agente da organização ligado a esta página.`,
+      parts: [],
+      status: "complete",
+      source: "text",
+      clientMessageId: null,
+      anchor: null,
+      turnId: null,
+    });
+    await publish({ host, roomId: room.id, events: [{ type: "message.created", message: toChatMessage(notice.message) }] });
+    return { message: toChatMessage(message), turn: null };
+  }
+
+  const model = answersWithRavi && context.settings.raviAgent
+    ? `ravi:${context.settings.raviAgent.agentId}`
+    : pageChatTextModel(context.settings.textModel);
   const turn = await store.insertTurn({
     roomId: room.id,
     organizationId: room.organizationId,
@@ -287,7 +310,7 @@ export async function sendChatMessage(body: unknown, requestId: string, deps: Ch
   });
 
   try {
-    const runId = await (deps.startTurn ?? defaultStartTurn)(turn.id);
+    const runId = await (deps.startTurn ?? (answersWithRavi ? defaultStartRaviTurn : defaultStartTurn))(turn.id);
     if (runId) await store.updateTurn(turn.id, { runId });
   } catch (error) {
     console.error("Page chat turn could not start", { turnId: turn.id, error: error instanceof Error ? error.message : "error" });
@@ -548,6 +571,11 @@ function offeredAction(parts: ChatPart[], actionId: string) {
 async function defaultStartTurn(turnId: string) {
   const { startPageChatTurn } = await import("./agent/runner");
   return startPageChatTurn(turnId);
+}
+
+async function defaultStartRaviTurn(turnId: string) {
+  const { startPageChatRaviTurn } = await import("./agent/runner");
+  return startPageChatRaviTurn(turnId);
 }
 
 async function defaultResumeConfirmation(confirmationId: string, decision: "confirmed" | "cancelled") {

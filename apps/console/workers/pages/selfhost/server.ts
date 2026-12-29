@@ -48,6 +48,7 @@ export function startPagesServer() {
   const aiEnabled = setting("RAVI_PAGES_AI_ENABLED") === "1";
   const env: PagesWorkerEnv = {
     RAVI_PAGES_AI_ENABLED: aiEnabled ? "1" : "0",
+    RAVI_PAGES_RAVI_CHAT_ENABLED: setting("RAVI_PAGES_RAVI_CHAT_ENABLED") === "1" ? "1" : "0",
     RAVI_CONSOLE_API_URL: consoleUrl,
     RAVI_PAGES_CONTROL_TOKEN: setting("RAVI_PAGES_CONTROL_TOKEN", true),
     RAVI_PAGES_HOSTED_DOMAIN: setting("RAVI_PAGES_HOSTED_DOMAIN") ?? "ravi.page",

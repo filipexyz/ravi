@@ -12,7 +12,7 @@ import {
   type ChatRoomDurableObjectNamespace,
 } from "./chat-room";
 import { chatDockSnippet, containsRaviChatTag, replaceRaviChatTags } from "./chat-panel";
-import { pagesAiEnabled } from "./ai-policy";
+import { pagesAiEnabled, pagesTextChatEnabled } from "./ai-policy";
 import { consoleEndpoint } from "./console-endpoint";
 
 export { PageChatSession } from "./page-chat";
@@ -51,6 +51,8 @@ export interface PagesWorkerEnv {
   /** Isolated origin for the chat panel iframe (K10); unset = the page's own origin. */
   RAVI_PAGES_CHAT_ORIGIN?: string;
   RAVI_PAGES_AI_ENABLED?: string;
+  /** "1": the text chat is answered by the installation's Ravi agent (no Console model). */
+  RAVI_PAGES_RAVI_CHAT_ENABLED?: string;
 }
 
 type PageVisibility = "public" | "private" | "protected_link" | "password";
@@ -446,7 +448,7 @@ export default {
     }
 
     if (isChatRoomPath(url.pathname, reservedPrefix)) {
-      if (!pagesAiEnabled(env)) return Response.json({ error: "page_chat_engine_disabled" }, { status: 503, headers: { "cache-control": "private, no-store" } });
+      if (!pagesTextChatEnabled(env)) return Response.json({ error: "page_chat_engine_disabled" }, { status: 503, headers: { "cache-control": "private, no-store" } });
       const chatRoomResponse = await handleChatRoomRequest({
         request,
         env,
@@ -2960,7 +2962,7 @@ function injectPageChatRoom(
   const chatOrigin = parsedChatOrigin(env)?.origin ?? null;
   const chatPath = "/_ravi/chat";
   const replaced = replaceRaviChatTags(html, {
-    excluded: !pagesAiEnabled(env),
+    excluded: !pagesTextChatEnabled(env),
     enabled,
     path: url.pathname,
     chatPath,
@@ -2973,7 +2975,7 @@ function injectPageChatRoom(
   const dock = chatDockSnippet({
     chatPath,
     chatOrigin,
-    voiceUrl: "/_ravi/page-chat",
+    voiceUrl: pagesAiEnabled(env) ? "/_ravi/page-chat" : null,
     peekUnread: Boolean(resolved.toolbar?.enabled),
     barId: resolved.toolbar?.enabled ? "ravi-pages-toolbar" : null,
   });
@@ -3435,7 +3437,7 @@ function pagesToolbarSnippet(env: PagesWorkerEnv, resolved: ResolveOkResponse) {
     releasesUrl: "/_ravi/operator/releases",
     visibilityUrl: "/_ravi/operator/visibility",
     pageChatUrl: pagesAiEnabled(env) && toolbar.pageChat?.enabled ? "/_ravi/page-chat" : null,
-    chatUrl: pagesAiEnabled(env) && toolbar.pageChat?.enabled ? "/_ravi/chat" : null,
+    chatUrl: pagesTextChatEnabled(env) && toolbar.pageChat?.enabled ? "/_ravi/chat" : null,
     visibility: toolbar.effectiveVisibility ?? resolvedVisibility(resolved),
     release: toolbar.releaseNumber ?? resolved.release?.number ?? null,
     version: toolbar.artifactVersionNumber ?? resolved.artifact?.versionNumber ?? null,

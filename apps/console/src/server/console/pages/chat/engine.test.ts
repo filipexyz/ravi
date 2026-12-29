@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { pageChatEngineEnabled } from "./engine";
+import { pageChatAnswersWithRavi, pageChatEngineEnabled, pageChatRaviChatEnabled, pageChatRoomsEnabled } from "./engine";
 import { resolveConsoleFeatureAccess } from "../../feature-access";
 import { authorizePageChatSession } from "./session";
 import { updatePageChatSettingsFromCli } from "./cli";
@@ -71,5 +71,22 @@ describe("installation excludes Pages AI without provider, store, dispatch or ef
     ]) await expect(action()).rejects.toThrow("page_chat_engine_disabled");
     expect(await postRaviFollowUp("old", "request", forbidden)).toEqual({ done: true });
     await finishTurn("old", "failed", "disabled", forbidden);
+  });
+});
+
+describe("text rooms answered by the installation's Ravi", () => {
+  test("only an explicit 1 turns the Ravi chat on; it never turns the Console model on", () => {
+    expect(pageChatRaviChatEnabled({})).toBe(false);
+    for (const flag of ["0", "", "true", "yes"]) expect(pageChatRaviChatEnabled({ RAVI_PAGES_RAVI_CHAT_ENABLED: flag })).toBe(false);
+    const standalone = { RAVI_AUTH_MODE: "oidc", RAVI_PAGES_AI_ENABLED: "0", RAVI_PAGES_RAVI_CHAT_ENABLED: "1" };
+    expect(pageChatEngineEnabled(standalone)).toBe(false);
+    expect(pageChatRoomsEnabled(standalone)).toBe(true);
+    expect(pageChatAnswersWithRavi(standalone)).toBe(true);
+  });
+  test("with the Console model on, turns stay model turns", () => {
+    const both = { RAVI_PAGES_AI_ENABLED: "1", RAVI_PAGES_RAVI_CHAT_ENABLED: "1" };
+    expect(pageChatRoomsEnabled(both)).toBe(true);
+    expect(pageChatAnswersWithRavi(both)).toBe(false);
+    expect(pageChatRoomsEnabled({ RAVI_PAGES_AI_ENABLED: "0" })).toBe(false);
   });
 });

@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 
 import { ConsoleApiError } from "@/server/console/api-error";
-import { pageChatEngineEnabled } from "../chat/engine";
+import { pageChatRoomsEnabled } from "../chat/engine";
 import { authorizePagesResolveRequest, getPagesResolveControlToken } from "@/server/console/pages/resolve";
 import { isRateLimited, rateLimitKey } from "@/server/security/rate-limit";
 
@@ -14,7 +14,7 @@ export type ChatRoomHandler = (body: unknown, requestId: string) => Promise<unkn
 
 export async function handleChatRoomRequest(request: Request, handler: ChatRoomHandler) {
   const requestId = request.headers.get("x-request-id") ?? randomUUID();
-  if (!pageChatEngineEnabled()) return json({ error: "page_chat_engine_disabled" }, 503, requestId);
+  if (!pageChatRoomsEnabled()) return json({ error: "page_chat_engine_disabled" }, 503, requestId);
   const token = getPagesResolveControlToken();
   if (!token) {
     console.error("Page chat rooms are missing RAVI_PAGES_CONTROL_TOKEN", { requestId });

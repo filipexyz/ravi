@@ -330,3 +330,57 @@ describe("Page chat rooms", () => {
     expect(await mirrorPageCommentIntoRoom({ host: HOST, path: "/", comment }, harness({ settings: { text: false } }).deps)).toBeNull();
   });
 });
+
+describe("Page chat rooms answered by the installation's Ravi", () => {
+  const saved = { ai: process.env.RAVI_PAGES_AI_ENABLED, ravi: process.env.RAVI_PAGES_RAVI_CHAT_ENABLED };
+  function restore() {
+    if (saved.ai === undefined) delete process.env.RAVI_PAGES_AI_ENABLED;
+    else process.env.RAVI_PAGES_AI_ENABLED = saved.ai;
+    if (saved.ravi === undefined) delete process.env.RAVI_PAGES_RAVI_CHAT_ENABLED;
+    else process.env.RAVI_PAGES_RAVI_CHAT_ENABLED = saved.ravi;
+  }
+  const agent = { installationId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd", agentId: "financas" };
+
+  test("with the Console model off, a message starts a turn for the site's agent", async () => {
+    process.env.RAVI_PAGES_AI_ENABLED = "0";
+    process.env.RAVI_PAGES_RAVI_CHAT_ENABLED = "1";
+    try {
+      const h = harness({ settings: { raviAgent: agent } });
+      const room = await open(h, "session-ana", "private");
+      const sent = await send(h, "session-ana", room.room.id, "Qual o saldo de hoje?");
+      expect(sent.turn?.status).toBe("queued");
+      expect(h.started).toHaveLength(1);
+      const turn = await h.store.getTurn(h.started[0]!);
+      expect(turn?.model).toBe("ravi:financas");
+    } finally {
+      restore();
+    }
+  });
+
+  test("a site without an agent gets a notice and no turn", async () => {
+    process.env.RAVI_PAGES_AI_ENABLED = "0";
+    process.env.RAVI_PAGES_RAVI_CHAT_ENABLED = "1";
+    try {
+      const h = harness();
+      const room = await open(h, "session-ana", "private");
+      const sent = await send(h, "session-ana", room.room.id, "Qual o saldo de hoje?");
+      expect(sent.turn).toBeNull();
+      expect(h.started).toHaveLength(0);
+      const notice = h.events.find((event) => event.type === "message.created" && event.message.author.type === "system");
+      expect(notice).toBeDefined();
+    } finally {
+      restore();
+    }
+  });
+
+  test("with both off the rooms stay closed", async () => {
+    process.env.RAVI_PAGES_AI_ENABLED = "0";
+    delete process.env.RAVI_PAGES_RAVI_CHAT_ENABLED;
+    try {
+      const h = harness({ settings: { raviAgent: agent } });
+      await expectError(open(h, "session-ana", "private"), "page_chat_engine_disabled");
+    } finally {
+      restore();
+    }
+  });
+});

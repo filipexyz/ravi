@@ -8,7 +8,7 @@ import type {
 } from "@/features/console/types";
 import { ConsoleApiError } from "@/server/console/api-error";
 import { featureAction, listRoles, roleAllows, type MemberRole } from "@/server/console/authorization";
-import { pageChatEngineEnabled } from "./pages/chat/engine";
+import { pageChatRoomsEnabled } from "./pages/chat/engine";
 import { entitlementsService, type EntitlementRecord } from "./entitlements";
 import type { ConsoleWorkspace } from "./workspace";
 
@@ -390,7 +390,7 @@ function resolveFeature({
   // Who may use a feature is the action `<feature key>.access` of the role (seeded from the old role lists, 0074).
   const action = featureAction(definition.key);
   const authorized = action !== null && roleAllows(role, action);
-  const installationDisabled = definition.key === "console.pages.chat" && !pageChatEngineEnabled();
+  const installationDisabled = definition.key === "console.pages.chat" && !pageChatRoomsEnabled();
   if (installationDisabled) {
     available = false;
     source = "disabled";

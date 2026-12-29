@@ -35,7 +35,7 @@ import { chatRoomStoreForDb, type ChatMessageRecord, type ChatRoomRecord, type C
 import { raviUiBlockSchema, type ChatPart, type ChatTurnStatus, type RaviUiBlock } from "../types";
 import { recordTextTurnUsage, type TextTurnReport } from "../usage";
 import { buildSystemPrompt, historyToModelMessages, type PromptPerson } from "./prompt";
-import { pageChatEngineEnabled, requirePageChatEngine } from "../../chat/engine";
+import { pageChatRoomsEnabled, requirePageChatEngine, requirePageChatRooms } from "../../chat/engine";
 
 /** Model calls one turn may make before it must answer. */
 export const TURN_MAX_ROUNDS = 8;
@@ -136,7 +136,7 @@ type TurnContext = {
 
 /** Marks the turn running. False when it already finished (a replayed start). */
 export async function beginTurn(turnId: string, deps: TurnDeps = {}): Promise<{ ok: boolean }> {
-  if (!pageChatEngineEnabled()) return { ok: false };
+  if (!pageChatRoomsEnabled()) return { ok: false };
   const store = deps.store ?? chatRoomStoreForDb();
   const turn = await store.getTurn(turnId);
   if (!turn || turn.status === "complete" || turn.status === "failed") return { ok: false };
@@ -442,7 +442,7 @@ export async function checkRaviReply(
 
 /** Posts a late answer from the installation's Ravi into the room. True when there is nothing more to wait for. */
 export async function postRaviFollowUp(turnId: string, requestId: string, deps: TurnDeps = {}): Promise<{ done: boolean }> {
-  if (!pageChatEngineEnabled()) return { done: true };
+  if (!pageChatRoomsEnabled()) return { done: true };
   const store = deps.store ?? chatRoomStoreForDb();
   const request = await (deps.askRavi ?? defaultAskRavi).readRequest(requestId);
   if (!request) return { done: true };
@@ -476,10 +476,104 @@ export async function postRaviFollowUp(turnId: string, requestId: string, deps: 
   return { done: true };
 }
 
+// ---------------------------------------------------------------------------
+// Turns answered by the installation's Ravi (RAVI_PAGES_RAVI_CHAT_ENABLED)
+
+/** Room messages sent along with the question so the agent sees the conversation. */
+export const RAVI_TURN_HISTORY_MESSAGES = 10;
+/** Longest stretch of one earlier message in the request. */
+const RAVI_TURN_HISTORY_MESSAGE_MAX = 600;
+/** Longest question taken from the person's message. */
+const RAVI_TURN_QUESTION_MAX = 4_000;
+/** What the reply shows while the agent works. */
+export const RAVI_TURN_PENDING_BODY = "Ainda estou trabalhando nisso. A resposta aparece aqui quando ficar pronta.";
+
+/**
+ * Sends the person's message straight to the site's installation agent as a
+ * Library agent request: no model runs in the Console. Fails the turn with a
+ * visible reply when the agent cannot be asked.
+ */
+export async function askRaviForTurn(turnId: string, deps: TurnDeps = {}): Promise<{ ok: boolean; requestId?: string }> {
+  requirePageChatRooms();
+  const store = deps.store ?? chatRoomStoreForDb();
+  const context = await loadTurnContext(turnId, deps);
+  const agent = context.settings.raviAgent;
+  const trigger = context.turn.triggerMessageId ? await store.getMessage(context.turn.triggerMessageId) : null;
+  const question = (trigger?.body ?? "").trim().slice(0, RAVI_TURN_QUESTION_MAX);
+  if (!agent || context.actor.kind !== "member" || !context.actor.orgRole || !question) {
+    await writeRaviTurnReply(context, `O agente da organização não pode responder aqui agora.`, deps);
+    return { ok: false };
+  }
+  const earlier = (await store.listMessages(context.room.id, { beforeSeq: trigger?.seq ?? context.reply.seq, limit: RAVI_TURN_HISTORY_MESSAGES }))
+    .filter((message) => message.body.trim() && message.status !== "streaming" && message.authorType !== "system")
+    .map((message) => `${message.authorType === "agent" ? context.assistantName : message.authorName}: ${message.body.trim().slice(0, RAVI_TURN_HISTORY_MESSAGE_MAX)}`);
+  const message = [
+    `Mensagem de ${context.speaker.displayName} na conversa https://${context.site.defaultHostname}${context.room.path}:`,
+    "",
+    question,
+    ...(earlier.length ? ["", "Mensagens anteriores desta conversa, da mais antiga para a mais nova:", ...earlier] : []),
+    "",
+    "Responda em texto. A resposta aparece na conversa para quem estiver nela.",
+  ].join("\n").slice(0, 8_000);
+  const requestId = await (deps.askRavi ?? defaultAskRavi).createRequest({
+    organizationId: context.turn.organizationId,
+    projectId: context.turn.projectId,
+    fromUserId: context.turn.speakerUserId,
+    toInstallationId: agent.installationId,
+    toAgentId: agent.agentId,
+    message,
+    expiresAt: new Date(now(deps).getTime() + ASK_RAVI_TTL_MS),
+  });
+  if (!requestId) {
+    await writeRaviTurnReply(context, `O agente da organização não está recebendo pedidos agora.`, deps);
+    return { ok: false };
+  }
+  return { ok: true, requestId };
+}
+
+/**
+ * Reads the request and writes the agent's answer into the turn's reply.
+ * `pending` on the last quick check leaves a visible "still working" reply;
+ * the late answer then comes through the follow-up workflow.
+ */
+export async function checkRaviForTurn(
+  turnId: string,
+  requestId: string,
+  last: boolean,
+  deps: TurnDeps = {},
+): Promise<{ state: "answered" | "failed" | "waiting" | "pending" }> {
+  requirePageChatRooms();
+  const request = await (deps.askRavi ?? defaultAskRavi).readRequest(requestId);
+  const context = await loadTurnContext(turnId, deps);
+  if (request?.status === "answered") {
+    await writeRaviTurnReply(context, (request.reply ?? "").trim() || "…", deps);
+    return { state: "answered" };
+  }
+  if (!request || request.status === "failed" || request.status === "expired" || request.status === "cancelled") {
+    const reason = request?.status === "failed" ? (request.failureReason ?? "falhou") : request ? "o prazo acabou" : "o pedido sumiu";
+    await writeRaviTurnReply(context, `O agente da organização não conseguiu responder (${reason}).`, deps);
+    return { state: "failed" };
+  }
+  if (!last) return { state: "waiting" };
+  await writeRaviTurnReply(context, RAVI_TURN_PENDING_BODY, deps);
+  return { state: "pending" };
+}
+
+async function writeRaviTurnReply(context: TurnContext, body: string, deps: TurnDeps) {
+  const store = deps.store ?? chatRoomStoreForDb();
+  const updated = await store.updateMessage(context.reply.id, { body });
+  if (!updated) return;
+  await (deps.publish ?? publishRoomEvents)({
+    host: context.site.defaultHostname,
+    roomId: context.room.id,
+    events: [{ type: "message.updated", message: toChatMessage(updated) }],
+  });
+}
+
 /** Closes the turn: final reply status, room event, usage row. */
 export async function finishTurn(turnId: string, outcome: "complete" | "failed", error: string | null = null, deps: TurnDeps = {}): Promise<void> {
   // A stale workflow must not mutate preserved chat history after exclusion.
-  if (!pageChatEngineEnabled()) return;
+  if (!pageChatRoomsEnabled()) return;
   const store = deps.store ?? chatRoomStoreForDb();
   const turn = await store.getTurn(turnId);
   if (!turn || turn.status === "complete" || turn.status === "failed") return;

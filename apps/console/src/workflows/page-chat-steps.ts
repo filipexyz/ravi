@@ -66,3 +66,15 @@ export async function finishTurnStep(turnId: string, outcome: "complete" | "fail
   const { finishTurn } = await import("@/server/console/pages/chat-rooms/agent/turn");
   await finishTurn(turnId, outcome, error);
 }
+
+export async function askRaviForTurnStep(turnId: string) {
+  "use step";
+  const { askRaviForTurn } = await import("@/server/console/pages/chat-rooms/agent/turn");
+  return askRaviForTurn(turnId);
+}
+
+export async function checkRaviForTurnStep(turnId: string, requestId: string, last: boolean) {
+  "use step";
+  const { checkRaviForTurn } = await import("@/server/console/pages/chat-rooms/agent/turn");
+  return checkRaviForTurn(turnId, requestId, last);
+}

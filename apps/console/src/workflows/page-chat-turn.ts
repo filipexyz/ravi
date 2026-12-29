@@ -7,8 +7,10 @@ import { defineHook, sleep } from "workflow";
 
 import {
   applyConfirmationStep,
+  askRaviForTurnStep,
   askRaviStep,
   beginTurnStep,
+  checkRaviForTurnStep,
   checkRaviStep,
   finishTurnStep,
   modelRoundStep,
@@ -83,4 +85,47 @@ export async function pageChatRaviFollowUpWorkflow(turnId: string, requestId: st
     if (result.done) return { status: "posted" as const };
   }
   return { status: "gave_up" as const };
+}
+
+/** Quick checks for a turn the installation's Ravi answers: about every 3 s for the first minute, then every 10 s for four more. */
+const RAVI_TURN_WAITS: ReadonlyArray<"3s" | "10s"> = [...Array<"3s">(20).fill("3s"), ...Array<"10s">(24).fill("10s")];
+
+/**
+ * A text turn answered by the installation's Ravi agent (no Console model):
+ * asks it through a Library agent request, writes its answer into the reply,
+ * and hands a slow answer to the follow-up workflow so the room is not held.
+ */
+export async function pageChatRaviTurnWorkflow(turnId: string) {
+  "use workflow";
+  const begun = await beginTurnStep(turnId);
+  if (!begun.ok) return { status: "skipped" as const };
+  try {
+    const asked = await askRaviForTurnStep(turnId);
+    if (!asked.ok || !asked.requestId) {
+      await finishTurnStep(turnId, "failed", "ravi_unavailable");
+      return { status: "failed" as const };
+    }
+    for (let check = 0; check < RAVI_TURN_WAITS.length; check += 1) {
+      await sleep(RAVI_TURN_WAITS[check] ?? "10s");
+      const result = await checkRaviForTurnStep(turnId, asked.requestId, check === RAVI_TURN_WAITS.length - 1);
+      if (result.state === "answered") {
+        await finishTurnStep(turnId, "complete", null);
+        return { status: "complete" as const };
+      }
+      if (result.state === "failed") {
+        await finishTurnStep(turnId, "failed", "ravi_failed");
+        return { status: "failed" as const };
+      }
+      if (result.state === "pending") {
+        await startRaviFollowUpStep(turnId, asked.requestId);
+        await finishTurnStep(turnId, "complete", null);
+        return { status: "pending" as const };
+      }
+    }
+    await finishTurnStep(turnId, "complete", null);
+    return { status: "complete" as const };
+  } catch (error) {
+    await finishTurnStep(turnId, "failed", error instanceof Error ? error.message.slice(0, 300) : "turn_failed");
+    return { status: "failed" as const };
+  }
 }
