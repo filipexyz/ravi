@@ -933,6 +933,9 @@ describe("a held Codex turn without shell takes nothing out of the sandbox", () 
   beforeEach(async () => {
     stateDir = await createIsolatedRaviState("ravi-native-escalation-");
     dbCreateAgent({ id: "native-escalation", cwd: stateDir });
+    getOrCreateSession("agent:native-escalation:main", "native-escalation", stateDir, {
+      name: "native-escalation-main",
+    });
   });
 
   afterEach(async () => {
