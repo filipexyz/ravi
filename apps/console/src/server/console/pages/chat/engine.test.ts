@@ -83,6 +83,17 @@ describe("text rooms answered by the installation's Ravi", () => {
     expect(pageChatRoomsEnabled(standalone)).toBe(true);
     expect(pageChatAnswersWithRavi(standalone)).toBe(true);
   });
+  test("the site settings command works when only the Ravi chat is on, so a site can name its agent", async () => {
+    const previous = process.env.RAVI_PAGES_RAVI_CHAT_ENABLED;
+    process.env.RAVI_PAGES_RAVI_CHAT_ENABLED = "1";
+    try {
+      const deps = { resolveSite: async () => { throw new Error("site_lookup_reached"); } } as any;
+      await expect(updatePageChatSettingsFromCli({ body: {} } as any, deps)).rejects.toThrow("site_lookup_reached");
+    } finally {
+      if (previous === undefined) delete process.env.RAVI_PAGES_RAVI_CHAT_ENABLED;
+      else process.env.RAVI_PAGES_RAVI_CHAT_ENABLED = previous;
+    }
+  });
   test("with the Console model on, turns stay model turns", () => {
     const both = { RAVI_PAGES_AI_ENABLED: "1", RAVI_PAGES_RAVI_CHAT_ENABLED: "1" };
     expect(pageChatRoomsEnabled(both)).toBe(true);

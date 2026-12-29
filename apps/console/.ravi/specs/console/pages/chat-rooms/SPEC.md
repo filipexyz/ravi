@@ -124,7 +124,9 @@ The Worker side (routes, room Durable Object, panel) is `WORKER.md` in this fold
 22a. The installation capability `RAVI_PAGES_RAVI_CHAT_ENABLED=1` turns the
      text rooms on without the Console model: open, send, list, read and
      delete work, and the Pages Worker serves the text panel and
-     `<ravi-chat>`. Voice, comment mirroring and confirmations stay behind
+     `<ravi-chat>`, and the site settings command (`ravi pages chat set`)
+     works so a site can name its `raviAgent`. Voice, comment mirroring and
+     confirmations stay behind
      `RAVI_PAGES_AI_ENABLED` and remain off. The Worker hides the voice link
      when the model is off.
 22b. When the Console model is off and this capability is on, a text turn is

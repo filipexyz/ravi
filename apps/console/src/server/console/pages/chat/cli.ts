@@ -21,7 +21,7 @@ import {
   type PageChatSiteSettingsPatch,
 } from "./site-settings";
 import { PAGE_CHAT_FEATURE_KEY } from "./usage";
-import { requirePageChatEngine } from "./engine";
+import { requirePageChatRooms } from "./engine";
 import type { MemberRole } from "@/server/console/authorization";
 
 export const PAGE_CHAT_CLI_READ_SCOPES = ["console.projects.read"] as const;
@@ -94,7 +94,7 @@ export async function updatePageChatSettingsFromCli(
   },
   deps: PageChatCliDeps = {},
 ) {
-  requirePageChatEngine();
+  requirePageChatRooms();
   const patch = parsePageChatSiteSettingsPatch(input.body);
   const site = await (deps.resolveSite ?? resolveViewerAssertionCliSite)({ ...input, action: "write" });
   const settings = await (deps.updateSettings ?? updateSiteSettings)({
