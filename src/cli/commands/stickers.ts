@@ -27,6 +27,7 @@ import {
 } from "../../stickers/catalog.js";
 import { buildStickerSendEvent, type StickerSendTarget } from "../../stickers/send.js";
 import { sendStickerThroughNativeChannel } from "../media-send.js";
+import { assertMediaTargetIsTurnChat } from "../media-send-turn-chat.js";
 import { NativeMediaSendError } from "../media-send-native-error.js";
 
 function printJson(payload: unknown): void {
@@ -460,6 +461,8 @@ export class StickerCommands {
     }
 
     const target = resolveSendTarget({ channel, account, to, session });
+    // A person's turn sends a sticker only to its own chat (an explicit target or another session's chat is refused).
+    assertMediaTargetIsTurnChat(target);
     const eventPayload = buildStickerSendEvent(sticker, target);
 
     if (execute !== true) {

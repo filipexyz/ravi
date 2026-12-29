@@ -43,3 +43,13 @@
 - `bun test src/cli/commands/media-json.test.ts src/cli/media-send.test.ts src/cli/media-send-auth.test.ts src/cli/media-send-access.test.ts src/cli/omni-executable.test.ts src/cli/remote-gateway.test.ts src/omni-config.test.ts`
   SHOULD pass after any change to the media contract, Omni CLI auth wiring, or
   isolated remote projection.
+- In a contact's turn, `sendMediaWithOmniCli` with `--to` of another chat MUST
+  throw `MEDIA_TARGET_NOT_TURN_CHAT` (exit 3, `field: "to"`) with zero sends;
+  without a target it MUST send to the turn's own chat; with `--to` equal to the
+  turn's chat it MUST send; another `--account`, `--channel` or `--thread` MUST
+  be refused; a command source that differs from the chat recorded on the turn's
+  context MUST be refused; and `sendStickerThroughNativeChannel` to another chat
+  MUST be refused before the route is read. The owner's turn, an agent's own
+  turn and the operator with no runtime turn MUST send to any chat
+  (`src/cli/media-send-turn-chat.test.ts`). Removing the call at the top of
+  `sendMediaWithOmniCli` MUST fail the first case.

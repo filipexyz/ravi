@@ -84,6 +84,20 @@ live channel (WhatsApp/Slack) and cannot be unsent.
    it. When no binary is found the error MUST list every place searched; it MUST
    NOT say only "not found in PATH". An ENOENT after the binary was found MUST
    name the path and point at the interpreter, not claim the CLI is missing.
+9. In a turn a contact is behind, media MUST go only to that turn's own chat.
+   `assertMediaTargetIsTurnChat` (`src/cli/media-send-turn-chat.ts`) decides,
+   from the runtime's marks on the turn's context and never from text: a turn
+   confined to the session workspace, or one whose `actorPrincipal` or
+   `relayCallerContactId` names a contact other than the owner acting with
+   `ownerAuthority`, is held. In a held turn, a target whose channel, account,
+   chat or thread differs from the chat recorded on the turn's context (or any
+   target when the turn recorded no chat of its own) MUST be refused with
+   `MEDIA_TARGET_NOT_TURN_CHAT`, exit 3, before the file is routed, staged or
+   sent. `sendMediaWithOmniCli` (used by `media send`, `image ... --send` and
+   `audio ... --send`) and
+   `sendStickerThroughNativeChannel` call it first; the `media send` and
+   `stickers send` commands also call it before their dry-run. The operator's
+   own turn and a turn no person is behind are unchanged.
 
 ## Write classification (brake decision per op)
 
@@ -99,6 +113,7 @@ live channel (WhatsApp/Slack) and cannot be unsent.
 | delivery failure | `MEDIA_SEND_FAILED` (retryable) | 1 |
 | Omni 401 / invalid API key | `OMNI_AUTH_FAILED` (not retryable) + config-divergence suggestedAction | 1 |
 | braked send without `--execute` | `WRITE_REQUIRES_EXECUTE` + plan | 3 |
+| a contact's turn names a target that is not its own chat | `MEDIA_TARGET_NOT_TURN_CHAT` (not retryable) | 3 |
 
 ## Internal consumers
 

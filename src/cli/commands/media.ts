@@ -14,6 +14,8 @@ import { contractDryRun, contractFail } from "../agent-contract.js";
 import { looseObjectSchema } from "../return-schemas.js";
 import { inferMediaMimeType, inferMediaType, sendMediaWithOmniCli } from "../media-send.js";
 import { NativeMediaSendError } from "../media-send-native-error.js";
+import { assertMediaTargetIsTurnChat } from "../media-send-turn-chat.js";
+import { CliExpectedError } from "../expected-error.js";
 import { MEDIA_SEND_COMMAND_ACCESS } from "../media-send-access.js";
 import {
   FILE_NOT_FOUND_CODE,
@@ -94,6 +96,14 @@ export class MediaCommands {
     const mimeType = inferMediaMimeType(absPath);
     const type = inferMediaType(mimeType);
     const source = getContext()?.source;
+    // A person's turn sends media only to its own chat: refused here, before the dry-run plan and any delivery.
+    const explicitTarget = {
+      ...(channel ? { channel } : {}),
+      ...(account ? { accountId: account } : {}),
+      ...(to ? { chatId: to } : {}),
+      ...(threadId ? { threadId } : {}),
+    };
+    assertMediaTargetIsTurnChat(explicitTarget);
 
     if (execute !== true) {
       // Write brake (Manual v2 7.8): media reaches a real chat on a live channel
@@ -123,12 +133,7 @@ export class MediaCommands {
         filePath: absPath,
         caption,
         voiceNote: ptt === true,
-        target: {
-          ...(channel ? { channel } : {}),
-          ...(account ? { accountId: account } : {}),
-          ...(to ? { chatId: to } : {}),
-          ...(threadId ? { threadId } : {}),
-        },
+        target: explicitTarget,
       });
 
       const payload = {
@@ -165,6 +170,7 @@ export class MediaCommands {
 
       return payload;
     } catch (error) {
+      if (error instanceof CliExpectedError) throw error;
       if (error instanceof NativeMediaSendError) {
         const code =
           error.code === "invalid_media"
