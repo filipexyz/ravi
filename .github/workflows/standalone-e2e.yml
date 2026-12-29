@@ -8,7 +8,8 @@ name: Standalone E2E
 # The machine gets a Ravi CLI from a signed GitHub release (pinned below, its trust anchor compared with main's) before the
 # installer runs, and the installer starts the Ravi daemon of the runner user with it: the `daemon` step checks that the
 # daemon is ready under PM2 with NATS on the loopback only, and that the systemd unit brings it back after PM2 is killed;
-# the `daemon-offline` step then cuts the daemon's way out to the internet and checks that it stays ready and starts again.
+# the `daemon-offline` step then cuts the daemon's direct connections out of the default route's interface and checks
+# that it is the same ready process at two reads and that a new process becomes ready after a restart.
 # No model credential is configured here, so no agent answers a turn in this run. The CLI the later steps use for login,
 # Pages and Bases is the one of this checkout (`bun src/cli/index.ts`), with its own state directory.
 #
@@ -18,8 +19,9 @@ name: Standalone E2E
 #
 # What "offline" covers here: after the install, DOCKER-USER drops every packet the containers send out of the runner's
 # external interface, and the run proves it from inside the Console and the Pages containers. The runner itself keeps its
-# network (it reports to GitHub), so the CLI on the host is not network-isolated; it talks only to the address. The daemon
-# is cut off too: an OUTPUT rule drops what the cgroup of its PM2 unit sends out of that interface (e2e/daemon-offline.sh).
+# network (it reports to GitHub), so the CLI on the host is not network-isolated; it talks only to the address. The daemon's
+# direct connections are cut too: OUTPUT rules drop what the cgroup of its PM2 unit sends out of that interface; the
+# host's resolver and IPv6 are not covered there (e2e/daemon-offline.sh).
 
 # ci.yml calls it (and its Quality Gate waits for it) when a change touches what the install depends on; see the
 # `standalone` output of its `changes` job. It can also be started by hand.
@@ -276,7 +278,7 @@ jobs:
       - name: daemon-offline
         run: |
           set -euo pipefail
-          # The daemon's way out is cut for the rest of the job; see the script's header for what is and is not proven.
+          # The daemon's direct way out is cut for the rest of the job; see the script's header for what is and is not proven.
           bash apps/console/deploy/standalone/e2e/daemon-offline.sh "$RAVI_RELEASE" | tee "$RUNNER_TEMP/evidence-daemon-offline.txt"
 
       - name: Tools for the CLI and the browser

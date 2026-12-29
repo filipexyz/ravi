@@ -750,12 +750,19 @@ daemon are exactly that release, with a verified identity, matching the CLI and 
 one `ravi`, online; that NATS listens on `127.0.0.1:4222` only; that the daemon received `NODE_EXTRA_CA_CERTS` pointing at
 the private CA; and, after the restart, that the unit is active with the PM2 daemon as its main process. It does not reboot
 the runner, does not check that the daemon trusts the CA in a TLS call, and configures no model credential, so no agent
-answers a turn. `e2e/daemon-offline.sh` then cuts the daemon off from the internet for the rest of the run: a rule in the
-host's OUTPUT chain drops what any process of the `pm2-<user>` unit's cgroup sends out of the external interface. A probe
-started under the same PM2, checked to run in that cgroup, reaches an outside address before the rule and is blocked after
-it, while a probe from the job's shell still reaches it. The daemon stays ready, and after `pm2 restart ravi` a new daemon
-process becomes ready with no way out. It does not cover DNS from the daemon or anything a turn with a model would need. What it proves is the installer and these scripts with that pinned release: a change to the release
-tools or to PM2 handling in `src/` is not proven by it.
+answers a turn. `e2e/daemon-offline.sh` then cuts the daemon's direct connections to the internet for the rest of the
+run: rules in the host's OUTPUT chain drop what any process of the `pm2-<user>` unit's cgroup sends out of the interface
+of the IPv4 default route (the script stops if there is more than one). Before the rules, the PM2 daemon, `nats` and the
+Ravi daemon must run as the runner user in that cgroup, read from `/proc` at every check. A probe started under the same
+PM2, checked the same way, reaches an outside address before the rules; after them, each probe must time out, the packet
+counter of its rule must go up, and a probe from the job's shell started at the same moment must still reach the
+address. The Ravi daemon is ready and the same process (pid and start time) right after the cut and again after a second
+blocked probe; after `pm2 restart ravi` a new process becomes ready and stays the same to the end. What is not cut: the
+loopback (NATS, the local Console address), the Docker bridges, other interfaces and processes outside the unit, so a
+name the daemon looks up through the host's resolver can still be resolved. The CI runner has no IPv6 default route, so
+the IPv4 way out is cut and nothing about IPv6 is proven there (with an IPv6 route the same checks would run against an IPv6
+address). It does not cover anything a turn with a model would need. What it proves is the installer and these scripts
+with that pinned release: a change to the release tools or to PM2 handling in `src/` is not proven by it.
 
 ## Limits
 
