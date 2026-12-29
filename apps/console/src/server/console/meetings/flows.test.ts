@@ -460,20 +460,34 @@ describe("meetings CLI", () => {
 
   test("an error that is not a provider response is reported without a status and answers with the generic message", async () => {
     const { store } = memoryStore();
-    const reports: Array<{ status: number | null }> = [];
+    const reports: Array<{ error: unknown; status: number | null }> = [];
+    let thrown: unknown = new TypeError("fetch failed");
     const recall: RecallClient = {
       ...fakeRecall().recall,
       async createBot() {
-        throw new TypeError("fetch failed");
+        throw thrown;
       },
     };
-    const error = await handleMeetingsCliRequest(request("POST", [], { meetingUrl: "abc-defg-hij" }), {
-      ...deps(store, recall),
-      reportProviderFailure: (_error, context) => reports.push(context),
-    }).catch((caught) => caught);
+    const run = () =>
+      handleMeetingsCliRequest(request("POST", [], { meetingUrl: "abc-defg-hij" }), {
+        ...deps(store, recall),
+        reportProviderFailure: (error, context) => reports.push({ error, status: context.status }),
+      }).catch((caught) => caught);
+    const error = await run();
     expect([error.status, error.code, error.message]).toEqual([503, "SERVER_UNAVAILABLE", "The meeting bot provider is unavailable."]);
     expect(reports).toHaveLength(1);
     expect(reports[0]!.status).toBeNull();
+
+    thrown = new SyntaxError("Unexpected token PRIVATE_VENDOR_BODY in JSON");
+    await run();
+    const neutral = reports[1]!.error as Error;
+    expect([neutral.name, neutral.message]).toEqual(["SyntaxError", "The meeting bot provider failed."]);
+    expect(`${neutral.message}${neutral.stack}`).not.toContain("PRIVATE_VENDOR_BODY");
+
+    const providerError = new RecallApiError(402, "The meeting bot provider account needs payment or credit (402). A Console admin must settle the provider billing.");
+    thrown = providerError;
+    await run();
+    expect(reports[2]!.error).toBe(providerError);
   });
 
   test("the provider client names a 402 as billing", async () => {

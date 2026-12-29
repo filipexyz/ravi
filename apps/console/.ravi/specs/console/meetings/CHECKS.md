@@ -41,3 +41,4 @@ status: draft
 - A vendor `402` on join marks the row failed, answers `503` with a message naming `402` and billing, and calls `reportProviderFailure` once with the row id; a `507` calls it zero times (`flows.test.ts`).
 - A join that fails at the vendor records one `meetings.recording.failed` inbox item that names no vendor; a failed bot with no installation targets its requesting member, a ready one targets no one (`flows.test.ts`).
 - A failed report or a failed inbox write does not change the answer of a failed join: `503` for a `402`, `429` for a `507`, `400` for a `400`, and a `400` is not reported (`flows.test.ts`).
+- An error that is not a vendor response reaches the reporter as a fixed-message error that keeps only its name (a `SyntaxError` quoting a vendor body does not leak it), and a vendor `402` error reaches it as the same instance (`flows.test.ts`).

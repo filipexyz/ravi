@@ -92,6 +92,16 @@ async function reportProviderFailureToSentry(error: unknown, context: MeetingPro
   });
 }
 
+// A provider client error carries our own message. Any other error (for example
+// a SyntaxError from parsing a vendor body) may quote vendor text, so it is
+// reported as a fixed neutral error that keeps only the original name.
+function reportableProviderError(error: unknown): Error {
+  if (error instanceof RecallApiError) return error;
+  const neutral = new Error("The meeting bot provider failed.");
+  neutral.name = error instanceof Error ? error.name : "Error";
+  return neutral;
+}
+
 // Best-effort effects of a failed join. Only the error name is logged: its message may carry provider text.
 function warnMeetingSideEffectFailed(effect: "inbox_item" | "provider_report", meetingBotId: string, requestId: string, error: unknown) {
   console.warn("[meetings] a side effect of a failed join did not complete", {
@@ -275,7 +285,7 @@ export async function createMeetingBot(
     if (error instanceof RecallApiError && error.status === 507) throw cliApiError(429, "RATE_LIMITED", reason);
     if (error instanceof RecallApiError && error.status === 400) throw cliApiError(400, "PAYLOAD_INVALID", reason);
     try {
-      await (deps.reportProviderFailure ?? reportProviderFailureToSentry)(error, {
+      await (deps.reportProviderFailure ?? reportProviderFailureToSentry)(reportableProviderError(error), {
         operation: "create_bot",
         provider: "recall",
         status: error instanceof RecallApiError ? error.status : null,

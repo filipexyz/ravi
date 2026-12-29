@@ -83,7 +83,8 @@ bot available), `503 SERVER_UNAVAILABLE` (vendor not configured or failing).
 A vendor failure when creating the bot that the user cannot fix by retrying (billing `402`, credentials
 `401`/`403`, outage `5xx`, timeout, unknown error) MUST be reported to Sentry
 from the service, tagged `feature=meetings`, `provider`, `operation` and
-`provider_status`, with the meeting row id and no URL, key or vendor body. A
+`provider_status`, with the meeting row id and no URL, key or vendor body; an error that is not a
+vendor response is reported with a fixed message and only its name. A
 typed CLI error is a handled response, so the router never reports it: a
 failure that is only turned into `503` is invisible (30/11: every join failed
 with the vendor's `402` and nothing reached Sentry). Vendor `400` and `507` are
@@ -378,7 +379,7 @@ serving-plane usage ingest.
 When a bot is `done` and its transcript is no longer `pending`, the Console MUST
 record one agent inbox item for the local installation that sent it (target
 `local_installation`), and none when there is no installation or it is gone.
-When a bot the vendor was asked to create `failed`, the item goes to that
+When a bot the vendor was asked to create is `failed`, the item goes to that
 installation or, with none, to the member who requested the bot (target
 `user`):
 
