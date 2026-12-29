@@ -4076,18 +4076,34 @@ rl.on("line", (line) => {
     );
 
     const iterator = session.events[Symbol.asyncIterator]();
+    // The session runs as its events are read: keep reading until the handler is entered, without losing an event.
+    let pending: Promise<IteratorResult<RuntimeEvent>> | null = null;
+    const pull = () => {
+      const next = pending ?? iterator.next();
+      pending = null;
+      return next;
+    };
     const secondTurnEvents: RuntimeEvent[] = [];
     try {
-      await entered;
+      for (;;) {
+        pending = pending ?? iterator.next();
+        const step = await Promise.race([
+          pending.then((next) => ({ next })),
+          entered.then(() => ({ next: null as IteratorResult<RuntimeEvent> | null })),
+        ]);
+        if (!step.next) break;
+        pending = null;
+        if (step.next.done) throw new Error("Codex session ended before the native call reached its handler");
+      }
       void session.interrupt();
       for (;;) {
-        const next = await iterator.next();
+        const next = await pull();
         if (next.done) throw new Error("Codex session ended before the first turn was interrupted");
         if (next.value.type === "turn.interrupted") break;
       }
       releaseSecond();
       for (;;) {
-        const next = await iterator.next();
+        const next = await pull();
         if (next.done) throw new Error("Codex session ended before the second turn started");
         secondTurnEvents.push(next.value);
         if (next.value.type === "turn.started") break;
@@ -4095,7 +4111,7 @@ rl.on("line", (line) => {
       // The old handler settles while the next turn is the active one.
       releaseHandler();
       for (;;) {
-        const next = await iterator.next();
+        const next = await pull();
         if (next.done) break;
         secondTurnEvents.push(next.value);
         if (next.value.type === "turn.complete" || next.value.type === "turn.failed") break;

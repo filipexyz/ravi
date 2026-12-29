@@ -520,6 +520,19 @@ describe("a contact turn without shell sends a file and publishes a Page through
     return filePath;
   }
 
+  /**
+   * The command did not do the write. A dry run or a refusal before any effect is a blocked outcome, not a tool error:
+   * the call itself answers success and carries the command's envelope with success false.
+   */
+  function refused(result: RuntimeDynamicToolCallResult): boolean {
+    if (!result.success) return true;
+    try {
+      return (JSON.parse(resultText(result)) as { success?: unknown }).success === false;
+    } catch {
+      return false;
+    }
+  }
+
   /** One call as the model makes it; a skill the gate asks for is loaded by the first call, as in a real turn. */
   async function callPastSkillGate(
     run: () => Promise<RuntimeDynamicToolCallResult>,
@@ -538,7 +551,8 @@ describe("a contact turn without shell sends a file and publishes a Page through
 
     // Without --execute the media send only shows the plan: nothing is delivered.
     const preview = await callPastSkillGate(() => call("media_send", { filePath }));
-    expect(preview.success, JSON.stringify(preview)).toBe(false);
+    expect(refused(preview), JSON.stringify(preview)).toBe(true);
+    expect(resultText(preview)).toContain("WRITE_REQUIRES_EXECUTE");
     expect(simulated.deliveries).toHaveLength(0);
 
     // The model names the file as it sees it in the workspace: a relative path resolves there, not in the daemon's cwd.
@@ -548,7 +562,7 @@ describe("a contact turn without shell sends a file and publishes a Page through
 
     // Without a title the page is refused before any upload.
     const untitled = await callPastSkillGate(() => call("pages_ship", { project: "proj", body: "<p>relatório</p>" }));
-    expect(untitled.success, JSON.stringify(untitled)).toBe(false);
+    expect(refused(untitled), JSON.stringify(untitled)).toBe(true);
     expect(resultText(untitled)).toContain("title");
     expect(simulated.finalizeInputs).toHaveLength(0);
 
@@ -918,6 +932,7 @@ describe("a held Codex turn without shell takes nothing out of the sandbox", () 
 
   beforeEach(async () => {
     stateDir = await createIsolatedRaviState("ravi-native-escalation-");
+    dbCreateAgent({ id: "native-escalation", cwd: stateDir });
   });
 
   afterEach(async () => {
