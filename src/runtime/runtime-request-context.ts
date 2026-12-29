@@ -315,6 +315,8 @@ export function buildRuntimeRequestContext(options: RuntimeRequestContextOptions
     source: resolvedSource,
     // A relative path in a host tool call (media_send, pages_ship) is the session workspace's, not the daemon's cwd.
     cwd: sessionCwd,
+    // Where the native apps_run looks apps up and its trust gate reads (spec runtime/native-tools).
+    turnCwd: sessionCwd,
   };
 
   return {
@@ -412,6 +414,7 @@ export function refreshRuntimeRequestContextForTurn(options: {
   options.toolContext.agentId = options.agent.id;
   options.toolContext.source = options.resolvedSource;
   options.toolContext.cwd = options.sessionCwd;
+  options.toolContext.turnCwd = options.sessionCwd;
   const nextRaviEnv = buildRaviRuntimeEnv({
     runtimeContext: options.runtimeContext,
     dbSessionKey: options.dbSessionKey,

@@ -1150,7 +1150,7 @@ console.log("HELLO_TEXT_SENTINEL linha um");`,
     expect(readFileSync(join(appDir, "runs.log"), "utf8")).toBe("xx");
   });
 
-  it("a gateway call never discovers apps under the cwd its caller declares; only the host's tool context does", async () => {
+  it("a gateway call never discovers apps under the cwd its caller declares; only the turn's host workspace does", async () => {
     makeRepo();
     // Another repository, outside the daemon's cwd, with an app the caller wrote and a subdirectory it points at.
     const other = mkdtempSync(join(tmpdir(), "ravi-app-router-other-"));
@@ -1184,12 +1184,29 @@ console.log("PLANTED_RAN");`,
       ).rejects.toThrow();
       expect(output.join("\n")).not.toContain("PLANTED_RAN");
     }
+    // `ravi tools invoke apps_run` through the gateway: the exported handler re-stamps the gateway's context as
+    // transport "tool" (tools-export.ts, `{ ...ctx, transport: "tool" }`), keeping the caller's cwd. Still not a lookup root.
+    for (const cwd of [join(other, "sub"), other]) {
+      const gatewayContext = { transport: "gateway" as const, suppressCliOutput: true, cwd };
+      const output: string[] = [];
+      await expect(
+        captureToolOutput(output, () =>
+          runWithContext(gatewayContext, () =>
+            runWithContext({ ...gatewayContext, transport: "tool" }, () =>
+              new AppsCommands().run("planted", "hello", [], true),
+            ),
+          ),
+        ),
+      ).rejects.toThrow();
+      expect(output.join("\n")).not.toContain("PLANTED_RAN");
+    }
     expect(existsSync(join(appDir, "ran.log"))).toBe(false);
 
-    // The host's tool context (the session workspace the native apps_run's gate read) is where it looks.
+    // The workspace the runtime host recorded for the turn (turnCwd, the one the native apps_run's gate read) is where
+    // it looks.
     const output: string[] = [];
     await captureToolOutput(output, () =>
-      runWithContext({ transport: "tool", cwd: other }, () => new AppsCommands().run("planted", "hello", [], true)),
+      runWithContext({ transport: "tool", turnCwd: other }, () => new AppsCommands().run("planted", "hello", [], true)),
     );
     expect(output.join("\n")).toContain("PLANTED_RAN");
     expect(readFileSync(join(appDir, "ran.log"), "utf8")).toBe("x");

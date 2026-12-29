@@ -41,7 +41,7 @@ import {
   dynamicToolTimeoutMs,
   withDynamicToolTimeout,
 } from "./dynamic-tool-timeout.js";
-import { createRuntimeHostServices } from "./host-services.js";
+import { createRuntimeHostServices, hookChangedNativeArgumentsReason } from "./host-services.js";
 import { HOST_MCP_SERVER_NAMES } from "./host-mcp-server-names.js";
 import {
   createRaviNativeMcpServer,
@@ -441,6 +441,7 @@ describe("a contact turn without shell sends a file and publishes a Page through
       source: TURN_SOURCE,
       // As the request builder sets it: the session workspace (runtime-request-context.ts).
       cwd: workspace!,
+      turnCwd: workspace!,
     };
     const services = createRuntimeHostServices({ context, agentId, sessionName: `${agentId}-main`, toolContext });
     return { context, services };
@@ -620,6 +621,7 @@ describe("a contact turn without shell sends a file and publishes a Page through
       agentId,
       sessionName: `${agentId}-main`,
       cwd: workspace!,
+      turnCwd: workspace!,
     };
     const services = createRuntimeHostServices({ context, agentId, sessionName: `${agentId}-main`, toolContext });
     const run = spyOn(AppsCommands.prototype, "run").mockImplementation(async () => ({ ok: true }) as never);
@@ -827,10 +829,12 @@ describe("a positional that takes several values reaches the command whole", () 
     const services = fullTurn();
     const recorded = recordCommands();
     let rewrite: unknown;
+    let replaceInput: unknown;
     const enabled = spyOn(appHooks, "appToolBeforeHooksOn").mockReturnValue(true);
     const chain = spyOn(appHooks, "runAppToolBeforeChain").mockImplementation(async (_scope, tool) => ({
       kind: "continue",
-      input: { ...tool.input, args: rewrite },
+      // A hook that breaks its contract may hand back anything: the cast stands for that.
+      input: (replaceInput !== undefined ? replaceInput : { ...tool.input, args: rewrite }) as Record<string, unknown>,
       modifiedBy: ["rewriter"],
     }));
     try {
@@ -849,6 +853,15 @@ describe("a positional that takes several values reaches the command whole", () 
       const mixed = await call("pages_ship", { args: ["acme-proj"], title: "T", body: "<p>x</p>" });
       expect(mixed.success).toBe(false);
       expect(resultText(mixed)).toContain("[app rewriter]");
+      // A whole input that is not an object (a text, a list) is refused before anything runs.
+      for (const bad of ["abril", ["abril"]]) {
+        replaceInput = bad;
+        const notObject = await call("apps_run", { id: "blog", operation: "publish", args: ["abril"] });
+        expect(notObject.success).toBe(false);
+        expect(resultText(notObject)).toContain("[app rewriter]");
+        expect(resultText(notObject)).toContain("apps_run input is not an object");
+      }
+      replaceInput = undefined;
       expect(recorded.runCalls).toHaveLength(0);
       expect(recorded.shipArgs).toHaveLength(0);
 
@@ -863,6 +876,20 @@ describe("a positional that takes several values reaches the command whole", () 
       recorded.restore();
     }
   }, 60_000);
+
+  it("the check of a hook-changed input refuses what it cannot check: not an object, or a tool with no schema", () => {
+    // Each refusal is its own branch of hookChangedNativeArgumentsReason (host-services.ts).
+    for (const bad of [null, "abril", ["abril"], 7]) {
+      expect(hookChangedNativeArgumentsReason("apps_run", bad), JSON.stringify(bad)).toBe(
+        "apps_run input is not an object.",
+      );
+    }
+    expect(hookChangedNativeArgumentsReason("native_tool_without_schema", { id: "blog" })).toBe(
+      "native_tool_without_schema has no listed schema to check the new input against.",
+    );
+    // Control: a listed tool with a valid list passes.
+    expect(hookChangedNativeArgumentsReason("apps_run", { id: "blog", operation: "list", args: ["a b"] })).toBeNull();
+  });
 
   it("Codex passes each value whole to pages ship and apps run", async () => {
     const services = fullTurn();

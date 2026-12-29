@@ -628,12 +628,13 @@ export class AppsCommands {
   ) {
     const callContext = getContext({ localOnly: true });
     const wantsJson = asJson === true || callContext?.suppressCliOutput === true;
-    // The native apps_run tool (transport "tool") runs in the daemon: the app is looked up in the session workspace the
-    // host set on the tool context, the same one its trust gate read (spec runtime/native-tools). Any other cwd on the
-    // context is the caller's word (the gateway's x-ravi-cwd header) and never chooses where apps are discovered: those
-    // calls look apps up as before, from the daemon's own cwd. Through the local CLI that is the process cwd.
+    // The native apps_run runs in the daemon: the app is looked up in the session workspace the runtime host recorded
+    // for the turn (`turnCwd`), the same one its trust gate read (spec runtime/native-tools). `cwd` is never read here:
+    // through the gateway it is the caller's x-ravi-cwd, and `tools invoke` re-stamps that context as transport "tool".
+    // Without `turnCwd` apps are looked up as before, from the process cwd (the daemon's, or the local CLI's).
     const toolCall = callContext?.transport === "tool";
-    const callerCwd = toolCall && typeof callContext?.cwd === "string" && callContext.cwd ? callContext.cwd : undefined;
+    const turnCwd = callContext?.turnCwd;
+    const callerCwd = toolCall && typeof turnCwd === "string" && turnCwd ? turnCwd : undefined;
     // A tool call runs in the daemon, where an app's inherited stdout reaches nobody: its output is captured and given
     // back to the caller as text even without --json (printAppRunResult).
     const captureOutput = wantsJson || toolCall;

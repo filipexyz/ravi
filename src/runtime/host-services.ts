@@ -459,7 +459,8 @@ async function executeRuntimeDynamicTool(
   const args = normalizeDynamicToolArguments(dynamicArguments);
   if (tool.name === "apps_run") {
     // A held turn runs only an app the operator trusted for restricted turns, as it did through Bash.
-    const callerCwd = options.toolContext.cwd;
+    // The same workspace apps_run looks the app up in (apps.ts): the one the host recorded for the turn.
+    const callerCwd = options.toolContext.turnCwd;
     const heldDenial = heldTurnAppRunDenial(args.id, options.context, {
       cwd: typeof callerCwd === "string" ? callerCwd : undefined,
       env: process.env,

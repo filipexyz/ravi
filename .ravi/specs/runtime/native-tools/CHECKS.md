@@ -5,6 +5,7 @@
 ```bash
 bun test src/runtime/native-tools.test.ts src/runtime/provider-contract.test.ts src/mcp/names.test.ts
 bun test src/runtime/codex-provider.test.ts src/runtime/claude-provider.test.ts src/runtime/runtime-request-context.test.ts src/apps/restricted-turn.test.ts
+bun test src/apps/router.test.ts
 ```
 
 ## Assertions
@@ -28,3 +29,7 @@ bun test src/runtime/codex-provider.test.ts src/runtime/claude-provider.test.ts 
 - A turn marked `RAVI_TURN_NO_SHELL` MUST get `Bash` in Claude's `disallowedTools` and `features.shell_tool` / `features.unified_exec` off in Codex; a turn with the shell MUST get neither (`native-tools.test.ts`).
 - The daemon MUST mark a stranger and a chat-grant contact without shell, and MUST NOT mark the owner's next turn or a contact with `use:tool:Bash` (`runtime-request-context.test.ts`).
 - A person without shell MUST have no shell exception in the Bash decision or the tool gate, trusted app and literal `ravi` CLI call included (`restricted-turn.test.ts`).
+- `apps run` MUST look an app up only in the tool context's `turnCwd`, never in a `cwd` a gateway caller declared, also when `tools invoke` re-stamps it as transport "tool" (`router.test.ts`, "a gateway call never discovers apps under the cwd its caller declares; only the turn's host workspace does").
+- A hook-changed native input that fails the list check, is not an object or names a tool with no listed schema MUST be refused before the command runs (`native-tools.test.ts`, "args an app hook replaces pass the same list check again…", "the check of a hook-changed input refuses what it cannot check…").
+- A tool call MUST get back what a CLI app printed, with or without `--json` (`router.test.ts`, "a tool call gets back what a CLI operation printed…").
+- A held human-bridge turn's `apps_run` MUST get no trusted-app exception (`restricted-turn.test.ts`, "a held human-bridge turn's native apps_run gets no trusted-app exception…").
