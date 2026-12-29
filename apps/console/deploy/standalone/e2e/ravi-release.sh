@@ -29,6 +29,7 @@ STAGE_SHA256="${RAVI_RELEASE_STAGE_SHA256:?pinned sha256 of ravi-stage-from-dir.
 MANIFEST_SHA256="${RAVI_RELEASE_MANIFEST_SHA256:?pinned sha256 of the release manifest}"
 mkdir -p "$DIR"
 [ -z "$(ls -A "$DIR")" ] || { echo "ravi-release.sh: $DIR is not empty" >&2; exit 1; }
+DIR="$(cd "$DIR" && pwd -P)" # the release tools run from another directory below
 
 gh release download "v$VERSION" -R "$REPO" -D "$DIR" \
   -p ravi-bootstrap.js -p ravi-stage-from-dir.js -p ravi-trust-anchor.json \

@@ -559,9 +559,12 @@ jobs:
           pm2 jlist 2>/dev/null | jq '[.[] | {name, pid, status: .pm2_env.status, restarts: .pm2_env.restart_time}]' >"$RUNNER_TEMP/evidence/pm2.json" 2>&1 || true
           # logs/ravi-daemon.log is the installer's log of its daemon step; the daemon's own log goes next to it, under
           # a name of its own. If the daemon step passed, this log must be here.
+          # `--json` carries PM2's exit status: an error printed by PM2 is not a collected log.
           missing=0
-          if ! ravi daemon logs --tail 200 >"$RUNNER_TEMP/evidence/ravi-daemon-runtime.log" 2>&1 \
-            || [ ! -s "$RUNNER_TEMP/evidence/ravi-daemon-runtime.log" ]; then
+          if ravi daemon logs --tail 200 --json >"$RUNNER_TEMP/evidence/ravi-daemon-runtime.json" 2>/dev/null \
+            && jq -e '.pm2Status == 0 and (.records | length) > 0' "$RUNNER_TEMP/evidence/ravi-daemon-runtime.json" >/dev/null; then
+            jq -r '.records[].line' "$RUNNER_TEMP/evidence/ravi-daemon-runtime.json" >"$RUNNER_TEMP/evidence/ravi-daemon-runtime.log"
+          else
             echo "::warning::the daemon log was not collected"
             if [ "${{ steps.daemon.outcome }}" = success ]; then missing=1; fi
           fi

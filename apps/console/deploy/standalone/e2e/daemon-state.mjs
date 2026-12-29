@@ -13,13 +13,19 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { stripVTControlCharacters } from "node:util";
 
-/** The process list of `pm2 jlist`, which may print a banner before the JSON. Throws when there is no list. */
+/**
+ * The process list of `pm2 jlist`, which may print warnings and `[PM2]` diagnostics (with terminal colors) before the JSON.
+ * Throws when there is no list; truncated JSON or trailing garbage also throws. Same rule as src/pm2-output.ts.
+ */
 export function parseJlist(text) {
-  const start = text.indexOf("[");
+  const output = stripVTControlCharacters(text);
+  const start = output.search(/^[ \t]*(?!\[PM2\])[[{]/m);
   if (start < 0) throw new Error("pm2 jlist printed no JSON list");
-  const list = JSON.parse(text.slice(start));
-  if (!Array.isArray(list)) throw new Error("pm2 jlist did not print a list");
+  const list = JSON.parse(output.slice(start));
+  if (!Array.isArray(list) || list.some((p) => !p || typeof p !== "object" || Array.isArray(p)))
+    throw new Error("pm2 jlist did not print a list of processes");
   return list;
 }
 

@@ -96,6 +96,14 @@ test("unreadable pm2 or status output is an error, not an empty list", () => {
   assert.throws(() => parseStatus(""));
   assert.throws(() => parseStatus("[]"));
   assert.deepEqual(parseJlist("banner\n[]"), []);
+  assert.throws(() => parseJlist("[]trailing"));
+  assert.throws(() => parseJlist("[{"));
+});
+
+test("PM2 warnings in color and [PM2] lines before the list are skipped", () => {
+  const list = jlist();
+  const noisy = `\x1b[31m>>>> In-memory PM2 is out-of-date\x1b[39m\n[PM2] Spawning PM2 daemon\n[PM2] PM2 Successfully daemonized\n${JSON.stringify(list)}`;
+  assert.deepEqual(parseJlist(noisy), list);
 });
 
 // e2e/daemon.sh --wait with stand-in commands: the real wait loop, a fresh PM2 process, and the receipts on disk.
