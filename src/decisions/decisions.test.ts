@@ -647,7 +647,8 @@ describe("generic decisions and managed threads", () => {
 
   it("keeps question publication identical across failure and rename; clears the card after admission", async () => {
     const origin = await thread();
-    const { decision } = await askDecision(origin, { key: "k", ask: "Question" });
+    // The text notice is the path of a decision with no human owner (an agent owner, or a row stored before owners).
+    const { decision } = askDecisionRecord(origin, { key: "k", ask: "Question" });
     const jobs: Array<Parameters<DecisionDeliveryDeps["publishOutbound"]>[0]> = [];
     const published: RuntimeLaunchPrompt[] = [];
     const transport: DecisionDeliveryDeps = {

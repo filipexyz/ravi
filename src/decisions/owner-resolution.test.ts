@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { runWithContext, type ToolContext } from "../cli/context.js";
-import { dbUpsertChat, dbUpsertChatMessage, getDb } from "../router/router-db.js";
+import { dbUpsertChat, dbUpsertChatMessage } from "../router/router-db.js";
 import { getOrCreateSession, getSession } from "../router/index.js";
 import { createSlackThreadLifecycle, markSlackThreadRootDelivered } from "../channels/slack/thread-lifecycle-store.js";
 import { finalizeSlackThreadCreation } from "../channels/slack/thread-lifecycle.js";
 import { askDecision, decisionHistory, resolveDecisionAnswerSource, resolveDecisionOrigin } from "./service.js";
-import { getDecision, listDecisions } from "./store.js";
+import { askDecisionRecord, getDecision, listDecisions } from "./store.js";
 import { decisionDeliveries } from "./delivery.js";
 import {
   OWNER_FALLBACK_ACTOR,
@@ -97,30 +97,10 @@ async function askWithoutOwner(origin: DecisionOrigin, ownerDeps: DecisionOwnerD
   );
 }
 
-/** A decision stored before the rule: no owner, as `decisions ask` recorded it until now. */
+/** A decision stored before the rule: no owner, written at the store level the way `decisions ask` recorded it. */
 function storeUnowned(origin: DecisionOrigin, key: string): string {
-  const id = `dec_legacy${key.replace(/[^a-z0-9]/g, "")}`.padEnd(36, "0");
-  const now = Date.now() - 60_000;
-  getDb()
-    .query(
-      `INSERT INTO decisions(id,origin_type,origin_id,chat_id,session_key,key,status,owner_type,owner_id,ask,asked_by,asked_at,revised_at,blocks,scope_type,scope_id,created_at,updated_at)
-      VALUES (?,?,?,?,?,?,'open','unassigned',NULL,?,?,?,?,0,'origin',NULL,?,?)`,
-    )
-    .run(
-      id,
-      origin.type,
-      origin.id,
-      origin.chatId,
-      origin.sessionKey,
-      key,
-      "Pergunta antiga?",
-      "main",
-      now,
-      now,
-      now,
-      now,
-    );
-  return id;
+  return askDecisionRecord(origin, { key, ask: "Pergunta antiga?", ownerType: "unassigned", ownerId: null }).decision
+    .id;
 }
 
 describe("resolveThreadDecisionOwner", () => {
