@@ -543,14 +543,18 @@ if [ ! -e "$A/way-back.moved" ]; then
   sync "$A"
 fi
 
-# 6. Every reference names again the image its service ran before the upgrade. Only Postgres starts, every authority
-#    document gets an epoch above the floor, the column's default too, and both are read back.
+# 6. Every reference names again the image its service ran before the upgrade. Nothing of the installation runs (a run
+#    again after step 7 failed finds it running), then only Postgres starts, every authority document gets an epoch
+#    above the floor, the column's default too, and both are read back.
 refs="$(python3 -I -c 'import json,sys; [print(p["id"], p["ref"]) for p in json.load(open(sys.argv[1]))["pins"].values() if "@" not in p["ref"]]' "$A/attempt.json")"
 while read -r id ref; do
   [ -n "$id" ] || continue
   docker tag "$id" "$ref"
   test "$(docker image inspect --format '{{.Id}}' "$ref")" = "$id"
 done <<<"$refs"
+compose down
+running="$(docker ps -q --filter label=com.docker.compose.project=ravi-standalone)"
+test -z "$running"
 compose up -d --wait --wait-timeout 420 postgres
 sed -e "s/__EPOCH_FLOOR__/$floor/g" -e "s/__EPOCH_DEFAULT__/$((floor + 1))/g" deploy/standalone/raise-authority-epoch.sql \
   | compose exec -T postgres psql -v ON_ERROR_STOP=1 -q -U postgres -d console -f -

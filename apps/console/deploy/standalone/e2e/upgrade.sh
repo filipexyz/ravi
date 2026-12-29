@@ -355,8 +355,10 @@ cat "$WORK/upgraded.txt"
 [ "$status" -ne 0 ] || fail "the upgrade succeeded with the Pages store answering 500"
 [ "$(cat "$ATTEMPT/state")" = "failed:after-accept" ] || fail "the attempt is $(cat "$ATTEMPT/state"), not failed:after-accept"
 grep -q 'A failure after the new version was accepted' "$WORK/upgraded.txt" || fail "upgrade.sh did not point at the section after the acceptance"
-[ -n "$(docker ps -q --filter "label=com.docker.compose.project=$PROJECT" --filter label=com.docker.compose.service=proxy)" ] \
-  || fail "the accepted version was stopped"
+for service in postgres keycloak resolver s3 capture console pages scheduler proxy; do
+  [ -n "$(docker ps -q --filter "label=com.docker.compose.project=$PROJECT" --filter "label=com.docker.compose.service=$service")" ] \
+    || fail "the accepted version was stopped: $service does not run"
+done
 if run_block "A failure after the new version was accepted" "$ATTEMPT" "$WORK/after-accept-500.txt" "" "$WORK/pages500"; then
   fail "the block closed the attempt with the Pages store answering 500"
 fi

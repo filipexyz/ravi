@@ -181,8 +181,8 @@ on_exit() {
         local pending="" unlisted=0 refs="" id ref
         if [ -n "${PINS:-}" ] && [ "$PINS" != "{}" ]; then
           # The references to point back, listed first and the listing checked: a list that cannot be made is not an
-          # empty one.
-          if refs="$(python3 -I -c 'import json,sys; [print(p["id"], p["ref"]) for p in json.loads(sys.argv[1]).values() if "@" not in p["ref"]]' "$PINS")"; then
+          # empty one. Services that share an image share its reference, which is listed once.
+          if refs="$(python3 -I -c 'import json,sys; [print(i, r) for i, r in sorted({(p["id"], p["ref"]) for p in json.loads(sys.argv[1]).values() if "@" not in p["ref"]})]' "$PINS")"; then
             while read -r id ref; do
               [ -n "$id" ] || continue
               docker tag "$id" "$ref" >/dev/null 2>&1
@@ -251,7 +251,7 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 # attempt.json exists before the attempt has a state: an attempt with a state always has its record.
-record root "\"$ROOT\""
+record root "$(python3 -I -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$ROOT")"
 set_state checking
 # The bundle this attempt ran from and its helpers, so the README's way back runs with the same ones.
 record bundle "$(python3 -I -c 'import hashlib, json, os, sys
