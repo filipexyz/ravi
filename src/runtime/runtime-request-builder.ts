@@ -860,9 +860,10 @@ async function buildRuntimeStartRequestInternal(
       : undefined;
   const hostDynamicToolsMode = runtimeCapabilities.dynamicTools.mode === "host";
   const nativeDynamicToolSet = hostDynamicToolsMode && runtimeCapabilities.dynamicTools.set === "native";
-  // The tool list of the current turn: the native set reads the turn's record on every call.
+  // Renewal can revoke the shared record without rotating the key or ending the query.
+  // Check it before every native listing, including the one that admits a call.
   const listTurnDynamicTools = nativeDynamicToolSet
-    ? () => hostServices.listNativeDynamicTools()
+    ? () => (runtimeContext.revokedAt !== undefined ? [] : hostServices.listNativeDynamicTools())
     : () => hostServices.listDynamicTools();
   // A native list that cannot be read starts the turn with none, as every later read does; the
   // provider reads the list again for each turn.

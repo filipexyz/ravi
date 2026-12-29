@@ -1,5 +1,7 @@
 import { bootstrapBinding, CancelledBootstrapInput } from "./message-types.js";
-import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { RESTART_TURN_AUTHORITY_METADATA_KEY } from "./daemon-restart-resume.js";
 import { createRuntimeBootEpoch, createRuntimeTurnAttempt, getRuntimeTurnAttempt } from "./crash-recovery-store.js";
 import type { RuntimeCrashRecoveryStartTurnAttemptInput } from "./crash-recovery.js";
@@ -15,7 +17,8 @@ import { createQueuedRuntimeUserMessage } from "./delivery-queue.js";
 import type { RuntimeHostStreamingSession, RuntimeMessageTarget } from "./host-session.js";
 import { authorizePiToolCall, createPiApprovalHandler } from "./pi-tool-permissions.js";
 import { installCrashRecoveryApprovalFences } from "./runtime-request-builder.js";
-import { RAVI_NATIVE_TOOL_NAMES } from "./native-tools.js";
+import { revokeRuntimeContext } from "./context-registry.js";
+import { createRaviNativeMcpServer, RAVI_NATIVE_TOOL_NAMES } from "./native-tools.js";
 import { buildRuntimeStartRequest } from "./runtime-request-builder.js";
 import {
   attachMcpServer,
@@ -903,7 +906,7 @@ describe("runtime request durable attempt preparation", () => {
     }
   });
 
-  it("gives a native-set provider the turn's native list and a guarded handler (spec runtime/native-tools)", async () => {
+  function buildNativeRequest(prepareSession?: SessionRuntimeProvider["prepareSession"]) {
     const sessionCwd = stateDir!;
     dbUpdateAgent(TRACE_AGENT_ID, {
       defaults: { runtimePermissions: { profile: "explicit-only", capabilities: ["use:tool:*"] } },
@@ -916,15 +919,14 @@ describe("runtime request durable attempt preparation", () => {
     const runtimeProvider: SessionRuntimeProvider = {
       id: TRACE_PROVIDER_ID,
       getCapabilities: () => nativeCapabilities,
+      prepareSession,
       startSession: () => emptyRuntimeSession(),
     };
     const crashRecovery = {
-      startTurnAttempt: () => {
-        throw new Error("attempt ledger unavailable");
-      },
+      startTurnAttempt: () => ({ attemptId: "native-attempt" }),
       markTurnAttemptSafety: () => undefined,
     } as unknown as RuntimeCrashRecoveryCoordinator;
-    const { runtimeRequest } = await buildRuntimeStartRequest({
+    return buildRuntimeStartRequest({
       runId: "run-builder-native",
       sessionName: TRACE_SESSION_NAME,
       prompt: { prompt: "native" },
@@ -952,7 +954,62 @@ describe("runtime request durable attempt preparation", () => {
       defaultRuntimeProviderId: "claude",
       crashRecovery,
     });
+  }
 
+  it("B10 stops native MCP access when renewal revokes the live turn without rotating its key", async () => {
+    const list = mock(() => [{ name: "media_send", description: "send", inputSchema: { type: "object" } }]);
+    const execute = mock(async () => ({ success: true, contentItems: [] }));
+    const { runtimeRequest, toolContext } = await buildNativeRequest(({ hostServices }) => {
+      hostServices!.listNativeDynamicTools = list;
+      hostServices!.executeDynamicTool = execute;
+      return {};
+    });
+    const client = new Client({ name: "test", version: "1.0.0" });
+    const schedule = spyOn(globalThis, "setInterval");
+    try {
+      expect((await runtimeRequest.prompt.next()).done).toBeFalsy();
+      const renewals = schedule.mock.calls.filter(([, ms]) => ms === 60_000);
+      expect(renewals).toHaveLength(1);
+      const renew = renewals[0]![0] as () => void;
+      const context = toolContext.context as { contextId: string; revokedAt?: number };
+      const key = runtimeRequest.env!.RAVI_CONTEXT_KEY;
+      expect(Boolean(key)).toBe(true);
+      const { instance } = createRaviNativeMcpServer({
+        listTools: runtimeRequest.listDynamicTools!,
+        callTool: runtimeRequest.handleRuntimeToolCall!,
+      });
+      const [local, remote] = InMemoryTransport.createLinkedPair();
+      await instance.connect(remote);
+      await client.connect(local);
+      const call = () => client.callTool({ name: "media_send", arguments: {} });
+      expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(["media_send"]);
+      expect((await call()).isError).toBeFalsy();
+      expect(execute).toHaveBeenCalledTimes(1);
+      const reads = list.mock.calls.length;
+
+      revokeRuntimeContext(context.contextId);
+      expect(context.revokedAt).toBeUndefined();
+      renew();
+      expect(context.revokedAt).toBeNumber();
+      expect(runtimeRequest.env!.RAVI_CONTEXT_KEY === key).toBe(true);
+      expect(runtimeRequest.abortController.signal.aborted).toBe(false);
+      const names = (await client.listTools()).tools.map((tool) => tool.name);
+      const refused = (await call()).isError;
+      expect({ names, refused, reads: list.mock.calls.length, executions: execute.mock.calls.length }).toEqual({
+        names: [],
+        refused: true,
+        reads,
+        executions: 1,
+      });
+    } finally {
+      schedule.mockRestore();
+      await runtimeRequest.prompt.return(undefined);
+      await client.close();
+    }
+  });
+
+  it("gives a native-set provider the turn's native list and a guarded handler (spec runtime/native-tools)", async () => {
+    const { runtimeRequest } = await buildNativeRequest();
     // The list read per turn is the native set, not the whole catalog.
     const listed = runtimeRequest.listDynamicTools!().map((tool) => tool.name);
     expect(listed.length).toBeGreaterThan(0);

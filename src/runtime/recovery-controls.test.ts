@@ -23,6 +23,8 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/recover
     }
     // Require the intended assertion in the copied fixture, not another failure with the same matcher.
     const assertionSites: Record<string, string> = {
+      "b10-native-revoked":
+        "expect({ names, refused, reads: list.mock.calls.length, executions: execute.mock.calls.length }).toEqual(",
       "b9-native-owner": "expect({ retired, refused: refused.isError, calls }).toEqual(",
       "b9-native-context": "expect(await list(active)).toEqual([])",
       "b9-native-terminal": "expect(await list(old)).toEqual([])",
@@ -111,6 +113,14 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/recover
       "updateRuntimeSessionMetadata(sessionEntry.sessionKey, prompt);\n  }\n  if (!prompt._resumeStashedMessages && !prompt[bootstrapBinding]";
     const heldWatch = "B8 records restricted outcomes without calling wake for the session or parent";
     const cases = [
+      [
+        "b10-native-revoked",
+        "runtime-request-builder",
+        "runtimeContext.revokedAt !== undefined ? [] : hostServices.listNativeDynamicTools()",
+        "hostServices.listNativeDynamicTools()",
+        "B10 stops native MCP access when renewal revokes the live turn without rotating its key",
+        "error: expect(received).toEqual",
+      ],
       [
         "b9-native-owner",
         "claude-provider",
