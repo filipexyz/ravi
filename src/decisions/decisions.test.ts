@@ -1,4 +1,5 @@
 import { buildChannelTextOutboundJob, buildChannelChatActionJob } from "../channels/outbound-stream.js";
+import { seedDecisionOwner } from "../test/decision-owner.js";
 import {
   getChannelOutboundPublishJob,
   saveChannelOutboundPublishJob,
@@ -65,6 +66,7 @@ import type { DecisionOrigin } from "./types.js";
 let state: string | null = null;
 beforeEach(async () => {
   state = await createIsolatedRaviState("ravi-generic-decisions-");
+  seedDecisionOwner();
 });
 afterEach(async () => {
   await cleanupIsolatedRaviState(state);
@@ -461,8 +463,15 @@ describe("generic decisions and managed threads", () => {
 
   it("re-reads a frozen payload when another reconciler overtakes its batch", async () => {
     const origin = await thread();
-    const first = (await askDecision(origin, { key: "a", ask: "First?" })).decision;
-    const second = (await askDecision(origin, { key: "b", ask: "Second?" })).decision;
+    // The text notice is the path of a decision with no human owner; an agent owner keeps it there
+    // (the unfiltered reconcile pass below would otherwise give an ownerless row the installation's owner).
+    const first = askDecisionRecord(origin, { key: "a", ask: "First?", ownerType: "agent", ownerId: "main" }).decision;
+    const second = askDecisionRecord(origin, {
+      key: "b",
+      ask: "Second?",
+      ownerType: "agent",
+      ownerId: "main",
+    }).decision;
     // Stable FIFO order for the deterministic interleaving below.
     runThreadMutation(getDb(), "UPDATE decision_deliveries SET created_at=0 WHERE decision_id=?", first.id);
     const firstId = decisionDeliveries(first.id)[0]!.id;
@@ -645,7 +654,8 @@ describe("generic decisions and managed threads", () => {
 
   it("keeps question publication identical across failure and rename; clears the card after admission", async () => {
     const origin = await thread();
-    const { decision } = await askDecision(origin, { key: "k", ask: "Question" });
+    // The text notice is the path of a decision with no human owner (an agent owner, or a row stored before owners).
+    const { decision } = askDecisionRecord(origin, { key: "k", ask: "Question" });
     const jobs: Array<Parameters<DecisionDeliveryDeps["publishOutbound"]>[0]> = [];
     const published: RuntimeLaunchPrompt[] = [];
     const transport: DecisionDeliveryDeps = {
@@ -926,13 +936,17 @@ describe("human questions have a private handoff and no public notice", () => {
     ownerType: "human" | "agent" | "unassigned",
     text = `Pergunta ${key}?`,
   ) =>
-    runWithContext(caller(origin.sessionKey!), () =>
-      askDecision(origin, {
-        key,
-        ask: text,
-        ownerType,
-        ownerId: ownerType === "human" ? "contact-fixture" : ownerType === "agent" ? "agent-fixture" : undefined,
-      }),
+    runWithContext(caller(origin.sessionKey!), async () =>
+      // A decision with no owner is only ever a stored row now (asked before owner-resolution, or migrated):
+      // the service gives every thread decision a human owner, so the row is written as the store wrote it.
+      ownerType === "unassigned"
+        ? askDecisionRecord(origin, { key, ask: text, ownerType: "unassigned" })
+        : askDecision(origin, {
+            key,
+            ask: text,
+            ownerType,
+            ownerId: ownerType === "human" ? "contact-fixture" : "agent-fixture",
+          }),
     );
 
   it("suppresses a durable human notice and missing provenance before initial publication", async () => {

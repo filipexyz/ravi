@@ -3,6 +3,7 @@ import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import { logger } from "../../utils/logger.js";
 import { getLocalPermissionSource } from "./local-default.js";
 import type { PermissionSource } from "./types.js";
+import { installationOwnerContactIds } from "./owner-contacts.js";
 
 const log = logger.child("permissions:no-owner");
 
@@ -56,6 +57,29 @@ export function readOwnerPresence(deps: OwnerPresenceDeps = {}): OwnerReading {
     log.warn("Owner contacts unreadable; the owner presence is unknown", { error: diagnostic });
     return { kind: "unreadable", cause: diagnostic.cause };
   }
+}
+
+/**
+ * The owners who can act now: `readOwnerPresence` narrowed to the contacts `installationOwnerContactIds` calls owners
+ * (tagged and `allowed`). A tagged contact still `pending` or `discovered` holds no capability, so a decision is never
+ * routed to it and it never makes the owner set look ambiguous (#1604 security review N1). The narrowing that empties
+ * the set reads as "no owner"; one that cannot be read reads as unknown.
+ */
+export function readActingOwnerPresence(deps: OwnerPresenceDeps & { allowed?: () => Set<string> } = {}): OwnerReading {
+  const presence = readOwnerPresence(deps);
+  if (presence.kind !== "owner") return presence;
+  let allowed: Set<string>;
+  try {
+    allowed = (deps.allowed ?? installationOwnerContactIds)();
+  } catch (error) {
+    const diagnostic = errorDiagnostic(error);
+    log.warn("Owner contacts unreadable; the owner presence is unknown", { error: diagnostic });
+    return { kind: "unreadable", cause: diagnostic.cause };
+  }
+  const ownerContactIds = presence.ownerContactIds.filter((id) => allowed.has(id));
+  return ownerContactIds.length
+    ? { ...presence, ownerContactIds }
+    : { kind: "no_owner", blockedOwnerCount: presence.blockedOwnerCount };
 }
 
 export interface NoOwnerClockDeps extends OwnerPresenceDeps {
