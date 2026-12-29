@@ -2708,6 +2708,8 @@ async function serveR2Object(
   }
   if (resolvedVisibility(resolved) !== "public") appendVaryHeader(headers, "Cookie");
   const pageChat = pagesAiEnabled(env) && isPageChatResponse(request, resolved, contentType);
+  // The text panel (dock and <ravi-chat>) also runs when only the installation's Ravi answers; it needs no framing of the page.
+  const textChat = pagesTextChatEnabled(env) && isPageChatResponse(request, resolved, contentType);
   applyDefaultSecurityHeaders(headers, contentType, resolved.route?.browserPermissions, {
     allowSameOriginFrame: pageChat,
   });
@@ -2732,7 +2734,7 @@ async function serveR2Object(
   ) {
     const body = await new Response(object.body).text();
     const withShim = pageChat ? injectPageChatHeadShim(body) : body;
-    const withChat = injectPageChatRoom(withShim, request, env, resolved, pageChat);
+    const withChat = injectPageChatRoom(withShim, request, env, resolved, textChat);
     const withPreview = injectPagePreviewMeta(withChat, pagePreviewImageUrl(request, env, resolved, object));
     const response = new Response(injectPagesToolbar(withPreview, env, resolved), {
       status: 200,

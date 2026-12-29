@@ -2979,12 +2979,13 @@ describe("Page chat rooms", () => {
       ...(options.guestChat ? { guestChat: { enabled: true } } : {}),
     };
   }
-  async function servePage(page: string, options: { toolbar?: boolean; pageChat?: boolean; guestChat?: boolean; withSession?: boolean; aiFlag?: string }) {
+  async function servePage(page: string, options: { toolbar?: boolean; pageChat?: boolean; guestChat?: boolean; withSession?: boolean; aiFlag?: string; raviChatFlag?: string }) {
     globalThis.fetch = (async () => Response.json(resolvedPage({ ...options, sizeBytes: new TextEncoder().encode(page).length }))) as unknown as typeof fetch;
     return worker.fetch(
       request("/", { headers: options.withSession === false ? {} : { cookie } }),
       chatEnv({
         RAVI_PAGES_AI_ENABLED: options.aiFlag,
+        RAVI_PAGES_RAVI_CHAT_ENABLED: options.raviChatFlag,
         RAVI_PAGES_ASSETS: {
           async get(key: string) {
             return key.endsWith("index.html") ? r2Object(page) : null;
@@ -3013,6 +3014,19 @@ describe("Page chat rooms", () => {
         expect(html).toContain('/_ravi/operator/releases');
       }
     }
+  });
+
+  test("with only the installation's Ravi answering, the text panel is served and the voice link is not", async () => {
+    const response = await servePage('<!doctype html><head></head><body><ravi-chat></ravi-chat></body>', {
+      toolbar: true, pageChat: true, aiFlag: "0", raviChatFlag: "1",
+    });
+    const html = await response.text();
+    expect(html).toContain('<script data-ravi-chat-dock="1">');
+    expect(html).toContain('<iframe class="ravi-chat-frame" src="/_ravi/chat?mode=page');
+    expect(html).toContain('"chatUrl":"/_ravi/chat"');
+    expect(html).toContain('"pageChatUrl":null');
+    expect(html).not.toContain("/_ravi/page-chat");
+    expect(response.headers.get("content-security-policy") ?? "").not.toContain("frame-ancestors 'self'");
   });
 
   test("shows the bar entry and turns <ravi-chat> into the room iframe when chat is on", async () => {
