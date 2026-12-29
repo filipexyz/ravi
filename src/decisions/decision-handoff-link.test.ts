@@ -1257,7 +1257,7 @@ describe("from the report to the owner's answer, no owner injected (#1604)", () 
       sourceMessageId: msg.id,
       sourceExcerpt: text,
     });
-    expect(getHandoff(handoff.id)?.status).not.toBe("open");
+    expect(getHandoff(handoff.id)?.status).toBe("acknowledged");
   });
 
   it("after the reconciler gives an old ownerless decision its owner, a DM written before that still answers it", async () => {
@@ -1293,7 +1293,7 @@ describe("from the report to the owner's answer, no owner injected (#1604)", () 
     expect(getDecision(old.id)).toMatchObject({ ownerType: "human", ownerId: owner, revisedAt: asked });
     await runWithContext(caller(PARENT), () => answerDecision(old.id, "pode seguir", "luis", msg.id));
     expect(getDecision(old.id)).toMatchObject({ status: "answered", sourceMessageId: msg.id });
-    expect(getHandoff(handoff.id)?.status).not.toBe("open");
+    expect(getHandoff(handoff.id)?.status).toBe("acknowledged");
   });
 
   it("the global pass run twice gives each orphan one revision and one question, and leaves answered and retired rows", async () => {

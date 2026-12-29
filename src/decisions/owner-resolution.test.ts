@@ -6,7 +6,14 @@ import { runThreadMutation } from "../threads/schema-fence.js";
 import { getOrCreateSession, getSession } from "../router/index.js";
 import { createSlackThreadLifecycle, markSlackThreadRootDelivered } from "../channels/slack/thread-lifecycle-store.js";
 import { finalizeSlackThreadCreation } from "../channels/slack/thread-lifecycle.js";
-import { askDecision, decisionHistory, resolveDecisionAnswerSource, resolveDecisionOrigin } from "./service.js";
+import {
+  askDecision,
+  assertDecisionWaitOwner,
+  decisionHistory,
+  REPORT_AMBIGUOUS_OWNER_ACTION,
+  resolveDecisionAnswerSource,
+  resolveDecisionOrigin,
+} from "./service.js";
 import { askDecisionRecord, getDecision, listDecisions } from "./store.js";
 import { decisionDeliveries, reconcileDecisionDeliveries, type DecisionDeliveryDeps } from "./delivery.js";
 import { createContact } from "../contacts.js";
@@ -132,6 +139,29 @@ describe("resolveThreadDecisionOwner", () => {
       "DECISION_OWNER_UNREADABLE",
     );
     expect(code(deps([OWNER, OTHER_OWNER], PERSON))).toBe("DECISION_OWNER_AMBIGUOUS");
+  });
+
+  it("a report refused for several owners names the step that exists, never a --owner the report does not take", () => {
+    let refused: unknown;
+    try {
+      assertDecisionWaitOwner(deps([OWNER, OTHER_OWNER], PERSON));
+    } catch (error) {
+      refused = error;
+    }
+    expect(refused).toMatchObject({ code: "DECISION_OWNER_AMBIGUOUS", exitCode: 2 });
+    const action = String((refused as { suggestedAction?: string }).suggestedAction);
+    expect(action).toBe(REPORT_AMBIGUOUS_OWNER_ACTION);
+    expect(action).toContain("ravi decisions ask --thread");
+    expect(action).not.toContain("Pass --owner");
+    // The other refusals keep their own advice.
+    let none: unknown;
+    try {
+      assertDecisionWaitOwner(deps([], PERSON));
+    } catch (error) {
+      none = error;
+    }
+    expect(none).toMatchObject({ code: "DECISION_NO_OWNER", exitCode: 3 });
+    expect(String((none as { suggestedAction?: string }).suggestedAction)).toContain("ravi owner claim");
   });
 
   it("a caller that cannot be read only loses the preference", () => {
@@ -345,7 +375,7 @@ describe("through the production paths", () => {
       .decision.id;
     await reconcileDecisionDeliveries(transport);
     expect(getDecision(id)!.ownerType).toBe("unassigned");
-    expect(decisionDeliveries(agentOwned).find((d) => d.kind === "question")?.status).not.toBe("pending");
+    expect(decisionDeliveries(agentOwned).find((d) => d.kind === "question")?.status).toBe("delivered");
   });
 
   it("a tagged owner that is not allowed (pending) is no owner: the allowed one is chosen, never an ambiguity", async () => {

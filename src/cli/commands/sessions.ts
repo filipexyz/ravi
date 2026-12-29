@@ -9979,7 +9979,7 @@ export class SessionCommands {
           // The owner rule refused at the write (it passed before publishing): no wait replaces the open one, which
           // keeps its decision; the report is out and says so (#1604 review B2).
           decisionError = redactText(error instanceof Error ? error.message : String(error)).value;
-          handoffError = "The wait was not recorded: the decision has no owner to go to.";
+          handoffError = "the decision has no owner to go to.";
           waitPending = null;
         } else {
           // A decision that cannot be recorded leaves an ordinary wait, as before.
@@ -10041,7 +10041,13 @@ export class SessionCommands {
     else {
       console.log(`Reported to ${result.record.parentSessionName}`);
       if (handoffError) console.log(`The wait was not recorded: ${handoffError}`);
-      if (decisionError) console.log(`The decision was not recorded (ordinary wait): ${decisionError}`);
+      // "Ordinary wait" only when a wait was actually opened without its decision (#1604 review N2).
+      if (decisionError)
+        console.log(
+          handoff && !handoff.decisionId
+            ? `The decision was not recorded (ordinary wait): ${decisionError}`
+            : `The decision was not recorded: ${decisionError}`,
+        );
       else if (handoff?.decisionId) console.log(`Decision ${handoff.decisionId}: answer with ravi decisions answer`);
     }
     return payload;

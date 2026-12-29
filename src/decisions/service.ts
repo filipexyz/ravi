@@ -1200,8 +1200,22 @@ export async function recordDecisionWait(
  * decision as they are (#1604 review B2).
  */
 export function assertDecisionWaitOwner(deps: DecisionOwnerDeps = {}): void {
-  requireThreadDecisionOwner(deps);
+  try {
+    requireThreadDecisionOwner(deps);
+  } catch (error) {
+    // `sessions report` has no --owner: the advice names the step that exists (#1604 review, Sonnet N1).
+    if (error instanceof DecisionError && error.code === "DECISION_OWNER_AMBIGUOUS")
+      throw new DecisionError(error.code, error.message, {
+        exitCode: error.exitCode,
+        suggestedAction: REPORT_AMBIGUOUS_OWNER_ACTION,
+      });
+    throw error;
+  }
 }
+
+/** What a report refused for several owners can do: `sessions report` takes no owner, the parent's ask does. */
+export const REPORT_AMBIGUOUS_OWNER_ACTION =
+  "sessions report takes no owner. Ask the parent session to record the question with ravi decisions ask --thread <this thread> --owner human:<contact-id> --execute, then report without --awaiting decision.";
 
 /** Whether a decision wait's error is the owner rule refusing (`owner-resolution`): no fallback wait is declared then. */
 export function isDecisionOwnerRefusal(error: unknown): boolean {

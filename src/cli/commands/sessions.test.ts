@@ -4551,6 +4551,35 @@ describe("SessionCommands attach hints", () => {
     expect(listOpenHandoffs(parentKey).map((h) => [h.id, h.decisionId])).toEqual([
       [previousD.id, previousD.decisionId],
     ]);
+    // 2e, text output (#1604 review N2): the prefix is printed once and no "ordinary wait" is claimed, since none opened.
+    recordDecisionWaitFixture = async () => {
+      throw new FixtureDecisionError("DECISION_OWNER_UNREADABLE", "The installation's owners could not be read.", {
+        exitCode: 1,
+      });
+    };
+    let ownerRefusedText: string;
+    try {
+      ownerRefusedText = await captureLogsAsync(() =>
+        new SessionCommands().report(
+          "R com donos ilegíveis, saída em texto",
+          undefined,
+          false,
+          "decision",
+          undefined,
+          undefined,
+          "Pergunta G?",
+        ),
+      );
+    } finally {
+      recordDecisionWaitFixture = undefined;
+    }
+    expect(ownerRefusedText.split("The wait was not recorded").length - 1).toBe(1);
+    expect(ownerRefusedText).toContain("The wait was not recorded: the decision has no owner to go to.");
+    expect(ownerRefusedText).toContain("The decision was not recorded: The installation's owners could not be read.");
+    expect(ownerRefusedText).not.toContain("ordinary wait");
+    expect(listOpenHandoffs(parentKey).map((h) => [h.id, h.decisionId])).toEqual([
+      [previousD.id, previousD.decisionId],
+    ]);
     for (const open of listOpenHandoffs()) await acknowledgeHandoffById(open.id, "test reset");
 
     // 3. handoffs --json shows the decision a wait recorded; handoff-ack --redundant-with goes through its guards.
