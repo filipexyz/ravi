@@ -127,21 +127,27 @@ The Worker side (routes, room Durable Object, panel) is `WORKER.md` in this fold
      `<ravi-chat>`, and the site settings command (`ravi pages chat set`)
      works so a site can name its `raviAgent`. Voice, comment mirroring and
      confirmations stay behind
-     `RAVI_PAGES_AI_ENABLED` and remain off. The Worker hides the voice link
+     `RAVI_PAGES_AI_ENABLED` and remain off: a send with `source: "voice"` or
+     `speaker: "assistant"` is refused with `page_chat_engine_disabled`, and
+     the room reports `voiceEnabled: false`. The Worker hides the voice link
      when the model is off.
 22b. When the Console model is off and this capability is on, a text turn is
      not a model turn: the person's message (at most 4 000 characters) and
      at most the 10 earlier non-system messages of the room (each cut to 600
-     characters, the whole request to 8 000) go to the site's
-     `pageChat.raviAgent` as one Library agent request (24 h TTL) from the
-     person. No tool, widget or confirmation runs in the Console.
+     characters, the whole request to 8 000; deleted messages never go) go
+     to the site's `pageChat.raviAgent` as one Library agent request (24 h
+     TTL) from the person. The request id is derived from the turn id, so a
+     retried step reuses the request it already made. No tool, widget or
+     confirmation runs in the Console.
 22c. The turn checks the request about every 3 s for one minute and every
      10 s for four more. An answer replaces the reply's text and closes the
      turn complete. A failed, expired, cancelled or missing request writes a
      short Portuguese reason into the reply and closes the turn failed. Still
-     open after the last check: the reply says the answer will come, the turn
-     closes complete (it no longer holds the room), and the follow-up
-     workflow of rule 22 posts the late answer as a new message.
+     open after the last check: the follow-up workflow of rule 22 is started
+     first, then the reply says the answer will come and the turn closes
+     complete (it no longer holds the room); the follow-up posts the late
+     answer as a new message. A follow-up that cannot start closes the turn
+     failed with its failure text.
 22d. A site without `pageChat.raviAgent` gets a system notice instead of a
      turn. The speaker must be a member whose current organization role is
      known when the request is made; a guest, or a member removed since,

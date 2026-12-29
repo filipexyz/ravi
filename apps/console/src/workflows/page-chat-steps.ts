@@ -73,6 +73,12 @@ export async function askRaviForTurnStep(turnId: string) {
   return askRaviForTurn(turnId);
 }
 
+export async function markRaviTurnPendingStep(turnId: string) {
+  "use step";
+  const { markRaviTurnPending } = await import("@/server/console/pages/chat-rooms/agent/turn");
+  await markRaviTurnPending(turnId);
+}
+
 export async function checkRaviForTurnStep(turnId: string, requestId: string, last: boolean) {
   "use step";
   const { checkRaviForTurn } = await import("@/server/console/pages/chat-rooms/agent/turn");

@@ -373,6 +373,27 @@ describe("Page chat rooms answered by the installation's Ravi", () => {
     }
   });
 
+  test("with the Console model off, voice lines are refused and the panel offers no call", async () => {
+    process.env.RAVI_PAGES_AI_ENABLED = "0";
+    process.env.RAVI_PAGES_RAVI_CHAT_ENABLED = "1";
+    try {
+      const h = harness({ settings: { raviAgent: agent } });
+      const room = await open(h, "session-ana", "private");
+      expect(room.voiceEnabled).toBe(false);
+      await expectError(
+        sendChatMessage({ host: HOST, pagesSession: "session-ana", roomId: room.room.id, clientMessageId: "v1", text: "oi", source: "voice" }, "req", h.deps),
+        "page_chat_engine_disabled",
+      );
+      await expectError(
+        sendChatMessage({ host: HOST, pagesSession: "session-ana", roomId: room.room.id, clientMessageId: "v2", text: "Vendemos 42.", source: "voice", speaker: "assistant" }, "req", h.deps),
+        "page_chat_engine_disabled",
+      );
+      expect(h.started).toHaveLength(0);
+    } finally {
+      restore();
+    }
+  });
+
   test("with both off the rooms stay closed", async () => {
     process.env.RAVI_PAGES_AI_ENABLED = "0";
     delete process.env.RAVI_PAGES_RAVI_CHAT_ENABLED;

@@ -13,9 +13,11 @@ import {
   checkRaviForTurn,
   checkRaviReply,
   finishTurn,
+  markRaviTurnPending,
   parseBlocks,
   postRaviFollowUp,
   RAVI_TURN_PENDING_BODY,
+  raviTurnRequestId,
   requestConfirmation,
   runModelRound,
   runToolCall,
@@ -334,7 +336,51 @@ describe("Page chat turn answered by the installation's Ravi", () => {
     capture(slow);
     await askRaviForTurn(slow.turn.id, slow.deps);
     expect(await checkRaviForTurn(slow.turn.id, "req-r", true, slow.deps)).toEqual({ state: "pending" });
+    // Nothing is written until the follow-up has started: a failed start keeps the turn's failure text.
+    expect((await slow.store.getMessage(slow.reply.id))?.body).toBe("");
+    await markRaviTurnPending(slow.turn.id, slow.deps);
     expect((await slow.store.getMessage(slow.reply.id))?.body).toBe(RAVI_TURN_PENDING_BODY);
+  });
+
+  test("a retried ask uses the same request id, derived from the turn", async () => {
+    const t = await setup();
+    const sent = capture(t);
+    await askRaviForTurn(t.turn.id, t.deps);
+    await askRaviForTurn(t.turn.id, t.deps);
+    expect(sent).toHaveLength(2);
+    expect(sent[0]?.requestId).toBe(raviTurnRequestId(t.turn.id));
+    expect(sent[1]?.requestId).toBe(sent[0]?.requestId);
+    expect(raviTurnRequestId(t.turn.id)).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(raviTurnRequestId("another-turn")).not.toBe(raviTurnRequestId(t.turn.id));
+  });
+
+  test("deleted messages never go into the forwarded history", async () => {
+    const t = await setup();
+    const room = await t.store.findRoom(t.turn.roomId);
+    if (!room) throw new Error("room");
+    const message = (body: string, clientMessageId: string) => t.store.insertMessage({
+      room, authorType: "user", authorUserId: SPEAKER, authorName: "Ana", authorRole: "member", body, parts: [],
+      status: "complete", source: "text", clientMessageId, anchor: null, turnId: null,
+    });
+    const removed = await message("Texto apagado depois", "c2");
+    await t.store.updateMessage(removed.message.id, { deletedAt: new Date() });
+    const kept = await message("Texto que fica", "c3");
+    const trigger = await message("E agora?", "c4");
+    const turn = await t.store.insertTurn({
+      roomId: room.id, organizationId: site.organizationId, projectId: site.projectId, siteId: site.id,
+      triggerMessageId: trigger.message.id, speakerUserId: SPEAKER, speakerKind: "member", speakerOrgRole: "developer",
+      pagesSessionId: "session-id", status: "queued", model: "ravi:main",
+    });
+    const reply = await t.store.insertMessage({
+      room, authorType: "agent", authorUserId: null, authorName: "Lia", authorRole: null, body: "", parts: [],
+      status: "streaming", source: "text", clientMessageId: null, anchor: null, turnId: turn.id,
+    });
+    await t.store.updateTurn(turn.id, { replyMessageId: reply.message.id });
+    const sent = capture(t);
+    expect((await askRaviForTurn(turn.id, t.deps)).ok).toBe(true);
+    expect(kept.message.body).toBe("Texto que fica");
+    expect(sent[0]?.message).toContain("Texto que fica");
+    expect(sent[0]?.message).not.toContain("Texto apagado depois");
   });
 
   test("a member removed since, or an agent that takes no requests, gets a visible refusal and no request", async () => {

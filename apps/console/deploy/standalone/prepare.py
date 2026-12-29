@@ -699,6 +699,11 @@ DERIVED_FILES = ["config/Caddyfile", "config/jobs.json", "config/scheduler.mjs",
                  "config/chromium-seccomp.json"]
 
 
+# Keys a newer bundle writes that an older installation may lack: the upgrade keeps the installation's files, so it simply
+# keeps the feature off (RAVI_PAGES_RAVI_CHAT_ENABLED: the text chat answered by this machine's Ravi, see README "Messages").
+OPTIONAL_ENV_KEYS = {"RAVI_PAGES_RAVI_CHAT_ENABLED"}
+
+
 def _env_keys(path: Path) -> set[str]:
     return {line.split("=", 1)[0] for line in path.read_text().splitlines() if "=" in line and not line.startswith("#")}
 
@@ -765,7 +770,7 @@ def upgrade_plan(root: Path, scratch: Path, source_root: Path, console_image: st
             if path.read_bytes() != target.read_bytes():
                 differences.append(f"{rel}: this bundle derives other contents")
         elif rel.endswith(".env"):
-            missing = _env_keys(path) - _env_keys(target)
+            missing = _env_keys(path) - _env_keys(target) - OPTIONAL_ENV_KEYS
             if missing:
                 differences.append(f"{rel}: this bundle needs {', '.join(sorted(missing))}")
         elif rel.endswith(".json"):

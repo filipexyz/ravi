@@ -158,15 +158,17 @@ async function messages() {
       const roomId = opened.json.room.id;
       const sent = await post("send", { roomId, clientMessageId: crypto.randomUUID(), text: question });
       if (sent.status !== 200) return { step: "send", status: sent.status, json: sent.json };
+      const askedSeq = sent.json?.message?.seq ?? 0;
       const deadline = Date.now() + waitMs;
       while (Date.now() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 5_000));
         const listed = await post("list", { roomId, limit: 50 });
         const messages = listed.json?.messages ?? [];
-        const reply = messages.find((message) => message.author?.type === "agent" && message.status !== "streaming" && message.body);
-        if (reply) return { step: "replied", roomId, turn: sent.json?.turn ?? null, reply: reply.body, messages: messages.map((m) => ({ author: m.author?.type, status: m.status, body: m.body })) };
+        // The reply to this question: the agent's message after it, once it stopped streaming (the wire field is `text`).
+        const reply = messages.find((message) => message.author?.type === "agent" && message.seq > askedSeq && message.status !== "streaming" && message.text);
+        if (reply) return { step: "replied", roomId, question, turn: sent.json?.turn ?? null, reply: reply.text, replyStatus: reply.status, messages: messages.map((m) => ({ seq: m.seq, author: m.author?.type, status: m.status, text: m.text })) };
       }
-      return { step: "timeout", roomId, turn: sent.json?.turn ?? null };
+      return { step: "timeout", roomId, question, turn: sent.json?.turn ?? null };
     }, { question, waitMs: 240_000 });
     writeFileSync(join(outDir, "21-conversation.json"), `${JSON.stringify(result, null, 2)}\n`);
     check(result.step === "replied", `the agent replied in the conversation (${result.step}${result.status ? ` ${result.status} ${JSON.stringify(result.json)}` : ""})`);
@@ -180,11 +182,11 @@ async function messages() {
     const reopened = await again.evaluate(async () => {
       const response = await fetch("/_ravi/chat/open", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ path: location.pathname, kind: "private" }) });
       const json = await response.json().catch(() => null);
-      return { status: response.status, roomId: json?.room?.id ?? null, bodies: (json?.messages ?? []).map((m) => m.body) };
+      return { status: response.status, roomId: json?.room?.id ?? null, texts: (json?.messages ?? []).map((m) => m.text) };
     });
     writeFileSync(join(outDir, "22-reopened.json"), `${JSON.stringify(reopened, null, 2)}\n`);
     check(reopened.status === 200 && reopened.roomId === result.roomId, "reopening finds the same conversation");
-    check(reopened.bodies.includes(question) && reopened.bodies.includes(result.reply), "the question and the reply are both there after reopening");
+    check(reopened.texts.includes(question) && reopened.texts.includes(result.reply), "the question and the reply are both there after reopening");
   } finally {
     await browser.close();
   }

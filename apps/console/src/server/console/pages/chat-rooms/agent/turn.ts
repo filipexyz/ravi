@@ -109,6 +109,8 @@ export type TurnDeps = {
 
 export type AskRaviDeps = {
   createRequest: (input: {
+    /** Stable id derived from the turn, so a retried step finds the request it already made. */
+    requestId?: string;
     organizationId: string;
     projectId: string;
     fromUserId: string;
@@ -505,7 +507,7 @@ export async function askRaviForTurn(turnId: string, deps: TurnDeps = {}): Promi
     return { ok: false };
   }
   const earlier = (await store.listMessages(context.room.id, { beforeSeq: trigger?.seq ?? context.reply.seq, limit: RAVI_TURN_HISTORY_MESSAGES }))
-    .filter((message) => message.body.trim() && message.status !== "streaming" && message.authorType !== "system")
+    .filter((message) => !message.deletedAt && message.body.trim() && message.status !== "streaming" && message.authorType !== "system")
     .map((message) => `${message.authorType === "agent" ? context.assistantName : message.authorName}: ${message.body.trim().slice(0, RAVI_TURN_HISTORY_MESSAGE_MAX)}`);
   const message = [
     `Mensagem de ${context.speaker.displayName} na conversa https://${context.site.defaultHostname}${context.room.path}:`,
@@ -516,6 +518,7 @@ export async function askRaviForTurn(turnId: string, deps: TurnDeps = {}): Promi
     "Responda em texto. A resposta aparece na conversa para quem estiver nela.",
   ].join("\n").slice(0, 8_000);
   const requestId = await (deps.askRavi ?? defaultAskRavi).createRequest({
+    requestId: raviTurnRequestId(turnId),
     organizationId: context.turn.organizationId,
     projectId: context.turn.projectId,
     fromUserId: context.turn.speakerUserId,
@@ -532,9 +535,20 @@ export async function askRaviForTurn(turnId: string, deps: TurnDeps = {}): Promi
 }
 
 /**
+ * The Library request id of a Ravi turn: a UUID derived from the turn id, so a
+ * retried or interrupted step reuses the request instead of making another.
+ */
+export function raviTurnRequestId(turnId: string): string {
+  const hex = createHash("sha256").update(`page-chat-ravi-turn:${turnId}`).digest("hex");
+  const variant = ((parseInt(hex.slice(16, 18), 16) & 0x3f) | 0x80).toString(16).padStart(2, "0");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-${variant}${hex.slice(18, 20)}-${hex.slice(20, 32)}`;
+}
+
+/**
  * Reads the request and writes the agent's answer into the turn's reply.
- * `pending` on the last quick check leaves a visible "still working" reply;
- * the late answer then comes through the follow-up workflow.
+ * `pending` on the last quick check writes nothing: the workflow starts the
+ * follow-up first and only then marks the reply as still working, so a
+ * follow-up that fails to start leaves the turn's failure text instead.
  */
 export async function checkRaviForTurn(
   turnId: string,
@@ -554,9 +568,14 @@ export async function checkRaviForTurn(
     await writeRaviTurnReply(context, `O agente da organização não conseguiu responder (${reason}).`, deps);
     return { state: "failed" };
   }
-  if (!last) return { state: "waiting" };
+  return { state: last ? "pending" : "waiting" };
+}
+
+/** Marks the reply as still working, once the follow-up that will post the late answer has started. */
+export async function markRaviTurnPending(turnId: string, deps: TurnDeps = {}): Promise<void> {
+  requirePageChatRooms();
+  const context = await loadTurnContext(turnId, deps);
   await writeRaviTurnReply(context, RAVI_TURN_PENDING_BODY, deps);
-  return { state: "pending" };
 }
 
 async function writeRaviTurnReply(context: TurnContext, body: string, deps: TurnDeps) {
@@ -995,6 +1014,7 @@ const defaultAskRavi: AskRaviDeps = {
     const [row] = await db
       .insert(schema.agentRequests)
       .values({
+        ...(input.requestId ? { id: input.requestId } : {}),
         organizationId: input.organizationId,
         projectId: input.projectId,
         fromInstallationId: null,
@@ -1007,8 +1027,25 @@ const defaultAskRavi: AskRaviDeps = {
         createdAt: created,
         updatedAt: created,
       })
+      .onConflictDoNothing({ target: schema.agentRequests.id })
       .returning({ id: schema.agentRequests.id });
-    return row?.id ?? null;
+    if (row) return row.id;
+    if (!input.requestId) return null;
+    // Already made by an earlier attempt of the same turn: reuse it only when it is that turn's request.
+    const [existing] = await db
+      .select({ id: schema.agentRequests.id })
+      .from(schema.agentRequests)
+      .where(
+        and(
+          eq(schema.agentRequests.id, input.requestId),
+          eq(schema.agentRequests.organizationId, input.organizationId),
+          eq(schema.agentRequests.toInstallationId, input.toInstallationId),
+          eq(schema.agentRequests.toAgentId, input.toAgentId),
+          eq(schema.agentRequests.fromAgentId, "page-chat"),
+        ),
+      )
+      .limit(1);
+    return existing?.id ?? null;
   },
   async readRequest(id) {
     const [row] = await db

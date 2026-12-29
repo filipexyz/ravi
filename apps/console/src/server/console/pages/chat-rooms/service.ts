@@ -130,13 +130,18 @@ export async function openChatRoom(body: unknown, requestId: string, deps: ChatS
     messages: messages.map(toChatMessage),
     lastSeq: room.lastSeq,
     lastReadSeq,
-    voiceEnabled: settings.enabled,
+    // Voice runs on the Console model: without it the panel never offers the call.
+    voiceEnabled: settings.enabled && pageChatEngineEnabled(),
   };
 }
 
 export async function sendChatMessage(body: unknown, requestId: string, deps: ChatServiceDeps = {}) {
   requirePageChatRooms();
   const input = parse(sendMessageBodySchema, body);
+  // Voice lines come only from the voice call, which needs the Console model.
+  if ((input.source === "voice" || input.speaker === "assistant") && !pageChatEngineEnabled()) {
+    throw new ConsoleApiError(503, { error: "page_chat_engine_disabled" });
+  }
   const store = storeOf(deps);
   const { room, viewer, context } = await authorizeRoom({ ...input, requestId }, store, deps);
   const limited = deps.isRateLimited ?? isRateLimited;

@@ -779,6 +779,18 @@ class UpgradePlanTest(unittest.TestCase):
         self.assertEqual(plan["compose"]["services"]["capture"]["image"], "ravi-pages:b")
         self.assertEqual(plan["manifest"]["pages"]["image"], "ravi-pages:b")
 
+    def test_a_pages_installation_from_before_the_ravi_chat_upgrades(self):
+        shutil.rmtree(self.root)
+        root = self.install(pages_domain="pages.acme.internal", pages_image="ravi-pages:a")
+        for name in ("secrets/console.env", "secrets/pages.env"):
+            env = root / name
+            env.write_text("".join(line + "\n" for line in env.read_text().splitlines() if not line.startswith("RAVI_PAGES_RAVI_CHAT_ENABLED=")))
+            self.assertNotIn("RAVI_PAGES_RAVI_CHAT_ENABLED", env.read_text())
+        before = (root / "secrets/console.env").read_bytes()
+        self.assertEqual(self.plan(root, pages_image="ravi-pages:b")["differences"], [])
+        # The plan never writes the key: such an installation keeps the chat off until the operator adds it.
+        self.assertEqual((root / "secrets/console.env").read_bytes(), before)
+
 
 @unittest.skipUnless(openssl_is_3(), "needs OpenSSL 3 (the installer's target); LibreSSL differs")
 class BundleTest(unittest.TestCase):

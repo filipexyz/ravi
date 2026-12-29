@@ -11,6 +11,7 @@ import {
   askRaviStep,
   beginTurnStep,
   checkRaviForTurnStep,
+  markRaviTurnPendingStep,
   checkRaviStep,
   finishTurnStep,
   modelRoundStep,
@@ -97,9 +98,9 @@ const RAVI_TURN_WAITS: ReadonlyArray<"3s" | "10s"> = [...Array<"3s">(20).fill("3
  */
 export async function pageChatRaviTurnWorkflow(turnId: string) {
   "use workflow";
-  const begun = await beginTurnStep(turnId);
-  if (!begun.ok) return { status: "skipped" as const };
   try {
+    const begun = await beginTurnStep(turnId);
+    if (!begun.ok) return { status: "skipped" as const };
     const asked = await askRaviForTurnStep(turnId);
     if (!asked.ok || !asked.requestId) {
       await finishTurnStep(turnId, "failed", "ravi_unavailable");
@@ -117,7 +118,9 @@ export async function pageChatRaviTurnWorkflow(turnId: string) {
         return { status: "failed" as const };
       }
       if (result.state === "pending") {
+        // Follow-up first: if it cannot start, the catch closes the turn failed with its own text.
         await startRaviFollowUpStep(turnId, asked.requestId);
+        await markRaviTurnPendingStep(turnId);
         await finishTurnStep(turnId, "complete", null);
         return { status: "pending" as const };
       }

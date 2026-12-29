@@ -452,9 +452,25 @@ jobs:
           # and that failure is what comes back. The round trip is real: Console -> Library request -> daemon -> agent turn
           # -> reply posted -> the conversation, without a model in the Console and with the containers cut off.
           (cd "$RUNNER_TEMP/pw" && ORIGIN="$console" SPKI="$SPKI" PAGE_URL="$PAGE_URL" PAGE_MARKER="$PAGE_MARKER" \
-            EXPECT_REPLY='não conseguiu responder' OUT_DIR="$RUNNER_TEMP/evidence/browser-messages" \
+            EXPECT_REPLY='^O agente da organização não conseguiu responder \(' OUT_DIR="$RUNNER_TEMP/evidence/browser-messages" \
             STORAGE_STATE="$RUNNER_TEMP/owner-session.json" node flows.mjs messages)
-          daemon_ravi agents requests list --all --json >"$RUNNER_TEMP/evidence/agents-requests-list.json" || true
+
+          # The reply alone could be a Console-side failure. The daemon's own list must hold the Library request of this
+          # question, from the page conversation, pulled by the daemon and closed, and the reply must carry what it recorded.
+          conversation="$RUNNER_TEMP/evidence/browser-messages/21-conversation.json"
+          daemon_ravi agents requests list --received --all --json >"$RUNNER_TEMP/evidence/agents-requests-list.json"
+          question="$(jq -er '.question' "$conversation")"
+          reply="$(jq -er '.reply' "$conversation")"
+          jq -e --arg question "$question" --arg reply "$reply" '
+            [.requests[]
+              | select(.from.agentId == "page-chat" and (.message | contains($question)))
+              | select(.deliveredAt != null and (.status == "failed" or .status == "answered"))
+              | select(. as $r | if $r.status == "failed" then ($reply | contains($r.failureReason // "\u0000")) else $r.reply == $reply end)
+            ] | length == 1' "$RUNNER_TEMP/evidence/agents-requests-list.json" >/dev/null || {
+            echo "no Library request of this question was processed by the daemon and matched the reply"
+            cat "$RUNNER_TEMP/evidence/agents-requests-list.json"
+            exit 1
+          }
 
       - name: tls-renew
         run: |

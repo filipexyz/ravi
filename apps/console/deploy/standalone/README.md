@@ -257,8 +257,14 @@ conversation waits five minutes; a later answer is posted in it as a new message
 
 A site without an agent gets a notice instead of an answer. Only a member of the organization gets an answer; a guest
 of a site gets a refusal and no request is sent.
-An installation upgraded from before this has neither variable: add `RAVI_PAGES_RAVI_CHAT_ENABLED="1"` to
-`secrets/console.env` and `secrets/pages.env` and restart those two containers.
+`RAVI_PAGES_RAVI_CHAT_ENABLED` is optional: `upgrade.sh` accepts an installation made before it and leaves its files as
+they are, so that installation keeps this chat off. To turn it on, add `RAVI_PAGES_RAVI_CHAT_ENABLED="1"` to
+`secrets/console.env` and `secrets/pages.env`, then recreate those two containers so they read the new files (a restart
+keeps the old environment):
+
+```
+sudo docker compose -p ravi-standalone -f /opt/ravi-standalone/compose.json up -d --force-recreate --no-deps console pages
+```
 
 ## Backup
 
