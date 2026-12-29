@@ -61,7 +61,7 @@ jobs:
         run: node --test deploy/standalone/scheduler.check.mjs deploy/standalone/e2e/daemon-state.check.mjs
       - name: Shell checks
         working-directory: apps/console
-        run: shellcheck -x deploy/standalone/install.sh deploy/standalone/bundle.sh deploy/standalone/renew-tls.sh deploy/standalone/backup.sh deploy/standalone/e2e/backup.sh deploy/standalone/e2e/ravi-release.sh deploy/standalone/e2e/daemon.sh
+        run: shellcheck -x deploy/standalone/install.sh deploy/standalone/bundle.sh deploy/standalone/renew-tls.sh deploy/standalone/backup.sh deploy/standalone/upgrade.sh deploy/standalone/e2e/backup.sh deploy/standalone/e2e/upgrade.sh deploy/standalone/e2e/ravi-release.sh deploy/standalone/e2e/daemon.sh
       - name: The installer asks for a Ravi from a signed release
         working-directory: apps/console
         run: sudo bash deploy/standalone/e2e/ravi-required.sh
@@ -69,7 +69,7 @@ jobs:
   e2e:
     name: Standalone E2E with Pages
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
 
@@ -392,6 +392,7 @@ jobs:
             --idempotency-key e2e-row-0001 --json | tee "$RUNNER_TEMP/evidence/bases-row.json"
           ravi bases rows query e2e --project standalone --console "$console" --json | tee "$RUNNER_TEMP/evidence/bases-query.json"
           grep -q "$marker" "$RUNNER_TEMP/evidence/bases-query.json"
+          echo "BASE_MARKER=$marker" >> "$GITHUB_ENV"
           # The scheduler, not a person, runs the Bases job against this Console: --run exits 0 only on a 2xx.
           sudo docker compose -p ravi-standalone -f "$ROOT/compose.json" exec -T scheduler \
             node /opt/standalone/scheduler.mjs --run bases.tick | tee "$RUNNER_TEMP/evidence/bases-tick.json"
@@ -542,6 +543,24 @@ jobs:
           # The services are back after the backups, and the page published before them still opens.
           ravi pages read "$PAGE_URL" --custom-domain --console "https://$ADDRESS" --json | tee "$RUNNER_TEMP/evidence/pages-read-after-backup.json"
           grep -q "$PAGE_MARKER" "$RUNNER_TEMP/evidence/pages-read-after-backup.json"
+
+      - name: upgrade
+        run: |
+          set -euo pipefail
+          export NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/ravi-standalone.crt
+          export RAVI_STATE_DIR="$RUNNER_TEMP/ravi-state"
+          ravi() { bun "$GITHUB_WORKSPACE/src/cli/index.ts" "$@"; }
+          console="https://$ADDRESS"
+          # A refusal that leaves the installation as it was, a migration that fails after the stop, the README's
+          # "Going back by hand" run as written, then the upgrade to a derived Console image with one more migration:
+          # deploy/standalone/e2e/upgrade.sh.
+          sudo bash "$GITHUB_WORKSPACE/apps/console/deploy/standalone/e2e/upgrade.sh" \
+            "$MACHINE/deploy/standalone" "$ROOT" "$RUNNER_TEMP/upgrade" | tee "$RUNNER_TEMP/evidence/upgrade.txt"
+          # The page and the base written before the upgrade read back on the new version, with the owner's same login.
+          ravi pages read "$PAGE_URL" --custom-domain --console "$console" --json | tee "$RUNNER_TEMP/evidence/pages-read-after-upgrade.json"
+          grep -q "$PAGE_MARKER" "$RUNNER_TEMP/evidence/pages-read-after-upgrade.json"
+          ravi bases rows query e2e --project standalone --console "$console" --json | tee "$RUNNER_TEMP/evidence/bases-query-after-upgrade.json"
+          grep -q "$BASE_MARKER" "$RUNNER_TEMP/evidence/bases-query-after-upgrade.json"
 
       - name: Collect evidence
         if: always()

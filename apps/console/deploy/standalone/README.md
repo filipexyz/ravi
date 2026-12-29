@@ -25,8 +25,9 @@ stays as it is.
 With `--pages-domain` it also runs **Pages** (see [Pages](#pages)): the Pages runtime, an S3-compatible store and a
 small resolver. Pages is the only piece that needs DNS: one name per site, under the domain you give.
 
-Not here yet: Ravi Messages, the Cloudflare Workers, Omni and the channels that need it (WhatsApp), upgrades and
-removal. A verified backup is below ([Backup](#backup)); restoring it is not a command yet. See [Limits](#limits).
+Not here yet: Ravi Messages, the Cloudflare Workers, Omni and the channels that need it (WhatsApp), and removal. A
+verified backup is below ([Backup](#backup)), and an in-place upgrade of the Console and Pages images
+([Upgrade](#upgrade)); going back after an upgrade, or restoring a backup, is not a command yet. See [Limits](#limits).
 
 ## Requirements
 
@@ -275,6 +276,120 @@ archive kept when the services do not come back; and a directory above the desti
 the backup, with the archive in the directory that was checked. After it, the private page published before opens with
 the owner's same login.
 
+## Upgrade
+
+```
+sudo ./deploy/standalone/upgrade.sh --image-tar console.tar.gz [--pages-image-tar pages.tar.gz]
+```
+
+Run it from the bundle of the new version, with the image archives of that version (`--image` and `--pages-image` take
+images already on the host; nothing is pulled). It upgrades the installation in place, forward only.
+
+While the installation still runs and before it changes anything, `upgrade.sh` refuses when:
+
+- the host record names another root, the root holds no finished installation, or an earlier upgrade is not closed
+  (see "Going back by hand");
+- a backup, a certificate renewal or another upgrade runs (the same host lock as `backup.sh`);
+- a service of the installation is not running, or not healthy when it has a health check;
+- this bundle changes anything other than the images of the Console and of Pages (`prepare.py --upgrade-plan`): another
+  image of Postgres, Keycloak, the proxy or the Pages services, a derived file of `config/` (the Caddyfile, the jobs, the
+  scheduler, the Postgres init script, the resolver, the capture seccomp profile) different from the installation's, a key
+  of an env file or of a JSON file the installation lacks, a file it lacks, or one with another mode or owner. Keys the
+  installation has and the bundle does not stay; nothing is regenerated;
+- the Pages images given do not match the installation (Pages images for an installation without Pages, or none for one
+  with Pages);
+- a container runs an image other than the one its reference names now;
+- the migrations of the new Console image do not start with the ones the database has applied, in the same order;
+- there is no room for the backup or for the new images.
+
+Then it records every running image by its id, in `attempt.json` with the reference that named it, and keeps it on the
+host with a tag of this attempt per service (`ravi-standalone-pin/<service>:<attempt>`). Neither the containers nor
+`compose.json` change; the record is what lets "Going back by hand" start exactly those images, even when the new images
+were loaded under the same tags. A refusal after this step removes those tags.
+
+From here the installation is stopped and stays stopped until the new version is up:
+
+1. every container of the installation stops, and none may still run;
+2. `backup.sh` takes a verified backup of the stopped installation into the attempt's directory (the services that ran
+   were none, so it starts none), and `upgrade.sh` checks its SHA-256 again;
+3. the new `compose.json` replaces the old one; Postgres and Keycloak start with the same images as before; the Console
+   migrations and the workflow schema setup run, and the database must then have every migration of the new image;
+4. the services start; each container must run the planned image (the new Console image for `console` and `scheduler`,
+   the new Pages image for `pages` and `capture`, and for the others the image it ran before), the Console must answer
+   `/login`, the identity provider its discovery document, and with Pages the store must refuse an anonymous read;
+5. `installation.json` and `installed.json` get the new images and revision.
+
+If any of these fails, `upgrade.sh` stops every container of the installation again, starts nothing, and prints the backup
+and the attempt. **It never goes back by itself.** The installation stays stopped until you follow "Going back by hand"
+or fix the cause and run the steps of this section again with a new bundle.
+
+Each attempt is recorded outside the installation, in `/var/lib/ravi-standalone/upgrade/<attempt>/` (root only, mode
+0700): `state` (`checking`, `refused`, `stopping`, `backing-up`, `migrating`, `starting`, `publishing`, `done`, or
+`failed:<step>`), `attempt.json` (the root, the images by id before and after, the backup and its SHA-256, the authority
+epoch before the upgrade), the backup and its `.sha256`, the plan, and the Compose files before and after. While one
+attempt is in any state other than `done`, `refused` or `restored`, `backup.sh`, `renew-tls.sh` and `upgrade.sh` refuse
+to run. After a successful upgrade, keep the attempt's backup until you are sure of the new version, and with it the
+tags of the attempt, which keep the previous images on the host; remove them together
+(`docker rmi ravi-standalone-pin/<service>:<attempt>`).
+
+### Going back by hand
+
+This is a documented procedure, not a command and not a guarantee. It puts back the backup that `upgrade.sh` took with the
+installation stopped, in the same root on the same host, with the images it ran before. Anything the new version wrote
+after it started is lost. Run it as root, from the bundle of either version, with `A` the attempt `upgrade.sh` printed:
+
+```
+A=/var/lib/ravi-standalone/upgrade/<attempt>
+ROOT=/opt/ravi-standalone
+compose() { docker compose -p ravi-standalone -f "$ROOT/compose.json" "$@"; }
+
+# 1. The backup is the one this attempt recorded and reads back whole.
+(cd "$A" && sha256sum -c backup.tar.gz.sha256)
+test "$(cut -d' ' -f1 "$A/backup.tar.gz.sha256")" = "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["backup"]["sha256"])' "$A/attempt.json")"
+W="$(mktemp -d)" && tar -xzf "$A/backup.tar.gz" -C "$W" backup.json
+python3 -I deploy/standalone/verify-backup.py "$A/backup.tar.gz" "$W/backup.json"
+
+# 2. Nothing of the installation runs.
+compose down
+test -z "$(docker ps -q --filter label=com.docker.compose.project=ravi-standalone)"
+
+# 3. The failed root moves aside (it is never deleted) and the backup is put back in its place.
+mv "$ROOT" "$ROOT.failed-upgrade-$(basename "$A")"
+install -d -m 0700 "$ROOT"
+tar --numeric-owner --same-owner -xzpf "$A/backup.tar.gz" -C "$ROOT" --anchored --exclude=backup.json
+
+# 4. Every reference names again the image its service ran before the upgrade. Only Postgres starts, and every authority
+#    document gets an epoch above what a Ravi daemon may hold.
+python3 -I -c 'import json,sys; [print(p["id"], p["ref"]) for p in json.load(open(sys.argv[1]))["pins"].values()]' "$A/attempt.json" \
+  | while read -r id ref; do docker tag "$id" "$ref" || exit 1; done
+compose up -d --wait --wait-timeout 420 postgres
+before="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("authorityEpochBefore") or 0)' "$A/attempt.json")"
+floor=$(( $(date +%s) / 60 )); [ "$before" -le "$floor" ] || floor="$before"
+sed "s/__EPOCH_FLOOR__/$floor/g" deploy/standalone/raise-authority-epoch.sql \
+  | compose exec -T postgres psql -v ON_ERROR_STOP=1 -q -U postgres -d console -f -
+
+# 5. Everything starts with the images of before, and the attempt is closed.
+compose up -d --wait --wait-timeout 420
+curl -sS -o /dev/null -w '%{http_code}\n' --cacert "$ROOT/secrets/tls/ca.crt" "https://$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["address"])' "$ROOT/installed.json")/login"
+echo restored >"$A/state"
+```
+
+Step 4 points every reference back at the image it named before the upgrade, so the restored `compose.json` starts
+exactly those images even when the new version was loaded under the same tags; if the tags of the attempt were removed and
+those images pruned, `docker tag` fails and nothing starts. Signing in and opening a page or
+a base you know is the check that it is back. Keep `$ROOT.failed-upgrade-<attempt>` until you no longer need what the new
+version wrote; remove it by hand.
+
+The end-to-end workflow proves the upgrade on the installation it built (`e2e/upgrade.sh`), with a Console image derived from
+the installed one that adds a migration: a refusal after the images were recorded (a new image whose migrations do not start with the database's) that leaves the
+same containers running, `compose.json` as it was and no tag of the attempt; a migration that fails after the stop, which leaves no container of the installation running, the attempt
+`failed:migrating`, the backup matching its SHA-256 and reading back, and `backup.sh` and `upgrade.sh` refused while the
+attempt is open; then the steps of "Going back by hand" above, with the previous images running again; then the upgrade
+that goes through, with the new migration applied, its row in the database, every container on its planned image, both
+manifests on the new image and the attempt `done`. After it, the page and the base published before read back with the
+owner's same login. On a host of the pilot, "Going back by hand" was also run once by hand; the pull request that added
+this section records the commands and their output.
+
 ## Why the address is made local
 
 The browser, the Console container and the Ravi CLI of the same machine must all use one URL, because OIDC
@@ -323,7 +438,7 @@ without spending retries on the queued reports. To turn it on, add `RAVI_BUG_TRI
 ```
 python3 -m unittest discover -s deploy/standalone -p 'test_*.py'
 node --test deploy/standalone/scheduler.check.mjs deploy/standalone/e2e/daemon-state.check.mjs
-shellcheck -x deploy/standalone/install.sh deploy/standalone/bundle.sh deploy/standalone/renew-tls.sh deploy/standalone/backup.sh deploy/standalone/e2e/backup.sh deploy/standalone/e2e/ravi-release.sh deploy/standalone/e2e/daemon.sh
+shellcheck -x deploy/standalone/install.sh deploy/standalone/bundle.sh deploy/standalone/renew-tls.sh deploy/standalone/backup.sh deploy/standalone/upgrade.sh deploy/standalone/e2e/backup.sh deploy/standalone/e2e/upgrade.sh deploy/standalone/e2e/ravi-release.sh deploy/standalone/e2e/daemon.sh
 ```
 
 `.github/workflows/standalone-e2e.yml` runs them, and the installer with Pages on a clean runner. `ci.yml` calls it, and
@@ -332,7 +447,7 @@ TEST-NET address, proves the store and the capture browser are reachable only by
 containers off from the internet, signs in through the browser flows of `e2e/flows.mjs`, links the CLI of the checkout,
 publishes a private page, reads it back, takes a thumbnail capture of it, creates a base with a row and reads it back,
 runs the Bases job through the scheduler, renews the server certificate, reading the page with the CLI before and
-after the proxy restarts, then takes a verified backup and reads the page again. Before the installer runs, the runner user gets a
+after the proxy restarts, then takes a verified backup and reads the page again, then upgrades the installation to a derived Console image (`e2e/upgrade.sh`) and reads the page and the base again. Before the installer runs, the runner user gets a
 Ravi CLI from a pinned signed release (`e2e/ravi-release.sh`), and the installer starts the daemon with it. The release
 is a `next` pre-release, not the stable channel. Before anything from the release runs, the sha256 of its two tools and
 of its manifest must match the values pinned in the workflow, its catalog must name that version as the head of `next`,
@@ -368,8 +483,12 @@ These are facts about today, not promises.
   Bun, which runs the Ravi CLI, rejects any chain with an IP name constraint, so the CLI could not log in. What stays
   open is a certificate for an IP address, which matters only for an HTTPS service reached by a literal IP. The key
   stays in `secrets/tls/ca.key`, readable by root only.
-- **Upgrades, rollback and restore** are not proven. The backup is (see [Backup](#backup)); the services stop while the
-  archive is written, and the daemon state in `~/.ravi` is not in it.
+- **Upgrades are forward only, and of the Console and Pages images only.** `upgrade.sh` refuses a bundle that changes
+  anything else (third-party images, derived files, new keys or files), and it never goes back by itself: going back is
+  the README procedure "Going back by hand", not a command. Restoring a backup is not a command either. The CI proves an
+  upgrade to an image derived from the one it installed, not one release to the next. The backup is proven (see
+  [Backup](#backup)); the services stop while the archive is written, and the daemon state in `~/.ravi` is not in it.
+  The Ravi daemon is not upgraded by `upgrade.sh`.
 - **Single tenant, and one installation per host.** One organization, created with one owner. The Compose project, ports 443 and 8443 (and 9443),
   the address unit and the Ravi processes belong to the host, so `/etc/ravi-standalone-root` names the one directory
   that owns them, and an installer started with another `--root` is refused before it changes anything. People are

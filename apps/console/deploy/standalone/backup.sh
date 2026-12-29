@@ -133,8 +133,25 @@ grep -Eq '^RAVI_AUTHORITY_SIGNING_KEY=.+' "$ROOT/secrets/console.env" \
 take_host_lock() {
   install -d -m 0700 /run/ravi-standalone || fail "could not create /run/ravi-standalone. Nothing was changed."
   [ "$(stat -c '%u %a' /run/ravi-standalone)" = "0 700" ] || fail "/run/ravi-standalone is not root's own 0700 directory. Nothing was changed."
+  # upgrade.sh holds this lock for its whole run and calls this script with it on fd 9. Reopening the file would contend
+  # with that lock and fail, so the inherited descriptor is used, after checking that it is the lock file itself (the
+  # same device and inode). Any other caller opens the lock and is refused while an upgrade is not closed.
+  if [ "${RAVI_STANDALONE_LOCK_FD:-}" = 9 ] && [ -e /proc/self/fd/9 ] && [ /proc/self/fd/9 -ef /run/ravi-standalone/lock ]; then
+    flock -n 9 || fail "another backup, certificate renewal or upgrade is running on this host. Nothing was changed."
+    return 0
+  fi
   exec 9>/run/ravi-standalone/lock
-  flock -n 9 || fail "another backup or certificate renewal is running on this host. Nothing was changed."
+  flock -n 9 || fail "another backup, certificate renewal or upgrade is running on this host. Nothing was changed."
+  refuse_open_upgrade
+}
+# refuse_open_upgrade: an upgrade that stopped half way leaves its attempt open, the installation stopped and its backup
+# kept; nothing else runs on the installation until the README's steps close it.
+refuse_open_upgrade() {
+  local state
+  for state in /var/lib/ravi-standalone/upgrade/*/state; do
+    [ -f "$state" ] || continue
+    case "$(cat "$state")" in done | refused | restored) ;; *) fail "the upgrade in ${state%/state} is not closed (state: $(cat "$state")); see the README, Upgrade. Nothing was changed." ;; esac
+  done
 }
 # One backup or certificate renewal at a time on this host, outside the installation directory.
 take_host_lock

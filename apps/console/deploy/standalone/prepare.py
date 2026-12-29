@@ -681,10 +681,116 @@ def prepare(root: Path, address: str, source_root: Path, console_image: str, own
     return {"root": str(root), **manifest, "ownerPasswordFile": str(root / "secrets/owner-password")}
 
 
+# Files prepare() derives only from the installation's fixed inputs (address, Pages domain, module manifests) and the bundle:
+# an upgrade compares them byte for byte with the installed ones.
+DERIVED_FILES = ["config/Caddyfile", "config/jobs.json", "config/scheduler.mjs", "config/postgres-init.sh", "config/Corefile",
+                 "config/chromium-seccomp.json"]
+
+
+def _env_keys(path: Path) -> set[str]:
+    return {line.split("=", 1)[0] for line in path.read_text().splitlines() if "=" in line and not line.startswith("#")}
+
+
+def upgrade_plan(root: Path, scratch: Path, source_root: Path, console_image: str, pages_image: str | None = None,
+                 tls_run=None) -> dict:
+    """What upgrading the installation in `root` to this bundle would change, read without changing `root`.
+
+    This bundle prepares a throwaway installation in `scratch` from the installed one's fixed inputs, and every file it would
+    write is compared with the installed one: the derived files byte for byte, the secret files by the keys and members this
+    bundle needs (their values are the installation's own and are never regenerated), and every file and directory by owner
+    and mode. The Compose file this bundle would write with the installed images must be the installed one: so the
+    third-party images (Postgres, Keycloak, the proxy, the store, the resolver) and every service setting are the same. A
+    difference is not migrated: the upgrade refuses it. `compose` is the Compose file of the upgrade, with this bundle's images.
+    """
+    if not root.is_absolute() or not (root / "installed.json").is_file():
+        raise PrepareError(f"{root} holds no finished installation")
+    installed = json.loads((root / "installed.json").read_text())
+    installation = json.loads((root / "installation.json").read_text())
+    differences: list[str] = []
+    if installed != installation:
+        differences.append("installed.json and installation.json differ")
+    address = installed["address"]
+    pages_domain = (installed.get("pages") or {}).get("domain")
+    if pages_domain and not pages_image:
+        raise PrepareError("this installation runs Pages: the upgrade needs the Pages image too")
+    if pages_image and not pages_domain:
+        raise PrepareError("this installation does not run Pages: give no Pages image")
+    current = json.loads((root / "compose.json").read_text())
+    services = current.get("services") or {}
+    if "console" not in services or (pages_domain and "pages" not in services):
+        raise PrepareError(f"{root}/compose.json does not hold the services of this installation")
+    expected = compose(root, address, services["console"]["image"], services["pages"]["image"] if pages_domain else None)
+    for name in sorted(set(expected["services"]) | set(services)):
+        if expected["services"].get(name) != services.get(name):
+            differences.append(f"compose.json: service {name} differs (its image or its settings)")
+    for key in sorted(set(expected) - {"services"} | set(current) - {"services"}):
+        if expected.get(key) != current.get(key):
+            differences.append(f"compose.json: {key} differs")
+
+    prepare(scratch, address, source_root, console_image, installed["owner"]["email"], installed["organization"]["name"],
+            tls_run=tls_run, pages_domain=pages_domain, pages_image=pages_image)
+    for path in sorted(scratch.rglob("*")):
+        rel = path.relative_to(scratch).as_posix()
+        if rel in ("compose.json", "installation.json") or rel.startswith(("logs/", "data/")) and path.is_file():
+            continue
+        target = root / rel
+        if not target.exists() or target.is_symlink():
+            differences.append(f"{rel}: this bundle needs it and the installation has none")
+            continue
+        new, old = path.lstat(), target.lstat()
+        if path.is_dir() != target.is_dir():
+            differences.append(f"{rel}: a {'directory' if path.is_dir() else 'file'} here, not in the installation")
+            continue
+        if new.st_uid != old.st_uid:
+            differences.append(f"{rel}: owned by {new.st_uid} in this bundle, {old.st_uid} in the installation")
+        # A data directory's mode is the service's own business once it has started; its owner is not.
+        if not rel.startswith("data/") and (new.st_mode & 0o7777) != (old.st_mode & 0o7777):
+            differences.append(f"{rel}: mode {new.st_mode & 0o7777:o} in this bundle, {old.st_mode & 0o7777:o} in the installation")
+        if path.is_dir():
+            continue
+        if rel in DERIVED_FILES:
+            if path.read_bytes() != target.read_bytes():
+                differences.append(f"{rel}: this bundle derives other contents")
+        elif rel.endswith(".env"):
+            missing = _env_keys(path) - _env_keys(target)
+            if missing:
+                differences.append(f"{rel}: this bundle needs {', '.join(sorted(missing))}")
+        elif rel.endswith(".json"):
+            missing = set(json.loads(path.read_text())) - set(json.loads(target.read_text()))
+            if missing:
+                differences.append(f"{rel}: this bundle needs {', '.join(sorted(missing))}")
+    manifest = json.loads((scratch / "installation.json").read_text())
+    missing = set(manifest) - set(installed)
+    if missing:
+        differences.append(f"installation.json: this bundle records {', '.join(sorted(missing))}")
+    return {
+        "differences": differences,
+        "compose": compose(root, address, console_image, pages_image if pages_domain else None),
+        "manifest": {**installed, "consoleImage": console_image, "sourceRevision": manifest["sourceRevision"], "jobs": manifest["jobs"],
+                     **({"pages": {**installed["pages"], "image": pages_image}} if pages_domain else {})},
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     if argv is None:
         argv = sys.argv[1:]
+    if argv and argv[0] == "--upgrade-plan":
+        # upgrade.sh asks this bundle what an upgrade of the installation would change, before it stops anything.
+        plan_parser = argparse.ArgumentParser(prog="prepare.py --upgrade-plan")
+        plan_parser.add_argument("--root", required=True, type=Path)
+        plan_parser.add_argument("--scratch", required=True, type=Path)
+        plan_parser.add_argument("--source-root", type=Path, default=HERE.parent.parent)
+        plan_parser.add_argument("--console-image", required=True)
+        plan_parser.add_argument("--pages-image", default=None)
+        plan = plan_parser.parse_args(argv[1:])
+        try:
+            result = upgrade_plan(plan.root, plan.scratch, plan.source_root.resolve(), plan.console_image, plan.pages_image)
+        except (PrepareError, OSError, ValueError, KeyError) as error:
+            print(f"prepare: {error}", file=sys.stderr)
+            return 2
+        print(json.dumps(result))
+        return 0
     if argv and argv[0] == "--check-pages-domain":
         # install.sh validates the domain before it changes anything, with the same rules as the installation below.
         try:

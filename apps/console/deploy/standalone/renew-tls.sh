@@ -55,7 +55,13 @@ take_host_lock() {
   install -d -m 0700 /run/ravi-standalone || fail "could not create /run/ravi-standalone. Nothing was changed."
   [ "$(stat -c '%u %a' /run/ravi-standalone)" = "0 700" ] || fail "/run/ravi-standalone is not root's own 0700 directory. Nothing was changed."
   exec 9>/run/ravi-standalone/lock
-  flock -n 9 || fail "another backup or certificate renewal is running on this host. Nothing was changed."
+  flock -n 9 || fail "another backup, certificate renewal or upgrade is running on this host. Nothing was changed."
+  # An upgrade that stopped half way leaves its attempt open; the certificate is not renewed under it.
+  local state
+  for state in /var/lib/ravi-standalone/upgrade/*/state; do
+    [ -f "$state" ] || continue
+    case "$(cat "$state")" in done | refused | restored) ;; *) fail "the upgrade in ${state%/state} is not closed (state: $(cat "$state")); see the README, Upgrade. Nothing was changed." ;; esac
+  done
 }
 
 [ "$(id -u)" -eq 0 ] || fail "run as root (sudo ./deploy/standalone/renew-tls.sh ...)"

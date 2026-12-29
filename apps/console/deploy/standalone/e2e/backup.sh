@@ -234,10 +234,10 @@ part_lock() {
   done
   grep -q '^==> stopping the services' "$SCRATCH/running-backup.txt" || die "the running backup never stopped the services"
   if bash "$DIR/backup.sh" --root "$ROOT" --out "$second" >"$SCRATCH/lock.txt" 2>&1; then die "a second backup ran beside the first"; fi
-  grep -qF "another backup or certificate renewal is running" "$SCRATCH/lock.txt" || { cat "$SCRATCH/lock.txt"; die "backup: wrong refusal"; }
+  grep -qF "another backup, certificate renewal or upgrade is running" "$SCRATCH/lock.txt" || { cat "$SCRATCH/lock.txt"; die "backup: wrong refusal"; }
   [ ! -e "$second" ] || die "the refused backup wrote $second"
   if bash "$DIR/renew-tls.sh" --root "$ROOT" --force >"$SCRATCH/lock.txt" 2>&1; then die "a renewal ran beside a backup"; fi
-  grep -qF "another backup or certificate renewal is running" "$SCRATCH/lock.txt" || { cat "$SCRATCH/lock.txt"; die "renew-tls: wrong refusal"; }
+  grep -qF "another backup, certificate renewal or upgrade is running" "$SCRATCH/lock.txt" || { cat "$SCRATCH/lock.txt"; die "renew-tls: wrong refusal"; }
   wait "$pid" || { cat "$SCRATCH/running-backup.txt"; die "the running backup failed"; }
   # The lock is in a directory only root can open: another user cannot open it, so cannot hold it.
   [ "$(stat -c '%u %a' /run/ravi-standalone)" = "0 700" ] || die "the lock directory is not root's own 0700 directory"
