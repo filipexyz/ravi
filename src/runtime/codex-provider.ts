@@ -1979,11 +1979,20 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
   }
 
   async function handleDynamicToolCall(id: string | number, params: Record<string, unknown>): Promise<void> {
-    const request = buildRuntimeDynamicToolCallRequest(params, activeTurn, currentThreadId);
-    activeTurn?.queue.push(buildDynamicToolTraceEvent("item.started", request));
+    // The call belongs to the turn and the transport it arrived on. A native call can outlive its turn (an interrupt
+    // while the handler awaits): its completion then goes nowhere, never into the next turn's queue nor through a
+    // transport that was replaced or closed meanwhile.
+    const ownerTurn = activeTurn;
+    const ownerTransport = transport;
+    const ownerStillCurrent = (): boolean =>
+      transport === ownerTransport &&
+      !closed &&
+      (ownerTurn === null || (!ownerTurn.settled && activeTurn === ownerTurn));
+    const request = buildRuntimeDynamicToolCallRequest(params, ownerTurn, currentThreadId);
+    ownerTurn?.queue.push(buildDynamicToolTraceEvent("item.started", request));
 
     let result: RuntimeDynamicToolCallResult;
-    if (!activeTurn?.handleRuntimeToolCall) {
+    if (!ownerTurn?.handleRuntimeToolCall) {
       result = {
         success: false,
         contentItems: [
@@ -1992,7 +2001,7 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
       };
     } else {
       try {
-        result = await activeTurn.handleRuntimeToolCall(request);
+        result = await ownerTurn.handleRuntimeToolCall(request);
       } catch (error) {
         result = codexDynamicToolErrorResult(request.toolName, error);
       }
@@ -2001,19 +2010,29 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
     const response = buildCodexDynamicToolCallResponse(result);
     const toolSucceeded = result.success === true;
     const toolItemId = request.callId ?? `${request.toolName}-unknown`;
+    if (!ownerStillCurrent()) {
+      log.warn("Codex native tool call finished after its turn ended; its result is not delivered", {
+        toolName: request.toolName,
+        callId: request.callId,
+        success: toolSucceeded,
+      });
+      return;
+    }
     // Emit a synthetic item.completed event BEFORE writing the response. Codex's
     // app-server has a race where TurnComplete fires `abort_pending_server_requests`
     // which silently drops our reply ("could not find callback for String(...)" WARN).
     // Pushing the trace event up front keeps the agent's tool lifecycle moving even
     // when codex's native item/completed never arrives.
-    activeTurn?.queue.push(
+    ownerTurn?.queue.push(
       buildDynamicToolTraceEvent("item.completed", request, {
         success: toolSucceeded,
         contentItems: response.contentItems,
       }),
     );
     await writeJsonRpc({ jsonrpc: "2.0", id, result: response });
-    activeTurn?.queue.push({ type: "tool.result_delivered", toolCallId: toolItemId });
+    // Releases the owner's delivery barrier; a turn that settled during the write has no queue to release.
+    if (ownerTurn && !ownerTurn.settled)
+      ownerTurn.queue.push({ type: "tool.result_delivered", toolCallId: toolItemId });
   }
 
   const requestTurnInterrupt = async (turn: AppServerTurnState) => {

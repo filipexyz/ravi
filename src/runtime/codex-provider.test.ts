@@ -3971,6 +3971,149 @@ rl.on("line", (line) => {
     }
   }, 15_000);
 
+  it("keeps a native call that outlives its interrupted turn out of the next turn", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-parked-native-call-"));
+    const command = join(cwd, "fake-codex-app-server.mjs");
+    writeFileSync(
+      command,
+      `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+
+const rl = createInterface({ input: process.stdin });
+const send = (message) => {
+  process.stdout.write(JSON.stringify(message) + "\\n");
+};
+let turns = 0;
+
+rl.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.id && message.method === "mcpServerStatus/list") { send({ id: message.id, result: { data: [], nextCursor: null } }); return; }
+  if (message.id === 77 && !message.method) {
+    // The old turn's answer reached the process running the next turn: fail that turn so the test sees it.
+    send({ jsonrpc: "2.0", method: "turn/completed", params: { threadId: "thread_parked", turn: { id: "turn_" + turns, status: "failed", error: { message: "stale tool result" } } } });
+    return;
+  }
+  if (message.id && message.method === "initialize") {
+    send({ id: message.id, result: {} });
+    return;
+  }
+  if (message.id && (message.method === "thread/start" || message.method === "thread/resume")) {
+    send({ id: message.id, result: { thread: { id: "thread_parked" }, model: "gpt-5.4", modelProvider: "openai" } });
+    return;
+  }
+  if (message.id && message.method === "turn/start") {
+    turns += 1;
+    const turnId = "turn_" + turns;
+    send({ id: message.id, result: {} });
+    send({ jsonrpc: "2.0", method: "turn/started", params: { threadId: "thread_parked", turn: { id: turnId, status: "inProgress" } } });
+    if (turns === 1) {
+      send({
+        jsonrpc: "2.0",
+        id: 77,
+        method: "item/tool/call",
+        params: { callId: "parked_call", threadId: "thread_parked", turnId, tool: "apps_run", arguments: { id: "slow" } },
+      });
+    } else {
+      setTimeout(() => {
+        send({ jsonrpc: "2.0", method: "item/completed", params: { threadId: "thread_parked", turnId, item: { id: "msg_2", type: "agentMessage", text: "second done" } } });
+        send({ jsonrpc: "2.0", method: "turn/completed", params: { threadId: "thread_parked", turn: { id: turnId, status: "completed" } } });
+      }, 1_000);
+    }
+    return;
+  }
+  if (message.id && message.method === "turn/interrupt") {
+    send({ id: message.id, result: {} });
+    send({ jsonrpc: "2.0", method: "turn/completed", params: { threadId: "thread_parked", turn: { id: message.params.turnId, status: "interrupted" } } });
+  }
+});
+`,
+    );
+    chmodSync(command, 0o755);
+
+    let handlerEntered!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      handlerEntered = resolve;
+    });
+    let releaseHandler!: () => void;
+    const handlerGate = new Promise<void>((resolve) => {
+      releaseHandler = resolve;
+    });
+    let releaseSecond!: () => void;
+    const secondReady = new Promise<void>((resolve) => {
+      releaseSecond = resolve;
+    });
+    const abortController = new AbortController();
+    const provider = createCodexRuntimeProvider({ command, defaultModel: "gpt-5" });
+    const session = provider.startSession(
+      makeStartRequest([], {
+        cwd,
+        abortController,
+        env: { PATH: process.env.PATH ?? "", RAVI_CODEX_TRANSPORT: "stdio" },
+        dynamicTools: [
+          { name: "apps_run", description: "apps_run tool", inputSchema: { type: "object", properties: {} } },
+        ],
+        handleRuntimeToolCall: async () => {
+          handlerEntered();
+          await handlerGate;
+          return { success: true, contentItems: [{ type: "inputText", text: "old turn result" }] };
+        },
+        prompt: (async function* () {
+          yield {
+            type: "user" as const,
+            message: { role: "user" as const, content: "first" },
+            session_id: "",
+            parent_tool_use_id: null,
+          };
+          await secondReady;
+          yield {
+            type: "user" as const,
+            message: { role: "user" as const, content: "second" },
+            session_id: "",
+            parent_tool_use_id: null,
+          };
+        })(),
+      }),
+    );
+
+    const iterator = session.events[Symbol.asyncIterator]();
+    const secondTurnEvents: RuntimeEvent[] = [];
+    try {
+      await entered;
+      void session.interrupt();
+      for (;;) {
+        const next = await iterator.next();
+        if (next.done) throw new Error("Codex session ended before the first turn was interrupted");
+        if (next.value.type === "turn.interrupted") break;
+      }
+      releaseSecond();
+      for (;;) {
+        const next = await iterator.next();
+        if (next.done) throw new Error("Codex session ended before the second turn started");
+        secondTurnEvents.push(next.value);
+        if (next.value.type === "turn.started") break;
+      }
+      // The old handler settles while the next turn is the active one.
+      releaseHandler();
+      for (;;) {
+        const next = await iterator.next();
+        if (next.done) break;
+        secondTurnEvents.push(next.value);
+        if (next.value.type === "turn.complete" || next.value.type === "turn.failed") break;
+      }
+
+      const types = secondTurnEvents.map((event) => event.type);
+      expect(types).toContain("turn.complete");
+      expect(types).not.toContain("turn.failed");
+      expect(types).not.toContain("tool.result_delivered");
+      expect(findEventsByType(secondTurnEvents, "tool.completed")).toEqual([]);
+    } finally {
+      abortController.abort();
+      releaseHandler();
+      releaseSecond();
+      await iterator.return?.();
+    }
+  }, 15_000);
+
   it("routes app-server approval requests through the runtime approval handler", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-approval-"));
     const command = join(cwd, "fake-codex-app-server.mjs");
