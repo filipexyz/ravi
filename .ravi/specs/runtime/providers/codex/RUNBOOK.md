@@ -34,8 +34,8 @@ ravi sessions runtime fork <session> --json
 - If doctor reports a stale `codex-tool-hook` command or an invalid matcher, it rewrites the Ravi group. The live Codex app-server still has to respawn to reload the file. `ravi context codex-tool-hook` remains a deprecated alias so a stale worker does not hard-block Bash, including Pages `list` / `published` / `publish`.
 - Confirm the Bash hook returns `{}` for allowed Bash calls. It is a permission/skill-gate hook, not an env injector.
 - Confirm the shell command env contains `RAVI_CONTEXT_KEY`; if it does not, debug `shell_environment_policy`, not the hook output.
-- Confirm model-initiated Ravi actions use shell commands, for example `ravi tasks list`, not native Codex dynamic tools.
-- If provider raw method `item/tool/call` appears, confirm it produces a failed semantic tool event and no `hostServices.executeDynamicTool` call.
+- Ravi actions reach Codex two ways: the shell (`ravi tasks list`) for a turn that has it, and the native set (`media_send`, `pages_ship`, `apps_run`, spec `runtime/native-tools`) as `dynamicTools`. No other catalog command is a dynamic tool.
+- If provider raw method `item/tool/call` names a tool outside the turn's native list, confirm it produces a failed semantic tool event and no `hostServices.executeDynamicTool` call.
 
 ## Rolling Back Past The Minimal Hook Entry
 

@@ -13,6 +13,7 @@ import {
   type ContextRecord,
 } from "../router/router-db.js";
 import {
+  heldTurnAppRunDenial,
   appLivesInHeldWorkspace,
   authorizeRestrictedAppCommand,
   authorizeRestrictedRaviCommand,
@@ -513,6 +514,17 @@ describe("app inside the held turn's writable workspace (#1089 B2)", () => {
 function hookDecision(result: Record<string, unknown> | undefined): string | undefined {
   return (result?.hookSpecificOutput as { permissionDecision?: string } | undefined)?.permissionDecision;
 }
+
+it("a held turn's native apps_run runs only an app trusted for restricted turns", () => {
+  const options = { cwd: join(dir, "workspace"), env };
+  expect(heldTurnAppRunDenial("sample", context, options)).toContain("trusted for restricted turns");
+  trustApp(record(), env);
+  expect(heldTurnAppRunDenial("sample", context, options)).toBeUndefined();
+  expect(heldTurnAppRunDenial("missing-app", context, options)).toContain("trusted for restricted turns");
+  expect(heldTurnAppRunDenial(undefined, context, options)).toContain("trusted for restricted turns");
+  untrustApp("sample", env);
+  expect(heldTurnAppRunDenial("sample", context, options)).toContain("trusted for restricted turns");
+});
 
 it("Bash hook gives a person without shell no exception, a trusted app call included", async () => {
   trustApp(record(), env);

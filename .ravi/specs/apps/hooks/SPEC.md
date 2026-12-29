@@ -226,7 +226,9 @@ hook never takes the turn down. The core never knows the channel: `chat.channel`
 - Per provider: Claude runs the chain in a PreToolUse hook after Ravi's own and returns `updatedInput` (a change to
   `AskUserQuestion` or `ExitPlanMode`, whose input Ravi rewrites itself, is refused); Pi rewrites a shell command and
   refuses a change to any other field of the call; Codex and Grok refuse a change; host dynamic tools (`mcp_call` of Codex, Pi and Grok) rewrite the arguments; the chain runs for them once, in the
-  host's executor (Pi's permission check of a dynamic tool does not run it). Grok asks under several names: the chain
+  host's executor (Pi's permission check of a dynamic tool does not run it). Claude's native tools (the `ravi` server, spec
+  `runtime/native-tools`) pass both: the PreToolUse chain as `mcp__ravi__<tool>`, and the host's executor as `<tool>`; an app
+  whose `match.tools` covers both names sees the call twice. Grok asks under several names: the chain
   runs once, and an app whose `match.tools` names any alias of the tool sees the call.
 - An app hook MUST NOT turn off any of Ravi's own checks or rewrites. On Claude the checks (Pages link guard, tool
   permission, shell guard) run in their own hooks over the model's input and again over an input the app changed.

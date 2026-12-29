@@ -12,6 +12,7 @@ import {
 } from "../apps/hooks/tool-before.js";
 import { evaluateHeavyDiskCommand } from "./disk-guard.js";
 import { withDynamicToolTimeout } from "./dynamic-tool-timeout.js";
+import { heldTurnAppRunDenial } from "../apps/restricted-turn.js";
 import { filterNativeDynamicTools, nativeToolSpec } from "./native-tools.js";
 
 const log = logger.child("runtime:host-services");
@@ -415,6 +416,17 @@ async function executeRuntimeDynamicTool(
   }
 
   const args = normalizeDynamicToolArguments(dynamicArguments);
+  if (tool.name === "apps_run") {
+    // A held turn runs only an app the operator trusted for restricted turns, as it did through Bash.
+    const callerCwd = options.toolContext.cwd;
+    const heldDenial = heldTurnAppRunDenial(args.id, options.context, {
+      cwd: typeof callerCwd === "string" ? callerCwd : undefined,
+      env: process.env,
+    });
+    if (heldDenial) {
+      return { success: false, reason: heldDenial, contentItems: [{ type: "inputText", text: heldDenial }] };
+    }
+  }
   const result = await withDynamicToolTimeout(tool.name, () =>
     runWithContext(options.toolContext, () => tool.handler(args)),
   );

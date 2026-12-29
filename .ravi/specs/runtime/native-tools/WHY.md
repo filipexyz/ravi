@@ -4,7 +4,7 @@
 
 Until 28/12/2026 Codex advertised no Ravi tool (rule of May, commit ec977dcce) and Claude neither: the whole CLI is about a thousand commands, and advertising it fills the model's context. Model-initiated Ravi operations went through the shell.
 
-The shell guard of December (#1397) then took the shell from people the agent answers without being the owner, and with it the only way their turns had to send a file or publish a Page. A short set of native tools gives those turns the operations they need without reopening the shell, and costs four tool definitions.
+The shell guard of December (#1397) then took the shell from people the agent answers without being the owner, and with it the only way their turns had to send a file or publish a Page. A short set of native tools gives those turns the operations they need without reopening the shell, and costs three tool definitions.
 
 ## Why Filter Per Turn
 

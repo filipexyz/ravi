@@ -55,7 +55,7 @@ The Claude Code provider adapts the current default cloud execution bridge into 
   in-process gateway facades (`mcp`, Claude Facade). Servers from `.mcp.json`,
   plugins, user or managed settings and claude.ai connectors do not load.
 - Remote spawn: supported.
-- Dynamic tools through Ravi host services: not supported in the same path as Codex.
+- Dynamic tools through Ravi host services: the native set only (`dynamicTools: { mode: "host", set: "native" }`), as the in-process MCP server `ravi` attached per query (spec `runtime/native-tools`).
 - Runtime control operations: no provider-native `control()` handle today.
 - Live model switch: supported through `setModel` on active query when available, with fallback to next turn.
 

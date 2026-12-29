@@ -427,6 +427,8 @@ describe("a contact turn without shell sends a file and publishes a Page through
       agentId,
       sessionName: `${agentId}-main`,
       source: TURN_SOURCE,
+      // As the request builder sets it: the session workspace (runtime-request-context.ts).
+      cwd: workspace!,
     };
     const services = createRuntimeHostServices({ context, agentId, sessionName: `${agentId}-main`, toolContext });
     return { context, services };
@@ -539,7 +541,8 @@ describe("a contact turn without shell sends a file and publishes a Page through
     expect(preview.success, JSON.stringify(preview)).toBe(false);
     expect(simulated.deliveries).toHaveLength(0);
 
-    const sent = await callPastSkillGate(() => call("media_send", { filePath, execute: true }));
+    // The model names the file as it sees it in the workspace: a relative path resolves there, not in the daemon's cwd.
+    const sent = await callPastSkillGate(() => call("media_send", { filePath: "report.pdf", execute: true }));
     expect(sent.success, JSON.stringify(sent)).toBe(true);
     expect(simulated.deliveries).toEqual([{ filePath, chatId: "chat-fixture", accountId: "acct-fixture" }]);
 
@@ -567,6 +570,48 @@ describe("a contact turn without shell sends a file and publishes a Page through
     expect(simulated.deliveries).toHaveLength(1);
     expect(simulated.finalizeInputs).toHaveLength(1);
   }
+
+  it("a held turn's apps_run runs no app the operator did not trust for restricted turns", async () => {
+    const agentId = "native-contact";
+    dbCreateAgent({ id: agentId, cwd: workspace! });
+    getOrCreateSession(`agent:${agentId}:main`, agentId, workspace!, { name: `${agentId}-main` });
+    const context = createRuntimeContext({
+      kind: "agent-runtime",
+      agentId,
+      sessionKey: `agent:${agentId}:main`,
+      sessionName: `${agentId}-main`,
+      metadata: { actorBreakGlassWithheld: ["execute:executable:*"] },
+      capabilities: [
+        cap("use", "tool", "apps_run"),
+        cap("execute", "group", "apps"),
+        cap("mutate", "apps", "run"),
+        cap("use", "app", "untrusted-app"),
+      ],
+    });
+    const toolContext = {
+      contextId: context.contextId,
+      context,
+      agentId,
+      sessionName: `${agentId}-main`,
+      cwd: workspace!,
+    };
+    const services = createRuntimeHostServices({ context, agentId, sessionName: `${agentId}-main`, toolContext });
+    const run = spyOn(AppsCommands.prototype, "run").mockImplementation(async () => ({ ok: true }) as never);
+    try {
+      const handler = guardNativeToolCalls(
+        () => services.listNativeDynamicTools(),
+        (request) => services.executeDynamicTool(request),
+      );
+      const refused = await callPastSkillGate(() =>
+        handler({ toolName: "apps_run", arguments: { id: "untrusted-app", operation: "list" } }),
+      );
+      expect(refused.success).toBe(false);
+      expect(resultText(refused)).toContain("trusted for restricted turns");
+      expect(run).not.toHaveBeenCalled();
+    } finally {
+      run.mockRestore();
+    }
+  }, 60_000);
 
   it("the turn is confined and has no shell", () => {
     const { context } = contactTurn();

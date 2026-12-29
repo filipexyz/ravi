@@ -876,6 +876,8 @@ describe("runtime request context authority", () => {
     expect(dbGetContext(initialContextId)?.revokedAt).toBeNumber();
     expect(toolContext.contextId).toBe(runtimeContext.contextId);
     expect(toolContext.context).toBe(runtimeContext);
+    // A relative path in a host tool call resolves in the session workspace (spec runtime/native-tools).
+    expect(toolContext.cwd).toBe("/tmp/provider-agent");
     expect(runtimeEnv.RAVI_CONTEXT_KEY).toBe(runtimeContext.contextKey);
     expect(runtimeEnv.RAVI_CONTACT_ID).toBe("ana");
     expect(runtimeEnv.RAVI_ACTOR_TYPE).toBe("contact");
