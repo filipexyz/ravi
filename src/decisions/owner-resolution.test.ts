@@ -1,13 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { runWithContext, type ToolContext } from "../cli/context.js";
-import { dbUpsertChat, dbUpsertChatMessage } from "../router/router-db.js";
+import { dbUpsertChat, dbUpsertChatMessage, getDb } from "../router/router-db.js";
+import { runThreadMutation } from "../threads/schema-fence.js";
 import { getOrCreateSession, getSession } from "../router/index.js";
 import { createSlackThreadLifecycle, markSlackThreadRootDelivered } from "../channels/slack/thread-lifecycle-store.js";
 import { finalizeSlackThreadCreation } from "../channels/slack/thread-lifecycle.js";
 import { askDecision, decisionHistory, resolveDecisionAnswerSource, resolveDecisionOrigin } from "./service.js";
 import { askDecisionRecord, getDecision, listDecisions } from "./store.js";
-import { decisionDeliveries } from "./delivery.js";
+import { decisionDeliveries, reconcileDecisionDeliveries, type DecisionDeliveryDeps } from "./delivery.js";
+import { createContact } from "../contacts.js";
+import { createRuntimeContext } from "../runtime/context-registry.js";
 import {
   OWNER_FALLBACK_ACTOR,
   reconcileUnownedThreadDecisions,
@@ -237,6 +240,66 @@ describe("reconcileUnownedThreadDecisions", () => {
     expect(getDecision(id)!.ownerType).toBe("unassigned");
   });
 
+  it("a legacy row (no revised_at) keeps its answer cutoff: a direct message written before the reconcile still answers", async () => {
+    const origin = await thread();
+    const first = storeUnowned(origin, "legada1");
+    const second = storeUnowned(origin, "legada2");
+    const asked = Date.now() - 3_600_000;
+    // As stored before `revised_at` existed: revision 1 reads its cutoff from asked_at, a re-asked one from updated_at.
+    runThreadMutation(
+      getDb(),
+      "UPDATE decisions SET revised_at=NULL,asked_at=?,updated_at=? WHERE id=?",
+      asked,
+      asked + 10,
+      first,
+    );
+    runThreadMutation(
+      getDb(),
+      "UPDATE decisions SET revised_at=NULL,revision=2,asked_at=?,updated_at=? WHERE id=?",
+      asked,
+      asked + 60_000,
+      second,
+    );
+    const cutoffs = [getDecision(first)!.revisedAt, getDecision(second)!.revisedAt];
+    expect(cutoffs).toEqual([asked, asked + 60_000]);
+    reconcileUnownedThreadDecisions({ ownerPresence: owners(OWNER) });
+    expect([getDecision(first)!.revisedAt, getDecision(second)!.revisedAt]).toEqual(cutoffs);
+    const dm = dbUpsertChat({ channel: "slack", instanceId: "fixture-slack", platformChatId: "D778", chatType: "dm" });
+    const msg = dbUpsertChatMessage({
+      chatId: dm.id,
+      channel: "slack",
+      instanceId: "fixture-slack",
+      providerMessageId: "m-owner-legacy",
+      providerTimestamp: asked + 120_000,
+      rawChatId: "D778",
+      actorType: "contact",
+      contactId: OWNER,
+      agentId: null,
+      content: { text: "pode seguir" },
+    }).message;
+    expect(resolveDecisionAnswerSource(getDecision(first)!, msg.id, "pode seguir").contactId).toBe(OWNER);
+    expect(resolveDecisionAnswerSource(getDecision(second)!, msg.id, "pode seguir").contactId).toBe(OWNER);
+  });
+
+  it("skips a decision whose thread is closed, so it never takes the batch (review N3)", async () => {
+    const closedOrigin = await thread("2");
+    const closed = storeUnowned(closedOrigin, "fechada");
+    runThreadMutation(
+      getDb(),
+      "UPDATE slack_thread_lifecycle SET status='closed',closed_at=? WHERE request_id=?",
+      Date.now(),
+      closedOrigin.id,
+    );
+    expect(reconcileUnownedThreadDecisions({ ownerPresence: owners(OWNER) })).toEqual({
+      assigned: [],
+      left: 0,
+      refused: null,
+    });
+    expect(getDecision(closed)!.ownerType).toBe("unassigned");
+    const open = storeUnowned(await thread("3"), "aberta");
+    expect(reconcileUnownedThreadDecisions({ ownerPresence: owners(OWNER) }).assigned.map((d) => d.id)).toEqual([open]);
+  });
+
   it("does nothing a second time", async () => {
     const origin = await thread();
     storeUnowned(origin, "uma");
@@ -245,6 +308,121 @@ describe("reconcileUnownedThreadDecisions", () => {
       assigned: [],
       left: 0,
       refused: null,
+    });
+  });
+});
+
+// Review B2 (#1604): the production paths, not the helpers. The reconciler runs from the delivery pass the daemon
+// calls (`reconcileDecisionDeliveries` with no id), and the caller comes from `resolveConnectorTurn` on a real turn.
+describe("through the production paths", () => {
+  const transport: DecisionDeliveryDeps = {
+    publishPrompt: async () => {},
+    publishOutbound: async () => ({ ok: true }),
+  };
+  const ownerContact = (phone: string) =>
+    createContact({ phone, name: "Owner", tags: ["permission-owner"], status: "allowed" }).id;
+
+  it("the delivery pass with no id gives a stored decision without an owner the single owner; a pass for one id does not", async () => {
+    const owner = ownerContact("5511900007701");
+    const origin = await thread();
+    const id = storeUnowned(origin, "passe");
+    await reconcileDecisionDeliveries(transport, id);
+    expect(getDecision(id)!.ownerType).toBe("unassigned");
+    await reconcileDecisionDeliveries(transport);
+    const after = getDecision(id)!;
+    expect(after.ownerType).toBe("human");
+    expect(after.ownerId).toBe(owner);
+    expect(decisionHistory(id).at(-1)?.actor).toBe(OWNER_FALLBACK_ACTOR);
+    expect(decisionDeliveries(id).some((d) => d.kind === "question" && d.revision === after.revision)).toBe(true);
+  });
+
+  it("the delivery pass still delivers the rest when the owner rule refuses (several owners), and leaves the row as it was", async () => {
+    ownerContact("5511900007702");
+    ownerContact("5511900007703");
+    const origin = await thread();
+    const id = storeUnowned(origin, "ambiguo");
+    const agentOwned = askDecisionRecord(origin, { key: "agente", ask: "Agente?", ownerType: "agent", ownerId: "main" })
+      .decision.id;
+    await reconcileDecisionDeliveries(transport);
+    expect(getDecision(id)!.ownerType).toBe("unassigned");
+    expect(decisionDeliveries(agentOwned).find((d) => d.kind === "question")?.status).not.toBe("pending");
+  });
+
+  it("a tagged owner that is not allowed (pending) is no owner: the allowed one is chosen, never an ambiguity", async () => {
+    const owner = ownerContact("5511900007704");
+    createContact({ phone: "5511900007705", name: "Pending", tags: ["permission-owner"], status: "pending" });
+    const origin = await thread();
+    const id = storeUnowned(origin, "pendente");
+    await reconcileDecisionDeliveries(transport);
+    expect(getDecision(id)!.ownerId).toBe(owner);
+    expect(resolveThreadDecisionOwner({ callerContactId: () => null })).toEqual({
+      kind: "single_owner",
+      ownerId: owner,
+    });
+  });
+
+  describe("the caller read from the daemon's record of the turn", () => {
+    const CONSOLE_OWNER = {
+      activeUserId: "user_luis",
+      activeOrgId: "org_1",
+      ownerName: "Luis",
+      getContactStatus: () => "allowed",
+    };
+    function turnOf(metadata: Record<string, unknown>, sessionKey?: string, sessionName = "decision-owner-turn") {
+      if (sessionKey) getOrCreateSession(sessionKey, "main", state!, undefined, { triggerRunner: true });
+      const context = createRuntimeContext({
+        kind: "turn-runtime",
+        agentId: "main",
+        ...(sessionKey ? { sessionKey } : {}),
+        sessionName,
+        metadata: { actorResolution: "resolved", executorAgentId: "main", ...metadata },
+      });
+      return { ...CONSOLE_OWNER, env: { RAVI_CONTEXT_KEY: context.contextKey } };
+    }
+
+    it("an owner's own turn picks that owner among several", () => {
+      const turn = turnOf(
+        {
+          actorPrincipal: "contact:c_luis",
+          consoleUserId: "user_luis",
+          consoleOrgId: "org_1",
+          agentIdentityCompartment: "dm:5511999999999@s.whatsapp.net",
+        },
+        "agent:main:whatsapp:wa-main:dm:5511999999999",
+        "luis-dm",
+      );
+      expect(resolveThreadDecisionOwner({ ownerPresence: owners(OTHER_OWNER, "c_luis"), turn })).toEqual({
+        kind: "caller",
+        ownerId: "c_luis",
+      });
+    });
+
+    it("a turn the connector rule refuses still names who asked (candidate), and that person is chosen only as an owner", () => {
+      const turn = turnOf({
+        actorPrincipal: "contact:c_ana",
+        consoleUserId: "user_ana",
+        consoleOrgId: "org_1",
+        agentIdentityCompartment: "dm:5511888888888@s.whatsapp.net",
+      });
+      expect(resolveThreadDecisionOwner({ ownerPresence: owners(OTHER_OWNER, "c_ana"), turn })).toEqual({
+        kind: "caller",
+        ownerId: "c_ana",
+      });
+      expect(resolveThreadDecisionOwner({ ownerPresence: owners(OTHER_OWNER), turn })).toEqual({
+        kind: "single_owner",
+        ownerId: OTHER_OWNER,
+      });
+    });
+
+    it("the terminal (no turn context) has no caller: the single owner, or a refusal with several", () => {
+      const terminal = { ...CONSOLE_OWNER, env: {} };
+      expect(resolveThreadDecisionOwner({ ownerPresence: owners(OWNER), turn: terminal })).toEqual({
+        kind: "single_owner",
+        ownerId: OWNER,
+      });
+      expect(resolveThreadDecisionOwner({ ownerPresence: owners(OWNER, OTHER_OWNER), turn: terminal }).kind).toBe(
+        "refused",
+      );
     });
   });
 });

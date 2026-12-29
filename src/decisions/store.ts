@@ -244,11 +244,18 @@ export function askDecisionRecord(origin: DecisionOrigin, raw: DecisionAsk): { d
   });
 }
 
-/** Open thread decisions with no owner, oldest first: each one reaches nobody until it gets one. */
+/**
+ * Open thread decisions with no owner, oldest first: each one reaches nobody until it gets one. Only a thread that is
+ * still there and not closed: a thread cannot close with an open decision (`THREAD_DECISIONS_PENDING`), but a row from
+ * before that rule could, and it gets no card it could never answer; filtered here, so such rows never take the batch
+ * (review N3 #1604).
+ */
 export function listUnownedOpenThreadDecisions(limit = 25): Decision[] {
   const rows = getDb()
     .query(
       `SELECT * FROM decisions WHERE origin_type='thread' AND status='open' AND (owner_type='unassigned' OR owner_id IS NULL)
+        AND EXISTS (SELECT 1 FROM slack_thread_lifecycle l WHERE l.request_id=decisions.origin_id AND l.closed_at IS NULL
+          AND l.status NOT IN ('closed','failed'))
       ORDER BY created_at LIMIT ?`,
     )
     .all(limit) as DecisionRow[];
@@ -265,7 +272,10 @@ export function assignUnownedThreadDecisionOwner(id: string, ownerId: string, ac
     const now = Date.now();
     const changed = runThreadMutation(
       db,
-      `UPDATE decisions SET owner_type='human',owner_id=?,updated_at=?,revision=revision+1
+      // The answer cutoff stays where it was: a row from before `revised_at` existed reads it from `asked_at` (revision 1)
+      // or `updated_at` (re-asked), so it is written down before this update moves `updated_at` (review B1 #1604).
+      `UPDATE decisions SET owner_type='human',owner_id=?,updated_at=?,revision=revision+1,
+        revised_at=COALESCE(revised_at, CASE WHEN revision>1 THEN updated_at ELSE asked_at END)
       WHERE id=? AND origin_type='thread' AND status='open' AND (owner_type='unassigned' OR owner_id IS NULL)`,
       ownerId,
       now,

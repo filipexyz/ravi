@@ -1,4 +1,4 @@
-import { requireThreadDecisionOwner, type DecisionOwnerDeps } from "./owner-resolution.js";
+import { requireThreadDecisionOwner, OWNER_REFUSAL_CODES, type DecisionOwnerDeps } from "./owner-resolution.js";
 import { runThreadMutation } from "../threads/schema-fence.js";
 import { buildSessionRelayTurnOrigin } from "../runtime/turn-origin.js";
 import { CliExpectedError } from "../cli/expected-error.js";
@@ -1078,9 +1078,10 @@ export function assertRedundantDecisionWait(
 }
 
 /**
- * `sessions report --awaiting decision` from a thread: record the question as a decision of that thread, owned
- * by the installation's owner (the single `permission-owner` contact) when there is exactly one. Asked again
- * with the same ref, it updates the same open decision instead of opening another.
+ * `sessions report --awaiting decision` from a thread: record the question as a decision of that thread, owned by
+ * the owner `askDecision` gives a thread decision asked without one (the reporter when an owner, else the single owner,
+ * else refused: `owner-resolution`). Asked again with the same ref, it updates the same open decision instead of
+ * opening another.
  */
 export async function askDecisionForWait(
   childSessionKey: string,
@@ -1191,6 +1192,20 @@ export async function recordDecisionWait(
   // A child session's decision is always a thread decision, so the wait was written; never reached otherwise.
   if (!opened) throw new DecisionWaitNotRecorded(new Error("The question was not recorded as a thread decision."));
   return publishOpenedHandoff(opened, wait.now);
+}
+
+/**
+ * `sessions report --awaiting decision`, before anything is published: the owner the question would get (the owner
+ * rule of `askDecision`), or the refusal thrown. A report refused here sends nothing and leaves any open wait and its
+ * decision as they are (#1604 review B2).
+ */
+export function assertDecisionWaitOwner(deps: DecisionOwnerDeps = {}): void {
+  requireThreadDecisionOwner(deps);
+}
+
+/** Whether a decision wait's error is the owner rule refusing (`owner-resolution`): no fallback wait is declared then. */
+export function isDecisionOwnerRefusal(error: unknown): boolean {
+  return error instanceof DecisionError && (OWNER_REFUSAL_CODES as readonly string[]).includes(error.code);
 }
 
 /** The old test seam (a list of owner contacts) as owner deps: an empty list is "no owner", and no caller preference. */

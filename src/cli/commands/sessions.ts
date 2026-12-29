@@ -152,6 +152,8 @@ import {
   DecisionWaitNotRecorded,
   assertRedundantDecisionWait,
   resolveDecisionWaitRef,
+  assertDecisionWaitOwner,
+  isDecisionOwnerRefusal,
 } from "../../decisions/service.js";
 import { DecisionError } from "../../decisions/model.js";
 import { redactText } from "../../session-trace/session-trace-db.js";
@@ -9837,6 +9839,9 @@ export class SessionCommands {
     assertSlackThreadChildSession("thread.report", session);
     // A ref that names a decision is checked before anything is published: a refused wait sends no report.
     if (awaitingKind === "decision") asCliError(() => resolveDecisionWaitRef(session.sessionKey, ref));
+    // So is its owner (the owner rule of `decisions ask`): with no owner, an unreadable owner set or several owners and
+    // a reporter who is none of them, nothing is published and an open wait keeps its decision (#1604 review B2).
+    if (awaitingKind === "decision") asCliError(() => assertDecisionWaitOwner());
     let result: Awaited<ReturnType<typeof reportSlackThreadProgress>>;
     let handoff: Awaited<ReturnType<typeof declareHandoff>> | null = null;
     let reportText = decodeLiteralLineBreaks(message);
@@ -9969,6 +9974,12 @@ export class SessionCommands {
       } catch (error) {
         if (error instanceof DecisionWaitNotRecorded) {
           handoffError = error.message;
+          waitPending = null;
+        } else if (isDecisionOwnerRefusal(error)) {
+          // The owner rule refused at the write (it passed before publishing): no wait replaces the open one, which
+          // keeps its decision; the report is out and says so (#1604 review B2).
+          decisionError = redactText(error instanceof Error ? error.message : String(error)).value;
+          handoffError = "The wait was not recorded: the decision has no owner to go to.";
           waitPending = null;
         } else {
           // A decision that cannot be recorded leaves an ordinary wait, as before.

@@ -11,23 +11,27 @@
  * With no owner, an owner set that cannot be read, or several owners and a caller who is none of them, the question
  * is refused before anything is recorded: an orphan decision is worse than an error the asker can act on.
  *
- * The owner set comes from the permission source (`readOwnerPresence`), the one place that says who the owners are,
- * so it can move (to the Console) without this module changing. The caller comes from the daemon's own record of the
- * turn (`resolveConnectorTurn`), never from an environment variable the agent could set; it can only choose among the
- * owners, so a contact who is not an owner never becomes one by asking. An agent is never chosen.
+ * The owner set comes from the permission source (`readActingOwnerPresence`: the owners, allowed only), the one place
+ * that says who the owners are,
+ * so it can move (to the Console) without this module changing. The caller comes from the turn's context key, which the
+ * daemon issued and resolves from its own record (`resolveConnectorTurn`); no other variable the agent could set is
+ * read. The caller can only choose among the owners, so a contact who is not an owner never becomes one by asking. An
+ * agent is never chosen.
  */
 
-import { resolveConnectorTurn, type ConnectorTurnResult } from "../link/connector-turn.js";
-import { readOwnerPresence, type OwnerReading } from "../permissions/source/no-owner.js";
+import { resolveConnectorTurn, type ConnectorTurnDeps, type ConnectorTurnResult } from "../link/connector-turn.js";
+import { readActingOwnerPresence, type OwnerReading } from "../permissions/source/no-owner.js";
 import { DecisionError } from "./model.js";
 import { assignUnownedThreadDecisionOwner, listUnownedOpenThreadDecisions } from "./store.js";
 import type { Decision } from "./types.js";
 
 export interface DecisionOwnerDeps {
-  /** The owner set. Default: the permission source of this installation. */
+  /** The owner set. Default: the permission source of this installation, allowed owners only. */
   ownerPresence?: () => OwnerReading;
   /** The contact whose turn is asking, or null. Default: the daemon's record of the current turn. */
   callerContactId?: () => string | null;
+  /** What the default caller reads to classify the turn (`resolveConnectorTurn`). Default: this process's turn. */
+  turn?: ConnectorTurnDeps;
 }
 
 export type DecisionOwnerFallback =
@@ -37,7 +41,7 @@ export type DecisionOwnerFallback =
 
 /** The human owner a thread decision without one gets, or why there is none (never an agent, never "unassigned"). */
 export function resolveThreadDecisionOwner(deps: DecisionOwnerDeps = {}): DecisionOwnerFallback {
-  const presence = (deps.ownerPresence ?? readOwnerPresence)();
+  const presence = (deps.ownerPresence ?? readActingOwnerPresence)();
   if (presence.kind === "unreadable")
     return {
       kind: "refused",
@@ -82,7 +86,7 @@ export function requireThreadDecisionOwner(deps: DecisionOwnerDeps = {}): { owne
 
 function safeCaller(deps: DecisionOwnerDeps): string | null {
   try {
-    return (deps.callerContactId ?? turnCallerContactId)();
+    return deps.callerContactId ? deps.callerContactId() : turnCallerContactId(resolveConnectorTurn(deps.turn));
   } catch {
     // no-cause: an unreadable turn only loses the caller preference; the single-owner rule still applies.
     return null;
@@ -101,6 +105,13 @@ export function turnCallerContactId(result: ConnectorTurnResult = resolveConnect
 }
 
 export const OWNER_FALLBACK_ACTOR = "ravi:owner-fallback";
+
+/** The codes `resolveThreadDecisionOwner` refuses with. */
+export const OWNER_REFUSAL_CODES = [
+  "DECISION_NO_OWNER",
+  "DECISION_OWNER_UNREADABLE",
+  "DECISION_OWNER_AMBIGUOUS",
+] as const;
 
 /**
  * Decisions recorded before this rule (or by a path that skipped it) still reach nobody: give each open one the
