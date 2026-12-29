@@ -540,6 +540,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/runtime/host-services.approval.test.ts",
     // A confined person's file tools through the runtime host services (Codex, Pi, Grok).
     "src/runtime/host-services.confined-files.test.ts",
+    // Native tool time limit per tool (apps_run 120 s, others 60 s) and the timeout message.
+    "src/runtime/host-services.dynamic-timeout.test.ts",
     // Codex features a confined person does not get, reviewed against the installed Codex.
     "src/runtime/codex-confined-features.test.ts",
     // Empty-join mash split: initials such as "R.M." stay inside one reply.
