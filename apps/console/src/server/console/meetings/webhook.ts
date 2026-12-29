@@ -277,16 +277,18 @@ async function recordingFacts(row: MeetingBotRow, recall: RecallClient | null): 
   return facts;
 }
 
-/** Goes only to the local installation that asked for the bot; ids and states, no transcript text. */
+/**
+ * A ready recording goes only to the installation that asked for the bot; a failure goes to that installation or, with
+ * none, to the member who requested the bot. Ids and states, no transcript text.
+ */
 export function buildMeetingRecordingInboxItem(
   row: MeetingBotRow,
   kind: "ready" | "failed",
   requestId: string,
 ): MeetingInboxItem | null {
   const ready = kind === "ready";
-  // A failure must reach someone. A bot nobody's installation asked for
-  // (calendar auto-join) tells the member who owns it; a ready recording
-  // still goes only to the installation that will fetch it.
+  // A failure leaves an item for someone. A bot no installation asked for (calendar auto-join, Console UI) leaves it
+  // for the member who requested it; a ready recording still goes only to the installation that will fetch it.
   const target = row.localInstallationId
     ? { targetType: AGENT_INBOX_TARGET_LOCAL_INSTALLATION, targetId: row.localInstallationId }
     : !ready && row.requestedByUserId

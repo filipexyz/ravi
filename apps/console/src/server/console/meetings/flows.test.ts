@@ -334,7 +334,6 @@ describe("meetings CLI", () => {
     expect(reports).toEqual([
       { operation: "create_bot", provider: "recall", status: 402, meetingBotId: row.id, organizationId: expect.any(String) },
     ]);
-    // The owner hears about it even when no daemon is waiting (calendar auto-join).
     expect(inbox).toHaveLength(1);
     expect(inbox[0]).toMatchObject({
       eventType: "meetings.recording.failed",
@@ -345,7 +344,7 @@ describe("meetings CLI", () => {
     expect(JSON.stringify(inbox[0])).not.toMatch(/recall/i);
   });
 
-  test("a failed bot nobody's installation asked for tells its owner; a ready one tells no one", () => {
+  test("a failed bot nobody's installation asked for leaves an item for the member who asked; a ready one leaves none", () => {
     const row = {
       id: "m1",
       organizationId: "org",
@@ -375,6 +374,106 @@ describe("meetings CLI", () => {
       reportProviderFailure: (_error, context) => reports.push(context),
     }).catch(() => null);
     expect(reports).toEqual([]);
+  });
+
+  test("a report that fails does not change the answer of a failed join", async () => {
+    for (const failure of ["throws", "rejects"] as const) {
+      const { store, rows, inbox } = memoryStore();
+      const recall: RecallClient = {
+        ...fakeRecall().recall,
+        async createBot() {
+          throw new RecallApiError(402, "The meeting bot provider account needs payment or credit (402). A Console admin must settle the provider billing.");
+        },
+      };
+      const error = await handleMeetingsCliRequest(request("POST", [], { meetingUrl: "abc-defg-hij" }), {
+        ...deps(store, recall),
+        reportProviderFailure: () => {
+          if (failure === "throws") throw new Error("telemetry down");
+          return Promise.reject(new Error("telemetry down"));
+        },
+      }).catch((caught) => caught);
+      expect([error.status, error.code]).toEqual([503, "SERVER_UNAVAILABLE"]);
+      expect(error.message).toContain("402");
+      expect([...rows.values()][0]).toMatchObject({ status: "failed" });
+      expect(inbox).toHaveLength(1);
+    }
+  });
+
+  test("an inbox write that fails does not change the answer of a failed join or skip the report", async () => {
+    const cases = [
+      { status: 402, expected: [503, "SERVER_UNAVAILABLE"], reports: 1 },
+      { status: 507, expected: [429, "RATE_LIMITED"], reports: 0 },
+      { status: 400, expected: [400, "PAYLOAD_INVALID"], reports: 0 },
+    ] as const;
+    for (const { status, expected, reports: expectedReports } of cases) {
+      const { store, rows } = memoryStore();
+      store.recordInboxItem = async () => {
+        throw new Error("database unavailable");
+      };
+      const reports: unknown[] = [];
+      const recall: RecallClient = {
+        ...fakeRecall().recall,
+        async createBot() {
+          throw new RecallApiError(status, "provider refusal");
+        },
+      };
+      const error = await handleMeetingsCliRequest(request("POST", [], { meetingUrl: "abc-defg-hij" }), {
+        ...deps(store, recall),
+        reportProviderFailure: (_error, context) => reports.push(context),
+      }).catch((caught) => caught);
+      expect([error.status, error.code]).toEqual(expected);
+      expect([...rows.values()][0]).toMatchObject({ status: "failed" });
+      expect(reports).toHaveLength(expectedReports);
+    }
+  });
+
+  test("a join sent without an installation leaves its failure item for the member who asked", async () => {
+    const { store, rows, inbox } = memoryStore();
+    const recall: RecallClient = {
+      ...fakeRecall().recall,
+      async createBot() {
+        throw new RecallApiError(402, "The meeting bot provider account needs payment or credit (402). A Console admin must settle the provider billing.");
+      },
+    };
+    const ui: MeetingsRouteRequest = {
+      workspace: { user: { id: USER }, organization: { id: ORG }, membership: { role: testRole("developer") } },
+      envelope: "console",
+      localInstallationId: null,
+      mediaBasePath: "/api/console/projects/ravi/meetings",
+      requestId: "req_ui",
+      method: "POST",
+      projectRef: "ravi",
+      segments: [],
+      body: { meetingUrl: "abc-defg-hij" },
+      searchParams: new URLSearchParams(),
+    };
+    const reports: unknown[] = [];
+    const error = await routeMeetingsRequest(ui, { ...deps(store, recall), reportProviderFailure: (_e, context) => reports.push(context) }).catch(
+      (caught) => caught,
+    );
+    expect([error.status, error.code]).toEqual([503, "SERVER_UNAVAILABLE"]);
+    expect([...rows.values()][0]).toMatchObject({ status: "failed", localInstallationId: null });
+    expect(inbox).toHaveLength(1);
+    expect(inbox[0]).toMatchObject({ eventType: "meetings.recording.failed", targetType: "user", targetId: USER });
+    expect(reports).toHaveLength(1);
+  });
+
+  test("an error that is not a provider response is reported without a status and answers with the generic message", async () => {
+    const { store } = memoryStore();
+    const reports: Array<{ status: number | null }> = [];
+    const recall: RecallClient = {
+      ...fakeRecall().recall,
+      async createBot() {
+        throw new TypeError("fetch failed");
+      },
+    };
+    const error = await handleMeetingsCliRequest(request("POST", [], { meetingUrl: "abc-defg-hij" }), {
+      ...deps(store, recall),
+      reportProviderFailure: (_error, context) => reports.push(context),
+    }).catch((caught) => caught);
+    expect([error.status, error.code, error.message]).toEqual([503, "SERVER_UNAVAILABLE", "The meeting bot provider is unavailable."]);
+    expect(reports).toHaveLength(1);
+    expect(reports[0]!.status).toBeNull();
   });
 
   test("the provider client names a 402 as billing", async () => {

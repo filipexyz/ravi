@@ -92,6 +92,16 @@ async function reportProviderFailureToSentry(error: unknown, context: MeetingPro
   });
 }
 
+// Best-effort effects of a failed join. Only the error name is logged: its message may carry provider text.
+function warnMeetingSideEffectFailed(effect: "inbox_item" | "provider_report", meetingBotId: string, requestId: string, error: unknown) {
+  console.warn("[meetings] a side effect of a failed join did not complete", {
+    effect,
+    meetingBotId,
+    requestId,
+    error: error instanceof Error ? error.name : typeof error,
+  });
+}
+
 export const MEETING_BOT_NAME_DEFAULT = "Ravi";
 export const MEETING_LANGUAGE_DEFAULT = "pt";
 const OPEN_BOT_WINDOW_MS = 24 * 3600 * 1000;
@@ -254,19 +264,27 @@ export async function createMeetingBot(
   } catch (error) {
     const reason = error instanceof RecallApiError ? error.message : "The meeting bot provider is unavailable.";
     const failed = await store.update(row.id, { status: "failed", failureReason: reason });
-    // The caller of a CLI join sees the error; a calendar auto-join has no
-    // caller, so the owner hears about it through the inbox.
-    const notice = buildMeetingRecordingInboxItem(failed, "failed", input.requestId);
-    if (notice) await store.recordInboxItem(notice);
+    // A failure leaves an inbox item: for the installation that asked or, with none (calendar auto-join, Console UI),
+    // for the member who requested it. Writing it is best effort and never changes the answer.
+    try {
+      const notice = buildMeetingRecordingInboxItem(failed, "failed", input.requestId);
+      if (notice) await store.recordInboxItem(notice);
+    } catch (noticeError) {
+      warnMeetingSideEffectFailed("inbox_item", row.id, input.requestId, noticeError);
+    }
     if (error instanceof RecallApiError && error.status === 507) throw cliApiError(429, "RATE_LIMITED", reason);
     if (error instanceof RecallApiError && error.status === 400) throw cliApiError(400, "PAYLOAD_INVALID", reason);
-    await (deps.reportProviderFailure ?? reportProviderFailureToSentry)(error, {
-      operation: "create_bot",
-      provider: "recall",
-      status: error instanceof RecallApiError ? error.status : null,
-      meetingBotId: row.id,
-      organizationId,
-    });
+    try {
+      await (deps.reportProviderFailure ?? reportProviderFailureToSentry)(error, {
+        operation: "create_bot",
+        provider: "recall",
+        status: error instanceof RecallApiError ? error.status : null,
+        meetingBotId: row.id,
+        organizationId,
+      });
+    } catch (reportError) {
+      warnMeetingSideEffectFailed("provider_report", row.id, input.requestId, reportError);
+    }
     throw cliApiError(503, "SERVER_UNAVAILABLE", reason);
   }
 
