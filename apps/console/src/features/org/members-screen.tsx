@@ -4,6 +4,7 @@ import { Link2, Lock, Mail, RotateCw, Trash2, UserPlus, Users } from "lucide-rea
 import { useState } from "react";
 
 import { ApiError } from "@/lib/api/client";
+import { OPERATOR_ADDS_PEOPLE_TEXT, OPERATOR_ADDS_PEOPLE_TITLE } from "@/lib/auth/operator-adds-people";
 import type { Member, OrganizationRole, SettingsData } from "@/features/console/types";
 import { roleLabel, useWorkspace } from "@/features/shell/workspace";
 import { Avatar, Badge, type Tone } from "@/ui/badge";
@@ -74,13 +75,22 @@ function MembersBody() {
 
   const data = settings.data;
   const canManage = data.canManageMembers;
+  // Single-tenant OIDC: the installation's operator adds people, so neither invite links nor adding by email are offered.
+  const operatorAddsPeople = data.peopleAddedByOperator === true;
+  const canAddPeople = canManage && !operatorAddsPeople;
   const organizationRoles = (roles.data?.roles ?? []).filter((role) => role.scope === "organization").sort(byReach);
 
   return (
     <div className="space-y-10">
+      {canManage && operatorAddsPeople ? (
+        <Notice icon={Lock} title={OPERATOR_ADDS_PEOPLE_TITLE} tone="info">
+          {OPERATOR_ADDS_PEOPLE_TEXT}
+        </Notice>
+      ) : null}
+
       <Section
         actions={
-          canManage ? (
+          canAddPeople ? (
             <div className="flex flex-wrap gap-2">
               <Button icon={UserPlus} onClick={() => setAdding(true)} variant="ghost">
                 Add without invite
@@ -99,13 +109,17 @@ function MembersBody() {
         ) : (
           <EmptyState
             action={
-              canManage ? (
+              canAddPeople ? (
                 <Button icon={Mail} onClick={() => setInviting({})} variant="primary">
                   Invite
                 </Button>
               ) : null
             }
-            description="Invite people by email. They join when they open the link and sign in with that address."
+            description={
+              operatorAddsPeople
+                ? OPERATOR_ADDS_PEOPLE_TITLE
+                : "Invite people by email. They join when they open the link and sign in with that address."
+            }
             icon={Users}
             title="No members yet"
           />
@@ -116,7 +130,7 @@ function MembersBody() {
 
       {canManage ? (
         <PendingInvites
-          onResend={(invite) => setInviting({ email: invite.email, role: invite.role })}
+          onResend={canAddPeople ? (invite) => setInviting({ email: invite.email, role: invite.role }) : undefined}
           roles={organizationRoles}
         />
       ) : null}
@@ -453,7 +467,7 @@ function RemoveMemberDialog({
   );
 }
 
-function PendingInvites({ onResend, roles }: { onResend: (invite: OrganizationInvite) => void; roles: OrgRole[] }) {
+function PendingInvites({ onResend, roles }: { onResend?: (invite: OrganizationInvite) => void; roles: OrgRole[] }) {
   const invites = useOrgInvites();
   const revoke = useRevokeInvite();
   const toast = useToast();
@@ -486,9 +500,11 @@ function PendingInvites({ onResend, roles }: { onResend: (invite: OrganizationIn
               </div>
             </div>
             <div className="flex shrink-0 items-center gap-1">
-              <Button icon={RotateCw} onClick={() => onResend(invite)} size="sm" variant="ghost">
-                New link
-              </Button>
+              {onResend ? (
+                <Button icon={RotateCw} onClick={() => onResend(invite)} size="sm" variant="ghost">
+                  New link
+                </Button>
+              ) : null}
               <IconButton
                 className="text-ink-3 hover:text-err"
                 icon={Trash2}

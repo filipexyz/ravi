@@ -32,6 +32,7 @@ import {
   type Visibility,
 } from "@/features/console/types";
 import { db, schema } from "@/server/db";
+import { oidcModeEnabled } from "@/lib/auth/oidc-config";
 import {
   formatMailAddress,
   mailAddressSummaryFromHeaders,
@@ -687,6 +688,8 @@ export async function getSettingsData(
       visibility: "private",
       members,
       tokens,
+      // Single-tenant OIDC: people are added by the installation's operator, not by invite or email.
+      ...(oidcModeEnabled() ? { peopleAddedByOperator: true } : {}),
     };
   }
 
