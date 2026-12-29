@@ -55,7 +55,18 @@ check_up "after the install"
 unit="pm2-$(id -un)"
 systemctl is-enabled --quiet "$unit" || die "the systemd unit $unit that brings PM2 back is not enabled"
 # What a reboot does to PM2, without rebooting the runner: PM2 and everything it runs go away, and the unit brings them back.
+# Any pm2 command starts a PM2 daemon when none runs, outside the unit; `pm2 resurrect` would then fill that daemon and the
+# unit would fail with a PID that is not its own. So nothing here calls pm2 between the kill and the unit start: the old
+# processes are checked in the process table.
+before="$(pm2_pid nats) $(pm2_pid ravi) $(cat "$HOME/.pm2/pm2.pid" 2>/dev/null || true)"
 pm2 kill >/dev/null
-[ -z "$(pm2_status ravi)" ] || die "pm2 kill left ravi behind"
-sudo systemctl restart "$unit"
+for p in $before; do
+  for _ in $(seq 1 30); do kill -0 "$p" 2>/dev/null || break; sleep 1; done
+  if kill -0 "$p" 2>/dev/null; then die "pm2 kill left pid $p running"; fi
+done
+if ! sudo systemctl restart "$unit"; then
+  sudo systemctl status "$unit" --no-pager -l >&2 || true
+  sudo journalctl -u "$unit" --no-pager -n 60 >&2 || true
+  die "systemctl restart $unit failed"
+fi
 check_up "after PM2 was killed and $unit started again"
