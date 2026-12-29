@@ -626,13 +626,18 @@ export class AppsCommands {
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
     @Option({ flags: "--execute", description: "Execute a mutating app operation" }) execute?: boolean,
   ) {
-    const wantsJson = asJson === true || getContext({ localOnly: true })?.suppressCliOutput === true;
+    const callContext = getContext({ localOnly: true });
+    const wantsJson = asJson === true || callContext?.suppressCliOutput === true;
+    // The native apps_run tool runs in the daemon: the app is looked up in the caller's working directory, the same
+    // one its trust gate read (spec runtime/native-tools), never the daemon's. Through the CLI it is the process cwd.
+    const callerCwd = typeof callContext?.cwd === "string" && callContext.cwd ? callContext.cwd : undefined;
     const result = await runAppOperation({
       appId: id,
       operation,
       args: rest ?? [],
       json: wantsJson,
       execute: execute === true,
+      ...(callerCwd ? { cwd: callerCwd } : {}),
     });
 
     enforceRaviAppRunResult(result, wantsJson);

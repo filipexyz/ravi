@@ -115,7 +115,7 @@ Stored goal control initializes an experimental app-server connection without `t
 - The global Codex Bash hook MUST enforce Ravi shell permissions and runtime skill gates only. It MUST NOT rely on `PreToolUse.updatedInput` to inject env because current Codex rejects unsupported updated input for this hook.
 - Ravi provider-owned grants such as `full-access` authorize Ravi's permission layer only. They MUST NOT be documented as a bypass for provider-native hooks, global Codex hooks, or external PreToolUse transforms that may still deny a shell command after Ravi allows it.
 - The shell env bridge MUST NOT print or embed `RAVI_CONTEXT_KEY` directly in user-visible command text or traces.
-- Ravi operations requested by the model MUST execute through the shell/CLI path under the current Ravi context.
+- Ravi operations requested by the model that are outside the turn's native set (`media_send`, `pages_ship`, `apps_run`, spec `runtime/native-tools`) MUST execute through the shell/CLI path under the current Ravi context. A turn without shell has no shell path, so it reaches Ravi only through the native set.
 - Command/file/permission/user-input approval requests MUST route through Ravi approval handlers.
 - An unexpected dynamic tool JSON-RPC response MUST always include normalized `contentItems`; missing output MUST become text fallback, but the semantic result MUST remain a failed tool event.
 - A completed native turn without an active goal MUST produce `turn.complete` with provider session state.

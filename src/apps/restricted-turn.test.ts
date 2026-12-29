@@ -447,6 +447,23 @@ describe("app inside the held turn's writable workspace (#1089 B2)", () => {
     expect(result.errorCode).toBe("APP_IN_HELD_WORKSPACE");
   });
 
+  it("the native apps_run handler looks the app up in the caller's cwd, the one its trust gate read", async () => {
+    // The daemon's own directory has no such app: a lookup there would answer not_found, a different manifest at
+    // worst. The caller's cwd holds the app inside the held workspace, so the router refuses it by that lookup.
+    dbUpdateAgent("held-app", { cwd: dir });
+    const elsewhere = mkdtempSync(join(tmpdir(), "ravi-daemon-cwd-"));
+    process.chdir(elsewhere);
+    try {
+      const run = runWithContext({ agentId: "held-app", context, cwd: dir, suppressCliOutput: true }, () =>
+        new AppsCommands().run("sample", "read", [], true),
+      );
+      await expect(run).rejects.toMatchObject({ code: "APP_IN_HELD_WORKSPACE" });
+    } finally {
+      process.chdir(dir);
+      rmSync(elsewhere, { recursive: true, force: true });
+    }
+  });
+
   it("fails closed when the workspace cannot be resolved, and expands ~", () => {
     dbUpdateAgent("held-app", { cwd: join(dir, "does-not-exist") });
     expect(appLivesInHeldWorkspace(record(), context)).toBe(true);

@@ -5,7 +5,7 @@
 1. Inspect `adapter.request` for provider, model, cwd, prompt hash, and previous provider session id.
 2. Inspect `provider.raw` events for `thread/started`, `turn/started`, and `turn/completed`.
 3. If a tool started, verify there is a matching `tool.completed`.
-4. If an app-server dynamic tool request appears, treat it as unexpected. Verify Ravi returned protocol-safe `success` plus `contentItems`, but did not execute a Ravi CLI registry command.
+4. If an app-server dynamic tool request appears, check its name against the turn's native list (`media_send`, `pages_ship`, `apps_run`, spec `runtime/native-tools`). A listed tool runs and must end in `tool.completed`. A tool outside the list is unexpected: verify Ravi answered it protocol-safe (`success: true` plus `contentItems` carrying the refusal, with a failed semantic tool event) and did not execute it.
 5. If a reaction or silent turn happened, verify `turn.complete` was emitted even without assistant text.
 6. If the native child exited, verify the provider emitted `turn.failed` or `turn.interrupted`.
 7. If there is no `turn/completed`, inspect the app-server response schema and adapter event normalization before touching host runtime.
