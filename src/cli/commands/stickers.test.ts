@@ -353,13 +353,34 @@ function contactTurnInSourceChat() {
 }
 
 describe("stickers send from a contact's turn", () => {
-  it("refuses an explicit target in another chat with the policy code, before the dry-run plan and the emit", async () => {
+  it("on execution with a simulated send, refuses an explicit target in another chat with the policy code and emits nothing", async () => {
     seedSticker("wave");
     contactTurnInSourceChat();
     let caught: unknown;
     const { output } = await captureConsole(async () => {
       try {
         await new StickerCommands().send("wave", undefined, "whatsapp-baileys", "main", "OTHER-CHAT", true, true);
+      } catch (error) {
+        caught = error;
+      }
+    });
+    const error = caught as { code?: string; exitCode?: number; details?: Record<string, unknown> };
+    expect(error.code).toBe("MEDIA_TARGET_NOT_TURN_CHAT");
+    expect(error.code).not.toBe("WRITE_REQUIRES_EXECUTE");
+    expect(error.exitCode).toBe(3);
+    expect(error.details).toEqual({ field: "to" });
+    expect(output).toBe("");
+    expect(emittedEvents).toHaveLength(0);
+    expect(nativeStickerCalls).toHaveLength(0);
+  });
+
+  it("in a dry-run (no --execute), refuses an explicit target in another chat with the policy code and shows no plan", async () => {
+    seedSticker("wave");
+    contactTurnInSourceChat();
+    let caught: unknown;
+    const { output } = await captureConsole(async () => {
+      try {
+        await new StickerCommands().send("wave", undefined, "whatsapp-baileys", "main", "OTHER-CHAT", true, undefined);
       } catch (error) {
         caught = error;
       }
@@ -388,7 +409,7 @@ describe("stickers send from a contact's turn", () => {
 });
 
 describe("stickers send in a contact's turn recorded in a thread", () => {
-  it("refuses a sticker whose event would carry no thread, before the dry-run plan and the emit", async () => {
+  it("on execution with a simulated send, refuses a sticker whose event would carry no thread and emits nothing", async () => {
     seedSticker("wave");
     (runtimeContext.source as Record<string, string>).threadId = "thread-1";
     contactTurnInSourceChat();
@@ -404,6 +425,28 @@ describe("stickers send in a contact's turn recorded in a thread", () => {
     expect(error.code).toBe("MEDIA_TARGET_NOT_TURN_CHAT");
     expect(error.exitCode).toBe(3);
     expect(error.details).toEqual({ field: "thread" });
+    expect(emittedEvents).toHaveLength(0);
+    expect(nativeStickerCalls).toHaveLength(0);
+  });
+
+  it("in a dry-run (no --execute), refuses a sticker whose event would carry no thread and shows no plan", async () => {
+    seedSticker("wave");
+    (runtimeContext.source as Record<string, string>).threadId = "thread-1";
+    contactTurnInSourceChat();
+    let caught: unknown;
+    const { output } = await captureConsole(async () => {
+      try {
+        await new StickerCommands().send("wave", undefined, undefined, undefined, undefined, true, undefined);
+      } catch (error) {
+        caught = error;
+      }
+    });
+    const error = caught as { code?: string; exitCode?: number; details?: Record<string, unknown> };
+    expect(error.code).toBe("MEDIA_TARGET_NOT_TURN_CHAT");
+    expect(error.code).not.toBe("WRITE_REQUIRES_EXECUTE");
+    expect(error.exitCode).toBe(3);
+    expect(error.details).toEqual({ field: "thread" });
+    expect(output).toBe("");
     expect(emittedEvents).toHaveLength(0);
     expect(nativeStickerCalls).toHaveLength(0);
   });
