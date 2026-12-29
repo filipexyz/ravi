@@ -256,10 +256,18 @@ archive is still read back and, when it matches, kept, and `backup.sh` fails say
 is not. The SHA-256 of the archive goes to `<archive>.sha256`. The archive's directory must be owned by root and writable
 by root only, so no other user can swap a name for a link while root writes there; `backup.sh` works inside that
 directory, so renaming a directory above it does not move where the archive is written. The archive holds the secrets:
-keep it like `secrets/`. It does not hold `logs/` nor the Ravi daemon state of the invoking user (`~/.ravi`). One backup or
-certificate renewal runs at a time on the host (a lock in `/run/ravi-standalone/`, a directory only root can open); a
-second one is refused before it changes anything, so a daily renewal that falls during a backup exits 1 and runs again
-the next day.
+keep it like `secrets/`. It does not hold `logs/` nor the Ravi daemon state of the invoking user (`~/.ravi`). One backup,
+certificate renewal or upgrade runs at a time on the host (a lock in `/run/ravi-standalone/`, a regular file of root's,
+mode 0600, in a directory only root can open, mode 0700, both checked); a second one is refused before it changes
+anything, so a daily renewal that falls during a backup exits 1 and runs again the next day. `backup.sh` and
+`renew-tls.sh` also refuse while an upgrade attempt is open (see Upgrade, "The state of an attempt").
+
+Before anything stops, `backup.sh` also refuses an installation whose root, `config/`, `secrets/` or `data/` is not
+root's own with mode 0700, whose manifests or `compose.json` are not root's own or can be written by others, or whose
+`secrets/console.env` does not hold one `RAVI_AUTHORITY_SIGNING_KEY` assignment with a quoted, non-empty value (the form
+the installer writes). An installation that a backup took before these checks may be refused now: an installation made
+on a host whose `/opt` has a default ACL has `secrets/` and `data/` 777 (see Upgrade for the `chmod`s that fix it).
+`backup.sh --check-inputs` runs only these checks, without stopping anything and without the lock.
 
 **Restoring is not supported by a command yet.** The backup is verified as above; a restore that puts it back and keeps the
 Ravi daemons' authority documents valid is separate work.
@@ -364,8 +372,9 @@ After a successful upgrade, keep the attempt's backup until you are sure of the 
 attempt, which keep the previous images on the host; remove them together
 (`docker rmi ravi-standalone-pin/<service>:<attempt>`).
 
-Every block below is documented, not a command, and not a guarantee. Run it as root, in one shell, from the bundle the
-attempt ran from (`bundle.dir` in its `attempt.json`), with `A` the attempt `upgrade.sh` printed. Each one first takes
+Every block below is documented, not a command, and not a guarantee. Run it as root, in one shell, from the directory
+that holds `deploy/` in the bundle the attempt ran from (two levels above `bundle.dir` in its `attempt.json`), with `A`
+the attempt `upgrade.sh` printed. Each one first takes
 the host lock and holds it until the shell exits, so no backup, renewal or upgrade runs while it decides and acts; only
 then it reads the state of the attempt, and it does nothing in a state it does not handle. It stops at the first step that
 fails (`set -euo pipefail`).
@@ -753,7 +762,9 @@ These are facts about today, not promises.
   the copy, never the file in the unpacked bundle (its owner could edit what root runs):
   `install -o root -g root -m 0755 deploy/standalone/renew-tls.sh /usr/local/sbin/ravi-standalone-renew-tls`, and in root's
   crontab, for example daily, `/usr/local/sbin/ravi-standalone-renew-tls`. Copy it again after unpacking a newer bundle;
-  the copy does not update itself. `--root` may end with a slash, and the host record is compared the same way. The
+  the copy does not update itself. **Copy it again before the first upgrade:** a copy made before `upgrade.sh` existed
+  does not read the record of upgrade attempts, so it would renew, and restart the proxy, on an installation an attempt
+  left stopped. `--root` may end with a slash, and the host record is compared the same way. The
   CA itself is not renewed. The CA is
   constrained (a critical name constraint) to no DNS name that exists (with Pages: none outside the Pages domain), so a
   browser that trusts it, and this machine, would reject a certificate the CA key signed for any other site with a name.

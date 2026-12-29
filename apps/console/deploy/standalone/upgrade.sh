@@ -67,7 +67,7 @@ canonical_root() {
 [ "$(uname -s)" = Linux ] || fail "Linux only"
 case "$ROOT" in /*) ;; *) fail "--root must be an absolute path" ;; esac
 ROOT="$(canonical_root "$ROOT")"
-for tool in docker python3 flock sha256sum tar curl sync stat realpath; do
+for tool in docker python3 flock sha256sum tar curl sync stat realpath openssl; do
   command -v "$tool" >/dev/null || fail "$tool is not installed. Nothing was changed."
 done
 HELPERS=(prepare.py backup.sh verify-backup.py host-lock.sh raise-authority-epoch.sql)
