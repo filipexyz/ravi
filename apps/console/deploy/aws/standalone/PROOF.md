@@ -35,17 +35,21 @@ Run from your computer unless a step says "on the machine".
   first apply", step 0); the record below keeps which one as `ec2.accountMode`.
 - The record: a directory only you can read (mode 0700), outside this public repository, with a `STATE.json` that is
   created only if it is not there yet, and the account choice written now. The block runs in a subshell, so your shell
-  stays in the checkout for the next checks. As written it records `dedicated`: in a shared account, set
-  `MODE=shared-with-conditions` before running it. It refuses a record whose account choice differs (use another
-  directory for a proof in another kind of account):
+  stays in the checkout for the next checks, and it stops before writing anything if the directory cannot be made or
+  entered. It takes `MODE` from your shell when you set it (`dedicated` otherwise): in a shared account, run
+  `MODE=shared-with-conditions` first. It refuses a record whose account choice differs (use another directory for a
+  proof in another kind of account):
 
   ```sh
   (
-    set -e
-    MODE=dedicated                                   # or shared-with-conditions
-    mkdir -p -m 700 ~/ravi-standalone-proof && cd ~/ravi-standalone-proof
-    [ -f STATE.json ] || echo '{"ec2":{"evidence":[]}}' > STATE.json
-    jq -e --arg m "$MODE" '(.ec2.accountMode // $m) == $m' STATE.json > /dev/null
+    MODE="${MODE:-dedicated}"
+    case "$MODE" in dedicated|shared-with-conditions) ;; *) echo "MODE must be dedicated or shared-with-conditions" >&2; exit 1 ;; esac
+    mkdir -p ~/ravi-standalone-proof || exit 1
+    chmod 700 ~/ravi-standalone-proof || exit 1
+    cd ~/ravi-standalone-proof || exit 1
+    [ -f STATE.json ] || echo '{"ec2":{"evidence":[]}}' > STATE.json || exit 1
+    jq -e --arg m "$MODE" '(.ec2.accountMode // $m) == $m' STATE.json > /dev/null \
+      || { echo "STATE.json is unreadable or records another account choice: use another directory" >&2; exit 1; }
     jq --arg m "$MODE" '.ec2.accountMode = $m' STATE.json > STATE.json.tmp && mv STATE.json.tmp STATE.json
   )
   ```
