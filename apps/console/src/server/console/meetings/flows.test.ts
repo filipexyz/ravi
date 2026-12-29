@@ -421,7 +421,7 @@ describe("meetings CLI", () => {
         ...deps(store, recall),
         reportProviderFailure: (_error, context) => reports.push(context),
       }).catch((caught) => caught);
-      expect([error.status, error.code]).toEqual(expected);
+      expect([error.status, error.code]).toEqual([...expected]);
       expect([...rows.values()][0]).toMatchObject({ status: "failed" });
       expect(reports).toHaveLength(expectedReports);
     }
