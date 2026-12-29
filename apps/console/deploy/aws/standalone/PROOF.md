@@ -13,13 +13,16 @@ The installer, on a plain Ubuntu 24.04 machine reached only by IP, gives five ch
 | Ravi linked | `ravi login` is approved in the Console and `ravi bases list` exits 0 | the approval only, with the CLI of the checkout (`pages-publish`); not `ravi bases list` |
 | Agent turn | the `main` agent answers one turn, on the machine | no |
 
-That workflow installs with `--skip-ravi`, so it never starts the Ravi daemon and never uses a Ravi from a signed
-release. Here the machine is a real EC2, the address is its Elastic IP, and Ravi comes from a signed release.
+That workflow installs a Ravi from a pinned signed release, a `next` pre-release (`e2e/ravi-release.sh`: the tools and the
+manifest checked against pinned sha256 and the trust anchor against `main`, without `gh attestation verify`), and the
+installer starts the daemon with it (`e2e/daemon.sh`, on a GitHub runner, without a reboot and without a model
+credential: the daemon receives `NODE_EXTRA_CA_CERTS` pointing at the private CA, and no TLS call of the daemon is
+checked). Here the machine is a real EC2, the address is its Elastic IP, and Ravi comes from a signed release, checked as
+step 4 of docs/start/install.mdx says.
 
 Not proven anywhere yet:
 
-- the installer starting the Ravi daemon (PM2, NATS) from a signed-release Ravi, and the daemon coming back after a
-  reboot: a follow-up PR adds that proof to CI;
+- the daemon coming back after a real reboot (the workflow kills PM2 and starts its systemd unit again);
 - `ravi bases list` against a standalone Console;
 - an agent turn on the machine: it needs a model credential, so only this runbook does it.
 
@@ -129,7 +132,7 @@ ravi --version
 Stop there: the standalone installer brings its own NATS and starts the daemon, so neither Omni nor `ravi setup` is
 needed. The shell is still in `~/ravi-release`; step 4 goes back to the home directory, where step 2 sent the bundle.
 
-(`install.sh --skip-ravi` installs the Console without Ravi, as the CI does; then the onboarding of step 6 still runs, but its Ravi link and step 7 cannot.)
+(`install.sh --skip-ravi` installs the Console without Ravi; then the onboarding of step 6 still runs, but its Ravi link and step 7 cannot.)
 
 ## 4. Install, on the machine
 
@@ -148,9 +151,9 @@ temporary password once; the password is also in `/opt/ravi-standalone/secrets/o
 the Console it starts the Ravi daemon (PM2, NATS on `127.0.0.1:4222`) and waits for the daemon's own `Daemon ready`;
 `--skip-daemon` would skip that. Check it as the user that ran `sudo`, with the `PATH` of step 3: `ravi daemon status`.
 
-The bundle and `--image-tar` are the path the `Standalone E2E` workflow runs on a CI runner (there with `--skip-ravi`),
-and the image serves any address. What CI does not have is this machine: its Node.js, its metadata service, its disk,
-and a Ravi from a signed release. If `install.sh` stops, `/opt/ravi-standalone/logs` has one log per
+The bundle and `--image-tar` are the path the `Standalone E2E` workflow runs on a CI runner,
+and the image serves any address. What CI does not have is this machine: its Node.js, its metadata service, its disk
+and a real reboot. If `install.sh` stops, `/opt/ravi-standalone/logs` has one log per
 step, and the same command can be run again.
 
 ## 5. Console and IdP answer
@@ -240,8 +243,8 @@ ravi daemon restart -m "main uses claude"
 ravi sessions send main "Answer with the word ready." -a main -w
 ```
 
-No CI runs the daemon of a standalone install or a turn: this is the first place both run. If
-the turn is interrupted or fails after `agents set`, start with `ravi daemon logs --tail 60`.
+No CI runs a turn on a standalone install (the daemon is brought up in CI, see the top of this file): this is the
+first place a turn runs. If the turn is interrupted or fails after `agents set`, start with `ravi daemon logs --tail 60`.
 
 ## 8. Record
 

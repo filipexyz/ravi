@@ -79,8 +79,7 @@ removal. A verified backup is below ([Backup](#backup)); restoring it is not a c
 
 Re-running after a failure is safe: the files it generated are kept and the steps that follow are idempotent. The Ravi
 CLI is never installed or changed by this script (moving it to another release is the job of `ravi update`, which restarts
-the daemon around the change) and a daemon that is up is not restarted. The public workflow does not prove the re-run nor
-the daemon: it installs with `--skip-ravi` (see [Checks](#checks)).
+the daemon around the change) and a daemon that is up is not restarted. The public workflow does not prove the re-run (see [Checks](#checks)).
 Running it over a finished installation is refused (`installed.json` exists), and so is another `--root` on a host that
 already has one. It never deletes anything.
 `--skip-daemon` uses the Ravi CLI that is already installed but does not start the daemon; `--skip-ravi` uses neither: the Console
@@ -148,8 +147,10 @@ WhatsApp nor Omni ("Run without Omni"), and does not run the setup wizard:
    environment a process is started with. The `ravi` CLI loads `~/.ravi/.env` into its environment and hands it to PM2
    whenever it starts or restarts the daemon, and `pm2 save` keeps it for a reboot; without this line an agent's call to
    the Console fails the TLS check of the private CA. Restart the daemon with `ravi daemon restart`, which does that;
-   `pm2 restart ravi --update-env` from a shell without the variable would lose it. No workflow checks the daemon process
-   or the saved PM2 dump.
+   `pm2 restart ravi --update-env` from a shell without the variable would lose it. The Standalone E2E reads the variable
+   from the daemon process's environment after the install and after PM2 is brought back by its unit (see
+   [Checks](#checks)); no workflow reads the saved PM2 dump directly, and none checks that the daemon trusts the CA in a
+   TLS call.
 5. `ravi daemon start` and a wait for the daemon's own `Daemon ready` line (PM2 saying `online` only says it was
    launched), then `ravi settings set defaultTimezone`. The order matters: the daemon creates the state database as it
    starts, and the CLI refuses to create one (`STATE_SCHEMA_NOT_READY`). The Ravi docs list the settings first, which
@@ -321,8 +322,8 @@ without spending retries on the queued reports. To turn it on, add `RAVI_BUG_TRI
 
 ```
 python3 -m unittest discover -s deploy/standalone -p 'test_*.py'
-node --test deploy/standalone/scheduler.check.mjs
-shellcheck -x deploy/standalone/install.sh deploy/standalone/bundle.sh deploy/standalone/renew-tls.sh deploy/standalone/backup.sh deploy/standalone/e2e/backup.sh
+node --test deploy/standalone/scheduler.check.mjs deploy/standalone/e2e/daemon-state.check.mjs
+shellcheck -x deploy/standalone/install.sh deploy/standalone/bundle.sh deploy/standalone/renew-tls.sh deploy/standalone/backup.sh deploy/standalone/e2e/backup.sh deploy/standalone/e2e/ravi-release.sh deploy/standalone/e2e/daemon.sh
 ```
 
 `.github/workflows/standalone-e2e.yml` runs them, and the installer with Pages on a clean runner. `ci.yml` calls it, and
@@ -331,9 +332,20 @@ TEST-NET address, proves the store and the capture browser are reachable only by
 containers off from the internet, signs in through the browser flows of `e2e/flows.mjs`, links the CLI of the checkout,
 publishes a private page, reads it back, takes a thumbnail capture of it, creates a base with a row and reads it back,
 runs the Bases job through the scheduler, renews the server certificate, reading the page with the CLI before and
-after the proxy restarts, then takes a verified backup and reads the page again. It installs with
-`--skip-ravi`, so the daemon
-bring-up is not part of that run.
+after the proxy restarts, then takes a verified backup and reads the page again. Before the installer runs, the runner user gets a
+Ravi CLI from a pinned signed release (`e2e/ravi-release.sh`), and the installer starts the daemon with it. The release
+is a `next` pre-release, not the stable channel. Before anything from the release runs, the sha256 of its two tools and
+of its manifest must match the values pinned in the workflow, its catalog must name that version as the head of `next`,
+and its trust anchor must equal the one on `main`; `gh attestation verify` is not run (the pinned sha256 stand in for it).
+`e2e/daemon.sh` then checks, after the install and again after PM2 and everything it runs is killed and the `pm2-<user>`
+systemd unit brings them back: that the daemon process PM2 runs wrote its own readiness receipt after it started (a log
+line of an earlier process does not count, and after the restart it is a new process); that the CLI and the running
+daemon are exactly that release, with a verified identity, matching the CLI and not stale; that PM2 holds one `nats` and
+one `ravi`, online; that NATS listens on `127.0.0.1:4222` only; that the daemon received `NODE_EXTRA_CA_CERTS` pointing at
+the private CA; and, after the restart, that the unit is active with the PM2 daemon as its main process. It does not reboot
+the runner, does not check that the daemon trusts the CA in a TLS call, and configures no model credential, so no agent
+answers a turn. What it proves is the installer and these scripts with that pinned release: a change to the release
+tools or to PM2 handling in `src/` is not proven by it.
 
 ## Limits
 
@@ -385,10 +397,11 @@ These are facts about today, not promises.
   (`docker compose -p ravi-standalone -f /opt/ravi-standalone/compose.json restart proxy`). The file is only read when the
   proxy starts: **take them out and restart the proxy again** when you are done, or the admin console stays open.
   Keep ports 443 and 8443 (and 9443 with Pages) open to administrators only, as the Requirements say.
-- **The Ravi daemon is not proven by the public workflow**, which installs with `--skip-ravi`, and neither is an agent
-  answering a turn, which needs a model credential. Proven outside CI: `e2e/bare-ubuntu-pm2.sh`, run by hand in a bare
-  `ubuntu:24.04` container (its first lines say how), checks the apt packages, Node.js 18+, the pinned `nats-server` and
-  NATS with JetStream under PM2. The rest of the daemon bring-up is not proven.
+- **An agent answering a turn is not proven by the public workflow**, which configures no model credential. The daemon
+  bring-up is (see [Checks](#checks)), on a GitHub runner, which already has Node.js and the tools the installer asks for;
+  `e2e/bare-ubuntu-pm2.sh`, run by hand in a bare `ubuntu:24.04` container (its first lines say how), checks the apt
+  packages, Node.js 18+, the pinned `nats-server` and NATS with JetStream under PM2 on a stock image. A real reboot is not
+  proven by the workflow: it kills PM2 and starts its systemd unit again.
 - **No Omni**: channels that go through it (WhatsApp) are not available. The daemon logs `Omni not configured`, which
   is expected here. `ravi doctor` reports the parts that are not set up (channels, model credential).
 - **PM2 and NATS belong to the invoking user.** `nats-server` is installed in `/usr/local/bin` when the machine has
