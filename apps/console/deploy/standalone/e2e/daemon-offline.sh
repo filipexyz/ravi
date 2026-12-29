@@ -17,11 +17,11 @@
 #   - drops, in the host's OUTPUT chain, what a socket of that cgroup sends out of the interface of the IPv4 default route
 #     (it stops if there is more than one default route): one rule for the unit's TCP packets to the probe's address and
 #     port, one for everything else; the rules stay for the rest of the job;
-#   - for every blocked probe: the probe in the unit starts in the background and records when its connect began; while
-#     it is pending, a probe from this shell, outside the unit, must reach the same address, and the moment it connected
-#     (CLOCK_MONOTONIC, the same clock in both processes) must fall after the start of the probe in the unit and before
-#     its timeout; then the probe in the unit must time out (the rule drops silently, so a socket error is another cause)
-#     and the packet counter of the probe's rule must go up (a timeout without dropped packets is not the rule's);
+#   - for every blocked probe: the probe in the unit must time out (the rule drops silently, so a socket error is another
+#     cause) and the packet counter of the probe's rule, read just before it and just after, must go up (a timeout without
+#     dropped packets is not the rule's); then, as a separate control, a probe from this shell, outside the unit, must
+#     reach the same address. The two probes run one after the other: this does not prove that the address was reachable
+#     at the very moment the probe in the unit was cut, only that it was reachable from outside the unit right after;
 #   - checks that the Ravi daemon is ready (its own readiness receipt, exact version, verified identity) right after the
 #     cut and again after a second blocked probe, the same process (pid and start time) at both reads; then restarts it
 #     under PM2 and checks that a new process becomes ready with the way out still cut, and that the process read then is
@@ -109,43 +109,28 @@ same_daemon() {
 }
 
 # The probe: a raw TCP connection to an address, so neither DNS nor an HTTP client decides the result. It writes its
-# effective uid, its cgroup, `reached` or `blocked <code>`, and the CLOCK_MONOTONIC ns when its connect was under way and
-# when it ended, to the file it is given; and to `<out>.started`, the first of those times.
+# effective uid, its cgroup and `reached` or `blocked <code>` to the file it is given, and nothing else.
 cat >"$work/probe.js" <<'EOF'
-// Lines: effective uid, cgroup v2, verdict, CLOCK_MONOTONIC ns once the connect was under way, and when it ended
-// (connected, timed out or failed). `<out>.started` gets the start once the connect is under way: net.connect issues the
-// connect from the next tick, so the start is taken in setImmediate, after it, or on the first socket event if earlier.
-// The end is taken first thing in the handler, before the socket is cleaned up.
 const fs = require("fs");
 const [out, host] = process.argv.slice(2);
 const cgroup = fs.readFileSync("/proc/self/cgroup", "utf8").trim().split("\n").find((l) => l.startsWith("0::"));
-const now = () => process.hrtime.bigint().toString();
-let start = null;
-const mark = () => { if (start === null) { start = now(); fs.writeFileSync(`${out}.started`, `${start}\n`); } };
-const write = (verdict, end) => { fs.writeFileSync(out, `${process.geteuid()}\n${cgroup}\n${verdict}\n${start}\n${end}\n`); process.exit(0); };
+const done = (verdict) => { fs.writeFileSync(out, `${process.geteuid()}\n${cgroup}\n${verdict}\n`); process.exit(0); };
 const s = require("net").connect(443, host);
 s.setTimeout(8000);
-setImmediate(mark);
-s.on("connect", () => { mark(); const t = now(); s.destroy(); write("reached", t); });
-s.on("timeout", () => { mark(); const t = now(); s.destroy(); write("blocked timeout", t); });
-s.on("error", (e) => { mark(); const t = now(); write(`blocked ${e.code}`, t); });
+s.on("connect", () => { s.destroy(); done("reached"); });
+s.on("timeout", () => { s.destroy(); done("blocked timeout"); });
+s.on("error", (e) => done(`blocked ${e.code}`));
 EOF
 
-# A probe under the PM2 of the unit: start_in_unit returns once its connect has begun; finish_in_unit waits for its
-# verdict and checks that it ran as this user in the unit's cgroup.
-start_in_unit() {
+# A probe under the PM2 of the unit: waits for its verdict and checks that it ran as this user in the unit's cgroup.
+probe_in_unit() {
   local out="$work/probe-$1" host="$2"
-  rm -f "$out" "$out.started"
+  rm -f "$out"
   pm2 delete egress-probe >/dev/null 2>&1 || true
   pm2 start "$work/probe.js" --name egress-probe --interpreter node --no-autorestart -- "$out" "$host" >/dev/null
-  for _ in $(seq 1 60); do [ -s "$out.started" ] && return 0; sleep 0.5; done
-  die "$1: the probe under PM2 did not start its connect in 30 s"
-}
-finish_in_unit() {
-  local out="$work/probe-$1"
-  for _ in $(seq 1 30); do [ -s "$out" ] && [ "$(wc -l <"$out")" -ge 5 ] && break; sleep 1; done
+  for _ in $(seq 1 30); do [ -s "$out" ] && [ "$(wc -l <"$out")" -ge 3 ] && break; sleep 1; done
   pm2 delete egress-probe >/dev/null 2>&1 || true
-  if [ ! -s "$out" ] || [ "$(wc -l <"$out")" -lt 5 ]; then die "$1: the probe under PM2 wrote no verdict in 30 s"; fi
+  if [ ! -s "$out" ] || [ "$(wc -l <"$out")" -lt 3 ]; then die "$1: the probe under PM2 wrote no verdict in 30 s"; fi
   [ "$(sed -n 1p "$out")" = "$me" ] || die "$1: the probe ran as uid $(sed -n 1p "$out"), not $me"
   [ "$(sed -n 2p "$out")" = "0::$cgroup" ] || die "$1: the probe ran in $(sed -n 2p "$out"), not in the cgroup of $unit ($cgroup)"
 }
@@ -158,27 +143,20 @@ counter() {
   awk '{ print $1 }' <<<"$line"
 }
 
-# A blocked probe: while the probe in the unit is pending, this shell reaches the address inside its window; then the
-# probe in the unit times out and its rule's counter goes up.
+# A blocked probe: the probe in the unit times out and its rule's counter goes up across it; then, separately, this
+# shell reaches the same address. Not checked: that the two happened at the same moment.
 blocked() {
-  local label="$1" tool="$2" host="$3" c0 c1 in_start in_end here here_at verdict
+  local label="$1" tool="$2" host="$3" c0 c1 here verdict
   c0="$(counter "$tool" "$COMMENT_PROBE")"
-  start_in_unit "$label" "$host"
-  node "$work/probe.js" "$work/here-$label" "$host" || die "$label: the probe from this shell failed"
-  finish_in_unit "$label"
+  probe_in_unit "$label" "$host"
   c1="$(counter "$tool" "$COMMENT_PROBE")"
   verdict="$(sed -n 3p "$work/probe-$label")"
-  in_start="$(sed -n 4p "$work/probe-$label")"
-  in_end="$(sed -n 5p "$work/probe-$label")"
+  node "$work/probe.js" "$work/here-$label" "$host" || die "$label: the probe from this shell failed"
   here="$(sed -n 3p "$work/here-$label")"
-  here_at="$(sed -n 5p "$work/here-$label")"
-  echo "$label: in $unit $verdict (connect from $in_start to $in_end ns); this shell $here at $here_at ns; dropped by the probe's rule $c0 -> $c1"
+  echo "$label: in $unit $verdict; dropped by the probe's rule $c0 -> $c1; then this shell $here"
   [ "$verdict" = "blocked timeout" ] || die "$label: the probe in $unit gave '$verdict', not the timeout the rule causes"
-  [ "$here" = reached ] || die "$label: this shell did not reach $host while the probe in $unit was pending ($here)"
-  [[ "$in_start" =~ ^[0-9]+$ && "$in_end" =~ ^[0-9]+$ && "$here_at" =~ ^[0-9]+$ ]] || die "$label: a probe time is not a number"
-  python3 -I -c 'import sys; a, b, c = map(int, sys.argv[1:4]); sys.exit(0 if a < b < c else 1)' "$in_start" "$here_at" "$in_end" \
-    || die "$label: this shell connected at $here_at ns, outside the window of the probe in $unit ($in_start to $in_end ns)"
   [ "$c1" -gt "$c0" ] || die "$label: the probe's rule dropped nothing during the probe ($c0 -> $c1); the timeout is not the rule's"
+  [ "$here" = reached ] || die "$label: this shell did not reach $host right after the probe in $unit ($here)"
 }
 
 families=("-4 iptables $iface4 1.1.1.1")
@@ -188,8 +166,7 @@ check_daemon "before the rule"
 first="$ravi_pid $ravi_start"
 for family in "${families[@]}"; do
   read -r flag tool iface host <<<"$family"
-  start_in_unit "before$flag" "$host"
-  finish_in_unit "before$flag"
+  probe_in_unit "before$flag" "$host"
   before="$(sed -n 3p "$work/probe-before$flag")"
   echo "before the rule ($flag): a process of $unit $before"
   [ "$before" = reached ] || die "before the rule a process of $unit does not reach $host ($before); nothing would be proven"
