@@ -619,6 +619,7 @@ describe("planned update through SQLite snapshot, ledger, delivery and dispatche
             sessionName,
             agentId: "dev",
             taskId: "local",
+            turnAuthority: "unrestricted",
             description: null,
             sessionCreatedAt: getSession(sessionKey)!.createdAt,
             runId: null,

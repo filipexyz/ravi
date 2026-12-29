@@ -145,7 +145,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/recover
       [
         "b5-owner-retry",
         "background-task-target",
-        "if (meta?.originSessionKey && !meta.originRestartEpoch) {",
+        "if (meta.originSessionKey && !meta.originRestartEpoch) {",
         "if (false) {",
         "B5 rejects a changed owner before retrying the receipt transport",
         "toMatchObject",
