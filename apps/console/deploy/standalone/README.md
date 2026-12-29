@@ -263,8 +263,7 @@ conversation waits five minutes; a later answer is posted in it as a new message
 
 A site without an agent gets a notice instead of an answer. Only a member of the organization gets an answer; a guest
 of a site gets a refusal and no request is sent. In a shared conversation a guest's earlier messages can still reach a
-member's request as context, each marked as a guest's, one line per message. When the agent fails, the conversation
-shows only "não conseguiu responder (falhou)"; the detail stays in the daemon's log and `ravi agents requests list`.
+member's request as context, each marked as a guest's, one line per message.
 
 Without `RAVI_PAGES_CHAT_ORIGIN` the conversation runs on the page's own origin, so the code of any page published on
 the site acts as the person visiting it: it can read that person's private conversation and send in it. Publish only

@@ -455,8 +455,7 @@ export async function postRaviFollowUp(turnId: string, requestId: string, deps: 
   const body =
     request.status === "answered"
       ? (request.reply ?? "").trim()
-      : // Everyone in the room reads this: the daemon's detail stays in its log and its request list.
-        `O Ravi da organização não conseguiu responder (${request.status === "failed" ? "falhou" : "o prazo acabou"}).`;
+      : `O Ravi da organização não conseguiu responder (${request.status === "failed" ? (request.failureReason ?? "falhou") : "o prazo acabou"}).`;
   const { message } = await store.insertMessage({
     room: context.room,
     authorType: "agent",
@@ -484,6 +483,8 @@ export async function postRaviFollowUp(turnId: string, requestId: string, deps: 
 
 /** Room messages sent along with the question so the agent sees the conversation. */
 export const RAVI_TURN_HISTORY_MESSAGES = 10;
+/** Room messages read before filtering the history (deleted, system and notices do not count). */
+const RAVI_TURN_HISTORY_SCAN = RAVI_TURN_HISTORY_MESSAGES * 5;
 /** Longest stretch of one earlier message in the request. */
 const RAVI_TURN_HISTORY_MESSAGE_MAX = 600;
 /** Longest question taken from the person's message. */
@@ -508,8 +509,11 @@ export async function askRaviForTurn(turnId: string, deps: TurnDeps = {}): Promi
     await writeRaviTurnReply(context, `O agente da organização não pode responder aqui agora.`, deps);
     return { ok: false };
   }
-  const earlier = (await store.listMessages(context.room.id, { beforeSeq: trigger?.seq ?? context.reply.seq, limit: RAVI_TURN_HISTORY_MESSAGES }))
+  // Read a wider window before filtering, so deleted, system and the turn's own notices do not eat the 10 slots.
+  const earlier = (await store.listMessages(context.room.id, { beforeSeq: trigger?.seq ?? context.reply.seq, limit: RAVI_TURN_HISTORY_SCAN }))
     .filter((message) => !message.deletedAt && message.body.trim() && message.status !== "streaming" && message.authorType !== "system")
+    .filter((message) => message.authorType !== "agent" || (message.status !== "failed" && !isRaviTurnNotice(message.body)))
+    .slice(-RAVI_TURN_HISTORY_MESSAGES)
     .map((message) => {
       // One line per message, with who wrote it: nobody in the room can forge a line for someone else.
       const who = message.authorType === "agent"
@@ -543,6 +547,16 @@ export async function askRaviForTurn(turnId: string, deps: TurnDeps = {}): Promi
   const model = `ravi:${agent.agentId}`;
   if (context.turn.model !== model) await store.updateTurn(turnId, { model });
   return { ok: true, requestId };
+}
+
+/** Texts the Ravi turn writes itself (refusals, failures, "still working"): never the agent's own words. */
+function isRaviTurnNotice(body: string): boolean {
+  const text = body.trim();
+  return (
+    text === RAVI_TURN_PENDING_BODY ||
+    text.startsWith("O agente da organização não ") ||
+    text.startsWith("O Ravi da organização não conseguiu responder")
+  );
 }
 
 function oneLine(text: string): string {
@@ -579,8 +593,7 @@ export async function checkRaviForTurn(
     return { state: "answered" };
   }
   if (!request || request.status === "failed" || request.status === "expired" || request.status === "cancelled") {
-    // Everyone in the room reads this: the daemon's detail stays in its log and its request list.
-    const reason = request?.status === "failed" ? "falhou" : request ? "o prazo acabou" : "o pedido sumiu";
+    const reason = request?.status === "failed" ? (request.failureReason ?? "falhou") : request ? "o prazo acabou" : "o pedido sumiu";
     await writeRaviTurnReply(context, `O agente da organização não conseguiu responder (${reason}).`, deps);
     return { state: "failed" };
   }

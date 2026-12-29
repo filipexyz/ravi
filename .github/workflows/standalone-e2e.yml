@@ -458,8 +458,7 @@ jobs:
             STORAGE_STATE="$RUNNER_TEMP/owner-session.json" node flows.mjs messages)
 
           # The reply alone could be a Console-side failure. The daemon's own list must hold the Library request of this
-          # question, from the page conversation, pulled by the daemon and closed. An answer must be the reply; a failure keeps
-          # its detail in the daemon's list and the room shows only the generic reason.
+          # question, from the page conversation, pulled by the daemon and closed, and the reply must carry what it recorded.
           conversation="$RUNNER_TEMP/evidence/browser-messages/21-conversation.json"
           daemon_ravi agents requests list --received --all --json >"$RUNNER_TEMP/evidence/agents-requests-list.json"
           question="$(jq -er '.question' "$conversation")"
@@ -468,7 +467,7 @@ jobs:
             [.requests[]
               | select(.from.agentId == "page-chat" and (.message | contains($question)))
               | select(.deliveredAt != null and (.status == "failed" or .status == "answered"))
-              | select(. as $r | if $r.status == "failed" then (($r.failureReason // "") != "" and $reply == "O agente da organização não conseguiu responder (falhou).") else $r.reply == $reply end)
+              | select(. as $r | if $r.status == "failed" then ($reply | contains($r.failureReason // "\u0000")) else $r.reply == $reply end)
             ] | length == 1' "$RUNNER_TEMP/evidence/agents-requests-list.json" >/dev/null || {
             echo "no Library request of this question was processed by the daemon and matched the reply"
             cat "$RUNNER_TEMP/evidence/agents-requests-list.json"

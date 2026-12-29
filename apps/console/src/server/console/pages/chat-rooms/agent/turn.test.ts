@@ -328,10 +328,9 @@ describe("Page chat turn answered by the installation's Ravi", () => {
     const failed = await setup();
     capture(failed);
     await askRaviForTurn(failed.turn.id, failed.deps);
-    failed.requests.set("req-r", { status: "failed", reply: null, failureReason: "The turn failed: The codex runtime is not installed on this host (/opt/ravi/bin)" });
+    failed.requests.set("req-r", { status: "failed", reply: null, failureReason: "sem credencial" });
     expect(await checkRaviForTurn(failed.turn.id, "req-r", false, failed.deps)).toEqual({ state: "failed" });
-    // The room shows a generic reason; the daemon's detail stays in its log and request list.
-    expect((await failed.store.getMessage(failed.reply.id))?.body).toBe("O agente da organização não conseguiu responder (falhou).");
+    expect((await failed.store.getMessage(failed.reply.id))?.body).toContain("sem credencial");
 
     const slow = await setup();
     capture(slow);
@@ -353,16 +352,6 @@ describe("Page chat turn answered by the installation's Ravi", () => {
     expect(sent[1]?.requestId).toBe(sent[0]?.requestId);
     expect(raviTurnRequestId(t.turn.id)).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
     expect(raviTurnRequestId("another-turn")).not.toBe(raviTurnRequestId(t.turn.id));
-  });
-
-  test("a late failure posts the generic reason, not the daemon's detail", async () => {
-    const t = await setup();
-    capture(t);
-    await askRaviForTurn(t.turn.id, t.deps);
-    t.requests.set("req-r", { status: "failed", reply: null, failureReason: "The turn failed: The codex runtime is not installed on this host (/opt/ravi/bin)" });
-    expect(await postRaviFollowUp(t.turn.id, "req-r", t.deps)).toEqual({ done: true });
-    const messages = await t.store.listMessages(t.room.id, { limit: 10 });
-    expect(messages.at(-1)?.body).toBe("O Ravi da organização não conseguiu responder (falhou).");
   });
 
   test("metering names the agent the request went to when the site changed agent before the first ask", async () => {
@@ -449,6 +438,48 @@ describe("Page chat turn answered by the installation's Ravi", () => {
     expect(lines).toContain("- Ana (membro): Quantos pedidos abertos?");
     expect(lines.filter((line) => line.startsWith("- Ana (membro):"))).toHaveLength(1);
     expect(lines.some((line) => line.startsWith("Ana (membro):"))).toBe(false);
+  });
+
+  test("history skips the turn's own notices and is not crowded out by deleted messages", async () => {
+    const t = await setup({ kind: "shared" });
+    const room = await t.store.findRoom(t.turn.roomId);
+    if (!room) throw new Error("room");
+    let n = 0;
+    const insert = async (fields: { authorType: "user" | "agent"; body: string; status?: "complete" | "failed" }) =>
+      (await t.store.insertMessage({
+        room, authorType: fields.authorType, authorUserId: fields.authorType === "user" ? SPEAKER : null,
+        authorName: fields.authorType === "user" ? "Ana" : "Lia", authorRole: fields.authorType === "user" ? "member" : null,
+        body: fields.body, parts: [], status: fields.status ?? "complete", source: "text",
+        clientMessageId: `h${++n}`, anchor: null, turnId: null,
+      })).message;
+    await insert({ authorType: "agent", body: "Resposta boa de antes" });
+    await insert({ authorType: "agent", body: "O agente da organização não conseguiu responder (sem credencial).", status: "failed" });
+    await insert({ authorType: "agent", body: RAVI_TURN_PENDING_BODY });
+    await insert({ authorType: "agent", body: "O Ravi da organização não conseguiu responder (o prazo acabou)." });
+    for (let i = 0; i < 12; i++) {
+      const removed = await insert({ authorType: "user", body: `apagada ${i}` });
+      await t.store.updateMessage(removed.id, { deletedAt: new Date() });
+    }
+    const trigger = await insert({ authorType: "user", body: "E agora?" });
+    const turn = await t.store.insertTurn({
+      roomId: room.id, organizationId: site.organizationId, projectId: site.projectId, siteId: site.id,
+      triggerMessageId: trigger.id, speakerUserId: SPEAKER, speakerKind: "member", speakerOrgRole: "developer",
+      pagesSessionId: "session-id", status: "queued", model: "ravi:main",
+    });
+    const reply = await t.store.insertMessage({
+      room, authorType: "agent", authorUserId: null, authorName: "Lia", authorRole: null, body: "", parts: [],
+      status: "streaming", source: "text", clientMessageId: null, anchor: null, turnId: turn.id,
+    });
+    await t.store.updateTurn(turn.id, { replyMessageId: reply.message.id });
+    const sent = capture(t);
+    expect((await askRaviForTurn(turn.id, t.deps)).ok).toBe(true);
+    const text = sent[0]?.message ?? "";
+    expect(text).toContain("- Ana (membro): Quantos pedidos abertos?");
+    expect(text).toContain("- Lia (agente): Resposta boa de antes");
+    expect(text).not.toContain("sem credencial");
+    expect(text).not.toContain(RAVI_TURN_PENDING_BODY);
+    expect(text).not.toContain("o prazo acabou");
+    expect(text).not.toContain("apagada");
   });
 
   test("a member removed since, or an agent that takes no requests, gets a visible refusal and no request", async () => {
