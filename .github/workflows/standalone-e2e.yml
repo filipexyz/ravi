@@ -5,8 +5,11 @@ name: Standalone E2E
 # containers cut off from the internet: image -> installer -> health -> no egress -> sign-in with a forced password change ->
 # `ravi login` approved in the browser -> `ravi pages ship` -> the site answers on its own host, private -> `ravi pages read`.
 #
-# The Ravi CLI is the one of this checkout (`bun src/cli/index.ts`), not a release from npm: the installer runs with
-# --skip-ravi, so this run does not prove the daemon bring-up (the private repository's run of the same installer does).
+# The machine gets a Ravi CLI from a signed GitHub release (pinned below, its trust anchor compared with main's) before the
+# installer runs, and the installer starts the Ravi daemon of the runner user with it: the `daemon` step checks that the
+# daemon is ready under PM2 with NATS on the loopback only, and that the systemd unit brings it back after PM2 is killed.
+# No model credential is configured here, so no agent answers a turn in this run. The CLI the later steps use for login,
+# Pages and Bases is the one of this checkout (`bun src/cli/index.ts`), with its own state directory.
 #
 # The address is 203.0.113.10 (TEST-NET-3): it is not on any interface of the runner, which is the situation of an EC2
 # instance behind its public IP. The installer must make it answer locally. Sites live under pages.ravi.internal, a private
@@ -34,6 +37,9 @@ env:
   ROOT: /opt/ravi-standalone
   OWNER_EMAIL: owner@example.com
   PAGES_DOMAIN: pages.ravi.internal
+  # The signed release whose Ravi the installer starts as the daemon (docs/start/install.mdx). Pinned, so a new release
+  # does not change what this run proves; bump it when a newer release is published.
+  RAVI_RELEASE: 3.261222.4
 
 jobs:
   checks:
@@ -50,7 +56,7 @@ jobs:
         run: node --test deploy/standalone/scheduler.check.mjs
       - name: Shell checks
         working-directory: apps/console
-        run: shellcheck -x deploy/standalone/install.sh deploy/standalone/bundle.sh deploy/standalone/renew-tls.sh deploy/standalone/backup.sh deploy/standalone/e2e/backup.sh
+        run: shellcheck -x deploy/standalone/install.sh deploy/standalone/bundle.sh deploy/standalone/renew-tls.sh deploy/standalone/backup.sh deploy/standalone/e2e/backup.sh deploy/standalone/e2e/ravi-release.sh deploy/standalone/e2e/daemon.sh
       - name: The installer asks for a Ravi from a signed release
         working-directory: apps/console
         run: sudo bash deploy/standalone/e2e/ravi-required.sh
@@ -112,6 +118,17 @@ jobs:
           tar -xzf "$RUNNER_TEMP/ravi-standalone.tar.gz" -C "$MACHINE"
           ls -la "$RUNNER_TEMP"/*.tar.gz
 
+      - name: Ravi from a signed release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Bun runs the release tools, the daemon and PM2; the later steps use the same Bun for the CLI of this checkout.
+          curl -fsSL https://bun.sh/install | bash -s "bun-v1.3.11" >/dev/null
+          echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.bun/bin:$PATH"
+          bash apps/console/deploy/standalone/e2e/ravi-release.sh "$RAVI_RELEASE" "$RUNNER_TEMP/ravi-release"
+
       - name: install
         run: |
           set -euo pipefail
@@ -119,7 +136,7 @@ jobs:
           # renew-tls.sh compares with.
           sudo "$MACHINE/deploy/standalone/install.sh" \
             --address "$ADDRESS" --image-tar "$RUNNER_TEMP/console.tar.gz" --root "$ROOT//" --owner-email "$OWNER_EMAIL" \
-            --pages-domain "$PAGES_DOMAIN" --pages-image-tar "$RUNNER_TEMP/pages.tar.gz" --skip-ravi 2>&1 \
+            --pages-domain "$PAGES_DOMAIN" --pages-image-tar "$RUNNER_TEMP/pages.tar.gz" 2>&1 \
             | tee "$RUNNER_TEMP/install.raw" | sed -E 's/^(  Password  ).*$/\1***/'
           owner_password="$(sudo cat "$ROOT/secrets/owner-password")"
           echo "::add-mask::$owner_password"
@@ -127,6 +144,12 @@ jobs:
           rm -f "$RUNNER_TEMP/install.raw"
           sudo cat "$ROOT/installation.json" | jq -e --arg d "$PAGES_DOMAIN" '.pages.domain == $d and (.pages.storage | endswith(":9443"))'
           test "$(cat /etc/ravi-standalone-root)" = "$ROOT"
+
+      - name: daemon
+        run: |
+          set -euo pipefail
+          bash apps/console/deploy/standalone/e2e/daemon.sh "$RAVI_RELEASE" /usr/local/share/ca-certificates/ravi-standalone.crt \
+            | tee "$RUNNER_TEMP/evidence-daemon.txt"
 
       - name: health
         run: |
@@ -238,8 +261,6 @@ jobs:
       - name: Tools for the CLI and the browser
         run: |
           set -euo pipefail
-          curl -fsSL https://bun.sh/install | bash -s "bun-v1.3.11" >/dev/null
-          echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
           export PATH="$HOME/.bun/bin:$PATH"
           bun install --frozen-lockfile
           mkdir -p "$RUNNER_TEMP/pw"
@@ -527,6 +548,10 @@ jobs:
           done
           sudo cp -r "$ROOT/logs/." "$RUNNER_TEMP/evidence/logs/" 2>/dev/null || true
           sudo cp "$ROOT/installation.json" "$RUNNER_TEMP/evidence/" 2>/dev/null || true
+          export PATH="$HOME/.ravi/distribution/current/bin:$HOME/.bun/bin:$PATH"
+          cp "$RUNNER_TEMP/evidence-daemon.txt" "$RUNNER_TEMP/evidence/" 2>/dev/null || true
+          pm2 jlist 2>/dev/null | jq '[.[] | {name, pid, status: .pm2_env.status, restarts: .pm2_env.restart_time}]' >"$RUNNER_TEMP/evidence/pm2.json" 2>&1 || true
+          ravi daemon logs --tail 200 >"$RUNNER_TEMP/evidence/logs/ravi-daemon.log" 2>&1 || true
           sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/evidence" || true
 
       - name: Upload evidence
