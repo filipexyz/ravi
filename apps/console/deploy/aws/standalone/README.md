@@ -195,9 +195,10 @@ deleting it. A proof does not justify a remote backend.
 - **The SSH key is launch-only.** EC2 writes it into the machine's `authorized_keys`
   once, at first boot. Changing `ssh_public_key_path` or `ssh_public_key` later
   changes nothing on the running machine, and Terraform leaves the key pair alone
-  too: `terraform plan` shows no resource change whatever you do to the key
-  (changing `ssh_public_key_path` changes only the `ssh_command` output), so a plan
-  without resource changes says nothing about a rotation. To rotate a key: log in with the old one, add the new
+  too: `terraform plan` shows no resource change whatever you do to the key (when
+  `ssh_public_key` is not set and the new `ssh_public_key_path` holds a valid key,
+  only the `ssh_command` output changes), so a plan without resource changes says
+  nothing about a rotation. To rotate a key: log in with the old one, add the new
   public key to `~/.ssh/authorized_keys`, check that the new key logs in, **remove
   the line of the old key and check that the old key no longer logs in**, and only
   then change the variable and run `terraform apply -replace=aws_key_pair.this`, so
@@ -242,5 +243,5 @@ MOTO_SERVER=~/.cache/moto/bin/moto_server deploy/aws/standalone/test/moto-apply.
 
 It does not prove that a real account accepts the module. A `terraform plan` with
 the real profile proves the reads and shows the planned changes; it does not prove
-the writes (create, tag, destroy), which only the first `terraform apply` of
-PROOF.md exercises.
+the writes: the first `terraform apply` of PROOF.md exercises the creation and the
+tags, and `terraform destroy` in its step 9 the removal.

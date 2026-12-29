@@ -32,17 +32,24 @@ Run from your computer unless a step says "on the machine".
 ## 0. Before
 
 - The AWS account is dedicated to the proof, or the conditions for a shared account are in place (README, "Before the
-  first apply", step 0); step 8 records which one as `ec2.accountMode`.
-- The record: a private directory outside this public repository, with a `STATE.json` that is created only if it is not
-  there yet (an earlier proof keeps its record), and the account choice written now:
+  first apply", step 0); the record below keeps which one as `ec2.accountMode`.
+- The record: a directory only you can read (mode 0700), outside this public repository, with a `STATE.json` that is
+  created only if it is not there yet, and the account choice written now. The block runs in a subshell, so your shell
+  stays in the checkout for the next checks. It refuses a record whose account choice differs (use another directory
+  for a proof in another kind of account):
 
   ```sh
-  mkdir -p ~/ravi-standalone-proof && cd ~/ravi-standalone-proof
-  [ -f STATE.json ] || echo '{"ec2":{"evidence":[]}}' > STATE.json
-  jq '.ec2.accountMode = "dedicated"' STATE.json > STATE.json.tmp && mv STATE.json.tmp STATE.json  # or "shared-with-conditions"
+  (
+    set -e
+    MODE=dedicated                                   # or shared-with-conditions
+    mkdir -p -m 700 ~/ravi-standalone-proof && cd ~/ravi-standalone-proof
+    [ -f STATE.json ] || echo '{"ec2":{"evidence":[]}}' > STATE.json
+    jq -e --arg m "$MODE" '(.ec2.accountMode // $m) == $m' STATE.json > /dev/null
+    jq --arg m "$MODE" '.ec2.accountMode = $m' STATE.json > STATE.json.tmp && mv STATE.json.tmp STATE.json
+  )
   ```
-- `aws sts get-caller-identity --profile ravi-standalone` answers, and `terraform plan` in this directory shows the
-  resources the README lists and nothing else. After step 1, the same `terraform plan` must show no
+- `aws sts get-caller-identity --profile ravi-standalone` answers, and `terraform plan` in `deploy/aws/standalone` (from
+  `apps/console`) shows the resources the README lists and nothing else. After step 1, the same `terraform plan` must show no
   changes.
 - Pick the commit to prove, `SHA`: one that is already in `dev`, with `Standalone E2E` green in the `push` run of that
   commit (a pull request run can be the commit of a fork). Check it before anything uses it:
