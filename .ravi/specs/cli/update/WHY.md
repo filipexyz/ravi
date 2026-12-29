@@ -61,7 +61,7 @@ because the successor takes ownership the instant the predecessor exits. So an
 update that can roll back stops both processes first. The cost is the target's
 boot time added to the downtime, plus the copy itself on a filesystem without
 clones (seconds per gigabyte), with the channel runner stopped too. A target that cannot boot at
-all now goes through a rollback, with a reinstall, instead of leaving the
+all now goes through a rollback, with the retained previous release put back, instead of leaving the
 predecessor running. `ravi daemon restart` keeps the coordinated cutover.
 
 The previous release starts through its own CLI because only that release

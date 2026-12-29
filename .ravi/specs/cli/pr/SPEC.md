@@ -134,6 +134,24 @@ a success claim.
 - Missing signed/noncanonical commits, non-UTF-8 paths/messages, new gitlinks,
   LFS pointer uploads, SHA-256 repos and new root history are refused in v1.
   Existing remote ancestry may contain these commits without reconstruction.
+- A missing commit whose author or committer e-mail has no dotted domain (for
+  example `r@x`) is refused with `COMMIT_IDENTITY_INVALID` before any write; the
+  details carry the SHA of the first refused commit and, only when every refused
+  commit has the same single bad role, that role; with both roles in one commit
+  or different roles across commits the role is omitted (the "two bad commits"
+  case covers the mixed one). Remote ancestry is not checked.
+  The scope is the placeholder identity, not equality with the operator's
+  e-mail. The walk collects every refused commit before any write. The local
+  text lists up to three of them by short SHA, counts the rest, names the role
+  (author, committer or both) and says the verified operator's identity is
+  expected. Through the gateway the refusal names at least the first refused
+  commit, and the role when it is a single one; when roles differ it says
+  author and/or committer. The received e-mail is never echoed and no git
+  command is prescribed (where the commit sits in the branch decides how to redo
+  it). The next step is one text shared by the terminal and the gateway: redo
+  the refused commits with your own identity and publish the new HEAD with
+  `--expect-sha <new HEAD>`; repeat until it is accepted. The old SHA no longer
+  matches.
 - Bounds: 100 missing commits, 5,000 objects, 50 MiB total, 8 MiB per blob.
   Exceeding them fails.
 - The time budget scales with the upload and is never unbounded. The preflight

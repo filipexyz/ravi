@@ -12,6 +12,7 @@ import {
   prError,
   projectPublicationDetails,
   publicationFailureHeadline,
+  COMMIT_IDENTITY_RECOVERY_ACTION,
   publicationRecoveryAction,
 } from "./contracts.js";
 import { githubClient, GithubError, parseGithubErrorBody, type GithubRequest } from "./github.js";
@@ -880,6 +881,131 @@ describe("verified Git Data API publication", () => {
   });
 });
 
+describe("commit identity guard", () => {
+  const withIdentity = (author: string, committer: string) => {
+    f.git([
+      "-c",
+      "user.name=c",
+      "-c",
+      `user.email=${committer}`,
+      "commit",
+      "--allow-empty",
+      "-m",
+      "identity case",
+      `--author=a <${author}>`,
+    ]);
+  };
+
+  it.each([
+    ["author", "r@x", "ok@example.test"],
+    ["committer", "ok@example.test", "r@x"],
+  ])("refuses a bad %s e-mail alone, naming the role, before any remote write", async (role, author, committer) => {
+    f = publicationFixture();
+    withIdentity(author, committer);
+    f.calls.length = 0;
+    await expect(publish()).rejects.toMatchObject({
+      code: "COMMIT_IDENTITY_INVALID",
+      details: { identityRole: role, actualSha: f.sha() },
+    });
+    expect(f.calls.filter((c) => c.method !== "GET")).toHaveLength(0);
+  });
+
+  const commitOk = (message: string) =>
+    f.git([
+      "-c",
+      "user.name=c",
+      "-c",
+      "user.email=ok@example.test",
+      "commit",
+      "--allow-empty",
+      "-m",
+      message,
+      "--author=a <ok@example.test>",
+    ]);
+
+  it.each([
+    ["the top commit", 0],
+    ["an ancestor under a valid top commit", 1],
+  ])(
+    "names no git command for %s; redoing the commits and preparing with the new SHA is accepted",
+    async (_name, above) => {
+      f = publicationFixture();
+      const base = f.git(["rev-parse", "dev"]).toString().trim();
+      withIdentity("leak@x", "leak@x");
+      for (let i = 0; i < above; i++) commitOk(`above ${i}`);
+      const oldSha = f.sha();
+      f.calls.length = 0;
+      const refused = await publish().catch((error) => error);
+      expect(refused.code).toBe("COMMIT_IDENTITY_INVALID");
+      expect(f.calls.filter((c) => c.method !== "GET")).toHaveLength(0);
+      expect(publicationRecoveryAction("COMMIT_IDENTITY_INVALID")).toBe(COMMIT_IDENTITY_RECOVERY_ACTION);
+      expect(refused.details.suggestedAction).toBe(COMMIT_IDENTITY_RECOVERY_ACTION);
+      const text = `${refused.message} ${refused.details.suggestedAction}`;
+      expect(text).not.toContain("leak@x");
+      for (const word of ["checkout", "amend", "rebase", "allow-empty", "reset-author", "git "])
+        expect(text, word).not.toContain(word);
+      expect(refused.message).toContain("author and committer");
+      expect(refused.details.suggestedAction).toContain("--expect-sha");
+      expect(text.length).toBeLessThan(400);
+      // redo the commits with a real identity, however the person does it
+      f.git(["reset", "--hard", base]);
+      commitOk("identity case");
+      for (let i = 0; i < above; i++) commitOk(`above ${i}`);
+      const newSha = f.sha();
+      expect(newSha).not.toBe(oldSha);
+      await expect(preparePublication({ ...f.input(), expectSha: oldSha }, f.request)).rejects.toMatchObject({
+        code: "LOCAL_HEAD_CHANGED",
+      });
+      await expect(preparePublication({ ...f.input(), expectSha: newSha }, f.request)).resolves.toBeDefined();
+    },
+  );
+
+  it("with two bad commits, each refusal names the first one still bad until both are redone, then the new SHA prepares", async () => {
+    f = publicationFixture();
+    const base = f.git(["rev-parse", "dev"]).toString().trim();
+    withIdentity("leak@x", "ok@example.test"); // A: bad author
+    const a = f.sha();
+    withIdentity("ok@example.test", "leak@x"); // H on top of A: bad committer
+    const h = f.sha();
+    const first = await publish().catch((error) => error);
+    expect(first.details.actualSha).toBe(h);
+    expect(first.details.identityRole).toBeUndefined(); // roles differ across commits: the headline says author and/or committer
+    expect(first.message).toContain(h.slice(0, 12));
+    expect(first.message).toContain(a.slice(0, 12));
+    // redo only the top one
+    f.git(["reset", "--hard", a]);
+    commitOk("redone top");
+    const second = await publish().catch((error) => error);
+    expect(second.code).toBe("COMMIT_IDENTITY_INVALID");
+    expect(second.details.actualSha).toBe(a);
+    expect(second.details.identityRole).toBe("author");
+    expect(second.message).toContain(a.slice(0, 12));
+    expect(second.message).not.toContain(h.slice(0, 12));
+    // redo both
+    f.git(["reset", "--hard", base]);
+    commitOk("redone A");
+    commitOk("redone top");
+    await expect(preparePublication({ ...f.input(), expectSha: f.sha() }, f.request)).resolves.toBeDefined();
+  });
+
+  it("lists up to three refused commits and counts the rest, inside the 400 character limit", async () => {
+    f = publicationFixture();
+    for (let i = 0; i < 5; i++) withIdentity("leak@x", "ok@example.test");
+    const refused = await publish().catch((error) => error);
+    expect(refused.message).toContain("and 2 more");
+    expect(refused.message).toContain("author e-mail");
+    expect(refused.details.identityRole).toBe("author");
+    expect(refused.message.length + refused.details.suggestedAction.length).toBeLessThan(400);
+  });
+
+  it("accepts noreply bot addresses", async () => {
+    f = publicationFixture();
+    const bot = "286731866+ravi-in-git[bot]@users.noreply.github.com";
+    withIdentity(bot, bot);
+    await expect(publish()).resolves.toBeDefined();
+  });
+});
+
 describe("publication recovery copy", () => {
   const generic = publicationRecoveryAction("SOMETHING_NEW");
 
@@ -900,6 +1026,7 @@ describe("publication recovery copy", () => {
         "LOCAL_HEAD_CHANGED",
         "PUBLICATION_LIMIT",
         "GIT_FORMAT_UNSUPPORTED",
+        "COMMIT_IDENTITY_INVALID",
         "PUBLICATION_BUSY",
         "RUNTIME_CONTEXT_INACTIVE",
         "PUBLICATION_RESPONSE_TOO_LARGE",

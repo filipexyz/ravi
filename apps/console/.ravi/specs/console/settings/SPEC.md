@@ -131,6 +131,8 @@ Successful updates MUST emit `audit_events`:
 
 Audit events MUST include safe before/after metadata for changed editable fields only.
 
+Removing an organization member MUST revoke, in the same transaction, the person's Console browser sessions, CLI sessions and approved CLI device logins that were not exchanged, in that organization only. A membership that is not active and becomes active again (from the member settings or by accepting an invite) MUST revoke the same credentials in the same transaction, so a re-admission never restores a credential issued before it; a role change of an active member revokes none of them. `organization_member.removed`, and `organization_member.added` when it re-admits someone, carry `signInSessions: { browser, cli, deviceAuthorizations }` with the counts. Browser sessions in this table exist only in single-tenant OIDC mode; with WorkOS the browser session belongs to WorkOS and access falls by the active-membership check on every request. MCP OAuth tokens are not revoked here.
+
 Failed slug validation MUST emit `slug.rejected` with the namespace:
 
 - `organization` for organization slugs;

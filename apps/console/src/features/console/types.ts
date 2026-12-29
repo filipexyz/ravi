@@ -1120,6 +1120,8 @@ export type SettingsData = {
   visibility: Visibility;
   members: Member[];
   tokens: ApiToken[];
+  /** Single-tenant OIDC: the installation's operator adds people; invite links and adding by email are refused. */
+  peopleAddedByOperator?: boolean;
 };
 
 export function relTime(input: number | Date | null | undefined) {

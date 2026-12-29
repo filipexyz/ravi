@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
+import * as Sentry from "@sentry/nextjs";
 
 import type { ConsoleAuthState } from "@/lib/auth/session";
 import { consumePagesClaimCode, createPagesClaimCode } from "./auth";
@@ -2434,6 +2435,311 @@ describe("stage clock", () => {
     expect(safeRequestRef(marker)).toMatch(/^sha256:[0-9a-f]{12}$/);
     expect(safeRequestRef("0F8FAD5B-D9CB-469F-A165-70867728950E")).toBe("0f8fad5b-d9cb-469f-a165-70867728950e");
     expect(timingLogs.every(([, payload]) => (payload as { requestRef: string }).requestRef === safeRequestRef(marker))).toBe(true);
+  });
+
+  test("the request id is the caller's text: no error log and no Sentry event of a publication carries it, only the requestRef", async () => {
+    const marker = "tenant-SECRET-<script>alert(1)</script>-marker";
+    const errors = spyOn(console, "error").mockImplementation(() => undefined);
+    const infos = spyOn(console, "info").mockImplementation(() => undefined);
+    const captured = spyOn(Sentry, "captureMessage").mockImplementation(() => "event");
+    spyOn(Sentry, "flush").mockImplementation(async () => true);
+    const context = publishContext();
+    const repository = createInMemoryPublishRepository();
+    const storage = memoryStorage();
+    const manifest = packageManifest("marker-err");
+    const upload = await createPageUploadSession({ context, input: { projectRef: "proj_1", siteRef: "site_1", packageManifest: manifest }, repository, requestId: marker, storage });
+    const failingStorage: PageObjectStorage = {
+      ...storage,
+      async promoteObject() {
+        throw new Error("r2 write denied");
+      },
+    };
+    const input = (key: string) => ({
+      uploadSessionId: upload.uploadSession.id,
+      idempotencyKey: key,
+      artifact: { slug: "marker-err" },
+      packageManifest: manifest,
+      publish: { siteRef: "site_1", route: { path: "/", matchType: "spa" as const } },
+    });
+
+    // Failure: the finalize error log and the Sentry event.
+    await expect(finalizePageUploadSession({ context, repository, storage: failingStorage, requestId: marker, input: input("marker-err") })).rejects.toBeInstanceOf(ConsoleApiError);
+    expect(errors.mock.calls.some(([message]) => message === "Ravi Pages publish finalize failed")).toBe(true);
+    expect(captured).toHaveBeenCalled();
+    const ref = safeRequestRef(marker);
+    const finalizeLog = errors.mock.calls.find(([message]) => message === "Ravi Pages publish finalize failed")?.[1] as Record<string, unknown>;
+    expect(finalizeLog.requestRef).toBe(ref);
+    expect(finalizeLog).not.toHaveProperty("requestId");
+    const sentryContext = (captured.mock.calls[0]?.[1] as { contexts: { ravi_pages_publish: Record<string, unknown> } }).contexts.ravi_pages_publish;
+    expect(sentryContext.requestRef).toBe(ref);
+    expect(sentryContext).not.toHaveProperty("requestId");
+
+    // Success with the same marker on a fresh session.
+    const okRepository = createInMemoryPublishRepository();
+    const okManifest = packageManifest("marker-ok");
+    const okUpload = await createPageUploadSession({ context, input: { projectRef: "proj_1", siteRef: "site_1", packageManifest: okManifest }, repository: okRepository, requestId: marker, storage });
+    await finalizePageUploadSession({
+      context,
+      repository: okRepository,
+      storage,
+      requestId: marker,
+      input: { ...input("marker-ok"), uploadSessionId: okUpload.uploadSession.id, artifact: { slug: "marker-ok" }, packageManifest: okManifest },
+    });
+
+    for (const sink of [errors, infos, captured]) {
+      const text = JSON.stringify(sink.mock.calls, (_key, value) => (value instanceof Error ? value.message : value));
+      expect(text).not.toContain("SECRET");
+      expect(text).not.toContain("script");
+      expect(text).not.toContain("requestId");
+    }
+  });
+});
+
+describe("requestRef reference vectors", () => {
+  const upper = "0F8FAD5B-D9CB-469F-A165-70867728950E";
+  test.each([
+    ["empty", "", "sha256:e3b0c44298fc"],
+    ["abc", "abc", "sha256:ba7816bf8f01"],
+    ["uuid, upper case", upper, "0f8fad5b-d9cb-469f-a165-70867728950e"],
+    ["uuid, mixed case", "0f8fad5b-D9CB-469f-A165-70867728950e", "0f8fad5b-d9cb-469f-a165-70867728950e"],
+    ["nil uuid is kept: the shape does not prove the origin", "00000000-0000-0000-0000-000000000000", "00000000-0000-0000-0000-000000000000"],
+  ])("%s", (_name, input, expected) => {
+    expect(safeRequestRef(input)).toBe(expected);
+  });
+
+  test.each([
+    ["no hyphens", "0f8fad5bd9cb469fa16570867728950e"],
+    ["braces", "{0f8fad5b-d9cb-469f-a165-70867728950e}"],
+    ["prefix", "x0f8fad5b-d9cb-469f-a165-70867728950e"],
+    ["suffix", "0f8fad5b-d9cb-469f-a165-70867728950ex"],
+    ["one character short", "0f8fad5b-d9cb-469f-a165-70867728950"],
+    ["non hex letter", "0f8fad5b-d9cb-469f-a165-70867728950g"],
+    ["two values", `${upper}, ${upper}`],
+    ["already a digest", "sha256:ba7816bf8f01"],
+    ["with spaces kept as received", ` ${upper} `],
+  ])("%s becomes a digest of the value received", (_name, input) => {
+    expect(safeRequestRef(input)).toBe(`sha256:${createHash("sha256").update(input).digest("hex").slice(0, 12)}`);
+    expect(safeRequestRef(input)).toMatch(/^sha256:[0-9a-f]{12}$/);
+  });
+});
+
+describe("secondary publish failures log the reference, never the caller's request id", () => {
+  const marker = "tenant-SECRET-<script>alert(1)</script>-marker";
+  afterEach(() => mock.restore());
+
+  async function failedFinalize(options: { captureThrows?: boolean; healthyStorage?: boolean; tweak?: (repository: ReturnType<typeof createInMemoryPublishRepository>) => void; slug: string }) {
+    const errors = spyOn(console, "error").mockImplementation(() => undefined);
+    spyOn(Sentry, "captureMessage").mockImplementation(() => {
+      if (options.captureThrows) throw new Error(`capture failed, params: ${marker}`);
+      return "event";
+    });
+    spyOn(Sentry, "flush").mockImplementation(async () => true);
+    const context = publishContext();
+    const repository = createInMemoryPublishRepository();
+    const storage = memoryStorage();
+    const manifest = packageManifest(options.slug);
+    const upload = await createPageUploadSession({ context, input: { projectRef: "proj_1", siteRef: "site_1", packageManifest: manifest }, repository, requestId: marker, storage });
+    options.tweak?.(repository);
+    const failingStorage: PageObjectStorage = {
+      ...storage,
+      async promoteObject() {
+        throw new Error("r2 write denied");
+      },
+    };
+    await expect(
+      finalizePageUploadSession({
+        context,
+        repository,
+        storage: options.healthyStorage ? storage : failingStorage,
+        requestId: marker,
+        input: {
+          uploadSessionId: upload.uploadSession.id,
+          idempotencyKey: options.slug,
+          artifact: { slug: options.slug },
+          packageManifest: manifest,
+          publish: { siteRef: "site_1", route: { path: "/", matchType: "spa" } },
+        },
+      }),
+    ).rejects.toBeInstanceOf(ConsoleApiError);
+    return errors;
+  }
+
+  const refOf = safeRequestRef(marker);
+  const logged = (errors: ReturnType<typeof spyOn>, message: string) =>
+    errors.mock.calls.find(([text]: unknown[]) => text === message)?.[1] as Record<string, unknown> | undefined;
+  const noMarker = (errors: ReturnType<typeof spyOn>) => {
+    const text = JSON.stringify(errors.mock.calls, (_key, value) => (value instanceof Error ? { message: value.message, name: value.name } : value));
+    expect(text).not.toContain("SECRET");
+    expect(text).not.toContain("alert(1)");
+    expect(text).not.toContain("requestId");
+  };
+
+  test("persisting the failure fails with the marker in the database error", async () => {
+    const errors = await failedFinalize({
+      slug: "persist-fail",
+      tweak(repository) {
+        const original = repository.insertAudit.bind(repository);
+        repository.insertAudit = (async (input: Parameters<typeof original>[0]) => {
+          if (input.action === "page_publish.failed") throw new Error(`insert failed, params: ${marker}`);
+          return original(input);
+        }) as typeof repository.insertAudit;
+      },
+    });
+    expect(logged(errors, "Failed to persist Ravi Pages publish failure")?.requestRef).toBe(refOf);
+    noMarker(errors);
+  });
+
+  test("marking the artifact version as failed fails with the marker in the database error", async () => {
+    const errors = await failedFinalize({
+      slug: "mark-fail",
+      tweak(repository) {
+        const original = repository.updateArtifactVersionMetadata.bind(repository);
+        repository.updateArtifactVersionMetadata = (async (input: Parameters<typeof original>[0]) => {
+          if (input.status === "failed") throw new Error(`update failed, params: ${marker}`);
+          return original(input);
+        }) as typeof repository.updateArtifactVersionMetadata;
+      },
+    });
+    expect(logged(errors, "Failed to mark Ravi Pages artifact version as failed")?.requestRef).toBe(refOf);
+    noMarker(errors);
+  });
+
+  // The error Drizzle raises for a failed statement: the message repeats the parameters, the object keeps them too.
+  class DrizzleLikeQueryError extends Error {
+    constructor(readonly query: string, readonly params: unknown[]) {
+      super(`Failed query: ${query}\nparams: ${params.join(",")}`);
+      this.name = "DrizzleQueryError";
+    }
+  }
+  const drizzleError = () => new DrizzleLikeQueryError('insert into "audit_events" ("request_id") values ($1)', ["org_1", marker]);
+
+  test("the audit insert of a successful finalize fails with a Drizzle error: log, failure persistence and Sentry carry no marker", async () => {
+    const captured = spyOn(Sentry, "captureMessage").mockImplementation(() => "event");
+    const errors = await failedFinalize({
+      slug: "drizzle-audit",
+      healthyStorage: true,
+      tweak(repository) {
+        const original = repository.insertAudit.bind(repository);
+        repository.insertAudit = (async (input: Parameters<typeof original>[0]) => {
+          if (input.action === "page_publish.completed") throw drizzleError();
+          return original(input);
+        }) as typeof repository.insertAudit;
+      },
+    });
+    expect(logged(errors, "Ravi Pages publish finalize failed")?.requestRef).toBe(refOf);
+    noMarker(errors);
+    expect(JSON.stringify(captured.mock.calls)).not.toContain("SECRET");
+  });
+
+  test("the Sentry capture itself throws with the marker in its message", async () => {
+    const errors = await failedFinalize({ slug: "capture-fail", captureThrows: true });
+    expect(logged(errors, "Ravi Pages publish diagnostic capture failed")?.requestRef).toBe(refOf);
+    noMarker(errors);
+  });
+
+  async function publishWithFlakyManifest(edgeState: string, slug: string) {
+    const errors = spyOn(console, "error").mockImplementation(() => undefined);
+    const repository = createInMemoryPublishRepository();
+    const context = publishContext();
+    const storage = memoryStorage();
+    const flaky: PageObjectStorage = {
+      ...storage,
+      async writeSiteManifest(input) {
+        if ((input.manifest as { edgeState?: string }).edgeState === edgeState) throw new Error("r2 manifest write denied");
+        return storage.writeSiteManifest(input);
+      },
+    };
+    const manifest = packageManifest(slug);
+    const upload = await createPageUploadSession({ context, input: { projectRef: "proj_1", siteRef: "site_1", packageManifest: manifest }, repository, requestId: marker, storage: flaky });
+    const outcome = await finalizePageUploadSession({
+      context,
+      repository,
+      storage: flaky,
+      requestId: marker,
+      input: { uploadSessionId: upload.uploadSession.id, idempotencyKey: slug, artifact: { slug }, packageManifest: manifest, publish: { siteRef: "site_1", route: { path: "/", matchType: "spa" }, replaceRelease: true } },
+    }).then(() => "ok", () => "failed");
+    return { errors, outcome };
+  }
+
+  test("a failed active edge manifest write logs the reference", async () => {
+    const { errors, outcome } = await publishWithFlakyManifest("ready", "edge-ready");
+    expect(outcome).toBe("ok");
+    expect(logged(errors, "Ravi Pages active edge manifest write failed")?.requestRef).toBe(refOf);
+    noMarker(errors);
+  });
+
+  test("a failed pending edge manifest write logs the reference", async () => {
+    const { errors, outcome } = await publishWithFlakyManifest("pending", "edge-pending");
+    expect(outcome).toBe("failed");
+    expect(logged(errors, "Ravi Pages pending edge manifest write failed")?.requestRef).toBe(refOf);
+    noMarker(errors);
+  });
+
+  test("a Knowledge hook that throws logs the reference", async () => {
+    const errors = spyOn(console, "error").mockImplementation(() => undefined);
+    const repository = createInMemoryPublishRepository();
+    const context = publishContext();
+    const storage = memoryStorage();
+    const manifest = packageManifest("hook-throws");
+    const upload = await createPageUploadSession({ context, input: { projectRef: "proj_1", siteRef: "site_1", packageManifest: manifest }, repository, requestId: marker, storage });
+    await finalizePageUploadSession({
+      context,
+      repository,
+      storage,
+      requestId: marker,
+      knowledgeHook: () => {
+        throw new Error("hook failed");
+      },
+      input: { uploadSessionId: upload.uploadSession.id, idempotencyKey: "hook-throws", artifact: { slug: "hook-throws" }, packageManifest: manifest, publish: { siteRef: "site_1", route: { path: "/", matchType: "spa" }, replaceRelease: true } },
+    });
+    expect(logged(errors, "Ravi Pages knowledge capture hook failed")?.requestRef).toBe(refOf);
+    noMarker(errors);
+  });
+
+  test("a null body is the caller's error, for a release and for a finalize", async () => {
+    await expect(createPageSiteRelease({ context: publishContext(), input: null as never, repository: createInMemoryPublishRepository(), requestId: marker, storage: memoryStorage() })).rejects.toMatchObject({ status: 400 });
+    await expect(finalizePageUploadSession({ context: publishContext(), input: null as never, repository: createInMemoryPublishRepository(), requestId: marker, storage: memoryStorage() })).rejects.toMatchObject({ status: 404 });
+  });
+
+  test("a release without a route list is the caller's error and logs nothing unexpected", async () => {
+    const errors = spyOn(console, "error").mockImplementation(() => undefined);
+    const repository = createInMemoryPublishRepository();
+    for (const routes of [undefined, null, "x", [null], [[]]]) {
+      await expect(
+        createPageSiteRelease({ context: publishContext(), input: { projectRef: "proj_1", siteRef: "site_1", routes } as never, repository, requestId: marker, storage: memoryStorage() }),
+      ).rejects.toMatchObject({ status: 400, payload: { error: "publish_validation_failed" } });
+    }
+    expect(errors).not.toHaveBeenCalled();
+  });
+
+  test("an empty route list is refused before any storage write, edge state update or audit row", async () => {
+    const repository = createInMemoryPublishRepository();
+    const storage = memoryStorage();
+    const manifestWrites = spyOn(storage, "writeSiteManifest");
+    const edgeStateUpdates = spyOn(repository, "updateSiteEdgeManifestState");
+    const auditsBefore = repository.auditEvents.length;
+    await expect(
+      createPageSiteRelease({ context: publishContext(), input: { projectRef: "proj_1", siteRef: "site_1", routes: [] } as never, repository, requestId: marker, storage }),
+    ).rejects.toMatchObject({ status: 400, payload: { error: "publish_validation_failed" } });
+    expect(manifestWrites).not.toHaveBeenCalled();
+    expect(edgeStateUpdates).not.toHaveBeenCalled();
+    expect(repository.auditEvents.length).toBe(auditsBefore);
+  });
+
+  test("a finalize with an upload session id that is not a UUID is a missing session, not a storage failure", async () => {
+    const errors = spyOn(console, "error").mockImplementation(() => undefined);
+    const captured = spyOn(Sentry, "captureMessage").mockImplementation(() => "event");
+    await expect(
+      finalizePageUploadSession({
+        context: publishContext(),
+        repository: createInMemoryPublishRepository(),
+        storage: memoryStorage(),
+        requestId: marker,
+        input: { uploadSessionId: marker, idempotencyKey: "k", artifact: { slug: "x" }, packageManifest: packageManifest("x"), publish: { siteRef: "site_1", route: { path: "/", matchType: "spa" } } },
+      }),
+    ).rejects.toMatchObject({ status: 404, payload: { error: "publish_upload_missing" } });
+    expect(errors).not.toHaveBeenCalled();
+    expect(captured).not.toHaveBeenCalled();
   });
 });
 

@@ -1,0 +1,53 @@
+name: Actions cache cleanup
+
+# A pull request whose Standalone E2E job builds the Console and Pages images leaves build cache on its own ref
+# (refs/pull/<number>/merge), and the cache of the whole repository is limited to 10 GiB. When it is full the entries are
+# evicted, and the end-to-end build runs from a cold cache. A run reads the cache of its own ref, of its base branch and of the
+# default branch, never that of another pull request, so the entries of a closed pull request are dead weight (one that is
+# reopened rebuilds from the cache of its base branch). This deletes them when the pull request is closed or merged. It is the
+# pattern of the GitHub documentation for deleting the caches of a branch, and it touches nothing outside
+# refs/pull/<number>/merge: the list is asked for that ref and each entry is checked against it again before it is deleted.
+#
+# Limits: GitHub does not run `pull_request` workflows for a pull request that is closed while it has a merge conflict, so the
+# entries of that one stay until they are evicted or someone deletes them. The trigger that would run for it executes the file
+# of the base branch with a write token, and this repository forbids it (src/ci/release-signed-workflow.test.ts). And closing a
+# pull request does not cancel the runs in flight: the end-to-end build saves its cache at the end of the build step, which
+# takes minutes when it is cold, so a pull request closed in the middle of it can get an entry after this has run, and that
+# entry stays until it is evicted or deleted by hand. A pull request from a fork gets a read-only token, so the job is skipped
+# for it and its entries also stay until they are evicted.
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions: {}
+
+jobs:
+  cleanup:
+    name: Delete the caches of the closed pull request
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Delete the caches of the ref
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CACHE_REF: refs/pull/${{ github.event.pull_request.number }}/merge
+        run: |
+          set -euo pipefail
+          deleted=0
+          failed=0
+          # `gh cache list` returns at most 100 entries and a pull request leaves a few dozen; three rounds are a bound, not an expectation.
+          for _ in 1 2 3; do
+            ids="$(gh cache list --ref "$CACHE_REF" --limit 100 --json id,ref --jq '.[] | select(.ref == env.CACHE_REF) | .id')"
+            [ -n "$ids" ] || break
+            for id in $ids; do
+              if gh cache delete "$id"; then deleted=$((deleted + 1)); else failed=$((failed + 1)); fi
+            done
+            [ "$failed" -eq 0 ] || break
+          done
+          echo "$CACHE_REF: $deleted caches deleted, $failed failed"
+          test "$failed" -eq 0

@@ -101,6 +101,39 @@ If a previous run died while generating files, the half-written directory has to
 
    Open the printed URL, sign in, and approve the code. `ravi whoami` then names the organization.
 
+## Adding people
+
+Sign-in is OIDC with the local Keycloak, and a person signs in only after the operator of the machine provisions them
+by their Keycloak user (issuer and subject). Invite links and "add without invite" are not available on this installation:
+the Console says so and points here. Sharing a page or a meeting with an email that has no account is refused too.
+
+1. Create the account in the realm `ravi` of Keycloak, with the email marked as verified and a temporary password. The
+   admin console is closed by default; open it as described under "Limits", and close it again afterwards. Copy the
+   user's ID: it is the subject the Console signs them in with.
+2. Add them to the Console, as root on the machine:
+
+   ```
+   sudo docker compose -p ravi-standalone -f /opt/ravi-standalone/compose.json run --rm -T --no-deps \
+     -e RAVI_SINGLE_TENANT_BOOTSTRAP=true -v /opt/ravi-standalone/secrets/bootstrap.json:/run/bootstrap.json \
+     console bun scripts/add-single-tenant-member.ts /run/bootstrap.json \
+     --subject <Keycloak user ID> --email <email> --name "<name>" --role viewer
+   ```
+
+   `--role` is one of `owner`, `admin`, `developer`, `viewer` and `billing`, and `viewer` is the default. The command
+   records the person in `secrets/bootstrap.json` and provisions only them, as the installer's bootstrap did for the owner.
+   Running it again for the same person changes nothing. It refuses, and changes nothing, when the subject is already
+   in `secrets/bootstrap.json` with another email, name or role, when the email belongs to another person, and when
+   the person was removed in the Console: it never links an account by email and never brings back someone who was
+   removed. If it stopped after the database accepted the person but before the file was written, run it again with
+   exactly the same values.
+3. They sign in at `https://<address>/` and set their own password. Roles are changed and people are removed in the
+   Console, under the organization's members.
+
+Run the command for one person at a time: it rewrites the manifest file in place (the file is mounted on its own, so
+it cannot be replaced by a rename). After someone is removed or gets another role in the Console, the manifest no
+longer matches the database for that person, and running `install.sh` again stops at its `identity` step. To run it
+again, take that person out of `secrets/bootstrap.json`, or set their role there to the one they have now.
+
 ## The Ravi daemon
 
 After the CLI, the installer starts the daemon the way the Ravi docs describe it for a host that uses neither
@@ -312,10 +345,16 @@ These are facts about today, not promises.
   stays in `secrets/tls/ca.key`, readable by root only.
 - **Upgrades, rollback and restore** are not proven. The backup is (see [Backup](#backup)); the services stop while the
   archive is written, and the daemon state in `~/.ravi` is not in it.
-- **Single tenant, and one installation per host.** One organization, one owner. The Compose project, ports 443 and 8443 (and 9443),
+- **Single tenant, and one installation per host.** One organization, created with one owner. The Compose project, ports 443 and 8443 (and 9443),
   the address unit and the Ravi processes belong to the host, so `/etc/ravi-standalone-root` names the one directory
-  that owns them, and an installer started with another `--root` is refused before it changes anything. Inviting others
-  is done in Keycloak and the Console.
+  that owns them, and an installer started with another `--root` is refused before it changes anything. People are
+  added by the operator (see "Adding people"); invite links, adding members by email and sharing a page with a new
+  email are refused on this installation. An address that got a user without a sign-in before this (by a page or
+  meeting shared with it) cannot be added by the command until that user is deleted; the command never takes it over.
+  Running `install.sh` again after a removal or a role change in the Console stops at the `identity` step (see "Adding
+  people"). The members screen has no action that adds a removed person back on this installation; an owner or admin
+  does it through the Console API (`POST /api/console/settings/members/upsert` with the person's email and role, from a
+  signed-in session).
 - **The IdP port serves an allowlist: the admin console and the `master` realm are not on it.** Caddy lets through
   `/realms/ravi/*`, `/resources/*`, `/js/*` and `/robots.txt` to Keycloak and answers 404 to everything else. It also
   answers 404, before it looks at the list, to a path written in a form that the proxy and the server behind it could read
