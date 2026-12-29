@@ -94,6 +94,25 @@ describe("text rooms answered by the installation's Ravi", () => {
       else process.env.RAVI_PAGES_RAVI_CHAT_ENABLED = previous;
     }
   });
+  test("a single-tenant install with the Ravi chat on has Page Chat without an entitlement, unless one says no", () => {
+    const previous = { mode: process.env.RAVI_AUTH_MODE, ravi: process.env.RAVI_PAGES_RAVI_CHAT_ENABLED };
+    try {
+      process.env.RAVI_PAGES_RAVI_CHAT_ENABLED = "1";
+      process.env.RAVI_AUTH_MODE = "oidc";
+      const on = resolveConsoleFeatureAccess({ organizationId: "org", plan: "free", role: testRole("owner"), entitlements: [] });
+      expect(on.byKey["console.pages.chat"]).toMatchObject({ available: true, enabled: true });
+      const refused = resolveConsoleFeatureAccess({ organizationId: "org", plan: "free", role: testRole("owner"), entitlements: [{ key: "console.pages.chat", valueJson: { enabled: false } }] });
+      expect(refused.byKey["console.pages.chat"].available).toBe(false);
+      delete process.env.RAVI_AUTH_MODE;
+      const cloud = resolveConsoleFeatureAccess({ organizationId: "org", plan: "free", role: testRole("owner"), entitlements: [] });
+      expect(cloud.byKey["console.pages.chat"].available).toBe(false);
+    } finally {
+      if (previous.mode === undefined) delete process.env.RAVI_AUTH_MODE;
+      else process.env.RAVI_AUTH_MODE = previous.mode;
+      if (previous.ravi === undefined) delete process.env.RAVI_PAGES_RAVI_CHAT_ENABLED;
+      else process.env.RAVI_PAGES_RAVI_CHAT_ENABLED = previous.ravi;
+    }
+  });
   test("with the Console model on, turns stay model turns", () => {
     const both = { RAVI_PAGES_AI_ENABLED: "1", RAVI_PAGES_RAVI_CHAT_ENABLED: "1" };
     expect(pageChatRoomsEnabled(both)).toBe(true);

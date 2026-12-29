@@ -8,7 +8,7 @@ import type {
 } from "@/features/console/types";
 import { ConsoleApiError } from "@/server/console/api-error";
 import { featureAction, listRoles, roleAllows, type MemberRole } from "@/server/console/authorization";
-import { pageChatRoomsEnabled } from "./pages/chat/engine";
+import { pageChatAnswersWithRavi, pageChatRoomsEnabled } from "./pages/chat/engine";
 import { entitlementsService, type EntitlementRecord } from "./entitlements";
 import type { ConsoleWorkspace } from "./workspace";
 
@@ -395,6 +395,13 @@ function resolveFeature({
     available = false;
     source = "disabled";
     availabilityReason = "entitlement_disabled";
+  }
+  // A single-tenant install (OIDC) whose text chat its own Ravi answers turns Page Chat on for its one organization: it has
+  // no billing module to grant the entitlement. An entitlement that says no still wins; the role still decides who uses it.
+  if (definition.key === "console.pages.chat" && entitlementEnabled !== false && pageChatAnswersWithRavi() && process.env.RAVI_AUTH_MODE === "oidc") {
+    available = true;
+    source = "default";
+    availabilityReason = "allowed";
   }
   const enabled = available && authorized;
   const reason = enabled ? "allowed" : available && !authorized ? "role_denied" : availabilityReason;

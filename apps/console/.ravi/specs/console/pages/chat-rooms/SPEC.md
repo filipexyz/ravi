@@ -149,6 +149,12 @@ The Worker side (routes, room Durable Object, panel) is `WORKER.md` in this fold
 22e. Metering records the turn like any other, with model `ravi:<agentId>`
      and no tokens or cost; the daily and budget allowance of rule 23 still
      applies.
+22f. In a single-tenant install (`RAVI_AUTH_MODE=oidc`) with the Console
+     model off and this capability on, the feature `console.pages.chat` is
+     available to the organization without an entitlement row (there is no
+     billing module to grant one). An entitlement with `enabled: false` still
+     turns it off, and the role's `console.pages.chat.access` action still
+     decides who may use it. Elsewhere the entitlement stays required.
 
 ### Metering (K12)
 
