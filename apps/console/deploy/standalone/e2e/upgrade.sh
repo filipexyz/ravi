@@ -56,6 +56,7 @@ A_PAGES="$(json "$ROOT/installed.json" pages.image)"
 A_ID="$(docker image inspect --format '{{.Id}}' "$A_CONSOLE")"
 A_PAGES_ID="$(docker image inspect --format '{{.Id}}' "$A_PAGES")"
 echo "installed: $A_CONSOLE ($A_ID), $A_PAGES ($A_PAGES_ID)"
+stat -c '%a %U %n' "$ROOT" "$ROOT/secrets" "$ROOT/secrets/tls" "$ROOT/data" "$ROOT"/secrets/tls/* "$ROOT/config"
 
 # derive <tag> <journal file> <sql file or empty>: a Console image from the installed one, with that journal and migration.
 derive() {
