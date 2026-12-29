@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
+import { seedDecisionOwner } from "../../test/decision-owner.js";
 import { runWithContext } from "../context.js";
 import { ContractError } from "../agent-contract.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
@@ -18,6 +19,7 @@ afterAll(() => mock.restore());
 let state: string | null = null;
 beforeEach(async () => {
   state = await createIsolatedRaviState("ravi-decision-cli-");
+  seedDecisionOwner();
 });
 afterEach(async () => {
   await cleanupIsolatedRaviState(state);
@@ -113,6 +115,53 @@ describe("decisions CLI contract", () => {
       ).rejects.toMatchObject({
         code: "DECISION_SELF_ANSWER",
       });
+    });
+  });
+  it("refuses a thread ask without an owner when the installation has several owners and the asker is none, writing nothing", async () => {
+    const { getOrCreateSession } = await import("../../router/index.js");
+    const { dbUpsertChat } = await import("../../router/router-db.js");
+    const { createContact } = await import("../../contacts.js");
+    const { createSlackThreadLifecycle, markSlackThreadRootDelivered } = await import(
+      "../../channels/slack/thread-lifecycle-store.js"
+    );
+    const { finalizeSlackThreadCreation } = await import("../../channels/slack/thread-lifecycle.js");
+    // A second owner: with no caller among them (a terminal-less test run), Ravi cannot choose who answers.
+    createContact({ phone: "5511900008802", name: "Owner 2", tags: ["permission-owner"], status: "allowed" });
+    getOrCreateSession("parent", "main", state!, { name: "parent" });
+    const root = dbUpsertChat({ channel: "slack", instanceId: "fixture", platformChatId: "C124", chatType: "channel" });
+    createSlackThreadLifecycle({
+      requestId: "ambiguous",
+      parentSessionKey: "parent",
+      parentSessionName: "parent",
+      accountId: "fixture",
+      instanceId: "fixture",
+      platformChatId: "C124",
+      rootCanonicalChatId: root.id,
+      initialPrompt: "Fixture",
+    });
+    markSlackThreadRootDelivered({ requestId: "ambiguous", providerThreadId: "1713000000.000124" });
+    const child = await finalizeSlackThreadCreation("ambiguous", {
+      publishPrompt: async () => {},
+      publishEvent: async () => {},
+    });
+    await runWithContext({ suppressCliOutput: true }, async () => {
+      await expect(
+        command.ask(
+          undefined,
+          child.childSessionName,
+          "k",
+          "Question",
+          undefined,
+          false,
+          undefined,
+          true,
+          undefined,
+          true,
+        ),
+      ).rejects.toMatchObject({ code: "DECISION_OWNER_AMBIGUOUS", exitCode: 2 });
+      for (const table of ["decisions", "decision_history", "decision_deliveries"]) {
+        expect(getDb().query(`SELECT * FROM ${table}`).all()).toEqual([]);
+      }
     });
   });
   it("validates thread identity and authority before its execute brake; preview has no decision/history/outbox writes", async () => {

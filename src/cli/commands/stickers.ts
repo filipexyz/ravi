@@ -27,6 +27,7 @@ import {
 } from "../../stickers/catalog.js";
 import { buildStickerSendEvent, type StickerSendTarget } from "../../stickers/send.js";
 import { sendStickerThroughNativeChannel } from "../media-send.js";
+import { assertMediaTargetIsTurnChat } from "../media-send-turn-chat.js";
 import { NativeMediaSendError } from "../media-send-native-error.js";
 
 function printJson(payload: unknown): void {
@@ -460,6 +461,10 @@ export class StickerCommands {
     }
 
     const target = resolveSendTarget({ channel, account, to, session });
+    // A person's turn sends a sticker only to its own chat: the resolved target (explicit, else the command's source,
+    // else --session) is compared with the turn's recorded chat, thread included. The target is what the event carries,
+    // so a target without a thread compares as "no thread" (`null`), not as the source's thread.
+    assertMediaTargetIsTurnChat({ ...target, threadId: target.threadId ?? null });
     const eventPayload = buildStickerSendEvent(sticker, target);
 
     if (execute !== true) {

@@ -152,6 +152,8 @@ import {
   DecisionWaitNotRecorded,
   assertRedundantDecisionWait,
   resolveDecisionWaitRef,
+  assertDecisionWaitOwner,
+  isDecisionOwnerRefusal,
 } from "../../decisions/service.js";
 import { DecisionError } from "../../decisions/model.js";
 import { redactText } from "../../session-trace/session-trace-db.js";
@@ -1500,7 +1502,8 @@ function buildSessionActionToolHints(sessionRef: string): Record<string, Record<
         "The file must exist on the local filesystem.",
         "Use `--caption` when the media needs visible context.",
         "Use `--ptt` only for audio that should be sent as a voice note.",
-        "When not running from the desired chat context, pass an explicit `--account` and `--to` target after confirming it.",
+        "In the turn of a person who is not the owner, or a turn confined to its workspace, media goes only to this conversation: do not pass `--account`, `--to`, `--channel` or `--thread-id` (another target is refused with MEDIA_TARGET_NOT_TURN_CHAT).",
+        "In other turns, when not running from the desired chat context, pass an explicit `--account` and `--to` target after confirming it.",
       ],
       promptHint:
         'Use `ravi media send "<file-path>" --execute` to send an existing local file; add `--caption "..."` when useful (without --execute it is a dry-run, exit 3).',
@@ -9837,6 +9840,9 @@ export class SessionCommands {
     assertSlackThreadChildSession("thread.report", session);
     // A ref that names a decision is checked before anything is published: a refused wait sends no report.
     if (awaitingKind === "decision") asCliError(() => resolveDecisionWaitRef(session.sessionKey, ref));
+    // So is its owner (the owner rule of `decisions ask`): with no owner, an unreadable owner set or several owners and
+    // a reporter who is none of them, nothing is published and an open wait keeps its decision (#1604 review B2).
+    if (awaitingKind === "decision") asCliError(() => assertDecisionWaitOwner());
     let result: Awaited<ReturnType<typeof reportSlackThreadProgress>>;
     let handoff: Awaited<ReturnType<typeof declareHandoff>> | null = null;
     let reportText = decodeLiteralLineBreaks(message);
@@ -9970,6 +9976,12 @@ export class SessionCommands {
         if (error instanceof DecisionWaitNotRecorded) {
           handoffError = error.message;
           waitPending = null;
+        } else if (isDecisionOwnerRefusal(error)) {
+          // The owner rule refused at the write (it passed before publishing): no wait replaces the open one, which
+          // keeps its decision; the report is out and says so (#1604 review B2).
+          decisionError = redactText(error instanceof Error ? error.message : String(error)).value;
+          handoffError = "the decision has no owner to go to.";
+          waitPending = null;
         } else {
           // A decision that cannot be recorded leaves an ordinary wait, as before.
           logger.child("cli:sessions").warn("Decision wait not recorded as a decision; the wait opens without one", {
@@ -10030,7 +10042,13 @@ export class SessionCommands {
     else {
       console.log(`Reported to ${result.record.parentSessionName}`);
       if (handoffError) console.log(`The wait was not recorded: ${handoffError}`);
-      if (decisionError) console.log(`The decision was not recorded (ordinary wait): ${decisionError}`);
+      // "Ordinary wait" only when a wait was actually opened without its decision (#1604 review N2).
+      if (decisionError)
+        console.log(
+          handoff && !handoff.decisionId
+            ? `The decision was not recorded (ordinary wait): ${decisionError}`
+            : `The decision was not recorded: ${decisionError}`,
+        );
       else if (handoff?.decisionId) console.log(`Decision ${handoff.decisionId}: answer with ravi decisions answer`);
     }
     return payload;

@@ -34,7 +34,10 @@ export type DecisionErrorCode =
   | "DECISION_ALREADY_OPEN"
   | "DECISION_REF_NOT_OPEN"
   | "DECISION_REDUNDANT_REF_INVALID"
-  | "DECISION_REDUNDANT_NOT_PARENT";
+  | "DECISION_REDUNDANT_NOT_PARENT"
+  | "DECISION_NO_OWNER"
+  | "DECISION_OWNER_UNREADABLE"
+  | "DECISION_OWNER_AMBIGUOUS";
 
 export class DecisionError extends Error {
   readonly code: DecisionErrorCode;
