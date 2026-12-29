@@ -132,9 +132,20 @@ async function messages() {
   try {
     const target = new URL(env("PAGE_URL"));
     const page = await context.newPage();
-    await page.goto(target.toString());
-    await page.waitForURL((url) => url.host === target.host && url.pathname === target.pathname, { timeout: 90_000 });
-    await page.getByText(env("PAGE_MARKER")).waitFor();
+    // Every top-level URL the sign-in to the private page goes through, kept with the evidence.
+    const hops = [];
+    page.on("framenavigated", (frame) => { if (frame === page.mainFrame()) hops.push(frame.url()); });
+    try {
+      await page.goto(target.toString());
+      // The page text, not the URL: the sign-in may come back with a different path form or a query.
+      await page.getByText(env("PAGE_MARKER")).waitFor({ timeout: 90_000 });
+    } catch (error) {
+      await snapshot(page, "20-page-failed");
+      writeFileSync(join(outDir, "20-hops.json"), `${JSON.stringify(hops, null, 2)}\n`);
+      throw new Error(`the private page did not open (${error.message.split("\n")[0]}); last URL ${page.url()}; hops ${JSON.stringify(hops)}`);
+    }
+    writeFileSync(join(outDir, "20-hops.json"), `${JSON.stringify(hops, null, 2)}\n`);
+    check(new URL(page.url()).host === target.host, `the private page opened on its own host (${page.url()})`);
     await snapshot(page, "20-page");
     const question = `Pergunta de teste ${Date.now()}`;
     const result = await page.evaluate(async ({ question, waitMs }) => {
