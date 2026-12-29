@@ -2755,7 +2755,7 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
           });
 
     currentGoalStatus = undefined;
-    activeDynamicToolsSignature = codexDynamicToolsSignature(input.dynamicTools);
+    activeDynamicToolsSignature = codexThreadOpenedToolsSignature(input.dynamicTools, Boolean(forkThreadId));
     resumedThreadResponse = resumeThreadId && !forkThreadId ? threadResponse : null;
 
     const nextThreadId = firstString(asRecord(threadResponse.thread)?.id);
@@ -4271,6 +4271,21 @@ export function codexThreadDynamicTools(
 /** The names of a tool list, sorted: the thread is reopened when they change. */
 export function codexDynamicToolsSignature(tools: readonly RuntimeDynamicToolSpec[] | undefined): string {
   return JSON.stringify((tools ?? []).map((tool) => tool.name).sort());
+}
+
+/**
+ * Stands for the tools of a forked thread. `thread/fork` declares no tool list, so the
+ * forked thread's tools are not known; no list's signature equals this one, and the
+ * next turn reopens the thread with its own declared list.
+ */
+export const CODEX_FORKED_THREAD_TOOLS_SIGNATURE = "fork:tools-not-declared";
+
+/** The signature recorded when a thread opens: its declared list, or the fork's unknown one. */
+export function codexThreadOpenedToolsSignature(
+  tools: readonly RuntimeDynamicToolSpec[] | undefined,
+  forked: boolean,
+): string {
+  return forked ? CODEX_FORKED_THREAD_TOOLS_SIGNATURE : codexDynamicToolsSignature(tools);
 }
 
 function buildRuntimeDynamicToolCallRequest(

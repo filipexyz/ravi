@@ -12,7 +12,7 @@ import {
 } from "../apps/hooks/tool-before.js";
 import { evaluateHeavyDiskCommand } from "./disk-guard.js";
 import { withDynamicToolTimeout } from "./dynamic-tool-timeout.js";
-import { filterNativeDynamicTools } from "./native-tools.js";
+import { filterNativeDynamicTools, nativeToolSpec } from "./native-tools.js";
 
 const log = logger.child("runtime:host-services");
 import {
@@ -150,6 +150,17 @@ function getRuntimeDynamicToolSpecsForContext(context: ContextRecord): RuntimeDy
   return getRuntimeDynamicToolSpecs().filter((tool) => allowedToolNames.has(tool.name));
 }
 
+/** The native set of the turn, each positional that takes several values listed as a list of strings. */
+function listNativeDynamicToolsForContext(context: ContextRecord): RuntimeDynamicToolSpec[] {
+  const definitions = new Map(getRuntimeDynamicToolDefinitions().map((tool) => [tool.name, tool]));
+  return filterNativeDynamicTools(getRuntimeDynamicToolSpecsForContext(context)).map((spec) =>
+    nativeToolSpec(
+      spec,
+      (definitions.get(spec.name)?.metadata.args ?? []).filter((arg) => arg.variadic === true).map((arg) => arg.name),
+    ),
+  );
+}
+
 function canAdvertiseRuntimeDynamicTool(context: ContextRecord, tool: ExportedTool): boolean {
   if (!canWithCapabilityContext(context, "use", "tool", tool.name)) {
     return false;
@@ -282,7 +293,7 @@ export function createRuntimeHostServices(options: RuntimeHostServicesOptions): 
     requestUserInput: (request) => requestRuntimeUserInput(options, request),
     listDynamicTools: () => getRuntimeDynamicToolSpecsForContext(options.context),
     // Read on every call: `options.context` is the turn's record, refreshed in place before each turn.
-    listNativeDynamicTools: () => filterNativeDynamicTools(getRuntimeDynamicToolSpecsForContext(options.context)),
+    listNativeDynamicTools: () => listNativeDynamicToolsForContext(options.context),
     executeDynamicTool: (request, executionOptions) => executeRuntimeDynamicTool(options, request, executionOptions),
   };
 }

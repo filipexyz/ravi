@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
@@ -6,8 +9,11 @@ import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-
 import type { ContextCapability } from "../router/router-db.js";
 import { dbCreateAgent } from "../router/router-db.js";
 import { getOrCreateSession } from "../router/index.js";
-import { MediaCommands } from "../cli/commands/media.js";
+import { AppsCommands } from "../cli/commands/apps.js";
 import { PagesCommands } from "../cli/commands/pages.js";
+import { getContext } from "../cli/context.js";
+import * as mediaSendModule from "../cli/media-send.js";
+import type { ConsoleApiClient } from "../cloud-auth/client.js";
 import { confinedShellDenial, contextCan } from "../permissions/provider-config-paths.js";
 import {
   confinedToSessionWorkspace,
@@ -16,9 +22,11 @@ import {
 } from "../permissions/source/hold.js";
 import { buildClaudeQueryOptions, claudeNoShellToolOptions, withRaviNativeServer } from "./claude-provider.js";
 import {
+  CODEX_FORKED_THREAD_TOOLS_SIGNATURE,
   codexDynamicToolsSignature,
   codexNoShellToolConfig,
   codexThreadDynamicTools,
+  codexThreadOpenedToolsSignature,
   confinedCodexToolConfig,
   readCodexTurnDynamicTools,
 } from "./codex-provider.js";
@@ -35,9 +43,11 @@ import {
   createRaviNativeMcpServer,
   filterNativeDynamicTools,
   guardNativeToolCalls,
+  nativeToolSpec,
   RAVI_NATIVE_MCP_SERVER_NAME,
   RAVI_NATIVE_TOOL_NAMES,
   raviNativeMcpRuntimeTimeoutMs,
+  readInitialNativeDynamicTools,
 } from "./native-tools.js";
 import type {
   RuntimeDynamicToolCallHandler,
@@ -98,6 +108,50 @@ describe("native tool calls", () => {
       async () => ({ success: true, contentItems: [] }),
     );
     await expect(handler({ toolName: "media_send" })).resolves.toMatchObject({ success: false });
+  });
+
+  it("refuses a list argument that is not a list of strings, and runs the call when it is or is absent", async () => {
+    const listed = nativeToolSpec(
+      {
+        name: "apps_run",
+        description: "apps_run tool",
+        inputSchema: { type: "object", properties: { id: { type: "string" }, args: { type: "string" } } },
+      },
+      ["args"],
+    );
+    expect((listed.inputSchema as { properties: Record<string, unknown> }).properties).toEqual({
+      id: { type: "string" },
+      args: { type: "array", items: { type: "string" } },
+    });
+    const executed: unknown[] = [];
+    const handler = guardNativeToolCalls(
+      () => [listed],
+      async (request) => {
+        executed.push(request.arguments);
+        return { success: true, contentItems: [] };
+      },
+    );
+    for (const bad of ["abril", ["abril", 1], { 0: "abril" }, null]) {
+      const refused = await handler({ toolName: "apps_run", arguments: { id: "blog", args: bad } });
+      expect(refused.success).toBe(false);
+      expect(refused.reason).toContain('"args" must be a list of strings');
+    }
+    expect(executed).toEqual([]);
+    await handler({ toolName: "apps_run", arguments: { id: "blog" } });
+    await handler({ toolName: "apps_run", arguments: { id: "blog", args: ["abril", "dois mil"] } });
+    expect(executed).toEqual([{ id: "blog" }, { id: "blog", args: ["abril", "dois mil"] }]);
+  });
+
+  it("starts the request with no tool when the first read fails, and the next read is used normally", () => {
+    let reads = 0;
+    const listTools = () => {
+      reads += 1;
+      if (reads === 1) throw new Error("boom");
+      return [spec("media_send")];
+    };
+    expect(readInitialNativeDynamicTools(listTools)).toEqual([]);
+    expect(readCodexTurnDynamicTools({ listDynamicTools: listTools }).map((tool) => tool.name)).toEqual(["media_send"]);
+    expect(readInitialNativeDynamicTools(listTools).map((tool) => tool.name)).toEqual(["media_send"]);
   });
 });
 
@@ -231,6 +285,16 @@ describe("Codex native tools", () => {
     );
     expect(codexDynamicToolsSignature([spec("media_send")])).not.toBe(codexDynamicToolsSignature([]));
   });
+
+  it("records no list for a forked thread, so the next turn reopens it with its own", () => {
+    const tools = [spec("media_send")];
+    expect(codexThreadOpenedToolsSignature(tools, false)).toBe(codexDynamicToolsSignature(tools));
+    // thread/fork declares no list: the forked thread's signature matches no list, not even an empty one.
+    for (const next of [tools, [], [spec("pages_ship")]]) {
+      expect(codexThreadOpenedToolsSignature(tools, true)).not.toBe(codexDynamicToolsSignature(next));
+    }
+    expect(codexThreadOpenedToolsSignature(tools, true)).toBe(CODEX_FORKED_THREAD_TOOLS_SIGNATURE);
+  });
 });
 
 describe("host services list the native tools of the turn's authority", () => {
@@ -315,22 +379,28 @@ describe("a turn without shell does not see the shell", () => {
 
 describe("a contact turn without shell sends a file and publishes a Page through the native tools", () => {
   let stateDir: string | null = null;
+  let workspace: string | null = null;
 
   beforeEach(async () => {
     stateDir = await createIsolatedRaviState("ravi-native-contact-");
+    workspace = mkdtempSync(join(tmpdir(), "ravi-native-contact-workspace-"));
   });
 
   afterEach(async () => {
     await cleanupIsolatedRaviState(stateDir);
     stateDir = null;
+    if (workspace) rmSync(workspace, { recursive: true, force: true });
+    workspace = null;
   });
+
+  const TURN_SOURCE = { channel: "whatsapp", accountId: "acct-fixture", chatId: "chat-fixture" };
 
   function contactTurn() {
     const agentId = "native-contact";
-    dbCreateAgent({ id: agentId, cwd: `/tmp/${agentId}` });
-    getOrCreateSession(`agent:${agentId}:main`, agentId, stateDir!, { name: `${agentId}-main` });
-    // A person held below the agent (break-glass withheld), with the rights to send media and ship a page, and no
-    // shell permission.
+    dbCreateAgent({ id: agentId, cwd: workspace! });
+    getOrCreateSession(`agent:${agentId}:main`, agentId, workspace!, { name: `${agentId}-main` });
+    // A person held below the agent (break-glass withheld), with the rights to send media, ship a page and read files
+    // of the session workspace, and no shell permission.
     const context = createRuntimeContext({
       kind: "agent-runtime",
       agentId,
@@ -338,6 +408,7 @@ describe("a contact turn without shell sends a file and publishes a Page through
       sessionName: `${agentId}-main`,
       metadata: { actorBreakGlassWithheld: ["execute:executable:*"] },
       capabilities: [
+        cap("use", "tool", "Read"),
         cap("use", "tool", "media_send"),
         cap("execute", "group", "media"),
         cap("mutate", "media", "send"),
@@ -346,31 +417,101 @@ describe("a contact turn without shell sends a file and publishes a Page through
         cap("mutate", "pages", "ship"),
       ],
     });
-    const toolContext = { contextId: context.contextId, context, agentId, sessionName: `${agentId}-main` };
+    const toolContext = {
+      contextId: context.contextId,
+      context,
+      agentId,
+      sessionName: `${agentId}-main`,
+      source: TURN_SOURCE,
+    };
     const services = createRuntimeHostServices({ context, agentId, sessionName: `${agentId}-main`, toolContext });
     return { context, services };
   }
 
-  function stubCommands() {
-    const send = spyOn(MediaCommands.prototype, "send").mockImplementation(
-      async () =>
+  /**
+   * The real `media send` and `pages ship` run; only the delivery and the Console are simulated. The delivery records
+   * the file it gets and the chat the turn sends to; the Console records the page it is given.
+   */
+  function simulateDeliveryAndConsole() {
+    const deliveries: Array<{ filePath: string; chatId: string | undefined; accountId: string | undefined }> = [];
+    const delivery = spyOn(mediaSendModule, "sendMediaWithOmniCli").mockImplementation(async (args) => {
+      const source = getContext()?.source;
+      deliveries.push({ filePath: args.filePath, chatId: source?.chatId, accountId: source?.accountId });
+      return {
+        filePath: args.filePath,
+        filename: basename(args.filePath),
+        mimeType: "application/pdf",
+        type: "document",
+        target: { accountId: "acct-fixture", instanceId: "inst-fixture", chatId: source?.chatId ?? "" },
+        delivery: { status: "delivered" },
+      } as never;
+    });
+
+    const kitBodies: unknown[] = [];
+    const finalizeInputs: Array<Record<string, unknown>> = [];
+    const client = {
+      me: async () => ({ user: { email: "alice@example.com" }, organization: { id: "org_1" } }),
+      requestJson: async (method: string, path: string, body?: unknown) => {
+        if (method === "GET" && path === "/api/cli/projects/proj/pages") {
+          return [{ id: "site_1", slug: "acme-proj", isDefault: true, defaultHostname: "acme-proj.ravi.page" }];
+        }
+        if (method === "POST" && path === "/api/cli/pages/kit") {
+          kitBodies.push(body);
+          const files = ((body as { files?: Array<{ path: string; html: string }> } | undefined)?.files ?? []).map(
+            (file) => ({ ...file, changed: false }),
+          );
+          return { files, uses: [], presentation: null, diagnostics: [], warnings: [] };
+        }
+        throw new Error(`unexpected ${method} ${path}`);
+      },
+      createPageUploadSession: async () => ({
+        uploadSession: { id: "upl_native" },
+        uploadPolicy: { directUpload: false },
+      }),
+      finalizeArtifactPublish: async (input: Record<string, unknown>) => {
+        finalizeInputs.push(input);
+        return {
+          artifact: { id: "art_native", projectId: "proj_real" },
+          site: { id: "site_1", slug: "acme-proj", isDefault: true, projectId: "proj_real" },
+          url: "https://acme-proj.ravi.page/",
+        };
+      },
+    } as unknown as ConsoleApiClient;
+    const consolePages = new PagesCommands({
+      client,
+      readCredentials: () =>
         ({
-          success: true,
-          media: {
-            filePath: "report.pdf",
-            filename: "report.pdf",
-            mimeType: "application/pdf",
-            type: "document",
-            voiceNote: false,
-          },
-          target: { accountId: "a", instanceId: "i", chatId: "c" },
-          delivery: { status: "delivered" },
+          version: 1,
+          consoleUrl: "https://console.example",
+          installationId: "ins_native",
+          accessToken: "access-test",
+          refreshToken: "refresh-test",
+          accessTokenExpiresAt: "2099-01-01T00:00:00.000Z",
+          refreshTokenExpiresAt: "2099-02-01T00:00:00.000Z",
+          scopes: ["console.projects.read", "console.projects.link"],
+          user: { email: "alice@example.com" },
         }) as never,
+      pageCommentFollow: { emitTriggersRefresh: async () => {} },
+    });
+    const realShip = PagesCommands.prototype.ship;
+    const ship = spyOn(PagesCommands.prototype, "ship").mockImplementation((...args) =>
+      realShip.apply(consolePages, args),
     );
-    const ship = spyOn(PagesCommands.prototype, "ship").mockImplementation(
-      async () => ({ success: true, url: "https://example.ravi.page/relatorio" }) as never,
-    );
-    return { send, ship };
+    return {
+      deliveries,
+      kitBodies,
+      finalizeInputs,
+      restore: () => {
+        delivery.mockRestore();
+        ship.mockRestore();
+      },
+    };
+  }
+
+  function reportFile(): string {
+    const filePath = join(workspace!, "report.pdf");
+    writeFileSync(filePath, "%PDF-1.4 native tool test\n");
+    return filePath;
   }
 
   /** One call as the model makes it; a skill the gate asks for is loaded by the first call, as in a real turn. */
@@ -378,8 +519,49 @@ describe("a contact turn without shell sends a file and publishes a Page through
     run: () => Promise<RuntimeDynamicToolCallResult>,
   ): Promise<RuntimeDynamicToolCallResult> {
     const first = await run();
-    const text = first.contentItems.map((item) => ("text" in item ? item.text : "")).join("");
+    const text = resultText(first);
     return !first.success && text.includes("RAVI_SKILL_REQUIRED") ? run() : first;
+  }
+
+  /** The effects both providers must produce from the same calls, and the two calls that must not produce one. */
+  async function expectSendAndPublish(
+    call: (name: string, args: Record<string, unknown>) => Promise<RuntimeDynamicToolCallResult>,
+    simulated: ReturnType<typeof simulateDeliveryAndConsole>,
+  ) {
+    const filePath = reportFile();
+
+    // Without --execute the media send only shows the plan: nothing is delivered.
+    const preview = await callPastSkillGate(() => call("media_send", { filePath }));
+    expect(preview.success, JSON.stringify(preview)).toBe(false);
+    expect(simulated.deliveries).toHaveLength(0);
+
+    const sent = await callPastSkillGate(() => call("media_send", { filePath, execute: true }));
+    expect(sent.success, JSON.stringify(sent)).toBe(true);
+    expect(simulated.deliveries).toEqual([{ filePath, chatId: "chat-fixture", accountId: "acct-fixture" }]);
+
+    // Without a title the page is refused before any upload.
+    const untitled = await callPastSkillGate(() => call("pages_ship", { project: "proj", body: "<p>relatório</p>" }));
+    expect(untitled.success, JSON.stringify(untitled)).toBe(false);
+    expect(resultText(untitled)).toContain("title");
+    expect(simulated.finalizeInputs).toHaveLength(0);
+
+    const shipped = await callPastSkillGate(() =>
+      call("pages_ship", { project: "proj", title: "Relatório", body: "<p>relatório</p>" }),
+    );
+    expect(shipped.success, JSON.stringify(shipped)).toBe(true);
+    expect(simulated.finalizeInputs).toHaveLength(1);
+    expect(simulated.finalizeInputs[0]).toMatchObject({
+      artifact: { name: "Relatório" },
+      publish: { route: { path: "/" } },
+    });
+    const kitFiles = (simulated.kitBodies.at(-1) as { files: Array<{ path: string; html: string }> }).files;
+    expect(kitFiles.map((file) => file.path)).toEqual(["index.html"]);
+    expect(kitFiles[0]!.html).toContain("<p>relatório</p>");
+    expect(kitFiles[0]!.html).toContain("Relatório");
+
+    // One effect per call: the preview and the refusal left nothing behind.
+    expect(simulated.deliveries).toHaveLength(1);
+    expect(simulated.finalizeInputs).toHaveLength(1);
   }
 
   it("the turn is confined and has no shell", () => {
@@ -390,61 +572,195 @@ describe("a contact turn without shell sends a file and publishes a Page through
 
   it("Claude: the ravi server lists both tools and runs them", async () => {
     const { services } = contactTurn();
-    const { send, ship } = stubCommands();
+    const simulated = simulateDeliveryAndConsole();
     try {
       const listTools = () => services.listNativeDynamicTools();
-      const servers = withRaviNativeServer({
-        listDynamicTools: listTools,
-        handleRuntimeToolCall: guardNativeToolCalls(listTools, (request) => services.executeDynamicTool(request)),
-      }) as Record<string, ReturnType<typeof createRaviNativeMcpServer>>;
-      const config = servers[RAVI_NATIVE_MCP_SERVER_NAME]!;
-      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-      await config.instance.connect(serverTransport);
-      const client = new Client({ name: "test", version: "1.0.0" });
-      await client.connect(clientTransport);
-
+      const client = await connectNativeServer(listTools, (request) => services.executeDynamicTool(request));
       expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(["media_send", "pages_ship"]);
-      const call = async (name: string, args: Record<string, unknown>) => {
-        const result = await client.callTool({ name, arguments: args });
-        const text = (result.content as Array<{ text?: string }>).map((item) => item.text ?? "").join("");
-        return { success: !result.isError, contentItems: [{ type: "inputText" as const, text }] };
-      };
-      const sent = await callPastSkillGate(() => call("media_send", { filePath: "report.pdf" }));
-      expect(sent.success, JSON.stringify(sent)).toBe(true);
-      const shipped = await callPastSkillGate(() => call("pages_ship", { body: "<p>relatório</p>" }));
-      expect(shipped.success, JSON.stringify(shipped)).toBe(true);
-      expect(send).toHaveBeenCalledTimes(1);
-      expect(ship).toHaveBeenCalledTimes(1);
+      await expectSendAndPublish((name, args) => callThroughClaude(client, name, args), simulated);
       // A tool outside the turn's list is refused before the host.
       expect((await client.callTool({ name: "apps_run", arguments: {} })).isError).toBe(true);
     } finally {
-      send.mockRestore();
-      ship.mockRestore();
+      simulated.restore();
     }
   }, 60_000);
 
   it("Codex: the thread opens with both tools and the turn's handler runs them", async () => {
     const { services } = contactTurn();
-    const { send, ship } = stubCommands();
+    const simulated = simulateDeliveryAndConsole();
     try {
       const listTools = () => services.listNativeDynamicTools();
       const turnTools = readCodexTurnDynamicTools({ listDynamicTools: listTools });
       expect(codexThreadDynamicTools(turnTools)?.map((tool) => tool.name)).toEqual(["media_send", "pages_ship"]);
       const handler = guardNativeToolCalls(listTools, (request) => services.executeDynamicTool(request));
-      const sent = await callPastSkillGate(() =>
-        handler({ toolName: "media_send", arguments: { filePath: "report.pdf" } }),
-      );
-      expect(sent.success, JSON.stringify(sent)).toBe(true);
-      const shipped = await callPastSkillGate(() =>
-        handler({ toolName: "pages_ship", arguments: { body: "<p>relatório</p>" } }),
-      );
-      expect(shipped.success, JSON.stringify(shipped)).toBe(true);
-      expect(send).toHaveBeenCalledTimes(1);
-      expect(ship).toHaveBeenCalledTimes(1);
+      await expectSendAndPublish((name, args) => handler({ toolName: name, arguments: args }), simulated);
       expect((await handler({ toolName: "apps_run", arguments: {} })).success).toBe(false);
     } finally {
-      send.mockRestore();
-      ship.mockRestore();
+      simulated.restore();
     }
   }, 60_000);
 });
+
+describe("a positional that takes several values reaches the command whole", () => {
+  let stateDir: string | null = null;
+
+  beforeEach(async () => {
+    stateDir = await createIsolatedRaviState("ravi-native-variadic-");
+  });
+
+  afterEach(async () => {
+    await cleanupIsolatedRaviState(stateDir);
+    stateDir = null;
+  });
+
+  function fullTurn() {
+    const agentId = "native-variadic";
+    dbCreateAgent({ id: agentId, cwd: `/tmp/${agentId}` });
+    getOrCreateSession(`agent:${agentId}:main`, agentId, stateDir!, { name: `${agentId}-main` });
+    const context = createRuntimeContext({
+      kind: "agent-runtime",
+      agentId,
+      sessionKey: `agent:${agentId}:main`,
+      sessionName: `${agentId}-main`,
+      capabilities: [
+        cap("use", "tool", "pages_ship"),
+        cap("execute", "group", "pages"),
+        cap("mutate", "pages", "ship"),
+        cap("use", "tool", "apps_run"),
+        cap("execute", "group", "apps"),
+        cap("mutate", "apps", "run"),
+      ],
+    });
+    const toolContext = { contextId: context.contextId, context, agentId, sessionName: `${agentId}-main` };
+    return createRuntimeHostServices({ context, agentId, sessionName: `${agentId}-main`, toolContext });
+  }
+
+  function recordCommands() {
+    const shipArgs: unknown[] = [];
+    const runCalls: Array<{ id: unknown; operation: unknown; rest: unknown }> = [];
+    const ship = spyOn(PagesCommands.prototype, "ship").mockImplementation(async (args: unknown) => {
+      shipArgs.push(args);
+      return { success: true, url: "https://example.ravi.page/" } as never;
+    });
+    const run = spyOn(AppsCommands.prototype, "run").mockImplementation(
+      async (id: unknown, operation: unknown, rest: unknown) => {
+        runCalls.push({ id, operation, rest });
+        return { ok: true } as never;
+      },
+    );
+    return {
+      shipArgs,
+      runCalls,
+      restore: () => {
+        ship.mockRestore();
+        run.mockRestore();
+      },
+    };
+  }
+
+  async function passGate(run: () => Promise<RuntimeDynamicToolCallResult>) {
+    const first = await run();
+    return !first.success && resultText(first).includes("RAVI_SKILL_REQUIRED") ? run() : first;
+  }
+
+  async function expectValuesKept(
+    call: (name: string, args: Record<string, unknown>) => Promise<RuntimeDynamicToolCallResult>,
+    recorded: ReturnType<typeof recordCommands>,
+  ) {
+    const absent = await passGate(() => call("apps_run", { id: "blog", operation: "list" }));
+    expect(absent.success, JSON.stringify(absent)).toBe(true);
+    const several = await passGate(() =>
+      call("apps_run", { id: "blog", operation: "publish", args: ["abril", "dois mil e vinte"] }),
+    );
+    expect(several.success, JSON.stringify(several)).toBe(true);
+    expect(recorded.runCalls).toEqual([
+      { id: "blog", operation: "list", rest: undefined },
+      { id: "blog", operation: "publish", rest: ["abril", "dois mil e vinte"] },
+    ]);
+
+    const slug = await passGate(() => call("pages_ship", { args: ["acme-proj"], title: "T", body: "<p>x</p>" }));
+    expect(slug.success, JSON.stringify(slug)).toBe(true);
+    const none = await passGate(() => call("pages_ship", { title: "T", body: "<p>x</p>" }));
+    expect(none.success, JSON.stringify(none)).toBe(true);
+    expect(recorded.shipArgs).toEqual([["acme-proj"], undefined]);
+
+    // A text where a list is expected is refused, not split into characters.
+    const text = await call("apps_run", { id: "blog", operation: "publish", args: "abril" });
+    expect(text.success).toBe(false);
+    expect(resultText(text)).toContain('"args" must be a list of strings');
+    const mixed = await call("pages_ship", { args: ["acme-proj", 2], title: "T", body: "<p>x</p>" });
+    expect(mixed.success).toBe(false);
+    expect(recorded.runCalls).toHaveLength(2);
+    expect(recorded.shipArgs).toHaveLength(2);
+  }
+
+  it("lists pages_ship and apps_run with args as a list of strings", () => {
+    const services = fullTurn();
+    const byName = new Map(services.listNativeDynamicTools().map((tool) => [tool.name, tool]));
+    for (const name of ["pages_ship", "apps_run"]) {
+      const schema = byName.get(name)?.inputSchema as { properties: Record<string, unknown> };
+      expect(schema.properties.args).toMatchObject({ type: "array", items: { type: "string" } });
+    }
+    const apps = byName.get("apps_run")?.inputSchema as { properties: Record<string, unknown> };
+    expect(apps.properties.id).toMatchObject({ type: "string" });
+    // The shared catalog is unchanged: the list form is only the native one.
+    const shared = services.listDynamicTools().find((tool) => tool.name === "apps_run")!;
+    expect((shared.inputSchema as { properties: Record<string, unknown> }).properties.args).toMatchObject({
+      type: "string",
+    });
+  });
+
+  it("Claude passes each value whole to pages ship and apps run", async () => {
+    const services = fullTurn();
+    const recorded = recordCommands();
+    try {
+      const listTools = () => services.listNativeDynamicTools();
+      const client = await connectNativeServer(listTools, (request) => services.executeDynamicTool(request));
+      await expectValuesKept((name, args) => callThroughClaude(client, name, args), recorded);
+    } finally {
+      recorded.restore();
+    }
+  }, 60_000);
+
+  it("Codex passes each value whole to pages ship and apps run", async () => {
+    const services = fullTurn();
+    const recorded = recordCommands();
+    try {
+      const listTools = () => services.listNativeDynamicTools();
+      const handler = guardNativeToolCalls(listTools, (request) => services.executeDynamicTool(request));
+      await expectValuesKept((name, args) => handler({ toolName: name, arguments: args }), recorded);
+    } finally {
+      recorded.restore();
+    }
+  }, 60_000);
+});
+
+function resultText(result: RuntimeDynamicToolCallResult): string {
+  return result.contentItems.map((item) => ("text" in item ? item.text : "")).join("");
+}
+
+async function connectNativeServer(
+  listTools: () => RuntimeDynamicToolSpec[],
+  execute: RuntimeDynamicToolCallHandler,
+): Promise<Client> {
+  const servers = withRaviNativeServer({
+    listDynamicTools: listTools,
+    handleRuntimeToolCall: guardNativeToolCalls(listTools, execute),
+  }) as Record<string, ReturnType<typeof createRaviNativeMcpServer>>;
+  const config = servers[RAVI_NATIVE_MCP_SERVER_NAME]!;
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await config.instance.connect(serverTransport);
+  const client = new Client({ name: "test", version: "1.0.0" });
+  await client.connect(clientTransport);
+  return client;
+}
+
+async function callThroughClaude(
+  client: Client,
+  name: string,
+  args: Record<string, unknown>,
+): Promise<RuntimeDynamicToolCallResult> {
+  const result = await client.callTool({ name, arguments: args });
+  const text = (result.content as Array<{ text?: string }>).map((item) => item.text ?? "").join("");
+  return { success: !result.isError, contentItems: [{ type: "inputText", text }] };
+}

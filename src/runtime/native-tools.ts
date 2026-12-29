@@ -44,8 +44,10 @@ export const RAVI_NATIVE_MCP_TIMEOUT_MARGIN_MS = 30_000;
 
 /**
  * Claude Code's own per-call limit for the server. It stays strictly above the
- * largest host tool limit (`DYNAMIC_TOOL_MAX_TIMEOUT_MS`), so the host's own
- * timeout answers first. The limits live in `dynamic-tool-timeout.ts`, which imports nothing of the runtime.
+ * largest host tool limit (`DYNAMIC_TOOL_MAX_TIMEOUT_MS`) by a nominal margin
+ * counted from the start of the host's handler (time spent before it is not
+ * inside). The limits live in `dynamic-tool-timeout.ts`, which imports nothing
+ * of the runtime.
  */
 export function raviNativeMcpRuntimeTimeoutMs(): number {
   return DYNAMIC_TOOL_MAX_TIMEOUT_MS + RAVI_NATIVE_MCP_TIMEOUT_MARGIN_MS;
@@ -74,6 +76,83 @@ export function filterNativeDynamicTools(tools: readonly RuntimeDynamicToolSpec[
   });
 }
 
+/**
+ * The schema a native tool is listed with. The shared command catalog declares
+ * every positional as one string; a positional that takes several values
+ * (`variadic`) is a list of strings here, so each value reaches the command
+ * whole (`pages ship [project] [slug]`, `apps run <id> <op> [args...]`).
+ */
+export function nativeToolSpec(
+  spec: RuntimeDynamicToolSpec,
+  variadicArgNames: readonly string[],
+): RuntimeDynamicToolSpec {
+  const schema = spec.inputSchema;
+  if (variadicArgNames.length === 0 || !schema || typeof schema !== "object" || Array.isArray(schema)) return spec;
+  const objectSchema = schema as Record<string, unknown>;
+  const properties = objectSchema.properties;
+  if (!properties || typeof properties !== "object" || Array.isArray(properties)) return spec;
+  const nextProperties: Record<string, unknown> = { ...(properties as Record<string, unknown>) };
+  for (const name of variadicArgNames) {
+    const current = nextProperties[name];
+    if (!current || typeof current !== "object" || Array.isArray(current)) continue;
+    const description = (current as { description?: unknown }).description;
+    nextProperties[name] = {
+      type: "array",
+      items: { type: "string" },
+      ...(typeof description === "string" ? { description } : {}),
+    };
+  }
+  return { ...spec, inputSchema: { ...objectSchema, properties: nextProperties } };
+}
+
+/** The positionals a listed native tool takes as a list of strings. */
+function listArgumentNames(spec: RuntimeDynamicToolSpec): string[] {
+  const schema = spec.inputSchema as { properties?: Record<string, { type?: unknown }> } | undefined;
+  const properties = schema?.properties;
+  if (!properties || typeof properties !== "object") return [];
+  return Object.entries(properties)
+    .filter(([, property]) => property && typeof property === "object" && property.type === "array")
+    .map(([name]) => name);
+}
+
+/**
+ * The refusal of a call whose list argument is not a list of strings, or null
+ * when the shape is right. A text in place of a list is refused, not split, so
+ * the command never runs with values the model did not mean.
+ */
+export function nativeToolArgumentsRefusal(
+  spec: RuntimeDynamicToolSpec,
+  args: unknown,
+): RuntimeDynamicToolCallResult | null {
+  if (!args || typeof args !== "object" || Array.isArray(args)) return null;
+  for (const name of listArgumentNames(spec)) {
+    const value = (args as Record<string, unknown>)[name];
+    if (value === undefined) continue;
+    if (Array.isArray(value) && value.every((item) => typeof item === "string")) continue;
+    const reason =
+      `${spec.name} did not run: "${name}" must be a list of strings, one value per item ` +
+      `(for example ["first", "second value"]).`;
+    return { success: false, reason, contentItems: [{ type: "inputText", text: reason }] };
+  }
+  return null;
+}
+
+/**
+ * The native list a request starts with. A list that cannot be read starts the
+ * turn with no tool, as the providers do on every later read: the turn goes on,
+ * and the next read of the same list is used normally.
+ */
+export function readInitialNativeDynamicTools(listTools: () => RuntimeDynamicToolSpec[]): RuntimeDynamicToolSpec[] {
+  try {
+    return listTools();
+  } catch (error) {
+    log.warn("Native tool list failed when the request was built; the turn starts with none", {
+      errorType: error instanceof Error ? error.name : typeof error,
+    });
+    return [];
+  }
+}
+
 /** The refusal of a tool that is not in the turn's list. */
 export function nativeToolNotAvailableResult(toolName: string): RuntimeDynamicToolCallResult {
   const reason = `${toolName} is not available in this turn: the person you answer is not allowed to use it.`;
@@ -90,17 +169,19 @@ export function guardNativeToolCalls(
   execute: RuntimeDynamicToolCallHandler,
 ): RuntimeDynamicToolCallHandler {
   return async (request: RuntimeDynamicToolCallRequest) => {
-    let listed: boolean;
+    let listed: RuntimeDynamicToolSpec | undefined;
     try {
-      listed = listTools().some((tool) => tool.name === request.toolName);
+      listed = listTools().find((tool) => tool.name === request.toolName);
     } catch (error) {
       log.warn("Native tool list failed; refusing the call", {
         toolName: request.toolName,
         errorType: error instanceof Error ? error.name : typeof error,
       });
-      listed = false;
+      listed = undefined;
     }
     if (!listed) return nativeToolNotAvailableResult(request.toolName);
+    const refusal = nativeToolArgumentsRefusal(listed, request.arguments);
+    if (refusal) return refusal;
     return execute(request);
   };
 }

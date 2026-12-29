@@ -92,7 +92,7 @@ import {
 import { describeRuntimeCredentialOutage, RuntimeCredentialUnavailableError } from "./credential-unavailable.js";
 import { buildRuntimeHostAttachments } from "./runtime-host-attachments.js";
 import { resolveObservationAllowedTools } from "./observation-plane.js";
-import { guardNativeToolCalls } from "./native-tools.js";
+import { guardNativeToolCalls, readInitialNativeDynamicTools } from "./native-tools.js";
 import { prepareRuntimeProviderBootstrap } from "./runtime-provider-bootstrap.js";
 import {
   buildRuntimeRequestContext,
@@ -865,7 +865,13 @@ async function buildRuntimeStartRequestInternal(
   const listTurnDynamicTools = nativeDynamicToolSet
     ? () => hostServices.listNativeDynamicTools()
     : () => hostServices.listDynamicTools();
-  const hostDynamicTools = hostDynamicToolsMode ? listTurnDynamicTools() : [];
+  // A native list that cannot be read starts the turn with none, as every later read does; the
+  // provider reads the list again for each turn.
+  const hostDynamicTools = !hostDynamicToolsMode
+    ? []
+    : nativeDynamicToolSet
+      ? readInitialNativeDynamicTools(listTurnDynamicTools)
+      : listTurnDynamicTools();
   const observationAllowedTools = resolveObservationAllowedTools(prompt._observation?.permissionGrants);
   const canResumeSkillSession = isStoredSkillVisibilityCompatible(
     storedRuntimeSessionParams,
