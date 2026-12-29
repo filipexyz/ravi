@@ -16,6 +16,7 @@ set -euo pipefail
 
 ROOT=/opt/ravi-standalone
 OUT=""
+CHECK_ONLY=0
 PROJECT=ravi-standalone
 HOST_RECORD=/etc/ravi-standalone-root
 FORMAT=2
@@ -29,6 +30,9 @@ Usage: sudo ./deploy/standalone/backup.sh --out <file.tar.gz> [--root <dir>]
   --out <file>   Archive to write. Must not exist; its directory must exist, be owned by root and be writable by
                  root only. Written with mode 0600, and its SHA-256 next to it in <file>.sha256.
   --root <dir>   Installation directory (default: /opt/ravi-standalone)
+  --check-inputs Only check, without stopping anything or taking the lock, that the installation holds what a backup
+                 needs (the same checks a backup makes before it stops the services), and exit. upgrade.sh runs it
+                 before it stops the installation.
 
 Run it from the bundle: it reads the archive back with verify-backup.py, next to it.
 The services that run stop while the archive is written, and only those start again after it.
@@ -39,6 +43,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --out) OUT="${2:?--out needs a value}"; shift 2 ;;
     --root) ROOT="${2:?--root needs a value}"; shift 2 ;;
+    --check-inputs) CHECK_ONLY=1; shift ;;
     -h | --help) usage; exit 0 ;;
     *) printf 'backup.sh: unknown argument: %s\n' "$1" >&2; usage >&2; exit 2 ;;
   esac
@@ -57,7 +62,7 @@ canonical_root() {
 
 [ "$(id -u)" -eq 0 ] || fail "run as root (sudo ./deploy/standalone/backup.sh ...)"
 [ "$(uname -s)" = Linux ] || fail "Linux only"
-[ -n "$OUT" ] || { usage >&2; exit 2; }
+[ -n "$OUT" ] || [ "$CHECK_ONLY" -eq 1 ] || { usage >&2; exit 2; }
 case "$ROOT" in /*) ;; *) fail "--root must be an absolute path" ;; esac
 ROOT="$(canonical_root "$ROOT")"
 case "$OUT" in /*) ;; *) OUT="$PWD/$OUT" ;; esac
@@ -66,30 +71,15 @@ for tool in python3 docker tar sha256sum flock; do
   command -v "$tool" >/dev/null || fail "$tool is not installed. Nothing was changed."
 done
 [ -f "$HERE/verify-backup.py" ] || fail "$HERE/verify-backup.py, which reads the archive back, is missing; run backup.sh from the bundle. Nothing was changed."
+[ -f "$HERE/host-lock.sh" ] || fail "$HERE/host-lock.sh, the host lock, is missing; run backup.sh from the bundle. Nothing was changed."
+# shellcheck source=host-lock.sh source-path=SCRIPTDIR
+. "$HERE/host-lock.sh"
+refuse_overlap "$ROOT"
 [ -e "$ROOT/installed.json" ] || fail "$ROOT holds no finished installation (no installed.json). Nothing was changed."
 if [ -e "$HOST_RECORD" ] && [ "$(canonical_root "$(cat "$HOST_RECORD")")" != "$ROOT" ]; then
   fail "this host's installation is $(cat "$HOST_RECORD"), not $ROOT. Nothing was changed."
 fi
-OUT_DIR="$(dirname "$OUT")"
-OUT_NAME="$(basename "$OUT")"
-[ -d "$OUT_DIR" ] || fail "the directory of --out ($OUT_DIR) does not exist. Nothing was changed."
 REAL_ROOT="$(realpath -e "$ROOT")"
-# From here on root works inside that directory, by names relative to it: the working directory holds the directory
-# itself, so renaming a directory above it (one another user owns, say) cannot move where the archive is written.
-cd -P -- "$OUT_DIR" || fail "cannot enter $OUT_DIR. Nothing was changed."
-REAL_OUT_DIR="$(pwd -P)"
-# Compared after resolving links and `..`: the archive holds every secret and must not land inside the installation.
-case "$REAL_OUT_DIR/" in "$REAL_ROOT"/*) fail "--out must be outside $ROOT. Nothing was changed." ;; esac
-# Only root may change names in that directory: root writes the archive and its .sha256 there, and no other user may swap
-# a name for a link while it does.
-OUT_DIR_MODE="$(stat -c '%u %a' .)"
-case "$OUT_DIR_MODE" in
-  "0 "*) [ $((8#${OUT_DIR_MODE#0 } & 8#022)) -eq 0 ] || fail "$OUT_DIR can be written by users other than root; use a directory only root can write. Nothing was changed." ;;
-  *) fail "$OUT_DIR is not owned by root; use a directory only root can write. Nothing was changed." ;;
-esac
-# -L too: a dangling link is not an existing file to -e, and root would write through it.
-if [ -e "./$OUT_NAME" ] || [ -L "./$OUT_NAME" ]; then fail "$OUT already exists. Nothing was changed."; fi
-if [ -e "./$OUT_NAME.sha256" ] || [ -L "./$OUT_NAME.sha256" ]; then fail "$OUT.sha256 already exists. Nothing was changed."; fi
 
 # input <relative path> <file|directory> [needed]: the installation's own file or directory, checked before anything
 # stops. No part of the path is a symbolic link, so it resolves inside the root and the archive holds its bytes, not a
@@ -125,19 +115,48 @@ for item in "${REQUIRED[@]}"; do input "${item%:*}" "${item##*:}" needed; done
 # config/ and secrets/ hold only the installation's own files: a link there would be archived as a link, not as what it names.
 LINK="$(find "$ROOT/config" "$ROOT/secrets" -type l -print -quit)" || fail "cannot read $ROOT/config and $ROOT/secrets. Nothing was changed."
 [ -z "$LINK" ] || fail "$LINK is a symbolic link; the backup takes only the installation's own files. Nothing was changed."
-grep -Eq '^RAVI_AUTHORITY_SIGNING_KEY=.+' "$ROOT/secrets/console.env" \
-  || fail "$ROOT/secrets/console.env holds no RAVI_AUTHORITY_SIGNING_KEY; this installation needs it. Nothing was changed."
+# One assignment, in the form the installer writes it (a quoted, non-empty value), so no later line can empty it.
+if [ "$(grep -c '^RAVI_AUTHORITY_SIGNING_KEY=' "$ROOT/secrets/console.env")" != 1 ] \
+  || ! grep -Eq '^RAVI_AUTHORITY_SIGNING_KEY="[^"[:space:]]+"$' "$ROOT/secrets/console.env"; then
+  fail "$ROOT/secrets/console.env holds no RAVI_AUTHORITY_SIGNING_KEY; this installation needs it. Nothing was changed."
+fi
+# The root and what it holds at the top are root's own and no other user may change them: the root, config/, secrets/ and
+# data/ 0700, the manifests and compose.json not writable by others.
+[ "$(stat -c '%u %a' "$ROOT")" = "0 700" ] || fail "$ROOT is not root's own 0700 directory. Nothing was changed."
+for item in config secrets data; do
+  [ "$(stat -c '%u %a' "$ROOT/$item")" = "0 700" ] || fail "$ROOT/$item is not root's own 0700 directory (it is $(stat -c '%U %a' "$ROOT/$item")). Nothing was changed."
+done
+for item in installation.json installed.json compose.json; do
+  mode="$(stat -c '%u %a' "$ROOT/$item")"
+  case "$mode" in "0 "*) [ $((8#${mode#0 } & 8#022)) -eq 0 ] ;; *) false ;; esac \
+    || fail "$ROOT/$item is not root's own, or others can write it (it is $(stat -c '%U %a' "$ROOT/$item")). Nothing was changed."
+done
 
-# take_host_lock: the lock lives in a directory only root can open, so no other user can hold it and stall a backup or a
-# renewal. Exclusive and without waiting: a second operation is refused before it changes anything.
-take_host_lock() {
-  install -d -m 0700 /run/ravi-standalone || fail "could not create /run/ravi-standalone. Nothing was changed."
-  [ "$(stat -c '%u %a' /run/ravi-standalone)" = "0 700" ] || fail "/run/ravi-standalone is not root's own 0700 directory. Nothing was changed."
-  exec 9>/run/ravi-standalone/lock
-  flock -n 9 || fail "another backup or certificate renewal is running on this host. Nothing was changed."
-}
-# One backup or certificate renewal at a time on this host, outside the installation directory.
-take_host_lock
+[ "$CHECK_ONLY" -eq 0 ] || { log "the installation holds what a backup needs"; exit 0; }
+
+OUT_DIR="$(dirname "$OUT")"
+OUT_NAME="$(basename "$OUT")"
+[ -d "$OUT_DIR" ] || fail "the directory of --out ($OUT_DIR) does not exist. Nothing was changed."
+# From here on root works inside that directory, by names relative to it: the working directory holds the directory
+# itself, so renaming a directory above it (one another user owns, say) cannot move where the archive is written.
+cd -P -- "$OUT_DIR" || fail "cannot enter $OUT_DIR. Nothing was changed."
+REAL_OUT_DIR="$(pwd -P)"
+# Compared after resolving links and `..`: the archive holds every secret and must not land inside the installation.
+case "$REAL_OUT_DIR/" in "$REAL_ROOT"/*) fail "--out must be outside $ROOT. Nothing was changed." ;; esac
+# Only root may change names in that directory: root writes the archive and its .sha256 there, and no other user may swap
+# a name for a link while it does.
+OUT_DIR_MODE="$(stat -c '%u %a' .)"
+case "$OUT_DIR_MODE" in
+  "0 "*) [ $((8#${OUT_DIR_MODE#0 } & 8#022)) -eq 0 ] || fail "$OUT_DIR can be written by users other than root; use a directory only root can write. Nothing was changed." ;;
+  *) fail "$OUT_DIR is not owned by root; use a directory only root can write. Nothing was changed." ;;
+esac
+# -L too: a dangling link is not an existing file to -e, and root would write through it.
+if [ -e "./$OUT_NAME" ] || [ -L "./$OUT_NAME" ]; then fail "$OUT already exists. Nothing was changed."; fi
+if [ -e "./$OUT_NAME.sha256" ] || [ -L "./$OUT_NAME.sha256" ]; then fail "$OUT.sha256 already exists. Nothing was changed."; fi
+
+# One backup, certificate renewal or upgrade at a time on this host (host-lock.sh); called by upgrade.sh, it keeps the
+# upgrade's lock.
+take_host_lock inherit
 
 compose() { docker compose -p "$PROJECT" -f "$ROOT/compose.json" "$@"; }
 
