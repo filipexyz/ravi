@@ -152,7 +152,7 @@ ADDRESS="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["a
 
 # One renewal at a time, and never during a backup (the same lock as backup.sh, outside the installation directory): a
 # scheduled run and a manual one must not swap the certificate under each other, nor a renewal change it under a backup.
-take_host_lock
+take_host_lock own
 
 compose() { docker compose -p "$PROJECT" -f "$ROOT/compose.json" "$@"; }
 serial() { openssl x509 -noout -serial -in "$1"; }

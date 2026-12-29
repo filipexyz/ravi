@@ -426,7 +426,10 @@ jobs:
           # the same installation, with or without a slash in --root.
           set_record "$ROOT//"
           sudo "$MACHINE/deploy/standalone/renew-tls.sh" --root "$ROOT" | grep -q 'nothing to do'
-          sudo "$MACHINE/deploy/standalone/renew-tls.sh" | grep -q 'nothing to do'
+          # This job installs at a root other than the default, so a run without --root names another directory.
+          if sudo "$MACHINE/deploy/standalone/renew-tls.sh" >"$RUNNER_TEMP/renew-default.txt" 2>&1; then
+            cat "$RUNNER_TEMP/renew-default.txt"; echo "renew-tls.sh without --root renewed an installation at another root"; exit 1
+          fi
           # A record for another directory is still refused, before anything changes.
           set_record /opt/another-ravi
           if sudo "$MACHINE/deploy/standalone/renew-tls.sh" --root "$ROOT" --force 2>"$RUNNER_TEMP/renew-other-root.txt"; then
