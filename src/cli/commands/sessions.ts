@@ -1500,7 +1500,8 @@ function buildSessionActionToolHints(sessionRef: string): Record<string, Record<
         "The file must exist on the local filesystem.",
         "Use `--caption` when the media needs visible context.",
         "Use `--ptt` only for audio that should be sent as a voice note.",
-        "When not running from the desired chat context, pass an explicit `--account` and `--to` target after confirming it.",
+        "In a turn a person is behind, media goes only to this conversation: do not pass `--account`, `--to`, `--channel` or `--thread-id` (another target is refused with MEDIA_TARGET_NOT_TURN_CHAT).",
+        "Outside such a turn, when not running from the desired chat context, pass an explicit `--account` and `--to` target after confirming it.",
       ],
       promptHint:
         'Use `ravi media send "<file-path>" --execute` to send an existing local file; add `--caption "..."` when useful (without --execute it is a dry-run, exit 3).',
