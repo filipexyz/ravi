@@ -8,7 +8,8 @@ same host, reached by IP, with no DNS and no outside service.
 
 ## What it creates
 
-9 resources with one administrator address:
+6 resources, plus 3 security group rules (SSH, Console, IdP) for each distinct administrator
+address, so 9 with one address:
 
 - One EC2 `t3.large` (2 vCPU, 8 GiB) on Canonical's Ubuntu 24.04 LTS, with a
   60 GiB encrypted gp3 root volume. IMDSv2 only, no IAM role: nothing on the
@@ -36,7 +37,7 @@ so the proof runs both on a clean box.
    leaves subnets and existing network interfaces of other teams reachable (see "On an account that is shared" in
    [The IAM policy](#the-iam-policy)). If a dedicated account is not possible, add the condition that section proposes
    (`ec2:NetworkInterfaceID` null at launch) and fence the Elastic IP association to the module's VPC and subnet before
-   the first apply, and record in `STATE.json` (`ec2.accountMode`: `dedicated` or `shared-with-conditions`) which one
+   the first apply, and record in `STATE.json` (created in step 0 of PROOF.md; `ec2.accountMode`: `dedicated` or `shared-with-conditions`) which one
    was used.
 1. **AWS access.** Ask the owner of the account for an IAM user with
    programmatic access and the policy in `iam-policy.json` (see
@@ -194,8 +195,10 @@ deleting it. A proof does not justify a remote backend.
 - **The SSH key is launch-only.** EC2 writes it into the machine's `authorized_keys`
   once, at first boot. Changing `ssh_public_key_path` or `ssh_public_key` later
   changes nothing on the running machine, and Terraform leaves the key pair alone
-  too: `terraform plan` stays clean whatever you do to the key, so a clean plan says
-  nothing about a rotation. To rotate a key: log in with the old one, add the new
+  too: with any valid key, `terraform plan` shows no resource change (when
+  `ssh_public_key` is not set, only the `ssh_command` output changes; a key path
+  that does not exist or holds no key makes the plan fail), so a plan without
+  resource changes says nothing about a rotation. To rotate a key: log in with the old one, add the new
   public key to `~/.ssh/authorized_keys`, check that the new key logs in, **remove
   the line of the old key and check that the old key no longer logs in**, and only
   then change the variable and run `terraform apply -replace=aws_key_pair.this`, so
@@ -221,7 +224,7 @@ rotation of the key (`-replace=aws_key_pair.this`) changes the key in AWS and le
 leaves nothing behind, and which EC2 actions the provider called (the IAM policy has to match them:
 `test/iam-policy-check.sh`). `test/mutants.sh` breaks one guarantee at a time to prove that the test fails when it
 should. The mock runs in loopback with fake credentials and touches no AWS account; with `detect_operator_ip = true` it
-still makes one plain HTTP call to `https://checkip.amazonaws.com`.
+still makes one HTTPS call to `https://checkip.amazonaws.com`.
 
 What CI runs, by what changed (pull requests and pushes to `dev`; none of these workflows is part of the Quality Gate):
 
@@ -238,5 +241,7 @@ python3 -m venv ~/.cache/moto && ~/.cache/moto/bin/pip install 'moto[server]==5.
 MOTO_SERVER=~/.cache/moto/bin/moto_server deploy/aws/standalone/test/moto-apply.sh
 ```
 
-It does not prove that a real account accepts the module. For that,
-`terraform plan` with the real profile is the check.
+It does not prove that a real account accepts the module. A `terraform plan` with
+the real profile proves the reads and shows the planned changes; it does not prove
+the writes: the first `terraform apply` of PROOF.md exercises the creation and the
+tags, and `terraform destroy` in its step 9 the removal.

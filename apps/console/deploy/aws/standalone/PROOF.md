@@ -23,8 +23,8 @@ Not proven anywhere yet:
 - `ravi bases list` against a standalone Console;
 - an agent turn on the machine: it needs a model credential, so only this runbook does it.
 
-Each check goes into
-`outputs/standalone/STATE.json` (`ec2.evidence`) with its time and the exact command. **Never record the temporary
+Each check goes into a `STATE.json` kept outside the repository (step 0 creates it), under `ec2.evidence`, with its
+time and the exact command. **Never record the temporary
 password, a token or a key.**
 
 Run from your computer unless a step says "on the machine".
@@ -32,11 +32,33 @@ Run from your computer unless a step says "on the machine".
 ## 0. Before
 
 - The AWS account is dedicated to the proof, or the conditions for a shared account are in place (README, "Before the
-  first apply", step 0); step 8 records which one as `ec2.accountMode`.
-- `aws sts get-caller-identity --profile ravi-standalone` answers, and `terraform plan` in this directory shows the nine
-  resources it will create (see the README) and nothing else. After step 1, the same `terraform plan` must show no
+  first apply", step 0); the record below keeps which one as `ec2.accountMode`.
+- The record: a directory only you can read (mode 0700), outside this public repository, with a `STATE.json` that is
+  created only if it is not there yet, and the account choice written now. The block runs in a subshell, so your shell
+  stays in the checkout for the next checks, and it stops before writing anything if the directory cannot be made or
+  entered. It takes `MODE` from your shell when you set it (`dedicated` otherwise): in a shared account, run
+  `MODE=shared-with-conditions` first. It refuses a record whose account choice differs (use another directory for a
+  proof in another kind of account):
+
+  ```sh
+  (
+    MODE="${MODE:-dedicated}"
+    case "$MODE" in dedicated|shared-with-conditions) ;; *) echo "MODE must be dedicated or shared-with-conditions" >&2; exit 1 ;; esac
+    mkdir -p ~/ravi-standalone-proof || exit 1
+    chmod 700 ~/ravi-standalone-proof || exit 1
+    cd ~/ravi-standalone-proof || exit 1
+    [ -f STATE.json ] || echo '{"ec2":{"evidence":[]}}' > STATE.json || exit 1
+    jq -e --arg m "$MODE" '(.ec2.accountMode // $m) == $m' STATE.json > /dev/null \
+      || { echo "STATE.json is unreadable or records another account choice: use another directory" >&2; exit 1; }
+    jq --arg m "$MODE" '.ec2.accountMode = $m' STATE.json > STATE.json.tmp && mv STATE.json.tmp STATE.json
+  )
+  ```
+- `aws sts get-caller-identity --profile ravi-standalone` answers, and `terraform plan` in `deploy/aws/standalone` (from
+  `apps/console`) shows the resources the README lists and nothing else. After step 1, the same `terraform plan` must show no
   changes.
-- Pick the commit to prove, `SHA`: one with `Standalone E2E` green. Everything that travels to the machine comes from
+- Pick the commit to prove, `SHA`: one that is already in `dev`, with `Standalone E2E` green in the `push` run of that
+  commit (a pull request run can be the commit of a fork). Check it before anything uses it:
+  `git fetch origin && git merge-base --is-ancestor "$SHA" origin/dev`, which fails for a commit outside `dev`. Everything that travels to the machine comes from
   that commit, so `deploy/standalone/install.sh`, `deploy/standalone/bundle.sh`,
   `deploy/standalone/e2e/flows.mjs` and `deploy/aws/standalone/proof/browser-tools.sh` have to be in it.
 - A build machine with Docker for the Console image (linux/amd64, the machine's architecture).
@@ -111,7 +133,9 @@ needed. The shell is still in `~/ravi-release`; step 4 goes back to the home dir
 
 ## 4. Install, on the machine
 
-In the same shell as step 3, so that its `PATH` stays (step 2 sent the bundle and the image to the home directory):
+In the same shell as step 3: its `PATH` has the Ravi of step 3, which `ravi daemon status` below needs. `sudo` does not
+pass that `PATH` on; `install.sh` finds Ravi through a login shell of the user that ran `sudo`. Step 2 sent the bundle
+and the image to the home directory:
 
 ```sh
 cd "$HOME"
@@ -145,7 +169,7 @@ Where each answer comes from: `/` is not a public path, so `src/proxy.ts` sends 
 path asked for. `/login` with sign-in configured and no notice calls `redirect()` to `/sign-in` (`src/app/(auth)/login/page.tsx`,
 `src/lib/auth/return-to.ts`; `/projects` is the default return, so it adds no query). `/sign-in` starts the OIDC login and
 redirects to the IdP's authorization endpoint (`src/app/(auth)/sign-in/route.ts`). All three are Next.js temporary
-redirects, 307. A `/login?auth=missing-config` target from `/` means the Console has no OIDC configuration.
+redirects, 307. A `/login?auth=missing-config` target from `/` means the Console's OIDC configuration is missing or invalid.
 
 ## 6. Onboarding and the Ravi link, on the machine
 
@@ -221,27 +245,28 @@ the turn is interrupted or fails after `agents set`, start with `ravi daemon log
 
 ## 8. Record
 
-One line per check, from the computer that holds `STATE.json` (`outputs/standalone` in the plan). `now|todate` is the
+One line per check, from the computer that holds `STATE.json` (the directory of step 0). `now|todate` is the
 time; `result` is what was observed, never a secret:
 
 ```sh
-cd <the directory of STATE.json>
+cd ~/ravi-standalone-proof
 jq --arg ip "<ip>" '.ec2.ip = $ip' STATE.json > STATE.json.tmp && mv STATE.json.tmp STATE.json
 jq '.ec2.onboarding = true
     | .ec2.evidence += [{check: "onboarding", at: (now|todate), command: "node flows.mjs onboarding", result: "<what you saw>"}]' \
   STATE.json > STATE.json.tmp && mv STATE.json.tmp STATE.json
 ```
 
-Use `.ec2.raviLinked` for the link (`ravi bases list` exit code) and `.ec2.agentTurn` for the turn. Record the account
-choice of step 0 too: `jq '.ec2.accountMode = "dedicated"' STATE.json > STATE.json.tmp && mv STATE.json.tmp STATE.json`
-(or `"shared-with-conditions"`).
+Use `.ec2.raviLinked` for the link (`ravi bases list` exit code) and `.ec2.agentTurn` for the turn. The account choice
+is already recorded in step 0.
 
 ## 9. Clean up and stop paying
 
 From your computer, copy back what you want to keep:
 `scp -i ~/.ssh/ravi_standalone_ed25519 -r ubuntu@<ip>:ravi-proof/evidence .`. Then, on the machine,
-`rm -rf ~/ravi-proof ~/ravi-release`: they hold the browser tools, the screenshots, the release files and the signed-in
-session of the owner (`owner-session.json`), which should not stay on the disk.
+`rm -rf ~/ravi-proof ~/ravi-release ~/.cache/ms-playwright`: they hold the browser tools, the screenshots, the release
+files, the signed-in session of the owner (`owner-session.json`), which should not stay on the disk, and the Chromium
+that Playwright downloads to its default cache. The system packages that `playwright install --with-deps` added stay
+installed; they go away only when `terraform destroy` below removes the machine.
 
 Back on your computer, in the checkout that holds the Terraform state of step 1 (`deploy/aws/standalone`, not the proof
 worktree), `terraform destroy` removes the machine **and its data**. To keep it, stop the instance (see the README).
