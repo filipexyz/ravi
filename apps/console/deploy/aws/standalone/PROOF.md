@@ -243,8 +243,8 @@ ravi daemon restart -m "main uses claude"
 ravi sessions send main "Answer with the word ready." -a main -w
 ```
 
-No CI runs the daemon of a standalone install or a turn: this is the first place both run. If
-the turn is interrupted or fails after `agents set`, start with `ravi daemon logs --tail 60`.
+No CI runs a turn on a standalone install (the daemon is brought up in CI, see the top of this file): this is the
+first place a turn runs. If the turn is interrupted or fails after `agents set`, start with `ravi daemon logs --tail 60`.
 
 ## 8. Record
 
