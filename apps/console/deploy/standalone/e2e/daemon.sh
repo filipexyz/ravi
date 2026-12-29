@@ -44,7 +44,7 @@ check_up() {
   [ -n "$listeners" ] || die "$label: nothing listens on port 4222"
   if grep -qv '^127\.0\.0\.1:4222$' <<<"$listeners"; then die "$label: NATS listens beyond the loopback: $(tr '\n' ' ' <<<"$listeners")"; fi
   pid="$(pm2_pid ravi)"
-  [ -n "$pid" ] && [ "$pid" != 0 ] || die "$label: PM2 gives no pid for ravi"
+  if [ -z "$pid" ] || [ "$pid" = 0 ]; then die "$label: PM2 gives no pid for ravi"; fi
   tr '\0' '\n' <"/proc/$pid/environ" | grep -qx "NODE_EXTRA_CA_CERTS=$CA" \
     || die "$label: the daemon (pid $pid) was not started with NODE_EXTRA_CA_CERTS=$CA"
   echo "$label: daemon $VERSION ready, nats and ravi online under PM2, NATS only on 127.0.0.1:4222, daemon started with the private CA"
