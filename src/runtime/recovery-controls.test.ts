@@ -22,10 +22,18 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/recover
       }
     }
     // Require the intended assertion in the copied fixture, not another failure with the same matcher.
+    const nativeRefusal =
+      "expect({ visible, refused, reads: list.mock.calls.length, executions: execute.mock.calls.length }).toEqual(";
     const assertionSites: Record<string, string> = {
-      "b10-native-revoked":
-        "expect({ names, refused, reads: list.mock.calls.length, executions: execute.mock.calls.length }).toEqual(",
+      "b10-native-revoked": nativeRefusal,
+      "b11-native-registry": nativeRefusal,
+      "b11-native-grants": nativeRefusal,
+      "b11-native-expiry": nativeRefusal,
+      "b11-native-missing": nativeRefusal,
+      "b11-native-hook": "expect({ success: refused.success, hookCalls: chain.mock.calls.length }).toEqual(",
       "b9-native-owner": "expect({ retired, refused: refused.isError, calls }).toEqual(",
+      "b9-native-close": "expect(await list(active)).toEqual([])",
+      "b9-native-interrupt": "expect(await list(active)).toEqual([])",
       "b9-native-context": "expect(await list(active)).toEqual([])",
       "b9-native-terminal": "expect(await list(old)).toEqual([])",
       "b9-spec-transport": "expect(specReads).toBe(2)",
@@ -116,9 +124,35 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/recover
       [
         "b10-native-revoked",
         "runtime-request-builder",
-        "runtimeContext.revokedAt !== undefined ? [] : hostServices.listNativeDynamicTools()",
-        "hostServices.listNativeDynamicTools()",
-        "B10 stops native MCP access when renewal revokes the live turn without rotating its key",
+        "if (runtimeContext.revokedAt !== undefined) return [];",
+        "",
+        "B11 stops native MCP access on local stop with the same query and key",
+        "error: expect(received).toEqual",
+      ],
+      ...(
+        [
+          ["b11-native-registry", "B11 stops native MCP access on persisted revocation with the same query and key"],
+          ["b11-native-expiry", "B11 stops native MCP access on expired relay with the same query and key"],
+          ["b11-native-missing", "B11 stops native MCP access on missing row with the same query and key"],
+          ["b11-native-hook", "B11 refuses a persisted revocation before the app tool-before hook"],
+        ] as const
+      ).map(
+        ([label, filter]) =>
+          [
+            label,
+            "runtime-request-builder",
+            "const current = resolveRuntimeContext(runtimeContext.contextKey, { touch: false });",
+            "const current = runtimeContext;",
+            filter,
+            "error: expect(received).toEqual",
+          ] as const,
+      ),
+      [
+        "b11-native-grants",
+        "runtime-request-builder",
+        "if (!isDeepStrictEqual(current.capabilities, runtimeContext.capabilities)) return [];",
+        "",
+        "B11 stops native MCP access on reduced grants with the same query and key",
         "error: expect(received).toEqual",
       ],
       [
@@ -126,6 +160,24 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/recover
         "claude-provider",
         "ownsNativeTools() ? listed() : []",
         "listed()",
+        "B9 isolates native MCP servers across a pending Monitor with same list",
+        "error: expect(received).toEqual",
+      ],
+      [
+        // Close both marks the session closed and cancels the foreground query.
+        // Remove just those two overlapping checks, keeping the terminal and abort guards.
+        "b9-native-close",
+        "claude-provider",
+        "!nativeRevoked &&\n        !terminalTracker.terminalEmitted &&\n        !runtime.closed() &&",
+        "!terminalTracker.terminalEmitted &&",
+        "B9 isolates native MCP servers across a pending Monitor with session close",
+        "error: expect(received).toEqual",
+      ],
+      [
+        "b9-native-interrupt",
+        "claude-provider",
+        "nativeRevoked = true;\n      if (held) abortQuery();",
+        "if (held) abortQuery();",
         "B9 isolates native MCP servers across a pending Monitor with same list",
         "error: expect(received).toEqual",
       ],

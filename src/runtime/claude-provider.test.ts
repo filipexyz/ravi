@@ -819,7 +819,7 @@ describe("createClaudeRuntimeProvider", () => {
     }
   });
 
-  for (const mode of ["expanded list", "same list", "reused context"] as const) {
+  for (const mode of ["expanded list", "same list", "reused context", "session close"] as const) {
     it(`B9 isolates native MCP servers across a pending Monitor with ${mode}`, async () => {
       const sessionAbort = new AbortController();
       const first = heldFrame();
@@ -925,12 +925,18 @@ describe("createClaudeRuntimeProvider", () => {
         expect(calls).toEqual(["rctx_first/media_send", env.RAVI_CONTEXT_KEY + "/" + tool]);
 
         // Revoke before the SDK has emitted the second result.
+        const activeReads = listed.mock.calls.length;
         if (mode === "expanded list") env.RAVI_CONTEXT_KEY = "rctx_third";
         else if (mode === "same list") await session.interrupt();
-        else sessionAbort.abort();
+        else if (mode === "session close") {
+          await session.close!();
+          expect(queryCloseCalls).toBe(2); // The pending Monitor and the active query.
+          expect(sessionAbort.signal.aborted).toBe(false);
+        } else sessionAbort.abort();
         expect(await list(active)).toEqual([]);
         if (mode === "expanded list") env.RAVI_CONTEXT_KEY = "rctx_second";
         expect((await call(active, tool)).isError).toBe(true);
+        expect(listed.mock.calls.length).toBe(activeReads);
         expect(calls).toHaveLength(2);
       } finally {
         resume.send(null);

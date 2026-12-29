@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { activeQuotaWindow, beginQuotaEpisode, quotaEpisode } from "./credential-episode.js";
 import { RUNTIME_TREE_ENV } from "./runtime-tree.js";
 import {
@@ -92,6 +93,7 @@ import {
 import { describeRuntimeCredentialOutage, RuntimeCredentialUnavailableError } from "./credential-unavailable.js";
 import { buildRuntimeHostAttachments } from "./runtime-host-attachments.js";
 import { resolveObservationAllowedTools } from "./observation-plane.js";
+import { resolveRuntimeContext } from "./context-registry.js";
 import { guardNativeToolCalls, readInitialNativeDynamicTools } from "./native-tools.js";
 import { prepareRuntimeProviderBootstrap } from "./runtime-provider-bootstrap.js";
 import {
@@ -860,10 +862,18 @@ async function buildRuntimeStartRequestInternal(
       : undefined;
   const hostDynamicToolsMode = runtimeCapabilities.dynamicTools.mode === "host";
   const nativeDynamicToolSet = hostDynamicToolsMode && runtimeCapabilities.dynamicTools.set === "native";
-  // Renewal can revoke the shared record without rotating the key or ending the query.
-  // Check it before every native listing, including the one that admits a call.
+  // The lease can stop locally even if persistence fails. Conversely a stored
+  // revocation or expiry can precede renewal (and narrowed relays never renew).
+  // Resolve without extending the lease before both discovery and admission.
   const listTurnDynamicTools = nativeDynamicToolSet
-    ? () => (runtimeContext.revokedAt !== undefined ? [] : hostServices.listNativeDynamicTools())
+    ? () => {
+        if (runtimeContext.revokedAt !== undefined) return [];
+        const current = resolveRuntimeContext(runtimeContext.contextKey, { touch: false });
+        if (current?.contextId !== runtimeContext.contextId) return [];
+        // The host uses the shared snapshot. Never advertise stale grants.
+        if (!isDeepStrictEqual(current.capabilities, runtimeContext.capabilities)) return [];
+        return hostServices.listNativeDynamicTools();
+      }
     : () => hostServices.listDynamicTools();
   // A native list that cannot be read starts the turn with none, as every later read does; the
   // provider reads the list again for each turn.
