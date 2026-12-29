@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { seedDecisionOwner } from "../test/decision-owner.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { runWithContext, type ToolContext } from "../cli/context.js";
 import { dbUpsertChat, dbUpsertChatMessage, getDb } from "../router/router-db.js";
@@ -35,6 +36,7 @@ import type { DecisionOrigin } from "./types.js";
 let state: string | null = null;
 beforeEach(async () => {
   state = await createIsolatedRaviState("ravi-decision-handoff-");
+  seedDecisionOwner();
 });
 afterEach(async () => {
   await cleanupIsolatedRaviState(state);
@@ -355,13 +357,14 @@ describe("decision waits are recorded decisions", () => {
     expect(decisionDeliveries(original.id)).toEqual(deliveries);
   });
 
-  it("no single owner leaves the decision unassigned", async () => {
+  it("several owners and no caller among them refuses the question instead of leaving it without an owner", async () => {
     const origin = await thread();
-    const decision = await runWithContext(caller(origin.sessionKey!), () =>
-      askDecisionForWait(origin.sessionKey!, null, "Pergunta?", { ownerContactIds: () => ["a", "b"] }),
-    );
-    expect(decision.ownerType).toBe("unassigned");
-    expect(decision.key).toBe("default");
+    await expect(
+      runWithContext(caller(origin.sessionKey!), () =>
+        askDecisionForWait(origin.sessionKey!, null, "Pergunta?", { ownerContactIds: () => ["a", "b"] }),
+      ),
+    ).rejects.toMatchObject({ code: "DECISION_OWNER_AMBIGUOUS" });
+    expect(listDecisions({ type: "thread", id: origin.id })).toEqual([]);
   });
 
   it("a message to the thread does not close a recorded decision wait; a legacy decision wait still closes by message", async () => {
@@ -510,11 +513,17 @@ describe("a retired wait retires its question", () => {
     expect(getDecision(answeredWait.decision.id)?.status).toBe("answered");
   });
 
-  it("a decision with no human owner cannot take a message as its source", async () => {
+  it("no owner refuses the question; a stored decision with no human owner still cannot take a message", async () => {
     const origin = await thread();
-    const decision = await runWithContext(caller(origin.sessionKey!), () =>
-      askDecisionForWait(origin.sessionKey!, null, "Pergunta?", { ownerContactIds: () => [] }),
+    await expect(
+      runWithContext(caller(origin.sessionKey!), () =>
+        askDecisionForWait(origin.sessionKey!, null, "Pergunta?", { ownerContactIds: () => [] }),
+      ),
+    ).rejects.toMatchObject({ code: "DECISION_NO_OWNER" });
+    const owned = await runWithContext(caller(origin.sessionKey!), () =>
+      askDecisionForWait(origin.sessionKey!, null, "Pergunta?", { ownerContactIds: () => [OWNER] }),
     );
+    const decision = { ...owned, ownerType: "unassigned" as const, ownerId: null };
     const msg = message({ providerMessageId: "m-any", actorType: "contact", contactId: OWNER });
     expect(() => resolveDecisionAnswerSource(decision, msg.id)).toThrow(
       expect.objectContaining({ code: "DECISION_SOURCE_NOT_OWNER" }),
@@ -782,7 +791,7 @@ describe("a decision wait whose ref names a decision (Console #220, 22/12)", () 
     expect(openDecisionIds(origin)).toEqual([asked.id]);
     const parentDecision = getDecision(asked.id)!;
     expect(parentDecision.revision).toBe(asked.revision);
-    expect(parentDecision.ownerType).toBe("unassigned");
+    expect(parentDecision.ownerType).toBe(asked.ownerType);
     expect(parentDecision.ask).toBe("Posso retomar a #220?");
   });
 
@@ -837,7 +846,7 @@ describe("a decision wait whose ref names a decision (Console #220, 22/12)", () 
     const after = getDecision(replacement.id)!;
     expect(after.revision).toBe(replacement.revision);
     expect(after.ask).toBe("Pergunta k de novo?");
-    expect(after.ownerType).toBe("unassigned");
+    expect(after.ownerType).toBe(replacement.ownerType);
   });
 
   it("a ref naming an answered, retired, missing or other thread's decision is refused with one text", async () => {

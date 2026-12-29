@@ -17,6 +17,7 @@ import { parseDecisionQuestion } from "./question.js";
 import { requireDecisionThread } from "./service.js";
 import { DecisionError, DecisionDispatchRejectedError } from "./model.js";
 import { logger } from "../utils/logger.js";
+import { reconcileUnownedThreadDecisions } from "./owner-resolution.js";
 import { reportErrorDiagnostic } from "../utils/error-reporting.js";
 
 export interface DecisionDelivery {
@@ -81,6 +82,7 @@ export async function reconcileDecisionDeliveries(
   decisionId?: string,
 ): Promise<void> {
   const now = Date.now();
+  if (!decisionId) assignOwnersToUnownedDecisions();
   runThreadMutation(
     getDb(),
     "UPDATE decision_deliveries SET status='uncertain',last_error='ADMISSION_OUTCOME_UNKNOWN' WHERE status='accepting' AND claim_until<?",
@@ -92,6 +94,22 @@ export async function reconcileDecisionDeliveries(
     .all(now, now, ...(decisionId ? [decisionId] : [])) as DeliveryRow[];
   for (const row of rows) await deliver(row, deps);
   if (decisionId) await refreshDecisionCard(decisionId, deps);
+}
+
+/** An open thread decision with no owner reaches nobody: give it one before this pass delivers (owner-resolution). */
+function assignOwnersToUnownedDecisions(): void {
+  try {
+    const result = reconcileUnownedThreadDecisions();
+    if (result.assigned.length)
+      logger.info("Unowned decisions given the installation owner", { count: result.assigned.length });
+    if (result.refused)
+      logger.warn("Unowned decisions left without an owner", { count: result.left, reason: result.refused });
+  } catch (error) {
+    // A failed pass leaves the decisions as they were; the next reconciler pass tries again.
+    reportErrorDiagnostic(logger, "Unowned decision reconciliation failed", error, {
+      operation: "decisions.owner.reconcile",
+    });
+  }
 }
 
 async function deliver(candidate: DeliveryRow, deps: DecisionDeliveryDeps): Promise<void> {

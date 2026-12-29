@@ -244,6 +244,41 @@ export function askDecisionRecord(origin: DecisionOrigin, raw: DecisionAsk): { d
   });
 }
 
+/** Open thread decisions with no owner, oldest first: each one reaches nobody until it gets one. */
+export function listUnownedOpenThreadDecisions(limit = 25): Decision[] {
+  const rows = getDb()
+    .query(
+      `SELECT * FROM decisions WHERE origin_type='thread' AND status='open' AND (owner_type='unassigned' OR owner_id IS NULL)
+      ORDER BY created_at LIMIT ?`,
+    )
+    .all(limit) as DecisionRow[];
+  return rows.map(decisionFromRow);
+}
+
+/**
+ * Give an open thread decision that has no owner its human owner, as a new revision delivered again (thread card and
+ * the owner's direct copy). The wording and the time it was asked stay: a message the owner wrote after the question
+ * still answers it. Returns null when the decision is no longer open or already has an owner.
+ */
+export function assignUnownedThreadDecisionOwner(id: string, ownerId: string, actor: string): Decision | null {
+  return decisionWrite((db) => {
+    const now = Date.now();
+    const changed = runThreadMutation(
+      db,
+      `UPDATE decisions SET owner_type='human',owner_id=?,updated_at=?,revision=revision+1
+      WHERE id=? AND origin_type='thread' AND status='open' AND (owner_type='unassigned' OR owner_id IS NULL)`,
+      ownerId,
+      now,
+      id,
+    ).changes;
+    if (!changed) return null;
+    const decision = getDecision(id)!;
+    appendHistory(decision, "asked", actor);
+    enqueueDelivery(decision, "question");
+    return decision;
+  });
+}
+
 const ORIGIN_SCOPE: DecisionScope = { type: "origin", id: null };
 
 /** The stored form of a choice: canonical text, or null for a free-text question. */

@@ -370,7 +370,13 @@ describe("an option click, end to end with the real store and resolver", () => {
   it("records nothing on a decision an agent owns or no one owns, whoever clicks", async () => {
     const origin = await thread();
     const byAgent = await ask(origin, "deploy", CHOICE, { ownerType: "agent", ownerId: "main" });
-    const byNobody = await ask(origin, "orfa", CHOICE, { ownerType: "unassigned" });
+    // No one owns it only as a stored row (recorded before owner-resolution gave every thread decision an owner).
+    const byNobody = askDecisionRecord(origin, {
+      key: "orfa",
+      ask: formatDecisionChoice(CHOICE),
+      choice: CHOICE,
+      ownerType: "unassigned",
+    }).decision;
     expect([byAgent.ownerType, byNobody.ownerType, byNobody.ownerId]).toEqual(["agent", "unassigned", null]);
     for (const decision of [byAgent, byNobody]) {
       for (const user of ["UOWNERA1", "UAGENT01"]) {

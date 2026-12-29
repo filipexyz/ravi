@@ -1,3 +1,4 @@
+import { requireThreadDecisionOwner, type DecisionOwnerDeps } from "./owner-resolution.js";
 import { runThreadMutation } from "../threads/schema-fence.js";
 import { buildSessionRelayTurnOrigin } from "../runtime/turn-origin.js";
 import { CliExpectedError } from "../cli/expected-error.js";
@@ -17,8 +18,6 @@ import {
 } from "../router/router-db.js";
 import { acknowledgeHandoffsForDecision, type Handoff, openHandoff } from "../handoffs/store.js";
 import { publishHandoffEvent, publishOpenedHandoff } from "../handoffs/events.js";
-import { findContactsByTag } from "../contacts.js";
-import { OWNER_CONTACT_TAG } from "../knowledge/owner.js";
 import {
   getSlackThreadLifecycle,
   findSlackThreadLifecycleByChildSession,
@@ -250,16 +249,23 @@ export async function askDecision(
   input: DecisionAsk,
   /** Runs in the same write, after the question is recorded: what it throws rolls the question back. */
   inSameWrite?: (decision: Decision) => void,
+  ownerDeps: DecisionOwnerDeps = {},
 ) {
   // A task keeps its own decision projection; structured choices are a thread question's (card v2) for now.
   if (origin.type === "task" && input.choice)
     throw new DecisionError("DECISION_INVALID_ASK", "A task decision takes no structured choice in this version.", {
       exitCode: 2,
     });
+  // A thread decision always has a human owner: one asked without (no --owner, or `unassigned`) is given the
+  // caller when they own the installation, else its single owner, or refused (`requireThreadDecisionOwner`).
+  const owned =
+    origin.type === "thread" && (input.ownerType === undefined || input.ownerType === "unassigned" || !input.ownerId)
+      ? { ...input, ...requireThreadDecisionOwner(ownerDeps) }
+      : input;
   const result = decisionWrite(() => {
     validateDecisionMutation(origin, "ask");
-    if (origin.type === "task") return decideTask(origin.id, { ...input, ...actor() });
-    const recorded = askDecisionRecord(origin, { ...input, ...actor() });
+    if (origin.type === "task") return decideTask(origin.id, { ...owned, ...actor() });
+    const recorded = askDecisionRecord(origin, { ...owned, ...actor() });
     inSameWrite?.(recorded.decision);
     return recorded;
   });
@@ -1081,7 +1087,9 @@ export async function askDecisionForWait(
   ref: string | null | undefined,
   question: string,
   deps: {
+    /** Test seam for the owner set; the caller preference is then off. Default: the permission source. */
     ownerContactIds?: () => string[];
+    ownerDeps?: DecisionOwnerDeps;
     choice?: DecisionChoice | null;
     /** Runs in the write that records the question (see `recordDecisionWait`). */
     inSameWrite?: (decision: Decision) => void;
@@ -1091,9 +1099,6 @@ export async function askDecisionForWait(
   // Checked again here, at the write: a decision answered or asked between the report's check and this call is
   // refused, and the report keeps its wait without a decision (`decisionError`).
   const { key, decisionId } = resolveDecisionWaitRef(childSessionKey, ref, origin);
-  const owners = [...new Set((deps.ownerContactIds ?? defaultOwnerContactIds)())];
-  const owner =
-    owners.length === 1 ? { ownerType: "human" as const, ownerId: owners[0]! } : { ownerType: "unassigned" as const };
   const { decision } = await askDecision(
     origin,
     {
@@ -1102,9 +1107,11 @@ export async function askDecisionForWait(
       ask: question,
       choice: ownerConfirmsEveryOption(deps.choice ?? null),
       blocks: true,
-      ...owner,
+      ownerType: "unassigned",
+      ownerId: null,
     },
     deps.inSameWrite,
+    deps.ownerDeps ?? ownerDepsFromContactIds(deps.ownerContactIds),
   );
   return decision;
 }
@@ -1131,7 +1138,11 @@ export async function askDecisionForSettledWait(
   childSessionKey: string,
   ref: string | null | undefined,
   settled: { text: string; choice: DecisionChoice | null },
-  deps: { ownerContactIds?: () => string[]; inSameWrite?: (decision: Decision) => void } = {},
+  deps: {
+    ownerContactIds?: () => string[];
+    ownerDeps?: DecisionOwnerDeps;
+    inSameWrite?: (decision: Decision) => void;
+  } = {},
 ): Promise<Decision> {
   return askDecisionForWait(childSessionKey, ref, settled.text, { ...deps, choice: settled.choice });
 }
@@ -1161,7 +1172,7 @@ export class DecisionWaitNotRecorded extends Error {
 export async function recordDecisionWait(
   wait: Omit<Parameters<typeof openHandoff>[0], "decisionId">,
   settled: { text: string; choice: DecisionChoice | null },
-  deps: { ownerContactIds?: () => string[] } = {},
+  deps: { ownerContactIds?: () => string[]; ownerDeps?: DecisionOwnerDeps } = {},
 ): Promise<Handoff> {
   let opened: ReturnType<typeof openHandoff> | null = null;
   let waitStarted = false;
@@ -1182,6 +1193,16 @@ export async function recordDecisionWait(
   return publishOpenedHandoff(opened, wait.now);
 }
 
-function defaultOwnerContactIds(): string[] {
-  return findContactsByTag(OWNER_CONTACT_TAG).map((contact) => contact.id);
+/** The old test seam (a list of owner contacts) as owner deps: an empty list is "no owner", and no caller preference. */
+function ownerDepsFromContactIds(ids: (() => string[]) | undefined): DecisionOwnerDeps {
+  if (!ids) return {};
+  return {
+    ownerPresence: () => {
+      const owners = [...new Set(ids())];
+      return owners.length
+        ? { kind: "owner", ownerContactIds: owners, blockedOwnerCount: 0 }
+        : { kind: "no_owner", blockedOwnerCount: 0 };
+    },
+    callerContactId: () => null,
+  };
 }

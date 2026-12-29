@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
+import { seedDecisionOwner } from "../../test/decision-owner.js";
 import { runWithContext } from "../context.js";
 import { ContractError } from "../agent-contract.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
@@ -18,6 +19,7 @@ afterAll(() => mock.restore());
 let state: string | null = null;
 beforeEach(async () => {
   state = await createIsolatedRaviState("ravi-decision-cli-");
+  seedDecisionOwner();
 });
 afterEach(async () => {
   await cleanupIsolatedRaviState(state);

@@ -1,4 +1,5 @@
 import { buildChannelTextOutboundJob, buildChannelChatActionJob } from "../channels/outbound-stream.js";
+import { seedDecisionOwner } from "../test/decision-owner.js";
 import {
   getChannelOutboundPublishJob,
   saveChannelOutboundPublishJob,
@@ -65,6 +66,7 @@ import type { DecisionOrigin } from "./types.js";
 let state: string | null = null;
 beforeEach(async () => {
   state = await createIsolatedRaviState("ravi-generic-decisions-");
+  seedDecisionOwner();
 });
 afterEach(async () => {
   await cleanupIsolatedRaviState(state);
@@ -926,13 +928,17 @@ describe("human questions have a private handoff and no public notice", () => {
     ownerType: "human" | "agent" | "unassigned",
     text = `Pergunta ${key}?`,
   ) =>
-    runWithContext(caller(origin.sessionKey!), () =>
-      askDecision(origin, {
-        key,
-        ask: text,
-        ownerType,
-        ownerId: ownerType === "human" ? "contact-fixture" : ownerType === "agent" ? "agent-fixture" : undefined,
-      }),
+    runWithContext(caller(origin.sessionKey!), async () =>
+      // A decision with no owner is only ever a stored row now (asked before owner-resolution, or migrated):
+      // the service gives every thread decision a human owner, so the row is written as the store wrote it.
+      ownerType === "unassigned"
+        ? askDecisionRecord(origin, { key, ask: text, ownerType: "unassigned" })
+        : askDecision(origin, {
+            key,
+            ask: text,
+            ownerType,
+            ownerId: ownerType === "human" ? "contact-fixture" : "agent-fixture",
+          }),
     );
 
   it("suppresses a durable human notice and missing provenance before initial publication", async () => {
