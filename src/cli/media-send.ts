@@ -24,6 +24,7 @@ import {
 import { isOmniCliAuthFailure, MediaSendAuthError } from "./media-send-auth.js";
 import { NativeMediaSendError } from "./media-send-native-error.js";
 import { omniChildPath, omniNotFoundMessage, resolveOmniExecutable } from "./omni-executable.js";
+import { assertMediaTargetIsTurnChat } from "./media-send-turn-chat.js";
 
 const MIME_MAP: Record<string, string> = {
   ".jpg": "image/jpeg",
@@ -190,6 +191,8 @@ export async function sendMediaWithOmniCli(
   target: ResolvedMediaSendTarget;
   delivery: MediaSendExecution;
 }> {
+  // A person's turn keeps its files in its own chat: checked before the file is read, routed or staged.
+  assertMediaTargetIsTurnChat(args.target ?? {});
   const absPath = resolve(args.filePath);
   if (!existsSync(absPath)) {
     throw new Error(`File not found: ${absPath}`);
@@ -369,6 +372,7 @@ export async function sendStickerThroughNativeChannel(
   input: NativeStickerSendInput,
   dependencies: MediaSendDependencies = {},
 ) {
+  assertMediaTargetIsTurnChat(input.target);
   const route = (dependencies.routeMedia ?? routeOutboundMedia)(input.target.accountId, {
     ...(input.target.channel ? { channel: input.target.channel } : {}),
   });

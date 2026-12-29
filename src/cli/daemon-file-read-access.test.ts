@@ -30,11 +30,17 @@ import { runWithContext, type ToolContext } from "./context.js";
 
 const SESSION = "agent:support:held";
 
+// The chat the turn is in: the sends below name it explicitly, so the turn-chat rule of `media send` lets them through
+// and the file authority is what decides (synthetic ids).
+const TURN_CHAT = { channel: "whatsapp", accountId: "acct", chatId: "5511999999999@s.whatsapp.net" };
+
 function context(cwd: string, sessionKey: string | undefined, ...capabilities: string[]): ToolContext {
   return {
     agentId: "support",
     cwd,
+    source: TURN_CHAT,
     context: {
+      source: TURN_CHAT,
       contextId: "ctx_support",
       contextKey: "rctx_support",
       kind: "turn-runtime",
@@ -135,6 +141,31 @@ describe("daemon-side file reads follow the caller's file authority", () => {
       runWithContext(heldReader(), () => send(`~/${outside.split("/").pop()}/contrato.pdf`)),
     );
     expect(home.code).toBe("PERMISSION_DENIED");
+  });
+
+  it("refuses, through the command, a held reader's send to another chat with the policy code and no plan", async () => {
+    // Same file and same person as the case below; only the target differs. The ordinary dry-run of the case below is
+    // WRITE_REQUIRES_EXECUTE with a plan; this one stops earlier, with the turn-chat code and no plan.
+    const error = (await failure(() =>
+      runWithContext(heldReader(), () =>
+        new MediaCommands().send(
+          inside,
+          undefined,
+          undefined,
+          "OTHER-CHAT@s.whatsapp.net",
+          "acct",
+          undefined,
+          false,
+          true,
+          false,
+        ),
+      ),
+    )) as { code?: string; exitCode?: number; details?: Record<string, unknown> };
+    expect(error.code).toBe("MEDIA_TARGET_NOT_TURN_CHAT");
+    expect(error.code).not.toBe("WRITE_REQUIRES_EXECUTE");
+    expect(error.exitCode).toBe(3);
+    expect(error.details).toEqual({ field: "to" });
+    expect(error.details).not.toHaveProperty("plan");
   });
 
   it("lets a held reader send a file of its own workspace (reaches the write brake)", async () => {

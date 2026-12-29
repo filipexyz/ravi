@@ -38,6 +38,9 @@
    channel/account and target-presence flags, then re-run the same command
    adding `--execute`. The plan intentionally omits the full path, caption and
    personal target IDs.
+   If `error.code` is `MEDIA_TARGET_NOT_TURN_CHAT`, there is no plan and
+   `--execute` does not help: the turn is held to its own chat. Send without a
+   target (it goes to the turn's chat), or ask the operator.
 7. If a send executed without `--execute`, the brake regressed: check that
    `contractDryRun` still runs before `sendMediaWithOmniCli` in
    `src/cli/commands/media.ts`.
@@ -45,7 +48,7 @@
 ## Validation
 
 ```bash
-bun test src/cli/commands/media-json.test.ts src/cli/media-send.test.ts src/cli/media-send-auth.test.ts src/cli/media-send-access.test.ts src/cli/remote-gateway.test.ts src/omni-config.test.ts
+bun test src/cli/commands/media-json.test.ts src/cli/media-send.test.ts src/cli/media-send-auth.test.ts src/cli/media-send-access.test.ts src/cli/remote-gateway.test.ts src/omni-config.test.ts src/cli/media-send-turn-chat.test.ts src/cli/commands/stickers.test.ts src/permissions/source/media-target-hold.test.ts
 ```
 
 Live checks (dry-run first — the brake protects you):
