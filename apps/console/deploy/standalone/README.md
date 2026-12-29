@@ -253,7 +253,9 @@ ravi pages chat set <site> --project <project> --ravi-agent <installationId>/mai
 
 `ravi agents directory --json` shows the installation id of this machine next to `main`. The daemon looks for new requests
 every 30 seconds while an agent takes them, so an answer can take up to that long plus the agent's turn. The
-conversation waits five minutes; a later answer is posted in it as a new message.
+conversation waits five minutes; a later answer is posted in it as a new message. A daemon that started before its
+`ravi login` waits a full pin interval (five minutes by default) before it first looks, so run
+`ravi daemon restart -m "logged in"` after the first login.
 
 A site without an agent gets a notice instead of an answer. Only a member of the organization gets an answer; a guest
 of a site gets a refusal and no request is sent.

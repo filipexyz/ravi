@@ -415,8 +415,6 @@ jobs:
           # With no model credential the agent's turn cannot finish; a one-minute request limit (default ten) makes the daemon
           # report that failure while the conversation still waits for it.
           printf 'RAVI_LIBRARY_REQUEST_TIMEOUT_MS=60000\n' >>"$HOME/.ravi/.env"
-          daemon_ravi daemon restart -m "e2e: library request limit"
-          bash apps/console/deploy/standalone/e2e/daemon.sh --wait "$RAVI_RELEASE"
           login_out="$(mktemp "$RUNNER_TEMP/ravi-daemon-login.XXXXXX")"
           trap 'rm -f "$login_out"' EXIT
           daemon_ravi login --console "$console" --no-open >"$login_out" 2>&1 &
@@ -433,6 +431,10 @@ jobs:
             STORAGE_STATE="$RUNNER_TEMP/owner-session.json" node flows.mjs approve)
           wait "$login_pid"
           daemon_ravi agents requests main on --execute --json | tee "$RUNNER_TEMP/evidence/agents-requests.json"
+          # Restart after the login, as the README says: a daemon that started without a login waits a full pin interval
+          # (five minutes) before its next pull, and the conversation only waits five. The restart also reads the limit above.
+          daemon_ravi daemon restart -m "e2e: daemon logged in, library request limit"
+          bash apps/console/deploy/standalone/e2e/daemon.sh --wait "$RAVI_RELEASE"
           installation=""
           for _ in $(seq 1 24); do
             daemon_ravi agents directory --json >"$RUNNER_TEMP/evidence/agents-directory.json" || true
