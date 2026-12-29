@@ -453,8 +453,9 @@ describe("app inside the held turn's writable workspace (#1089 B2)", () => {
     const elsewhere = mkdtempSync(join(tmpdir(), "ravi-daemon-cwd-"));
     process.chdir(elsewhere);
     try {
-      const run = runWithContext({ agentId: "held-app", context, cwd: dir, suppressCliOutput: true }, () =>
-        new AppsCommands().run("sample", "read", [], true),
+      const run = runWithContext(
+        { agentId: "held-app", context, cwd: dir, suppressCliOutput: true, transport: "tool" },
+        () => new AppsCommands().run("sample", "read", [], true),
       );
       await expect(run).rejects.toMatchObject({ code: "APP_IN_HELD_WORKSPACE" });
     } finally {

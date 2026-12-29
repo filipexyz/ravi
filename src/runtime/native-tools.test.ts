@@ -420,6 +420,8 @@ describe("a contact turn without shell sends a file and publishes a Page through
       agentId,
       sessionKey: `agent:${agentId}:main`,
       sessionName: `${agentId}-main`,
+      // The turn's origin as the runtime records it on the context: a person's media goes only to this chat (#1603).
+      source: TURN_SOURCE,
       metadata: { actorBreakGlassWithheld: ["execute:executable:*"] },
       capabilities: [
         cap("use", "tool", "Read"),
