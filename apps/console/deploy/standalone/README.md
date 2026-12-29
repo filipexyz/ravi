@@ -729,7 +729,7 @@ without spending retries on the queued reports. To turn it on, add `RAVI_BUG_TRI
 ```
 python3 -m unittest discover -s deploy/standalone -p 'test_*.py'
 node --test deploy/standalone/scheduler.check.mjs deploy/standalone/e2e/daemon-state.check.mjs
-shellcheck -x deploy/standalone/install.sh deploy/standalone/bundle.sh deploy/standalone/renew-tls.sh deploy/standalone/backup.sh deploy/standalone/upgrade.sh deploy/standalone/e2e/backup.sh deploy/standalone/e2e/upgrade.sh deploy/standalone/e2e/ravi-release.sh deploy/standalone/e2e/daemon.sh
+shellcheck -x deploy/standalone/install.sh deploy/standalone/bundle.sh deploy/standalone/renew-tls.sh deploy/standalone/backup.sh deploy/standalone/upgrade.sh deploy/standalone/e2e/backup.sh deploy/standalone/e2e/upgrade.sh deploy/standalone/e2e/ravi-release.sh deploy/standalone/e2e/daemon.sh deploy/standalone/e2e/daemon-offline.sh
 ```
 
 `.github/workflows/standalone-e2e.yml` runs them, and the installer with Pages on a clean runner. `ci.yml` calls it, and
@@ -750,7 +750,11 @@ daemon are exactly that release, with a verified identity, matching the CLI and 
 one `ravi`, online; that NATS listens on `127.0.0.1:4222` only; that the daemon received `NODE_EXTRA_CA_CERTS` pointing at
 the private CA; and, after the restart, that the unit is active with the PM2 daemon as its main process. It does not reboot
 the runner, does not check that the daemon trusts the CA in a TLS call, and configures no model credential, so no agent
-answers a turn. What it proves is the installer and these scripts with that pinned release: a change to the release
+answers a turn. `e2e/daemon-offline.sh` then cuts the daemon off from the internet for the rest of the run: a rule in the
+host's OUTPUT chain drops what any process of the `pm2-<user>` unit's cgroup sends out of the external interface. A probe
+started under the same PM2, checked to run in that cgroup, reaches an outside address before the rule and is blocked after
+it, while a probe from the job's shell still reaches it. The daemon stays ready, and after `pm2 restart ravi` a new daemon
+process becomes ready with no way out. It does not cover DNS from the daemon or anything a turn with a model would need. What it proves is the installer and these scripts with that pinned release: a change to the release
 tools or to PM2 handling in `src/` is not proven by it.
 
 ## Limits
