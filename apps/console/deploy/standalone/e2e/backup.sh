@@ -390,13 +390,19 @@ part_swap() {
     sleep 0.1
   done
   grep -q '^==> stopping the services' "$SCRATCH/swap.txt" || die "the backup never stopped the services"
-  # The owner of the parent puts a directory of its own in place of the one that was checked.
+  # The owner of the parent puts a directory of its own in place of the one that was checked, with files of its own
+  # under the names of the temporaries, open to it.
   # shellcheck disable=SC2016 # "$1" belongs to the inner shell.
-  runuser -u nobody -- sh -c 'mv "$1/out" "$1/checked" && mkdir "$1/out"' sh "$parent" || die "nobody could not rename the directory"
+  runuser -u nobody -- sh -c 'mv "$1/out" "$1/checked" && mkdir "$1/out" && for f in "$1"/checked/.ravi-standalone-backup*; do : >"$1/out/${f##*/}" && chmod 666 "$1/out/${f##*/}"; done' sh "$parent" \
+    || die "nobody could not swap the directory"
+  [ -n "$(ls -A "$parent/out")" ] || die "no temporary was planted"
   wait "$pid" || { cat "$SCRATCH/swap.txt"; die "the backup failed"; }
   [ -f "$parent/checked/archive.tar.gz" ] || die "the archive is not in the directory that was checked"
+  # Root's own file: never one another user planted and keeps open.
+  [ "$(stat -c '%u %a' "$parent/checked/archive.tar.gz")" = "0 600" ] || die "the archive is not root's own 0600 file"
   (cd "$parent/checked" && sha256sum -c archive.tar.gz.sha256) || die "the archive does not match its .sha256"
-  [ -z "$(ls -A "$parent/out")" ] || { ls -la "$parent/out"; die "root wrote into the directory another user put in its place"; }
+  [ -z "$(find "$parent/out" -mindepth 1 \( ! -type f -o -size +0 -o -name 'archive.tar.gz*' \))" ] \
+    || { ls -la "$parent/out"; die "root wrote into the directory another user put in its place"; }
   echo "as expected: the archive landed in the directory that was checked"
   rm -rf "$parent"
   services_run || die "the services do not all run after the backup"
