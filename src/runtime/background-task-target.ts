@@ -15,7 +15,7 @@ const receiptLifetime = 86_400_000;
 const reconciliationDelay = 60_000;
 
 type Owner = Pick<SessionEntry, "sessionKey" | "agentId" | "createdAt">;
-type Binding = { owner: Owner; recipient: Owner; thread?: string };
+type Binding = { turnAuthority: "unrestricted"; owner: Owner; recipient: Owner; thread?: string };
 
 // Only the local restart snapshot can carry this proof. It contains no notice text.
 export type NativeWakeProof = { id: string; binding: Binding; manual?: { item: string; key: string } };
@@ -31,6 +31,8 @@ function liveName(expected: Owner) {
 }
 
 function resolve(binding: Binding) {
+  // Receipts and admitted snapshots from before the origin gate carry no proof.
+  if (binding.turnAuthority !== "unrestricted") return;
   const owner = liveName(binding.owner);
   if (!owner) return;
   if (binding.thread === undefined) return owner;
@@ -45,11 +47,12 @@ function resolve(binding: Binding) {
 }
 
 function capture(owner: Owner, name: string, target: string): Binding | undefined {
-  if (target === name) return { owner, recipient: owner };
+  if (target === name) return { turnAuthority: "unrestricted", owner, recipient: owner };
   const link = findOpenThreadIdentity(owner.sessionKey);
   if (!link || link.childSessionKey !== owner.sessionKey || link.parentSessionKey === owner.sessionKey) return;
   const parent = getUnexpiredSession(link.parentSessionKey);
-  if (parent?.name === target) return { owner, recipient: identity(parent), thread: link.requestId };
+  if (parent?.name === target)
+    return { turnAuthority: "unrestricted", owner, recipient: identity(parent), thread: link.requestId };
 }
 
 // The subject can be reassigned while a publish is in flight. Keep even the
@@ -75,7 +78,12 @@ export function boundTaskPublisher(
   let frozen: { binding: Binding; target: string; id: string } | undefined;
   return async (target, payload, options) => {
     const meta = payload._backgroundTask as RuntimeLaunchPrompt["_backgroundTask"];
-    if (meta?.originSessionKey && !meta.originRestartEpoch) {
+    if (meta?.originTurnAuthority !== "unrestricted" || meta.originUnresolved)
+      throw Object.assign(new Error("Native task has no authority for an autonomous turn"), {
+        mayHaveRun: false,
+        retryable: false,
+      });
+    if (meta.originSessionKey && !meta.originRestartEpoch) {
       const current = getUnexpiredSession(owner.sessionKey);
       if (
         meta.originSessionKey !== owner.sessionKey ||

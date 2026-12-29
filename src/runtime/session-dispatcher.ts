@@ -22,7 +22,7 @@ import {
   buildBackgroundTaskLostPrompt,
   decideIdleEviction,
   deliverBackgroundWake,
-  groupNativeTasksByOrigin,
+  expiredNativeTaskGroups,
   hasProcessBoundBackgroundWork,
   nativeTaskWakeMeta,
   resolveRuntimeBackgroundTaskTtlMs,
@@ -1447,6 +1447,7 @@ export class RuntimeSessionDispatcher {
             originSessionKey: sessionKey,
             originAgentId: ownerAgent,
             originRestartEpoch: restart.restartEpoch,
+            originTurnAuthority: group[0]!.turnAuthority,
             ...(runId !== undefined ? { originAutomationRunId: runId } : {}),
             ...(group[0]!.originUnresolved ? { originUnresolved: true as const } : {}),
           },
@@ -6049,7 +6050,7 @@ export class RuntimeSessionDispatcher {
         markRuntimeLiveIdle(sessionName, "idle evicted");
         idleEvicted.push(sessionName);
         // One wake per origin execution: each is admitted, or fenced, on its own origin (B2 of #1500).
-        for (const group of groupNativeTasksByOrigin(decision.lostNativeTasks))
+        for (const group of expiredNativeTaskGroups(decision.lostNativeTasks, sessionName, session.backgroundTaskOwner))
           this.reportLostBackgroundTasks(
             session,
             sessionName,

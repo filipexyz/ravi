@@ -28,6 +28,7 @@
 import { runAtKey } from "../automation/run-admission.js";
 import { dbListPendingJobIdsForSession } from "../jobs/store.js";
 import { publishSessionPrompt } from "../omni/session-stream.js";
+import { recordRuntimeTraceEvent } from "../session-trace/runtime-trace.js";
 import { logger } from "../utils/logger.js";
 
 const log = logger.child("runtime:background-work");
@@ -60,6 +61,7 @@ export interface NativeTaskOrigin {
   /** Execução de automação na chave quando a task nasceu; `null` prova que não havia nenhuma. */
   automationRunId: string | null;
   capturedAt: "start";
+  turnAuthority: import("../permissions/source/hold.js").NativeTaskTurnAuthority;
   /**
    * A leitura da execução falhou: a origem não é conhecida e o desfecho é recusado, nunca tratado como
    * registro anterior a esta regra.
@@ -96,7 +98,7 @@ export function nativeTaskOwnerOf(
  */
 export function resolveNativeTaskOrigin(
   owner: NativeTaskOwner,
-  capturedAt: NativeTaskOrigin["capturedAt"],
+  turnAuthority: NativeTaskOrigin["turnAuthority"],
   readRun: (key: string) => { id: string } | null = runAtKey,
 ): NativeTaskOrigin {
   let automationRunId: string | null = null;
@@ -115,9 +117,14 @@ export function resolveNativeTaskOrigin(
       ? { executorAgentId: owner.executorAgentId }
       : {}),
     automationRunId,
-    capturedAt,
+    capturedAt: "start",
+    turnAuthority,
     ...(unresolved ? { unresolved: true as const } : {}),
   };
+}
+
+export function allowsNativeWake(origin: NativeTaskOrigin | undefined): boolean {
+  return origin?.turnAuthority === "unrestricted" && !origin.unresolved;
 }
 
 /** Task aberta pelo provider (Bash/Agent em background) que ainda não reportou conclusão. */
@@ -160,6 +167,7 @@ export interface BackgroundWakeMeta {
   originSessionKey?: string;
   originAgentId?: string;
   originRestartEpoch?: string;
+  originTurnAuthority?: NativeTaskOrigin["turnAuthority"];
   /**
    * Automation execution of the tasks' origin, fixed when they started. `null` proves there was none. The
    * consumer checks it against the run at `originSessionKey`, separately from the destination's own run.
@@ -293,16 +301,46 @@ export function buildBackgroundTaskLostPrompt(input: { tasks: NativeBackgroundTa
 
 function originGroupKey(origin: NativeTaskOrigin | undefined): string {
   if (!origin) return "none";
-  return JSON.stringify([origin.sessionKey, origin.ownerAgentId, origin.automationRunId, origin.unresolved === true]);
+  return JSON.stringify([
+    origin.turnAuthority,
+    origin.sessionKey,
+    origin.ownerAgentId,
+    origin.automationRunId,
+    origin.unresolved === true,
+  ]);
 }
 
 /**
  * Tasks of different executions never share a wake: each group is admitted, or fenced, on its own origin.
  * Order of first appearance is kept.
  */
-export function groupNativeTasksByOrigin(tasks: NativeBackgroundTask[]): NativeBackgroundTask[][] {
+export function expiredNativeTaskGroups(
+  tasks: NativeBackgroundTask[],
+  sessionName: string,
+  owner: { sessionKey: string; agentId: string; createdAt: number } | undefined,
+): NativeBackgroundTask[][] {
   const groups = new Map<string, NativeBackgroundTask[]>();
   for (const task of tasks) {
+    // Both idle reclaimers use these groups. Never mix held task text into a sibling's notice.
+    if (!allowsNativeWake(task.origin)) {
+      if (owner)
+        recordRuntimeTraceEvent({
+          sessionKey: owner.sessionKey,
+          sessionName,
+          agentId: owner.agentId,
+          eventType: "background_task.lost",
+          eventGroup: "session",
+          status: "lost",
+          payloadJson: {
+            taskId: task.taskId,
+            runId: task.runId,
+            sessionCreatedAt: owner.createdAt,
+            reason: BACKGROUND_TASK_LOST_REASON,
+            notice: "A observação da tarefa expirou. Sem retomada automática.",
+          },
+        });
+      continue;
+    }
     const key = originGroupKey(task.origin);
     const list = groups.get(key) ?? [];
     list.push(task);
@@ -311,7 +349,7 @@ export function groupNativeTasksByOrigin(tasks: NativeBackgroundTask[]): NativeB
   return [...groups.values()];
 }
 
-/** Wake metadata for tasks of one origin group (see `groupNativeTasksByOrigin`). */
+/** Wake metadata for tasks of one origin group (see `expiredNativeTaskGroups`). */
 export function nativeTaskWakeMeta(
   kind: BackgroundWakeMeta["kind"],
   tasks: NativeBackgroundTask[],
@@ -324,6 +362,7 @@ export function nativeTaskWakeMeta(
     taskIds: tasks.map((task) => task.taskId),
     ...(origin
       ? {
+          originTurnAuthority: origin.turnAuthority,
           originSessionKey: origin.sessionKey,
           originAgentId: origin.ownerAgentId,
           originAutomationRunId: origin.automationRunId,

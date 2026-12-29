@@ -67,6 +67,17 @@ export const RAVI_TURN_HELD_BELOW_AGENT_ENV = "RAVI_TURN_HELD_BELOW_AGENT";
  */
 export const RAVI_TURN_OWNER_AUTHORITY_ENV = "RAVI_TURN_OWNER_AUTHORITY";
 
+export type NativeTaskTurnAuthority = "restricted" | "unrestricted" | "unknown";
+
+/** A native outcome has no caller to narrow a later model turn. Snapshot only the
+ * decision, never the person's identity, capabilities or context credential. */
+export function nativeTaskTurnAuthority(context: ActorLimitContextLike | null | undefined): NativeTaskTurnAuthority {
+  if (holdCauseOfContext(context)) return "restricted";
+  const actor = context?.metadata?.actorResolution;
+  if ((actor !== "resolved" && actor !== "not_applicable") || !context?.capabilities?.length) return "unknown";
+  return "unrestricted";
+}
+
 /** A person held below the agent's break-glass, or a relay held below the agent. */
 export function isTurnHeldBelowAgent(context: ActorLimitContextLike | null | undefined): boolean {
   if (!context) return false;

@@ -17,6 +17,13 @@ function harness(sessionName = "thread") {
   let current = true;
   let active = true;
   const monitor = watchNativeTasks({
+    origin: () => ({
+      sessionKey: "key-" + sessionName,
+      ownerAgentId: "main",
+      automationRunId: null,
+      capturedAt: "start",
+      turnAuthority: "unrestricted",
+    }),
     holder,
     sessionName,
     sessionKey: "key-" + sessionName,

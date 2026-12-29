@@ -602,6 +602,13 @@ describe("createClaudeRuntimeProvider", () => {
     const lifecycle: string[] = [];
     const wakes: string[] = [];
     const watch = watchNativeTasks({
+      origin: () => ({
+        sessionKey: "child-key",
+        ownerAgentId: "main",
+        automationRunId: null,
+        capturedAt: "start",
+        turnAuthority: "unrestricted",
+      }),
       holder: {},
       sessionName: "child",
       sessionKey: "child-key",
@@ -986,6 +993,13 @@ describe("createClaudeRuntimeProvider", () => {
       const wakes: string[] = [];
       let deadline!: () => void;
       const watch = watchNativeTasks({
+        origin: () => ({
+          sessionKey: "child",
+          ownerAgentId: "main",
+          automationRunId: null,
+          capturedAt: "start",
+          turnAuthority: "unrestricted",
+        }),
         holder: {},
         sessionName: "child",
         sessionKey: "child",
@@ -1175,6 +1189,13 @@ describe("createClaudeRuntimeProvider", () => {
     const tail = heldFrame();
     const wakes: string[] = [];
     const watch = watchNativeTasks({
+      origin: () => ({
+        sessionKey: "child",
+        ownerAgentId: "main",
+        automationRunId: null,
+        capturedAt: "start",
+        turnAuthority: "unrestricted",
+      }),
       holder: {},
       sessionName: "child",
       sessionKey: "child",

@@ -54,6 +54,7 @@ function task(
       taskId,
       runId,
       sessionCreatedAt: getSession(key)?.createdAt,
+      origin: { turnAuthority: "unrestricted" },
       toolUseId: `tool-${taskId}`,
       description,
       turnActive: false,
@@ -144,6 +145,62 @@ describe("background tasks lost in a daemon restart", () => {
     },
   );
 
+  it("B8 never revives a held, missing or malformed registration through a report", async () => {
+    for (const [taskId, turnAuthority] of [
+      ["held", "restricted"],
+      ["legacy", undefined],
+      ["bad", true],
+      ["good", "unrestricted"],
+    ] as const) {
+      // An earlier eligible start must not rescue its restricted replacement.
+      task("background_task.started", taskId, bootStartedAt - 200);
+      recordSessionEvent({
+        sessionKey,
+        sessionName,
+        agentId: "main",
+        eventType: "background_task.started",
+        eventGroup: "session",
+        timestamp: bootStartedAt - 100,
+        payloadJson: {
+          taskId,
+          sessionCreatedAt: getSession(sessionKey)!.createdAt,
+          ownerAgentId: "main",
+          automationRunId: null,
+          origin: { turnAuthority },
+        },
+      });
+    }
+    const deps = createStoreLostBackgroundTaskDeps(publish);
+    reportRestartTasks(deps, bootStartedAt, sessionKey, "main", "b8", sessionName, new Set());
+    const returned = takeRestartTaskReport({
+      sessionKey,
+      sessionName,
+      agentId: "main",
+      restartEpoch: "b8",
+      at: bootStartedAt,
+    });
+    expect(returned.map((item) => item.taskId)).toEqual(["good"]);
+  });
+
+  it("B8 requires proof before writing a receipt and when restoring it", async () => {
+    const owner = getSession(sessionKey)!;
+    const send = boundTaskPublisher(owner, sessionName, publish);
+    const meta = { kind: "native_task_finished", taskIds: ["b8"] };
+    for (const originTurnAuthority of [undefined, "restricted", "unknown", true]) {
+      await expect(send(sessionName, { _backgroundTask: { ...meta, originTurnAuthority } })).rejects.toMatchObject({
+        retryable: false,
+        mayHaveRun: false,
+      });
+    }
+    expect(publish).not.toHaveBeenCalled();
+    expect(getDb().query("SELECT id FROM native_task_wakes").all()).toHaveLength(0);
+    await send(sessionName, { _backgroundTask: { ...meta, originTurnAuthority: "unrestricted" } });
+    const id = publish.mock.calls[0]![1]._nativeWakeId;
+    expect(readNativeWake(id)).toBeDefined();
+    getDb().query("UPDATE native_task_wakes SET binding=json_remove(binding,'$.turnAuthority') WHERE id=?").run(id);
+    expect(readNativeWake(id)).toBeUndefined();
+  });
+
   it("wakes the session once for a task the previous process left open", async () => {
     task("background_task.started", "bjl2volve", bootStartedAt - 6 * 60_000);
     const outcome = await recover();
@@ -219,29 +276,36 @@ describe("background tasks lost in a daemon restart", () => {
       bootStartedAt,
     );
     const send = boundTaskPublisher(getSession(sessionKey)!, sessionName, publish);
-    await send("parent", { prompt: "deadline", _backgroundTask: { kind: "native_task_overdue", taskIds: ["one"] } });
+    const payload = {
+      prompt: "deadline",
+      _backgroundTask: { originTurnAuthority: "unrestricted", kind: "native_task_overdue", taskIds: ["one"] },
+    };
+    await send("parent", payload);
     const queued = publish.mock.calls[0]![1];
     expect(nativeWakeDestination(queued)).toBe("parent");
     expect(publish.mock.calls[0]![0]).toBe("parent");
     runThreadMutation(getDb(), "UPDATE slack_thread_lifecycle SET status = 'closed' WHERE request_id = 'task-parent'");
     expect(nativeWakeDestination(queued)).toBeUndefined();
-    await expect(send("parent", {})).rejects.toThrow("destination changed");
+    await expect(send("parent", payload)).rejects.toThrow("destination changed");
     expect(publish).toHaveBeenCalledTimes(1);
   });
 
   it("checks the destination at delivery and never forwards to an unrelated parent or owner", async () => {
     const send = boundTaskPublisher(getSession(sessionKey)!, sessionName, publish);
-    await send(sessionName, {});
-    await expect(send("unrelated", {})).rejects.toThrow("destination changed");
+    const payload = {
+      _backgroundTask: { originTurnAuthority: "unrestricted", kind: "native_task_finished", taskIds: ["one"] },
+    };
+    await send(sessionName, payload);
+    await expect(send("unrelated", payload)).rejects.toThrow("destination changed");
     await expect(
-      boundTaskPublisher({ ...getSession(sessionKey)!, agentId: "other" }, sessionName, publish)(sessionName, {}),
+      boundTaskPublisher({ ...getSession(sessionKey)!, agentId: "other" }, sessionName, publish)(sessionName, payload),
     ).rejects.toThrow("destination changed");
     await expect(
       boundTaskPublisher(
         { ...getSession(sessionKey)!, sessionKey: "other-key" },
         sessionName,
         publish,
-      )(sessionName, {}),
+      )(sessionName, payload),
     ).rejects.toThrow("destination changed");
     expect(publish).toHaveBeenCalledTimes(1);
   });
@@ -561,7 +625,13 @@ describe("a restart task report keeps the origin of each start (B1 of 6cbe58f)",
   for (const field of ["sessionCreatedAt", "runId", "ownerAgentId"] as const) {
     it(`N3 ignores a later start with a different ${field}`, () => {
       const generation = getSession(sessionKey)!.createdAt;
-      const identity = { taskId: "shared", runId: "provider-run", ownerAgentId: "main", sessionCreatedAt: generation };
+      const identity = {
+        origin: { turnAuthority: "unrestricted" },
+        taskId: "shared",
+        runId: "provider-run",
+        ownerAgentId: "main",
+        sessionCreatedAt: generation,
+      };
       const event = (eventType: string, timestamp: number, payloadJson: Record<string, unknown>) =>
         recordSessionEvent({
           sessionKey,
@@ -614,6 +684,7 @@ describe("a restart task report keeps the origin of each start (B1 of 6cbe58f)",
           sessionCreatedAt: getSession(sessionKey)!.createdAt,
           runId: "provider-" + taskId,
           ownerAgentId: "main",
+          origin: { turnAuthority: "unrestricted" },
           ...origin,
         },
       });
@@ -648,9 +719,8 @@ describe("a restart task report keeps the origin of each start (B1 of 6cbe58f)",
       ["run-a", "run-a-id", false],
       ["free", null, false],
       ["legacy", undefined, false],
-      ["no-start", null, true],
     ]);
-    expect(count(RESTART_TASK_REPORT_RELEASED_EVENT)).toBe(4);
+    expect(count(RESTART_TASK_REPORT_RELEASED_EVENT)).toBe(3);
     // A second take of the same epoch claims nothing.
     expect(
       takeRestartTaskReport({
@@ -665,7 +735,7 @@ describe("a restart task report keeps the origin of each start (B1 of 6cbe58f)",
     expect(markRestartTaskReportDelivered({ sessionKey, restartEpoch: "origin_epoch", taskIds: ["run-a"] })).toBe(true);
     expect(returnRestartTaskReport({ sessionKey, restartEpoch: "origin_epoch", taskIds: ["free"] })).toBe(true);
     expect(returnRestartTaskReport({ sessionKey, restartEpoch: "origin_epoch", taskIds: ["run-a"] })).toBe(false);
-    expect(count(RESTART_TASK_REPORT_RELEASED_EVENT)).toBe(3);
+    expect(count(RESTART_TASK_REPORT_RELEASED_EVENT)).toBe(2);
   });
 });
 
@@ -675,6 +745,7 @@ describe("boot recovery and a session without a name (B2 of 6cbe58f)", () => {
     const meta = {
       kind: "native_task_finished",
       taskIds: ["test"],
+      originTurnAuthority: "unrestricted",
       originSessionKey: sessionKey,
       originAgentId: owner.agentId,
       originAutomationRunId: null,

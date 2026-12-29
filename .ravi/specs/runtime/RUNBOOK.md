@@ -11,6 +11,12 @@
 7. If no terminal event exists, inspect tool lifecycle, raw provider events, and adapter terminal-event normalization.
 8. If terminal event exists but the UI/channel is wrong, debug event loop, gateway, or delivery.
 
+## Missing native task notifications
+
+Check `background_task.started` for the matching session generation, task and provider run. Only `origin.turnAuthority = unrestricted` with a resolved origin permits autonomous delivery. A restricted or unverifiable start produces local status text only. Inspect the event's `notice` and boot reason `no_turn_authority`. Pre-upgrade starts and receipts without this proof cannot resume work. Never replay them as the current agent.
+
+A rename before the first publication can lose an otherwise eligible notification (N4). The stale target fails before creation of a receipt. Once a receipt exists, its binding follows the original session key, subject to ownership, generation, expiration and thread checks.
+
 ## Useful CLI
 
 ```bash

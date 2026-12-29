@@ -1,3 +1,4 @@
+import { recordUnrestrictedTaskReport } from "../test/native-task-report.js";
 import { readNativeWake as readReportReceipt } from "./background-task-target.js";
 import { resolveRuntimeSessionIdentity } from "./session-resolver.js";
 import { takeRestartTaskReport } from "./restart-background-tasks.js";
@@ -134,7 +135,6 @@ import * as sessionLauncher from "./session-launcher.js";
 import { startRuntimeSession } from "./session-launcher.js";
 import { RuntimePlanningFailure, RuntimeStartCapacityError } from "./start-admission.js";
 import { credentialHoldExpired } from "./retained-request-expiry.js";
-import { recordSessionEvent } from "../session-trace/session-trace-db.js";
 
 // Restart events name their destination agent (spec daemon/restart/crash-recovery).
 function restartWake(
@@ -635,7 +635,12 @@ describe("a session whose start finds the credential pool empty", () => {
           send,
         )("main", {
           prompt: "native result",
-          _backgroundTask: { kind: "native_task_finished", taskIds: ["one"], instanceId: "run" },
+          _backgroundTask: {
+            originTurnAuthority: "unrestricted",
+            kind: "native_task_finished",
+            taskIds: ["one"],
+            instanceId: "run",
+          },
         });
         const id = String(send.mock.calls[0]![1]._nativeWakeId);
         const prompt = readNativeWake(id)!.prompt;
@@ -1643,7 +1648,7 @@ describe("a session whose start finds the credential pool empty", () => {
       metadata: { crashRecoveryRestartResumeMode: "pending_only" },
     });
     // The receipt reported a lost task to this restart turn.
-    recordSessionEvent({
+    recordUnrestrictedTaskReport({
       sessionKey: SESSION_KEY,
       sessionName: "main",
       agentId: "main",
@@ -1738,7 +1743,7 @@ describe("a session whose start finds the credential pool empty", () => {
       },
     });
     try {
-      recordSessionEvent({
+      recordUnrestrictedTaskReport({
         sessionKey: SESSION_KEY,
         sessionName: "main",
         agentId: "main",
@@ -11510,7 +11515,7 @@ describe("recovery admission under contention", () => {
     for (const mode of ["available", "sibling"] as const) {
       it(`B25 a released credential wait keeps its deadline — offset ${offset} ms — ${mode}`, async () => {
         const { wake, epoch, id, deadline } = await publishedHold("stable", false, false, true);
-        recordSessionEvent({
+        recordUnrestrictedTaskReport({
           sessionKey: SESSION_KEY,
           sessionName: "main",
           agentId: "main",
@@ -11633,7 +11638,7 @@ describe("recovery admission under contention", () => {
     for (const offset of [0, 1, CREDENTIAL_ADMISSION_GRACE_MS + 1]) {
       it(`B25 a released credential wait that crosses its deadline before the start never runs — ${at} — offset ${offset} ms`, async () => {
         const { wake, epoch, id, deadline } = await publishedHold("stable", false, false, true);
-        recordSessionEvent({
+        recordUnrestrictedTaskReport({
           sessionKey: SESSION_KEY,
           sessionName: "main",
           agentId: "main",
@@ -11716,7 +11721,7 @@ describe("recovery admission under contention", () => {
   for (const sibling of ["owes", "ordinary", "none"] as const) {
     it(`COR-N3 a released wait expiring beside a paused input that owes its restart keeps the report — ${sibling}`, async () => {
       const epoch = "pause-sibling-epoch";
-      recordSessionEvent({
+      recordUnrestrictedTaskReport({
         sessionKey: SESSION_KEY,
         sessionName: "main",
         agentId: "main",
@@ -11930,7 +11935,7 @@ describe("recovery admission under contention", () => {
       let now = deadline - 1;
       const admittedAt = deadline - 1;
       const lost = (sessionKey: string, sessionName: string, taskId: string, restartEpoch: string) =>
-        recordSessionEvent({
+        recordUnrestrictedTaskReport({
           sessionKey,
           sessionName,
           agentId: "main",
@@ -12065,7 +12070,7 @@ describe("recovery admission under contention", () => {
       ["lost-shared", E],
       ["lost-w-only", E2],
     ] as const)
-      recordSessionEvent({
+      recordUnrestrictedTaskReport({
         sessionKey: K,
         sessionName: "main",
         agentId: "main",
@@ -12237,7 +12242,7 @@ describe("recovery admission under contention", () => {
         getOrCreateSession(K, "main", stateDir!, { name: "main" });
       }
       // The report belongs to W, even when S belonged to an earlier generation.
-      recordSessionEvent({
+      recordUnrestrictedTaskReport({
         sessionKey: K,
         sessionName: "main",
         agentId: "main",
@@ -12287,7 +12292,7 @@ describe("recovery admission under contention", () => {
         ["lost-shared", E],
         ["lost-w-only", E2],
       ] as const)
-        recordSessionEvent({
+        recordUnrestrictedTaskReport({
           sessionKey: K,
           sessionName: "main",
           agentId: "main",
@@ -12414,7 +12419,7 @@ describe("recovery admission under contention", () => {
         const E2 = "taken-epoch-2";
         const epochs = shape === "twoReleased" ? [E, E2] : [E];
         for (const [index, epoch] of epochs.entries())
-          recordSessionEvent({
+          recordUnrestrictedTaskReport({
             sessionKey: K,
             sessionName: "main",
             agentId: "main",
@@ -12576,7 +12581,7 @@ describe("recovery admission under contention", () => {
       getOrCreateSession(K, "main", stateDir!, { name: "main" });
       getOrCreateSession(P, "main", stateDir!, { name: "relay-sender" });
       const E = "memory-epoch";
-      recordSessionEvent({
+      recordUnrestrictedTaskReport({
         sessionKey: K,
         sessionName: "main",
         agentId: "main",
@@ -12711,7 +12716,7 @@ describe("recovery admission under contention", () => {
       const K = SESSION_KEY;
       getOrCreateSession(K, "main", stateDir!, { name: "main" });
       const E = "flight-epoch";
-      recordSessionEvent({
+      recordUnrestrictedTaskReport({
         sessionKey: K,
         sessionName: "main",
         agentId: "main",
@@ -12819,7 +12824,7 @@ describe("recovery admission under contention", () => {
       const P = "agent:main:relay-sender";
       getOrCreateSession(P, "main", stateDir!, { name: "relay-sender" });
       const E = "settled-epoch";
-      recordSessionEvent({
+      recordUnrestrictedTaskReport({
         sessionKey: SESSION_KEY,
         sessionName: "main",
         agentId: "main",
@@ -12958,7 +12963,7 @@ describe("recovery admission under contention", () => {
       const P = "agent:main:relay-sender";
       getOrCreateSession(P, "main", stateDir!, { name: "relay-sender" });
       const E = "first-pull-epoch";
-      recordSessionEvent({
+      recordUnrestrictedTaskReport({
         sessionKey: SESSION_KEY,
         sessionName: "main",
         agentId: "main",
@@ -13102,7 +13107,7 @@ describe("recovery admission under contention", () => {
       const E = "deferred-epoch";
       const EW = "w-only-epoch";
       const lost = (taskId: string, restartEpoch: string) =>
-        recordSessionEvent({
+        recordUnrestrictedTaskReport({
           sessionKey: K,
           sessionName: "main",
           agentId: "main",
@@ -13668,7 +13673,7 @@ describe("recovery admission under contention", () => {
         agents: { fallback: { ...base.agents.main!, id: "fallback" } },
       };
       const { wake, epoch, id, deadline } = await publishedHold("stable", false, false, true, true);
-      recordSessionEvent({
+      recordUnrestrictedTaskReport({
         sessionKey: SESSION_KEY,
         sessionName: "main",
         agentId: "main",
@@ -13816,7 +13821,7 @@ describe("recovery admission under contention", () => {
         return sent[0]!;
       };
       const lost = (taskId: string, restartEpoch: string) =>
-        recordSessionEvent({
+        recordUnrestrictedTaskReport({
           sessionKey: SESSION_KEY,
           sessionName: "main",
           agentId: "main",
@@ -13959,7 +13964,7 @@ describe("recovery admission under contention", () => {
     it(`COR-N3 a released wait without a recorded agent gives its report back — ${named ? "named" : "unnamed"}`, async () => {
       const { recoveryTarget } = await import("./message-types.js");
       const { createdAt } = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
-      recordSessionEvent({
+      recordUnrestrictedTaskReport({
         sessionKey: SESSION_KEY,
         sessionName: "main",
         agentId: "main",
@@ -14514,6 +14519,7 @@ describe("recovery admission under contention", () => {
         deliveryBarrier: "after_response",
         deliveryBarrierSource: "default",
         _backgroundTask: {
+          originTurnAuthority: "unrestricted",
           kind: child ? "native_task_overdue" : "native_task_finished",
           taskIds: [token],
           instanceId: token,
@@ -14585,7 +14591,7 @@ describe("recovery admission under contention", () => {
     }));
     // Drive the actual request passed to the provider, including the launcher's
     // first pull, queue selection, preparation, final veto and handoff.
-    spyOn(hostLoop, "runRuntimeEventLoop").mockResolvedValue();
+    const loop = spyOn(hostLoop, "runRuntimeEventLoop").mockResolvedValue();
     const build = runtimeRequestBuilder.buildRuntimeStartRequest;
     let prepared = false;
     spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async (options) => {
@@ -14606,6 +14612,7 @@ describe("recovery admission under contention", () => {
     };
     return {
       dispatcher,
+      loop,
       recovery,
       safety,
       emit,
@@ -14618,6 +14625,132 @@ describe("recovery admission under contention", () => {
       endTurn,
       prepared: () => prepared,
     };
+  }
+
+  for (const actor of ["contact", "relay", "unknown", "unrestricted"] as const) {
+    it(`B8 binds native wakes to the originating turn — ${actor}`, async () => {
+      const { runThreadMutation } = await import("../threads/schema-fence.js");
+      const { breakGlassDeniesForContact, SHELL_TOOL_CAPABILITY } = await import("../permissions/actor-break-glass.js");
+      const { createStoreLostBackgroundTaskDeps, recoverLostBackgroundTasks } = await import(
+        "./restart-background-tasks.js"
+      );
+      const contexts = await import("./runtime-request-context.js");
+      const stream = await import("../omni/session-stream.js");
+      const runLoop = hostLoop.runRuntimeEventLoop;
+      const { dispatcher, recovery, started, input, intake, loop } = await parentNoticeConsumer();
+      const parent = getOrCreateSession("agent:main:b8-parent", "main", stateDir!, { name: "b8-parent" });
+      runThreadMutation(
+        getDb(),
+        `INSERT INTO slack_thread_lifecycle (request_id,source,status,parent_session_key,parent_session_name,
+          account_id,instance_id,platform_chat_id,initial_prompt,child_session_key,child_session_name,created_at,updated_at)
+          VALUES ('b8','action','open',?,'b8-parent','test','test','D8','test',?,'main',?,?)`,
+        parent.sessionKey,
+        SESSION_KEY,
+        Date.now(),
+        Date.now(),
+      );
+      const sent: Array<{ target: string; wire: RuntimeLaunchPrompt }> = [];
+      const transport = async (target: string, wire: Record<string, unknown>) => {
+        sent.push({ target, wire: wire as unknown as RuntimeLaunchPrompt });
+      };
+      spyOn(stream, "publishSessionPrompt").mockImplementation(async (target, wire) =>
+        transport(target, wire as Record<string, unknown>),
+      );
+      // Synthetic principal at the authority boundary. The normal request builder,
+      // host, SQLite receipts, boot and next input preparation all run.
+      const refresh = contexts.refreshRuntimeRequestContextForTurn;
+      spyOn(contexts, "refreshRuntimeRequestContextForTurn").mockImplementationOnce((options) => {
+        const context = refresh(options);
+        const shell = [SHELL_TOOL_CAPABILITY];
+        const denies = actor === "contact" ? breakGlassDeniesForContact(shell, "b8", shell) : [];
+        return {
+          ...context,
+          capabilities: [...shell, ...denies],
+          metadata: {
+            actorResolution: actor === "unknown" ? "missing_contact" : "resolved",
+            ...(actor === "relay" ? { relayNarrowing: true } : {}),
+          },
+        };
+      });
+      try {
+        await intake.send({ prompt: "b8-start" });
+        expect((await input().next()).value.message.content).toContain("b8-start");
+        const options = loop.mock.calls[0]![0];
+        const live = options.streaming;
+        let observe!: (signal: import("./background-work.js").NativeBackgroundTaskObservation) => void;
+        const task = (taskId: string) => ({ taskId, taskType: "local_bash", startedAt: Date.now() });
+        const late = { ...task("late"), deadlineAt: Date.now() };
+        const lost = task("lost");
+        const patch = task("patch");
+        const reboot = task("boot");
+        const runtimeSession: import("./types.js").RuntimeSessionHandle = {
+          ...options.runtimeSession,
+          observeBackgroundTasks(listener) {
+            observe = listener;
+          },
+          events: (async function* () {
+            for (const item of [late, lost, patch, reboot]) observe({ kind: "started", task: item });
+            yield { type: "turn.complete" as const, usage: { inputTokens: 1, outputTokens: 1 } };
+            // The next turn has the opposite ceiling. Detached signals must use the start.
+            live.nativeTaskAuthority = actor === "unrestricted" ? "restricted" : "unrestricted";
+            await new Promise<void>((resolve) => setTimeout(resolve, 15));
+            observe({ kind: "finished", task: late, status: "completed", detached: true });
+            observe({ kind: "lost", task: lost, reason: "reader_limit" });
+            observe({ kind: "settling", task: patch, status: "completed" });
+          })(),
+        };
+        await runLoop({ ...options, runtimeSession });
+        const bootStartedAt = Date.now() + 1;
+        await recoverLostBackgroundTasks(
+          { restartEpoch: "b8", reason: "test", bootStartedAt },
+          createStoreLostBackgroundTaskDeps(transport),
+        );
+        const events = listSessionEventsForTest(SESSION_KEY);
+        const starts = events.filter((event) => event.eventType === "background_task.started");
+        expect(starts).toHaveLength(4);
+        const allowed = actor === "unrestricted";
+        const expected = allowed ? "unrestricted" : actor === "unknown" ? "unknown" : "restricted";
+        const stamps = starts.map(
+          (event) => (event.payloadJson as { origin: { turnAuthority: string } }).origin.turnAuthority,
+        );
+        expect(stamps).toEqual(Array(4).fill(expected));
+        expect(events.filter((e) => e.eventType === "background_task.overdue")).toHaveLength(1);
+        expect(events.filter((e) => e.eventType === "background_task.finished")).toHaveLength(2);
+        expect(events.filter((e) => e.eventType === "background_task.lost")).toHaveLength(2);
+        const notices = sent.map(({ target, wire }) => {
+          const meta = readReportReceipt(wire._nativeWakeId)!.prompt._backgroundTask!;
+          return [target, meta.kind, ...meta.taskIds];
+        });
+        expect(notices).toEqual(
+          allowed
+            ? [
+                ["main", "native_task_overdue", "late"],
+                ["b8-parent", "native_task_overdue", "late"],
+                ["main", "native_task_finished", "late"],
+                ["main", "native_task_lost", "lost"],
+                ["main", "native_task_finished", "patch"],
+                ["main", "native_task_lost", "boot"],
+              ]
+            : [],
+        );
+        expect(getDb().query("SELECT id FROM native_task_wakes").all()).toHaveLength(notices.length);
+        if (!allowed) {
+          expect(started).toHaveBeenCalledTimes(1);
+          expect(events.find((e) => e.eventType === "background_task.finished")?.payloadJson).toHaveProperty("notice");
+          return;
+        }
+        // Only broker bytes cross into the real cold consumer.
+        intake.msg.info.streamSequence++;
+        await intake.send(sent[2]!.wire);
+        expect(started).toHaveBeenCalledTimes(2);
+        const successor = await started.mock.calls[1]![0].prompt.next();
+        expect(successor.value.message.content).toContain("late");
+        expect(readReportReceipt(sent[2]!.wire._nativeWakeId)).toBeUndefined();
+      } finally {
+        dispatcher.shutdownAll();
+        recovery.stopGracefully();
+      }
+    });
   }
 
   for (const side of ["child", "parent"] as const) {
@@ -15789,6 +15922,7 @@ describe("recovery admission under contention", () => {
             deliveryBarrier: "after_response",
             deliveryBarrierSource: "default",
             _backgroundTask: {
+              originTurnAuthority: "unrestricted",
               kind: owner === parent ? "native_task_finished" : "native_task_overdue",
               taskIds: [text],
               instanceId: text,

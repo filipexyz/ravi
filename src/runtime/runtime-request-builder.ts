@@ -102,6 +102,7 @@ import {
 import { resolveRuntimeSessionContinuity } from "./runtime-session-continuity.js";
 import { isSkillAuthorizedForAgent } from "./skill-authorization.js";
 import { isStoredSkillVisibilityCompatible } from "./skill-visibility.js";
+import { nativeTaskTurnAuthority } from "../permissions/source/hold.js";
 import { buildRuntimeContextRecoveryPrompt } from "./context-window-recovery.js";
 import { resolvePersistedUserText } from "./session-surface-hint.js";
 import { validateRuntimeSessionState } from "./session-state.js";
@@ -1613,6 +1614,7 @@ async function buildRuntimeStartRequestInternal(
       }
       turnRuntimeContextActivated = true;
       streamingSession.currentRuntimeContextKey = runtimeEnv.RAVI_CONTEXT_KEY;
+      streamingSession.nativeTaskAuthority = nativeTaskTurnAuthority(turnContext);
       const turnContextKey = runtimeEnv.RAVI_CONTEXT_KEY;
       streamingSession.currentBridgeTurnId = boundTurnPrompt._bridgeTurnId;
       stopActiveContextLease = startActiveRuntimeRequestContextLease({

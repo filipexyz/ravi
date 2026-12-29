@@ -143,7 +143,7 @@ describe("RuntimePromptSubscription", () => {
       const result = await deliverBackgroundWake({
         sessionName: "original",
         prompt: "result",
-        meta: { kind, taskIds: ["one"], instanceId: "run-one" },
+        meta: { originTurnAuthority: "unrestricted", kind, taskIds: ["one"], instanceId: "run-one" },
         sleep: async () => {},
         publish: boundTaskPublisher(owner, "original", async (name, payload, options) => {
           ids.add(options?.messageId);
@@ -192,7 +192,12 @@ describe("RuntimePromptSubscription", () => {
     for (let i = 0; i < 17; i++) {
       await boundTaskPublisher(owner, "owner", async () => {})("owner", {
         prompt: "result",
-        _backgroundTask: { kind: "native_task_finished", taskIds: [String(i)], instanceId: String(i) },
+        _backgroundTask: {
+          originTurnAuthority: "unrestricted",
+          kind: "native_task_finished",
+          taskIds: [String(i)],
+          instanceId: String(i),
+        },
       });
     }
     const publish = mock(async (_name: string, _wire: Record<string, unknown>) => {});
@@ -221,7 +226,12 @@ describe("RuntimePromptSubscription", () => {
         send,
       )("original", {
         prompt: "result",
-        _backgroundTask: { kind: "native_task_finished", taskIds: ["one"], instanceId: "run" },
+        _backgroundTask: {
+          originTurnAuthority: "unrestricted",
+          kind: "native_task_finished",
+          taskIds: ["one"],
+          instanceId: "run",
+        },
       });
       const wire = send.mock.calls[0]![1];
       const id = String(wire._nativeWakeId);
@@ -331,7 +341,12 @@ describe("RuntimePromptSubscription", () => {
       send,
     )("parent", {
       prompt: "check this child",
-      _backgroundTask: { kind: "native_task_overdue", taskIds: ["one"], instanceId: "watch" },
+      _backgroundTask: {
+        originTurnAuthority: "unrestricted",
+        kind: "native_task_overdue",
+        taskIds: ["one"],
+        instanceId: "watch",
+      },
     });
     const wire = send.mock.calls[0]![1];
     const id = String(wire._nativeWakeId);
@@ -480,7 +495,12 @@ describe("RuntimePromptSubscription", () => {
       send,
     )("original", {
       prompt: "private",
-      _backgroundTask: { kind: "native_task_finished", taskIds: ["one"], instanceId: "run" },
+      _backgroundTask: {
+        originTurnAuthority: "unrestricted",
+        kind: "native_task_finished",
+        taskIds: ["one"],
+        instanceId: "run",
+      },
     });
     const id = String(send.mock.calls[0]![1]._nativeWakeId);
     const wake = readNativeWake(id)!;
@@ -542,7 +562,7 @@ describe("RuntimePromptSubscription", () => {
   it("acknowledges an unbound legacy native notice without dispatching its text", async () => {
     const msg = makePromptMessage("ravi.session.main.prompt", {
       prompt: "unbound notice",
-      _backgroundTask: { kind: "native_task_finished", taskIds: ["old"] },
+      _backgroundTask: { originTurnAuthority: "unrestricted", kind: "native_task_finished", taskIds: ["old"] },
     });
     consumedMessages.push(msg);
     const handle = mock(async () => {});
@@ -630,7 +650,10 @@ describe("RuntimePromptSubscription", () => {
     const send = boundTaskPublisher(owner, "original", async (name, payload) => {
       consumedMessages.push(makePromptMessage("ravi.session." + name + ".prompt", payload));
     });
-    const payload = { prompt: "private", _backgroundTask: { kind: "native_task_finished", taskIds: ["one"] } };
+    const payload = {
+      prompt: "private",
+      _backgroundTask: { originTurnAuthority: "unrestricted", kind: "native_task_finished", taskIds: ["one"] },
+    };
     await send("original", payload);
     getDb().query("UPDATE sessions SET created_at=created_at+1 WHERE session_key=?").run(owner.sessionKey);
     await expect(send("original", payload)).rejects.toThrow("destination changed");

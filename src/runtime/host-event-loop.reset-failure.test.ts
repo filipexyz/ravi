@@ -984,6 +984,7 @@ it("queues exactly one outcome from a retired query through the real host, even 
   const f = await fixture({ rejectReset: false });
   const publish = spyOn(sessionStream, "publishSessionPrompt").mockImplementation(async () => {});
   cleanups.push(() => publish.mockRestore());
+  f.streaming.nativeTaskAuthority = "unrestricted";
   let observe!: Parameters<NonNullable<RuntimeSessionHandle["observeBackgroundTasks"]>>[0];
   f.runtime.observeBackgroundTasks = (listener) => {
     observe = listener;

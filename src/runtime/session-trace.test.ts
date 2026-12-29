@@ -649,6 +649,7 @@ describe("runtime session trace instrumentation", () => {
       published.push({ name, payload: payload as Record<string, unknown> });
     });
     const streaming = makeStreamingSession({ sessionAgentId: "owner-x" });
+    streaming.nativeTaskAuthority = "unrestricted";
     seedAdapterTrace(streaming, "turn-native-origin");
     const rawTerminal = { type: "result", subtype: "success" };
     try {
@@ -701,6 +702,7 @@ describe("runtime session trace instrumentation", () => {
       published.push(payload as Record<string, unknown>);
     });
     const streaming = makeStreamingSession();
+    streaming.nativeTaskAuthority = "unrestricted";
     seedAdapterTrace(streaming, "turn-native-unread");
     const rawTerminal = { type: "result", subtype: "success" };
     // The execution lookup fails while the task starts: its origin cannot be read.
@@ -724,7 +726,6 @@ describe("runtime session trace instrumentation", () => {
         ]),
         { session: { ...makeSession(), createdAt: getSession(SESSION_KEY)!.createdAt } },
       );
-      for (let i = 0; i < 50 && published.length === 0; i++) await new Promise((resolve) => setTimeout(resolve, 10));
     } finally {
       getDb().run("ALTER TABLE automation_child_runs_hidden RENAME TO automation_child_runs");
       publish.mockRestore();
@@ -733,11 +734,7 @@ describe("runtime session trace instrumentation", () => {
       (event) => event.eventType === "background_task.started",
     );
     expect(started?.payloadJson).toMatchObject({ taskId: "nt-unread", automationRunId: null, originUnresolved: true });
-    expect(published).toHaveLength(1);
-    expect(readNativeWake(published[0]!._nativeWakeId)?.prompt._backgroundTask).toMatchObject({
-      taskIds: ["nt-unread"],
-      originUnresolved: true,
-    });
+    expect(published).toHaveLength(0);
   });
 
   it("only records provider activity for the current runtime owner", async () => {

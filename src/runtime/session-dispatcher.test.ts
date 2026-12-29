@@ -1,3 +1,4 @@
+import { recordUnrestrictedTaskReport } from "../test/native-task-report.js";
 import { listSessionEventsForTest } from "../test/session-trace-events.js";
 import { readNativeWake as readReportReceipt } from "./background-task-target.js";
 import { dbRecordCloudDeliveryItem } from "../cloud-agents/chat-db.js";
@@ -714,7 +715,12 @@ describe("RuntimeSessionDispatcher debounce", () => {
           send,
         )("original", {
           prompt: "original result",
-          _backgroundTask: { kind: "native_task_finished", taskIds: ["one"], instanceId: "run" },
+          _backgroundTask: {
+            originTurnAuthority: "unrestricted",
+            kind: "native_task_finished",
+            taskIds: ["one"],
+            instanceId: "run",
+          },
         });
         const wire = send.mock.calls[0]![1];
         const id = String(wire._nativeWakeId);
@@ -817,7 +823,12 @@ describe("RuntimeSessionDispatcher debounce", () => {
           )("parent", {
             prompt: "deadline",
             deliveryBarrier: "after_response",
-            _backgroundTask: { kind: "native_task_overdue", taskIds: ["one"], instanceId: "run" },
+            _backgroundTask: {
+              originTurnAuthority: "unrestricted",
+              kind: "native_task_overdue",
+              taskIds: ["one"],
+              instanceId: "run",
+            },
           });
           const wire = send.mock.calls[0]![1];
           const id = String(wire._nativeWakeId);
@@ -8335,14 +8346,29 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       });
       const now = Date.now();
       const backgroundTaskOwner = getOrCreateSession("fixture-active-session", "dev", stateDir, { name: "native-bg" });
-      const nativeTask = { taskId: "bash-1", description: "nba sql", startedAt: now - 120_000 };
+      const nativeTask = {
+        origin: {
+          sessionKey: backgroundTaskOwner.sessionKey,
+          ownerAgentId: "dev",
+          capturedAt: "start" as const,
+          automationRunId: null,
+          turnAuthority: "unrestricted" as const,
+        },
+        taskId: "bash-1",
+        description: "nba sql",
+        startedAt: now - 120_000,
+      };
       dispatcher.streamingSessions.set(
         "native-bg",
         createActiveSession({
           lastActivity: now - 120_000,
           turnActive: false,
           backgroundTaskOwner,
-          pendingBackgroundTasks: new Map([[nativeTask.taskId, nativeTask]]),
+          pendingBackgroundTasks: new Map<string, import("./background-work.js").NativeBackgroundTask>([
+            [nativeTask.taskId, nativeTask],
+            ["held", { ...nativeTask, taskId: "held", origin: { ...nativeTask.origin, turnAuthority: "restricted" } }],
+            ["unread", { taskId: "unread", startedAt: now - 120_000 }],
+          ]),
         }),
       );
       // A Ravi job still running for the session is pending work too.
@@ -8372,8 +8398,10 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       expect(wakes[0]?.sessionName).toBe("native-bg");
       const { readNativeWake } = await import("./background-task-target.js");
       const notice = readNativeWake(wakes[0]?.payload._nativeWakeId)?.prompt;
-      expect(notice?._backgroundTask).toEqual({ kind: "native_task_lost", taskIds: ["bash-1"] });
+      expect(notice?._backgroundTask).toMatchObject({ kind: "native_task_lost", taskIds: ["bash-1"] });
       expect(String(notice?.prompt)).toContain("Trate como falha");
+      expect(String(notice?.prompt)).not.toContain("held");
+      expect(String(notice?.prompt)).not.toContain("unread");
     } finally {
       await cleanupIsolatedRaviState(stateDir);
     }
@@ -8803,7 +8831,7 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
           const stoppedAt = now - 2 * 60_000;
           dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: stoppedAt });
           // A task the receipt reported to the restart turn.
-          recordSessionEvent({
+          recordUnrestrictedTaskReport({
             sessionKey,
             sessionName,
             agentId: "main",
@@ -8941,6 +8969,7 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
           eventGroup: "session",
           timestamp: now - 3 * 60_000,
           payloadJson: {
+            origin: { turnAuthority: "unrestricted" },
             taskId,
             sessionCreatedAt: getSession(sessionKey)!.createdAt,
             runId: "provider-" + taskId,
@@ -9030,32 +9059,23 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
         await new Promise((resolve) => setTimeout(resolve, 0));
         expect(launch).not.toHaveBeenCalled();
         const metas = wakes.map(({ payload: data }) => data._backgroundTask as Record<string, unknown>);
-        expect(wakes.map(({ name }) => name)).toEqual([sessionName, sessionName, sessionName]);
+        expect(wakes.map(({ name }) => name)).toEqual([sessionName, sessionName]);
         expect(metas.map((meta) => [meta.taskIds, meta.originAutomationRunId, meta.originUnresolved === true])).toEqual(
           [
             [["lost-a"], runA.id, false],
             [["lost-free"], null, false],
-            [["lost-unread"], null, true],
           ],
         );
         // Free conversation: only the independent task is admitted.
-        expect(wakes.map(({ payload: data }) => acceptsRunInput(sessionKey, data as never))).toEqual([
-          false,
-          true,
-          false,
-        ]);
+        expect(wakes.map(({ payload: data }) => acceptsRunInput(sessionKey, data as never))).toEqual([false, true]);
         // C opens before consumption: none is admitted on it.
         childRun("origin-c");
-        expect(wakes.map(({ payload: data }) => acceptsRunInput(sessionKey, data as never))).toEqual([
-          false,
-          false,
-          false,
-        ]);
+        expect(wakes.map(({ payload: data }) => acceptsRunInput(sessionKey, data as never))).toEqual([false, false]);
         // Each group is given back on its own release, never with another group's tasks.
         expect(
           returnRestartTaskReport({ sessionKey, restartEpoch, taskIds: ["lost-a", "lost-free", "lost-unread"] }),
         ).toBeFalse();
-        expect(returnRestartTaskReport({ sessionKey, restartEpoch, taskIds: ["lost-unread"] })).toBeTrue();
+        expect(returnRestartTaskReport({ sessionKey, restartEpoch, taskIds: ["lost-unread"] })).toBeFalse();
         const released = getDb()
           .prepare(
             `SELECT json_extract(payload_json, '$.taskIds') AS ids FROM session_events
@@ -9095,7 +9115,7 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
         try {
           const stoppedAt = now - 2 * 60_000;
           dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: stoppedAt });
-          recordSessionEvent({
+          recordUnrestrictedTaskReport({
             sessionKey,
             sessionName,
             agentId: "main",
@@ -9246,7 +9266,7 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
       await withTaskSession("ravi-cred-owner-", async ({ sessionName, stateDir }) => {
         const sessionKey = `agent:main:test:${sessionName}`;
         const restartEpoch = `owner-${mode}`;
-        recordSessionEvent({
+        recordUnrestrictedTaskReport({
           sessionKey,
           sessionName,
           agentId: "main",
@@ -9304,7 +9324,7 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
         try {
           const stoppedAt = now - 2 * 60_000;
           dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: stoppedAt });
-          recordSessionEvent({
+          recordUnrestrictedTaskReport({
             sessionKey,
             sessionName,
             agentId: "main",
@@ -9622,7 +9642,7 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
         const emit = spyOn(nats, "emit").mockImplementation(async () => {});
         try {
           const stoppedAt = deadline - 120_000;
-          recordSessionEvent({
+          recordUnrestrictedTaskReport({
             sessionKey,
             sessionName,
             agentId: "main",
@@ -9762,7 +9782,12 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
       eventType: "background_task.started",
       eventGroup: "session",
       timestamp: now - 1,
-      payloadJson: { taskId: "returned-task", sessionCreatedAt, runId: "run-1" },
+      payloadJson: {
+        origin: { turnAuthority: "unrestricted" },
+        taskId: "returned-task",
+        sessionCreatedAt,
+        runId: "run-1",
+      },
     });
     const ack = () => reportRestartTasks(deps, now, sessionKey, "main", restartEpoch, sessionName, new Set());
     ack();
@@ -10219,6 +10244,7 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
         eventGroup: "session",
         timestamp: Date.now() - 1,
         payloadJson: {
+          origin: { turnAuthority: "unrestricted" },
           taskId: "lost-1",
           description: "secret of A",
           sessionCreatedAt: getSession(sessionKey)!.createdAt,
@@ -10452,6 +10478,7 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
           eventGroup: "session",
           timestamp: Date.now() - 1,
           payloadJson: {
+            origin: { turnAuthority: "unrestricted" },
             taskId: "lost-1",
             sessionCreatedAt: getSession(sessionKey)!.createdAt,
             ownerAgentId: "main",
@@ -10628,7 +10655,7 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
     async (mode) => {
       await withTaskSession("ravi-cred-epochs-", async ({ sessionName }) => {
         const sessionKey = `agent:main:test:${sessionName}`;
-        recordSessionEvent({
+        recordUnrestrictedTaskReport({
           sessionKey,
           sessionName,
           agentId: "main",
@@ -10682,7 +10709,7 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
     async (mode) => {
       await withTaskSession("ravi-transfer-prune-", async ({ sessionName }) => {
         const sessionKey = `agent:main:test:${sessionName}`;
-        recordSessionEvent({
+        recordUnrestrictedTaskReport({
           sessionKey,
           sessionName,
           agentId: "main",
@@ -10754,7 +10781,7 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
     async (mode) => {
       await withTaskSession("ravi-live-prune-", async ({ sessionName }) => {
         const sessionKey = `agent:main:test:${sessionName}`;
-        recordSessionEvent({
+        recordUnrestrictedTaskReport({
           sessionKey,
           sessionName,
           agentId: "main",
@@ -10817,7 +10844,7 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
     async (mode) => {
       await withTaskSession("ravi-epoch-keys-", async ({ sessionName }) => {
         const sessionKey = `agent:main:test:${sessionName}`;
-        recordSessionEvent({
+        recordUnrestrictedTaskReport({
           sessionKey,
           sessionName,
           agentId: "main",
@@ -10890,7 +10917,7 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
           dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: Date.now() });
           dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test", stoppedAt: Date.now() });
           if (restartEpoch === "first")
-            recordSessionEvent({
+            recordUnrestrictedTaskReport({
               sessionKey,
               sessionName,
               agentId: "main",

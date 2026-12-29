@@ -49,6 +49,11 @@ export const OPEN_NATIVE_TASK_SQL = `NOT EXISTS (
     )
 )`;
 
+// Check the selected registration, never search backwards for an eligible one.
+// A missing field (including pre-upgrade starts) cannot authorize a model turn.
+const WAKE_AUTHORITY_SQL = `json_extract(s.payload_json, '$.origin.turnAuthority') = 'unrestricted'
+  AND json_type(s.payload_json, '$.originUnresolved') IS NULL`;
+
 /** Latest unclosed registration for a session and native task id. */
 export interface OpenBackgroundTask {
   sessionKey: string;
@@ -64,6 +69,8 @@ export interface OpenBackgroundTask {
   automationRunId?: string | null;
   /** The origin execution could not be read at start: its wake is refused at admission, as live. */
   originUnresolved?: true;
+  /** Read only from the matching start. No inference from the session or boot context. */
+  turnAuthority?: "unrestricted";
   taskId: string;
   description: string | null;
   startedAt: number;
@@ -123,7 +130,7 @@ export interface LostBackgroundTaskDeps {
     sessionName: string;
     restartEpoch: string;
     at: number;
-    reason?: "daemon_restart" | "reported_by_restart_turn";
+    reason?: "daemon_restart" | "reported_by_restart_turn" | "no_turn_authority";
   }): void;
   now(): number;
 }
@@ -191,7 +198,20 @@ export async function recoverLostBackgroundTasks(
     const emptied = restartTurnDecision(sessionKey, input.restartEpoch) === "emptied";
     if (!emptied && input.deferredSessionKeys?.has(sessionKey)) continue;
     // A previous owner may have left a task under the same key.
-    const sessionTasks = candidates.filter((task) => deps.resolveSession(task) != null);
+    const owned = candidates.filter((task) => deps.resolveSession(task) != null);
+    const sessionTasks = owned.filter((task) => task.turnAuthority === "unrestricted");
+    const held = owned.filter((task) => task.turnAuthority !== "unrestricted");
+    if (held.length) {
+      deps.markReported({
+        tasks: held,
+        sessionName: held[0]!.sessionName ?? sessionKey,
+        restartEpoch: input.restartEpoch,
+        at: deps.now(),
+        reason: "no_turn_authority",
+      });
+      outcome.skipped.push({ sessionKey, reason: "no_turn_authority" });
+      if (!sessionTasks.length) continue;
+    }
     if (!sessionTasks.length) {
       outcome.skipped.push({ sessionKey, reason: "session_missing" });
       continue;
@@ -239,6 +259,7 @@ export async function recoverLostBackgroundTasks(
       const owner = taskOwnerAgentId(group[0]);
       const meta = {
         kind: "native_task_lost" as const,
+        originTurnAuthority: group[0].turnAuthority,
         taskIds: group.map((task) => task.taskId),
         ...(runId !== undefined && owner
           ? {
@@ -318,7 +339,7 @@ export function createStoreLostBackgroundTaskDeps(publish: BackgroundWakePublish
             json_extract(s.payload_json, '$.ownerAgentId') AS owner_agent_id,
             json_type(s.payload_json, '$.automationRunId') AS run_type,
             json_extract(s.payload_json, '$.automationRunId') AS run_id,
-            json_type(s.payload_json, '$.originUnresolved') AS unresolved_type
+            (${WAKE_AUTHORITY_SQL}) AS may_wake
           FROM session_events s
           WHERE s.event_type = 'background_task.started'
             AND s.timestamp >= ? AND s.timestamp < ?
@@ -339,7 +360,7 @@ export function createStoreLostBackgroundTaskDeps(publish: BackgroundWakePublish
         owner_agent_id: string | null;
         run_type: string | null;
         run_id: string | null;
-        unresolved_type: string | null;
+        may_wake: number | null;
       }>;
       return rows.map((row) => ({
         sessionKey: row.session_key,
@@ -352,7 +373,7 @@ export function createStoreLostBackgroundTaskDeps(publish: BackgroundWakePublish
           : row.run_type === "text" && typeof row.run_id === "string"
             ? { automationRunId: row.run_id }
             : {}),
-        ...(row.unresolved_type === "true" ? { originUnresolved: true as const } : {}),
+        ...(row.may_wake === 1 ? { turnAuthority: "unrestricted" as const } : { originUnresolved: true as const }),
         taskId: row.task_id,
         description: row.description,
         startedAt: row.timestamp,
@@ -386,6 +407,9 @@ export function createStoreLostBackgroundTaskDeps(publish: BackgroundWakePublish
             description: task.description,
             restartEpoch,
             reason,
+            ...(task.turnAuthority !== "unrestricted"
+              ? { notice: "O reinício interrompeu a observação da tarefa. Sem retomada automática." }
+              : {}),
           },
         });
       }
@@ -432,12 +456,10 @@ export function takeRestartTaskReport(input: {
                 json_extract(l.payload_json, '$.description') AS description, l.timestamp,
                 json_extract(l.payload_json, '$.sessionCreatedAt') AS generation,
                 json_extract(l.payload_json, '$.runId') AS provider_run_id,
-                s.id AS start_id,
                 json_type(s.payload_json, '$.automationRunId') AS run_type,
-                json_extract(s.payload_json, '$.automationRunId') AS run_id,
-                json_type(s.payload_json, '$.originUnresolved') AS unresolved_type
+                json_extract(s.payload_json, '$.automationRunId') AS run_id
            FROM session_events l
-           LEFT JOIN session_events s ON s.id = (
+           JOIN session_events s ON s.id = (
              SELECT s2.id FROM session_events s2
               WHERE s2.session_key = l.session_key AND s2.event_type = 'background_task.started'
                 AND json_extract(s2.payload_json, '$.taskId') = json_extract(l.payload_json, '$.taskId')
@@ -446,7 +468,7 @@ export function takeRestartTaskReport(input: {
                 AND json_extract(s2.payload_json, '$.runId') IS json_extract(l.payload_json, '$.runId')
                 AND COALESCE(json_extract(s2.payload_json, '$.ownerAgentId'),s2.agent_id) = l.agent_id
               ORDER BY s2.timestamp DESC, s2.id DESC LIMIT 1)
-          WHERE l.session_key = ? AND l.event_type = ? AND l.agent_id = ?
+          WHERE (${WAKE_AUTHORITY_SQL}) AND l.session_key = ? AND l.event_type = ? AND l.agent_id = ?
             AND json_extract(l.payload_json, '$.restartEpoch') = ?
             AND json_extract(l.payload_json, '$.reason') = 'reported_by_restart_turn'
           ORDER BY l.id ASC`,
@@ -458,10 +480,8 @@ export function takeRestartTaskReport(input: {
       provider_run_id: string | null;
       description: string | null;
       timestamp: number;
-      start_id: number | null;
       run_type: string | null;
       run_id: string | null;
-      unresolved_type: string | null;
     }>;
     const generation = getUnexpiredSession(input.sessionKey)?.createdAt;
     const tasks: OpenBackgroundTask[] = rows
@@ -472,14 +492,12 @@ export function takeRestartTaskReport(input: {
         sessionKey: input.sessionKey,
         sessionName: input.sessionName,
         agentId: row.agent_id,
-        // A start no longer on record proves no origin: refused, as an origin unread at the start.
-        ...(row.start_id === null || row.unresolved_type === "true"
-          ? { automationRunId: null, originUnresolved: true as const }
-          : row.run_type === "null"
-            ? { automationRunId: null }
-            : row.run_type === "text" && typeof row.run_id === "string"
-              ? { automationRunId: row.run_id }
-              : {}),
+        turnAuthority: "unrestricted" as const,
+        ...(row.run_type === "null"
+          ? { automationRunId: null }
+          : row.run_type === "text" && typeof row.run_id === "string"
+            ? { automationRunId: row.run_id }
+            : {}),
         taskId: row.task_id,
         description: row.description,
         startedAt: row.timestamp,

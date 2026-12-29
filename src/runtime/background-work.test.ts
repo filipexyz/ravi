@@ -21,6 +21,13 @@ import { watchNativeTasks } from "./native-task-watch.js";
 
 function taskFrames(holder: BackgroundWorkHolder) {
   const observer = watchNativeTasks({
+    origin: () => ({
+      sessionKey: "unit",
+      ownerAgentId: "main",
+      automationRunId: null,
+      capturedAt: "start",
+      turnAuthority: "unrestricted",
+    }),
     holder,
     sessionName: "unit",
     sessionKey: "unit",
@@ -139,7 +146,13 @@ describe("background work keeps a session from looking idle", () => {
       holder: {},
       sessionName: "owner",
       sessionKey: "owner-key",
-      origin: () => ({ sessionKey: "owner-key", ownerAgentId: "owner", automationRunId: run, capturedAt: "start" }),
+      origin: () => ({
+        sessionKey: "owner-key",
+        ownerAgentId: "owner",
+        automationRunId: run,
+        capturedAt: "start",
+        turnAuthority: "unrestricted",
+      }),
       active: () => false,
       current: () => true,
       parent: () => undefined,

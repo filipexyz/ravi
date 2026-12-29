@@ -1,3 +1,4 @@
+import { recordUnrestrictedTaskReport } from "../test/native-task-report.js";
 import { readNativeWake as readReportReceipt } from "./background-task-target.js";
 import { commitRestartLedgerReceipts } from "./start-admission-inbox.js";
 import * as launcher from "./session-launcher.js";
@@ -806,7 +807,12 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
         eventType: "background_task.started",
         eventGroup: "session",
         timestamp: now - (opts.taskAge ?? 10000),
-        payloadJson: { sessionCreatedAt: getSession(sessionKey)?.createdAt, taskId: "lost", description: "fixture" },
+        payloadJson: {
+          origin: { turnAuthority: "unrestricted" },
+          sessionCreatedAt: getSession(sessionKey)?.createdAt,
+          taskId: "lost",
+          description: "fixture",
+        },
       });
     const names: string[] = [];
     const events: string[] = [];
@@ -1047,7 +1053,11 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
           eventType: "background_task.started",
           eventGroup: "session",
           timestamp: at,
-          payloadJson: { sessionCreatedAt: getSession(sessionKey)?.createdAt, taskId: id },
+          payloadJson: {
+            origin: { turnAuthority: "unrestricted" },
+            sessionCreatedAt: getSession(sessionKey)?.createdAt,
+            taskId: id,
+          },
         });
       }
       function reports() {
@@ -1558,7 +1568,7 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
             if (mode === "earlierEpochTaken" || mode === "pausedSiblingTaken")
               commitRestartLedgerReceipts([{ sessionKey, restartEpoch: "old-0", pendingId: "other-input" }]);
             if (mode === "earlierEpoch" || mode === "foldedPartOwes" || mode === "earlierEpochTaken" || pausedSibling)
-              recordSessionEvent({
+              recordUnrestrictedTaskReport({
                 sessionKey,
                 sessionName,
                 agentId: "dev",
@@ -1731,7 +1741,7 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
               queuedAt: s.now - 4 * 60 * 60_000 - 1,
               restoredRestartEpoch: "old-0",
             };
-            recordSessionEvent({
+            recordUnrestrictedTaskReport({
               sessionKey,
               sessionName,
               agentId: "dev",
@@ -1822,7 +1832,7 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
               queuedAt: s.now - 4 * 60 * 60_000 - 1,
               restoredRestartEpoch: "old-0",
             };
-            recordSessionEvent({
+            recordUnrestrictedTaskReport({
               sessionKey,
               sessionName,
               agentId: "dev",
@@ -3263,7 +3273,11 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
           eventType: "background_task.started",
           eventGroup: "session",
           timestamp: s.now - 2000,
-          payloadJson: { sessionCreatedAt: getSession(peerKey)?.createdAt, taskId: "peer-task" },
+          payloadJson: {
+            origin: { turnAuthority: "unrestricted" },
+            sessionCreatedAt: getSession(peerKey)?.createdAt,
+            taskId: "peer-task",
+          },
         });
         if (mode === "snapshot" || mode === "callerTransfer" || mode === "callerExpiry") ordinarySnapshot(s.now);
         await s.boot(caller ? "caller" : "other");
@@ -3766,7 +3780,11 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
             eventType: "background_task.started",
             eventGroup: "session",
             timestamp: s.now - 2000,
-            payloadJson: { sessionCreatedAt: getSession(peerKey)?.createdAt, taskId: "independent" },
+            payloadJson: {
+              origin: { turnAuthority: "unrestricted" },
+              sessionCreatedAt: getSession(peerKey)?.createdAt,
+              taskId: "independent",
+            },
           });
           if (!expired) {
             // Keep B in the deferred cohort, then finish its attempt before the lease expires.
@@ -4075,7 +4093,11 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
           eventType: "background_task.started",
           eventGroup: "session",
           timestamp: s.now - 100,
-          payloadJson: { sessionCreatedAt: getSession(peerKey)?.createdAt, taskId: "expired" },
+          payloadJson: {
+            origin: { turnAuthority: "unrestricted" },
+            sessionCreatedAt: getSession(peerKey)?.createdAt,
+            taskId: "expired",
+          },
         });
         await s.boot("other");
         expect(seen.includes("peer")).toBe(false);
@@ -4120,7 +4142,11 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
             eventType: "background_task.started",
             eventGroup: "session",
             timestamp: s.now + 1,
-            payloadJson: { sessionCreatedAt: getSession(sessionKey)?.createdAt, taskId: "new" },
+            payloadJson: {
+              origin: { turnAuthority: "unrestricted" },
+              sessionCreatedAt: getSession(sessionKey)?.createdAt,
+              taskId: "new",
+            },
           });
           await s.boot("other");
         },

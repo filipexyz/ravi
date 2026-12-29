@@ -3,6 +3,7 @@ import { findOpenThreadIdentity } from "../router/thread-identity.js";
 import { getSession, getSessionByName } from "../router/sessions.js";
 import { logger } from "../utils/logger.js";
 import {
+  allowsNativeWake,
   backgroundTaskDataLine,
   nativeTaskWakeMeta,
   type NativeTaskOrigin,
@@ -31,7 +32,7 @@ export function watchNativeTasks(input: {
   holder: BackgroundWorkHolder;
   sessionKey: string;
   sessionName: string;
-  origin?(): NativeTaskOrigin;
+  origin(): NativeTaskOrigin;
   current(): boolean;
   active(): boolean;
   parent(key: string): string | undefined;
@@ -69,7 +70,7 @@ export function watchNativeTasks(input: {
       confirmed.get(taskId)?.();
       lastRun.set(taskId, { instanceId, runId: task.runId });
       cancel(taskId);
-      if (input.origin) task.origin = input.origin();
+      task.origin = input.origin();
       pending.set(taskId, task);
       input.record(signal);
       if (deadlineAt === undefined) return;
@@ -77,6 +78,7 @@ export function watchNativeTasks(input: {
         () => {
           if (closed || pending.get(taskId) !== task || !timers.delete(taskId) || !input.current()) return;
           input.record({ kind: "overdue", task });
+          if (!allowsNativeWake(task.origin)) return;
           const notice = meta("native_task_overdue");
           const data = backgroundTaskDataLine({ taskId });
           input.wake(
@@ -110,6 +112,7 @@ export function watchNativeTasks(input: {
       confirmed.delete(taskId);
       pending.delete(taskId);
       input.record(signal);
+      if (!allowsNativeWake(task.origin)) return;
       input.wake(
         input.sessionName,
         "[System] A sessão atingiu o limite de consultas em segundo plano e perdeu o acompanhamento de uma tarefa. Confira o estado antes de repetir qualquer ação.\n" +
@@ -123,7 +126,7 @@ export function watchNativeTasks(input: {
       confirmed.delete(taskId);
       pending.delete(taskId);
       input.record(outcome);
-      if (outcome.detached || !input.active()) {
+      if (allowsNativeWake(task.origin) && (outcome.detached || !input.active())) {
         input.wake(input.sessionName, buildNativeBackgroundTaskOutcomePrompt(outcome), meta("native_task_finished"));
       }
     };

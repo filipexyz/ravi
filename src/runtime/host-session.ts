@@ -366,6 +366,7 @@ export interface RuntimeHostStreamingSession {
    * Native Pi steer must not keep a long-lived turn on a revoked/expired key.
    */
   currentRuntimeContextKey?: string;
+  nativeTaskAuthority?: import("../permissions/source/hold.js").NativeTaskTurnAuthority;
   /**
    * The context key of the turn a newer message superseded (set when a
    * successor interrupts it). Its revocation then reads as superseded, not as

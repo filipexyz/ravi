@@ -23,6 +23,8 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/recover
     }
     // Require the intended assertion in the copied fixture, not another failure with the same matcher.
     const assertionSites: Record<string, string> = {
+      "b8-origin": "expect(stamps).toEqual(",
+      "b8-return": "expect(returned.map((item) => item.taskId)).toEqual(",
       "b6-tool-replay": "expect(lifecycle).toEqual(",
       "b7-expired-child": "expect(expiredDrops.map((event) => event.payloadJson)).toEqual(",
       "b7-expired-parent": "expect(expiredDrops.map((event) => event.payloadJson)).toEqual(",
@@ -100,6 +102,22 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/recover
     const startingHistory =
       "updateRuntimeSessionMetadata(sessionEntry.sessionKey, prompt);\n  }\n  if (!prompt._resumeStashedMessages && !prompt[bootstrapBinding]";
     const cases = [
+      [
+        "b8-origin",
+        "host-event-loop",
+        'resolveNativeTaskOrigin(nativeOwner, streaming.nativeTaskAuthority ?? "unknown")',
+        'resolveNativeTaskOrigin(nativeOwner, "unrestricted")',
+        "B8 binds native wakes to the originating turn — contact",
+        "toEqual",
+      ],
+      [
+        "b8-return",
+        "restart-background-tasks",
+        `WHERE (\${WAKE_AUTHORITY_SQL}) AND l.session_key`,
+        "WHERE l.session_key",
+        "B8 never revives a held, missing or malformed registration through a report",
+        "toEqual",
+      ],
       [
         "b6-tool-replay",
         "claude-background-tasks",

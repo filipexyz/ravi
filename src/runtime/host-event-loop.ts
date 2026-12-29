@@ -111,7 +111,8 @@ import {
   buildBackgroundTaskLostPrompt,
   decideIdleEviction,
   deliverBackgroundWake,
-  groupNativeTasksByOrigin,
+  allowsNativeWake,
+  expiredNativeTaskGroups,
   nativeTaskOwnerOf,
   nativeTaskWakeMeta,
   resolveNativeTaskOrigin,
@@ -1888,7 +1889,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
     current: () => ownsRuntimeSlot() && !streaming.done && !streaming.abortController.signal.aborted,
     active: () => streaming.turnActive,
     parent: backgroundTaskParent,
-    origin: () => resolveNativeTaskOrigin(nativeOwner, "start"),
+    origin: () => resolveNativeTaskOrigin(nativeOwner, streaming.nativeTaskAuthority ?? "unknown"),
     wake: (target, prompt, meta) => wakeSessionForBackgroundWork(prompt, meta, target),
     record: (signal) =>
       recordTraceEvent({
@@ -1900,6 +1901,12 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
         status: signal.kind === "finished" ? signal.status : signal.kind === "started" ? "running" : signal.kind,
         payloadJson: {
           ...signal.task,
+          // Local text only. Never route by the current turn's (possibly different) reply target.
+          ...(!allowsNativeWake(signal.task.origin) && signal.kind !== "started"
+            ? {
+                notice: `Tarefa em segundo plano: ${signal.kind === "finished" ? signal.status : signal.kind}. Sem retomada automática.`,
+              }
+            : {}),
           ...(signal.task.origin
             ? {
                 ownerAgentId: signal.task.origin.ownerAgentId,
@@ -1917,7 +1924,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
   runtimeSession.observeBackgroundTasks?.(taskWatch.observe);
   const reportLostBackgroundTasks = (tasks: NativeBackgroundTask[], idleMs: number) => {
     // Uma task de cada execução: o aviso é admitido, ou barrado, pela origem do grupo.
-    for (const group of groupNativeTasksByOrigin(tasks))
+    for (const group of expiredNativeTaskGroups(tasks, sessionName, taskOwner))
       wakeSessionForBackgroundWork(
         buildBackgroundTaskLostPrompt({ tasks: group, idleMs }),
         nativeTaskWakeMeta("native_task_lost", group),

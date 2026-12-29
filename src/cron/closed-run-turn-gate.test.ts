@@ -3796,7 +3796,7 @@ describe("native task outcomes keep the execution of their origin (B2 and B5 of 
       current: () => true,
       active: () => false,
       parent: () => undefined,
-      origin: () => bg.resolveNativeTaskOrigin(owner, "start"),
+      origin: () => bg.resolveNativeTaskOrigin(owner, "unrestricted"),
       record: () => {},
       wake: (target, prompt, meta) => {
         publication = bg.publishBackgroundWake(target, prompt, meta, boundTaskPublisher(session, session.name!, send));
@@ -3941,7 +3941,13 @@ describe("native task outcomes keep the execution of their origin (B2 and B5 of 
         eventType: "background_task.started",
         eventGroup: "session",
         timestamp: bootStartedAt - 1000,
-        payloadJson: { taskId, sessionCreatedAt: getSession(key)!.createdAt, ownerAgentId: "main", automationRunId },
+        payloadJson: {
+          origin: { turnAuthority: "unrestricted" },
+          taskId,
+          sessionCreatedAt: getSession(key)!.createdAt,
+          ownerAgentId: "main",
+          automationRunId,
+        },
       });
     started("boot-a", run.id);
     await closeChildRun(run, null);
@@ -3978,7 +3984,7 @@ describe("native task outcomes keep the execution of their origin (B2 and B5 of 
     // The owner is absent; the resolver runs the default executor in its place.
     const owner = bg.nativeTaskOwnerOf({ sessionKey: key, sessionAgentId: "owner-a" }, key, "main");
     expect(owner).toEqual({ sessionKey: key, ownerAgentId: "owner-a", executorAgentId: "main" });
-    const origin = bg.resolveNativeTaskOrigin(owner, "start")!;
+    const origin = bg.resolveNativeTaskOrigin(owner, "unrestricted")!;
     const meta = bg.nativeTaskWakeMeta("native_task_finished", [{ taskId: "fb", startedAt: 1, origin }]);
     expect(meta.originAgentId).toBe("owner-a");
     for (const executor of ["main", "owner-a", "other"]) {
@@ -4016,7 +4022,7 @@ describe("native task outcomes keep the execution of their origin (B2 and B5 of 
     // The executor changes: the origin still names the owner, so nothing else moves.
     const swapped = bg.resolveNativeTaskOrigin(
       bg.nativeTaskOwnerOf({ sessionKey: key, sessionAgentId: "owner-a" }, key, "other"),
-      "start",
+      "unrestricted",
     )!;
     expect(swapped.ownerAgentId).toBe("owner-a");
 
@@ -4047,6 +4053,7 @@ describe("native task outcomes keep the execution of their origin (B2 and B5 of 
       eventGroup: "session",
       timestamp: bootStartedAt - 1000,
       payloadJson: {
+        origin: { turnAuthority: "unrestricted" },
         sessionCreatedAt: getSession(key)!.createdAt,
         taskId: "fb-boot",
         ownerAgentId: "owner-a",
@@ -4067,7 +4074,7 @@ describe("native task origin edge cases from review (B2 and B5 of #1500)", () =>
     const { acceptsRunInput } = await import("../automation/run-admission.js");
     const key = "agent:main:chat:visible:native-unread";
     createParent(key, "main", "main-native-unread");
-    const origin = bg.resolveNativeTaskOrigin({ sessionKey: key, ownerAgentId: "main" }, "start", () => {
+    const origin = bg.resolveNativeTaskOrigin({ sessionKey: key, ownerAgentId: "main" }, "unrestricted", () => {
       throw new Error("database is locked");
     });
     expect(origin.unresolved).toBeTrue();
@@ -4108,7 +4115,7 @@ describe("native task origin edge cases from review (B2 and B5 of #1500)", () =>
         const key = `agent:owner-o:chat:visible:nameless-${ownerConfigured ? "on" : "off"}`;
         getOrCreateSession(key, "owner-o", stateDir!);
         expect(getSession(key)?.name ?? null).toBeNull();
-        const origin = bg.resolveNativeTaskOrigin({ sessionKey: key, ownerAgentId: "owner-o" }, "start");
+        const origin = bg.resolveNativeTaskOrigin({ sessionKey: key, ownerAgentId: "owner-o" }, "unrestricted");
         const meta = bg.nativeTaskWakeMeta("native_task_finished", [{ taskId: "nameless", startedAt: 1, origin }]);
         const wake = {
           prompt: "done",
@@ -4167,6 +4174,7 @@ describe("native task origin edge cases from review (B2 and B5 of #1500)", () =>
         eventGroup: "session",
         timestamp: bootStartedAt - 1000,
         payloadJson: {
+          origin: { turnAuthority: "unrestricted" },
           taskId,
           sessionCreatedAt: getSession(key)!.createdAt,
           ...(automationRunId === undefined ? {} : { ownerAgentId: "main", automationRunId }),
@@ -4205,6 +4213,7 @@ describe("native task origin edge cases from review (B2 and B5 of #1500)", () =>
         eventGroup: "session",
         timestamp: bootStartedAt - 1000,
         payloadJson: {
+          origin: { turnAuthority: "unrestricted" },
           taskId,
           sessionCreatedAt: getSession(key)!.createdAt,
           ownerAgentId: "main",
@@ -4222,10 +4231,7 @@ describe("native task origin edge cases from review (B2 and B5 of #1500)", () =>
       }),
     );
     const wakes = payloads.map((payload) => payload._backgroundTask as { taskIds: string[]; originUnresolved?: true });
-    expect(wakes.map((wake) => [wake.taskIds, wake.originUnresolved === true])).toEqual([
-      [["boot-unread"], true],
-      [["boot-free"], false],
-    ]);
+    expect(wakes.map((wake) => [wake.taskIds, wake.originUnresolved === true])).toEqual([[["boot-free"], false]]);
     const { dispatcher, starts } = observeStarts();
     for (const payload of payloads) await dispatcher.handlePrompt(name, payload as never);
     expect(starts).toHaveBeenCalledTimes(1);
