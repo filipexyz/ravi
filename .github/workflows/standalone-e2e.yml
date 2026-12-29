@@ -649,6 +649,16 @@ jobs:
             sudo docker compose -p ravi-standalone -f "$ROOT/compose.json" logs --no-color --tail 400 "$service" 2>&1 \
               | tee "$RUNNER_TEMP/evidence/logs/$service.log" >/dev/null || true
           done
+          # Where a Page chat turn stopped: the workflow runtime's own runs, steps and queued jobs (metadata only, no inputs),
+          # and whether the Console answers on the route the runtime calls to execute a run.
+          sudo docker compose -p ravi-standalone -f "$ROOT/compose.json" exec -T postgres psql -U postgres -d workflow -c \
+            "select id, name, status, error_code, left(error, 300) as error, created_at, started_at, completed_at from workflow.workflow_runs order by created_at;" \
+            -c "select run_id, step_name, status, attempt, left(error, 300) as error, created_at from workflow.workflow_steps order by created_at;" \
+            -c "select id, task_identifier, attempts, max_attempts, left(last_error, 300) as last_error, run_at, locked_at from graphile_worker.jobs order by id;" \
+            >"$RUNNER_TEMP/evidence/logs/workflow-state.txt" 2>&1 || true
+          sudo docker compose -p ravi-standalone -f "$ROOT/compose.json" exec -T console node -e \
+            "fetch('http://127.0.0.1:3000/.well-known/workflow/v1/flow').then(async r=>console.log(r.status, (await r.text()).slice(0,200))).catch(e=>console.log('error', e.message))" \
+            >"$RUNNER_TEMP/evidence/logs/workflow-route.txt" 2>&1 || true
           sudo cp -r "$ROOT/logs/." "$RUNNER_TEMP/evidence/logs/" 2>/dev/null || true
           sudo cp "$ROOT/installation.json" "$RUNNER_TEMP/evidence/" 2>/dev/null || true
           export PATH="$HOME/.ravi/distribution/current/bin:$HOME/.bun/bin:$PATH"
