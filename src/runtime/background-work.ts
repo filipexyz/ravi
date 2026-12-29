@@ -28,7 +28,6 @@
 import { runAtKey } from "../automation/run-admission.js";
 import { dbListPendingJobIdsForSession } from "../jobs/store.js";
 import { publishSessionPrompt } from "../omni/session-stream.js";
-import { getUnexpiredSession } from "../router/sessions.js";
 import { logger } from "../utils/logger.js";
 
 const log = logger.child("runtime:background-work");
@@ -60,8 +59,7 @@ export interface NativeTaskOrigin {
   executorAgentId?: string;
   /** Execução de automação na chave quando a task nasceu; `null` prova que não havia nenhuma. */
   automationRunId: string | null;
-  /** `finish`: a notificação chegou sem `task_started` visto; a origem é a do fim, não a do início. */
-  capturedAt: "start" | "finish";
+  capturedAt: "start";
   /**
    * A leitura da execução falhou: a origem não é conhecida e o desfecho é recusado, nunca tratado como
    * registro anterior a esta regra.
@@ -340,32 +338,6 @@ export type BackgroundWakePublisher = (
   payload: Record<string, unknown>,
   options?: { messageId?: string },
 ) => Promise<void>;
-
-/**
- * Publicador que, a cada tentativa, confere que o nome ainda é da chave e do dono persistido da origem.
- * Outro dono nunca recebe o desfecho; a recusa é definitiva (`retryable: false`) e provada antes de
- * qualquer envio (`mayHaveRun: false`) (B5 da #1500).
- */
-export function originGuardedWakePublisher(
-  meta: Pick<BackgroundWakeMeta, "originSessionKey" | "originAgentId">,
-  base: BackgroundWakePublisher = publishSessionPrompt,
-  lookup: (
-    sessionKey: string,
-  ) => { name?: string | null; agentId?: string | null } | null | undefined = getUnexpiredSession,
-): BackgroundWakePublisher {
-  return async (name, payload, options) => {
-    const originKey = meta.originSessionKey;
-    const current = originKey ? lookup(originKey) : null;
-    // Only a named session: one without a name is refused (its name never equals the target), since its cold launch
-    // resolves by name and would run, and record, the default agent as its owner (B2 of 6cbe58f).
-    if (!current || current.name !== name || (meta.originAgentId && current.agentId !== meta.originAgentId))
-      throw Object.assign(new Error("Native task outcome destination changed owner"), {
-        mayHaveRun: false,
-        retryable: false,
-      });
-    await base(name, payload, options);
-  };
-}
 
 /**
  * Entrega um aviso de background pela fila durável de prompts.

@@ -10,7 +10,7 @@ export class ClaudeBackgroundTasks {
   private readonly launchTools = new Map<string, string>();
   private readonly timeouts = new Map<string, number>();
   private readonly open = new Map<string, NativeBackgroundTask>();
-  private readonly latest = new Map<string, { runId?: string; toolUseId?: string; resumed: boolean }>();
+  private readonly latest = new Map<string, { runId?: string; toolUseIds?: Set<string>; resumed: boolean }>();
   private readonly patches = new Map<
     string,
     { timer: ReturnType<typeof setTimeout>; status: NativeBackgroundTaskStatus; detached: boolean }
@@ -112,12 +112,16 @@ export class ClaudeBackgroundTasks {
       if (last) {
         if (last.runId) {
           if (!runId || runId <= last.runId) return;
-        } else if (this.open.has(taskId) || (!runId && toolUseId === last.toolUseId)) return;
+        } else if (this.open.has(taskId) || (!runId && toolUseId && last.toolUseIds?.has(toolUseId))) return;
         const patch = this.patches.get(taskId);
         if (patch) this.finish(this.open.get(taskId)!, patch.status, patch.detached);
       }
       this.registeredRuns.set(taskId, runId);
-      this.latest.set(taskId, { runId, toolUseId, resumed: Boolean(last || priorRun) });
+      // Without an ordered run, A can replay after B has already finished.
+      // Retain admitted tool ids for this task until the query ends or a run id takes over.
+      const toolUseIds = runId ? undefined : (last?.toolUseIds ?? new Set<string>());
+      if (toolUseId) toolUseIds?.add(toolUseId);
+      this.latest.set(taskId, { runId, toolUseIds, resumed: Boolean(last || priorRun) });
       const timeout = toolUseId && this.timeouts.get(toolUseId);
       const task: NativeBackgroundTask = {
         taskId,

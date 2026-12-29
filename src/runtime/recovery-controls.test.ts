@@ -23,6 +23,13 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/recover
     }
     // Require the intended assertion in the copied fixture, not another failure with the same matcher.
     const assertionSites: Record<string, string> = {
+      "b6-tool-replay": "expect(lifecycle).toEqual(",
+      "b7-expired-child": "expect(expiredDrops.map((event) => event.payloadJson)).toEqual(",
+      "b7-expired-parent": "expect(expiredDrops.map((event) => event.payloadJson)).toEqual(",
+      "b5-owner-retry": "expect(rejection).toMatchObject(",
+      "n3-start-generation": "expect(taken.map((task) => task.automationRunId)).toEqual(",
+      "n3-start-run": "expect(taken.map((task) => task.automationRunId)).toEqual(",
+      "n3-start-owner": "expect(taken.map((task) => task.automationRunId)).toEqual(",
       "b1-cold-history": "expect(noticeRows()).toHaveLength(0)",
       "n6-planning-history": "expect(noticeRows()).toHaveLength(0)",
       "n6-starting-history": "expect(rows).toHaveLength(0);",
@@ -93,6 +100,62 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/recover
     const startingHistory =
       "updateRuntimeSessionMetadata(sessionEntry.sessionKey, prompt);\n  }\n  if (!prompt._resumeStashedMessages && !prompt[bootstrapBinding]";
     const cases = [
+      [
+        "b6-tool-replay",
+        "claude-background-tasks",
+        "last.toolUseIds?.has(toolUseId)",
+        "false",
+        "B6 rejects a nonconsecutive tool replay before assigning a tail",
+        "toEqual",
+      ],
+      [
+        "b7-expired-child",
+        "background-task-target",
+        "const row = getUnexpiredSession(expected.sessionKey);",
+        "const row = getUnexpiredSession(expected.sessionKey, 0);",
+        "B7 rejects an expired child while preparing",
+        "toEqual",
+      ],
+      [
+        "b7-expired-parent",
+        "background-task-target",
+        "const row = getUnexpiredSession(expected.sessionKey);",
+        "const row = getUnexpiredSession(expected.sessionKey, 0);",
+        "B7 rejects an expired parent while queued",
+        "toEqual",
+      ],
+      [
+        "b5-owner-retry",
+        "background-task-target",
+        "if (meta?.originSessionKey && !meta.originRestartEpoch) {",
+        "if (false) {",
+        "B5 rejects a changed owner before retrying the receipt transport",
+        "toMatchObject",
+      ],
+      [
+        "n3-start-generation",
+        "restart-background-tasks",
+        "AND json_extract(s2.payload_json, '$.sessionCreatedAt') IS json_extract(l.payload_json, '$.sessionCreatedAt')",
+        "",
+        "N3 ignores a later start with a different sessionCreatedAt",
+        "toEqual",
+      ],
+      [
+        "n3-start-run",
+        "restart-background-tasks",
+        "AND json_extract(s2.payload_json, '$.runId') IS json_extract(l.payload_json, '$.runId')",
+        "",
+        "N3 ignores a later start with a different runId",
+        "toEqual",
+      ],
+      [
+        "n3-start-owner",
+        "restart-background-tasks",
+        "AND COALESCE(json_extract(s2.payload_json, '$.ownerAgentId'),s2.agent_id) = l.agent_id",
+        "",
+        "N3 ignores a later start with a different ownerAgentId",
+        "toEqual",
+      ],
       [
         "n6-planning-history",
         "session-dispatcher",
@@ -2720,28 +2783,32 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/recover
       const original = await read(source);
       if (original.split(before).length !== 2)
         throw new Error(`Recovery control ${label} needs one match in ${source}.ts for ${JSON.stringify(before)}`);
-      const suite = label.startsWith("writer-")
-        ? "host-event-loop.reset-failure"
-        : source === "runtime-request-builder"
-          ? "runtime-request-builder.crash-recovery"
-          : label === "busy-reschedule"
-            ? "credential-wait"
-            : label === "cdx-b26-3-boot" ||
-                label.startsWith("b2-") ||
-                label.startsWith("mixed-restart-") ||
-                ["n1-boot", "n1-register", "n1-forget", "cor-n3-boot-read"].includes(label)
-              ? "update-recovery"
-              : label === "a-judged-id"
-                ? "session-dispatcher"
-                : label.startsWith("page") || label === "native-manual"
-                  ? "prompt-subscription"
-                  : source.startsWith("codex-")
-                    ? source
-                    : source.startsWith("claude-")
-                      ? "claude-provider"
-                      : "credential-wait-dispatcher";
-      const bridge =
-        label === "epoch-spent" || label === "renamed-live"
+      const suite =
+        source === "restart-background-tasks" || label === "b5-owner-retry"
+          ? "restart-background-tasks"
+          : label.startsWith("writer-")
+            ? "host-event-loop.reset-failure"
+            : source === "runtime-request-builder"
+              ? "runtime-request-builder.crash-recovery"
+              : label === "busy-reschedule"
+                ? "credential-wait"
+                : label === "cdx-b26-3-boot" ||
+                    label.startsWith("b2-") ||
+                    label.startsWith("mixed-restart-") ||
+                    ["n1-boot", "n1-register", "n1-forget", "cor-n3-boot-read"].includes(label)
+                  ? "update-recovery"
+                  : label === "a-judged-id"
+                    ? "session-dispatcher"
+                    : label.startsWith("page") || label === "native-manual"
+                      ? "prompt-subscription"
+                      : source.startsWith("codex-")
+                        ? source
+                        : source.startsWith("claude-")
+                          ? "claude-provider"
+                          : "credential-wait-dispatcher";
+      const bridge = label.startsWith("b7-")
+        ? "prompt-subscription"
+        : label === "epoch-spent" || label === "renamed-live"
           ? "bot"
           : label === "cdx-b26-3-boot" || label === "n1-boot" || label === "cor-n3-boot-read"
             ? "restart-boot"

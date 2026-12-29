@@ -3993,11 +3993,12 @@ describe("native task outcomes keep the execution of their origin (B2 and B5 of 
     const base = async (target: string) => {
       sent.push(target);
     };
+    const originalOwner = getSession(key)!;
     const live = await bg.deliverBackgroundWake({
       sessionName: name,
       prompt: "done",
       meta,
-      publish: bg.originGuardedWakePublisher(meta, base),
+      publish: boundTaskPublisher(originalOwner, name, base),
       retryDelaysMs: [1, 1],
       sleep: async () => {},
     });
@@ -4021,15 +4022,18 @@ describe("native task outcomes keep the execution of their origin (B2 and B5 of 
 
     // The name now belongs to another owner: refused once, definitively, before any send.
     getDb().query("UPDATE sessions SET agent_id='owner-b' WHERE session_key=?").run(key);
+    const outbox = () => getDb().query("SELECT id FROM native_task_wakes ORDER BY id").all();
+    const beforeRefusal = outbox();
     const refused = await bg.deliverBackgroundWake({
       sessionName: name,
       prompt: "done",
       meta,
-      publish: bg.originGuardedWakePublisher(meta, base),
+      publish: boundTaskPublisher(originalOwner, name, base),
       retryDelaysMs: [1, 1],
       sleep: async () => {},
     });
     expect(refused).toMatchObject({ delivered: false, attempts: 1 });
+    expect(outbox()).toEqual(beforeRefusal);
     expect(sent).toEqual([name]);
     getDb().query("UPDATE sessions SET agent_id='owner-a' WHERE session_key=?").run(key);
 
@@ -4113,13 +4117,17 @@ describe("native task origin edge cases from review (B2 and B5 of #1500)", () =>
           _backgroundTask: meta,
         };
         // The publisher refuses it before any send, definitively.
+        const { getDb } = await import("../router/router-db.js");
+        const outbox = () => getDb().query("SELECT id FROM native_task_wakes ORDER BY id").all();
+        const beforeRefusal = outbox();
         const sent: string[] = [];
         await expect(
-          bg.originGuardedWakePublisher(meta, async (target) => {
+          boundTaskPublisher(getSession(key)!, key, async (target) => {
             sent.push(target);
-          })(key, {}),
+          })(key, wake),
         ).rejects.toMatchObject({ retryable: false, mayHaveRun: false });
         expect(sent).toEqual([]);
+        expect(outbox()).toEqual(beforeRefusal);
         // The dispatcher refuses it too: the launch, which resolves by name, is never reached.
         const dispatcher = createDispatcher();
         const starts = spyOn(dispatcher, "startStreamingSession").mockImplementation(async (name, prompt) => {

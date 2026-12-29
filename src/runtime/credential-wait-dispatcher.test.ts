@@ -14564,51 +14564,160 @@ describe("recovery admission under contention", () => {
     }
   });
 
+  async function parentNoticeConsumer(closeOnBuild?: string) {
+    const recovery = new RuntimeCrashRecoveryCoordinator({ instanceId: "test" });
+    recovery.start();
+    const safety = spyOn(recovery, "markTurnAttemptSafety");
+    const emit = mock(async (_topic: string) => {});
+    const dispatcher = dispatcherForRecovery({
+      getConfigModel: () => "sonnet",
+      safeEmit: emit,
+      crashRecovery: recovery,
+    });
+    const { intake, publish, close } = await nativePublisher(dispatcher);
+    const provider = providerRegistry.createRuntimeProvider("claude");
+    spyOn(providerRegistry, "createRuntimeProvider").mockReturnValue(provider);
+    const planner = spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockResolvedValue(undefined);
+    const started = spyOn(provider, "startSession").mockImplementation(() => ({
+      provider: "claude",
+      events: (async function* () {})(),
+      interrupt: async () => {},
+    }));
+    // Drive the actual request passed to the provider, including the launcher's
+    // first pull, queue selection, preparation, final veto and handoff.
+    spyOn(hostLoop, "runRuntimeEventLoop").mockResolvedValue();
+    const build = runtimeRequestBuilder.buildRuntimeStartRequest;
+    let prepared = false;
+    spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async (options) => {
+      const result = await build(options);
+      prepared = true;
+      if (closeOnBuild) close(closeOnBuild);
+      return result;
+    });
+    const input = () => started.mock.calls[0]![0].prompt;
+    const endTurn = () => {
+      const session = dispatcher.streamingSessions.get("main")!;
+      const attemptId = session.currentCrashRecoveryAttemptId;
+      if (!attemptId) throw new Error("Expected a durable attempt for the delivered turn");
+      const terminal = hostLoop.terminalizeHostTurn(session, recovery, "complete");
+      expect(terminal?.attemptId).toBe(attemptId);
+      session.turnActive = false;
+      session.onTurnComplete?.();
+    };
+    return {
+      dispatcher,
+      recovery,
+      safety,
+      emit,
+      intake,
+      publish,
+      close,
+      planner,
+      started,
+      input,
+      endTurn,
+      prepared: () => prepared,
+    };
+  }
+
+  for (const side of ["child", "parent"] as const) {
+    for (const phase of ["queued", "preparing"] as const) {
+      it(`B7 rejects an expired ${side} while ${phase}`, async () => {
+        const { dispatcher, recovery, publish, input, endTurn, emit, safety } = await parentNoticeConsumer();
+        try {
+          await publish("preceding");
+          expect((await input().next()).value.message.content).toContain("preceding");
+          const token = "expired-notice";
+          const sibling = "surviving-notice";
+          const receipt = await publish(token, true, false, true);
+          const live = dispatcher.streamingSessions.get("main")!;
+          const queued = live.pendingMessages.find((m) => m.launchPrompt?._nativeWakeId === receipt._nativeWakeId);
+          const pendingId = queued?.pendingId;
+          if (!pendingId) throw new Error("Expected the parent receipt in the live queue");
+          // A sibling can still go to a live parent. With an expired parent no notice can.
+          if (side === "child") await publish(sibling, true, false, true);
+          const key = side === "child" ? token : SESSION_KEY;
+          const expiresAt = Date.now() - 1;
+          const expire = () => {
+            getDb().query("UPDATE sessions SET ephemeral=1, expires_at=? WHERE session_key=?").run(expiresAt, key);
+          };
+          if (phase === "queued") expire();
+          endTurn();
+          if (phase === "preparing") {
+            // Cross the TTL after selection, inside the real asynchronous preparation.
+            const start = recovery.startTurnAttempt.bind(recovery);
+            spyOn(recovery, "startTurnAttempt").mockImplementationOnce((...args) => {
+              const attempt = start(...args);
+              expire();
+              return attempt;
+            });
+          }
+          const drops = () =>
+            listSessionEventsForTest(SESSION_KEY).filter((e) => e.eventType === "dispatch.bound_input_dropped");
+          let yielded = false;
+          const pending = input()
+            .next()
+            .then((result) => {
+              yielded = true;
+              return result;
+            });
+          for (let i = 0; i < 100 && !yielded && !drops().length; i++)
+            await new Promise((resolve) => setTimeout(resolve, 10));
+          expect(getSession(key)).toMatchObject({ ephemeral: true, expiresAt });
+          const expiredDrops = drops();
+          expect(expiredDrops.map((event) => event.payloadJson)).toEqual([
+            { pendingId, reason: "native_wake_invalidated" },
+          ]);
+          expect(expiredDrops[0]!.status).toBe("cancelled");
+          if (side === "child") {
+            const delivered = await pending;
+            expect(delivered.value.message.content).not.toContain(token);
+            expect(delivered.value.message.content.split(sibling)).toHaveLength(2);
+            endTurn();
+          }
+          // Resume the generator to retire the delivered sibling before checking the queue.
+          const drained = side === "child" ? input().next() : pending;
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(live.pendingMessages).toHaveLength(0);
+          live.done = true;
+          live.pushMessage?.(null);
+          expect((await drained).done).toBeTrue();
+          const rows = historyStore
+            .getDb()
+            .query("SELECT content FROM messages WHERE instr(content,?)>0 OR instr(content,?)>0")
+            .all(token, sibling);
+          expect(rows).toEqual(side === "child" ? [{ content: sibling }] : []);
+          expect(safety.mock.calls.filter(([input]) => input.startedTool)).toHaveLength(0);
+          expect(responses).toEqual([]);
+          expect(emit.mock.calls.filter(([topic]) => topic.endsWith(".response"))).toEqual([]);
+        } finally {
+          dispatcher.shutdownAll();
+          recovery.stopGracefully();
+        }
+      });
+    }
+  }
+
   for (const path of ["cold", "live", "during planning"] as const) {
     for (const outcome of ["refused", "valid"] as const) {
       it(`B1 parent receipt — ${path} — ${outcome}`, async () => {
         const token = "notice-to-parent";
         const noticeRows = () =>
           historyStore.getDb().query("SELECT turn_id, content FROM messages WHERE instr(content, ?) > 0").all(token);
-        const recovery = new RuntimeCrashRecoveryCoordinator({ instanceId: "test" });
-        recovery.start();
-        const safety = spyOn(recovery, "markTurnAttemptSafety");
-        const emit = mock(async (_topic: string) => {});
-        const dispatcher = dispatcherForRecovery({
-          getConfigModel: () => "sonnet",
-          safeEmit: emit,
-          crashRecovery: recovery,
-        });
-        const { intake, publish, close } = await nativePublisher(dispatcher);
-        const provider = providerRegistry.createRuntimeProvider("claude");
-        spyOn(providerRegistry, "createRuntimeProvider").mockReturnValue(provider);
-        const planner = spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockResolvedValue(undefined);
-        const started = spyOn(provider, "startSession").mockImplementation(() => ({
-          provider: "claude",
-          events: (async function* () {})(),
-          interrupt: async () => {},
-        }));
-        // Drive the actual request passed to the provider, including the launcher's
-        // first pull, queue selection, preparation, final veto and handoff.
-        spyOn(hostLoop, "runRuntimeEventLoop").mockResolvedValue();
-        const build = runtimeRequestBuilder.buildRuntimeStartRequest;
-        let prepared = false;
-        spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async (options) => {
-          const result = await build(options);
-          prepared = true;
-          if (path === "cold" && outcome === "refused") close(token);
-          return result;
-        });
-        const input = () => started.mock.calls[0]![0].prompt;
-        const endTurn = () => {
-          const session = dispatcher.streamingSessions.get("main")!;
-          const attemptId = session.currentCrashRecoveryAttemptId;
-          if (!attemptId) throw new Error("Expected a durable attempt for the delivered turn");
-          const terminal = hostLoop.terminalizeHostTurn(session, recovery, "complete");
-          expect(terminal?.attemptId).toBe(attemptId);
-          session.turnActive = false;
-          session.onTurnComplete?.();
-        };
+        const {
+          dispatcher,
+          recovery,
+          safety,
+          emit,
+          intake,
+          publish,
+          close,
+          planner,
+          started,
+          input,
+          endTurn,
+          prepared,
+        } = await parentNoticeConsumer(path === "cold" && outcome === "refused" ? token : undefined);
         try {
           if (path !== "cold") {
             await publish("preceding");
@@ -14625,7 +14734,7 @@ describe("recovery admission under contention", () => {
             });
           }
           const receipt = await publish(token, true, false, true);
-          expect(prepared).toBeTrue();
+          expect(prepared()).toBeTrue();
           expect(noticeRows()).toHaveLength(0);
           if (path !== "cold") {
             const queue = dispatcher.streamingSessions.get("main")!.pendingMessages;

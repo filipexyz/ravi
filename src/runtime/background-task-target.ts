@@ -3,7 +3,7 @@ import { publishSessionPrompt } from "../omni/session-stream.js";
 import { findLocalInboxItemByDedupeKey, type LocalInboxItem } from "../inbox/local-db.js";
 import { manualRetainedReceipt, runtimeStartReceiptKey } from "./start-admission.js";
 import { getDb } from "../router/router-db.js";
-import { getSession, getSessionByName, getUnexpiredSession } from "../router/sessions.js";
+import { getSessionByName, getUnexpiredSession } from "../router/sessions.js";
 import { findOpenThreadIdentity } from "../router/thread-identity.js";
 import type { SessionEntry } from "../router/types.js";
 import type { BackgroundWakePublisher } from "./background-work.js";
@@ -25,7 +25,7 @@ function identity({ sessionKey, agentId, createdAt }: Owner): Owner {
 }
 
 function liveName(expected: Owner) {
-  const row = getSession(expected.sessionKey);
+  const row = getUnexpiredSession(expected.sessionKey);
   if (!row?.name || row.agentId !== expected.agentId || row.createdAt !== expected.createdAt) return;
   if (getSessionByName(row.name)?.sessionKey === expected.sessionKey) return row.name;
 }
@@ -48,7 +48,7 @@ function capture(owner: Owner, name: string, target: string): Binding | undefine
   if (target === name) return { owner, recipient: owner };
   const link = findOpenThreadIdentity(owner.sessionKey);
   if (!link || link.childSessionKey !== owner.sessionKey || link.parentSessionKey === owner.sessionKey) return;
-  const parent = getSession(link.parentSessionKey);
+  const parent = getUnexpiredSession(link.parentSessionKey);
   if (parent?.name === target) return { owner, recipient: identity(parent), thread: link.requestId };
 }
 

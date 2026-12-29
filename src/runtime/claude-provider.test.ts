@@ -597,6 +597,64 @@ describe("createClaudeRuntimeProvider", () => {
     }
   });
 
+  it("B6 rejects a nonconsecutive tool replay before assigning a tail", async () => {
+    const { watchNativeTasks } = await import("./native-task-watch.js");
+    const lifecycle: string[] = [];
+    const wakes: string[] = [];
+    const watch = watchNativeTasks({
+      holder: {},
+      sessionName: "child",
+      sessionKey: "child-key",
+      current: () => true,
+      active: () => true,
+      parent: () => undefined,
+      record: ({ kind, task }) => lifecycle.push(kind + "/" + task.toolUseId),
+      wake: (target) => wakes.push(target),
+    });
+    const monitor = (tool_use_id: string) => ({
+      type: "system",
+      subtype: "task_started",
+      task_id: "T",
+      task_type: "monitor",
+      tool_use_id,
+    });
+    const finish = (tool: string) => ({ ...monitor(tool), subtype: "task_notification", status: "completed" });
+    nextMessages = [
+      { type: "assistant", message: { content: [{ type: "text", text: "reply" }] } },
+      monitor("A"),
+      finish("A"),
+      monitor("B"),
+      finish("B"),
+      monitor("A"),
+      { type: "result", subtype: "success", session_id: "shared", usage: zeroUsage },
+      finish("A"),
+    ];
+    const session = createClaudeRuntimeProvider().startSession(
+      makeStartRequest(
+        (async function* () {
+          yield {
+            type: "user" as const,
+            message: { role: "user" as const, content: "one" },
+            session_id: "",
+            parent_tool_use_id: null,
+          };
+        })(),
+      ),
+    );
+    session.observeBackgroundTasks!(watch.observe);
+    try {
+      const events = await collectEvents(session.events);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(lifecycle).toEqual(["started/A", "finished/A", "started/B", "finished/B"]);
+      expect(events.filter((event) => event.type === "turn.complete")).toHaveLength(1);
+      expect(queryCloseCalls).toBe(0);
+      expect(wakes).toEqual([]);
+    } finally {
+      await session.close?.();
+      watch.close();
+    }
+  });
+
   it("N6 ignores an anonymous replay after a tool-only task ended in the same query", async () => {
     const start = { type: "system", subtype: "task_started", task_id: "mon", task_type: "monitor" };
     nextMessages = [

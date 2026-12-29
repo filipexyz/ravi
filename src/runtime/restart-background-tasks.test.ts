@@ -558,6 +558,42 @@ describe("giving a restart task report back needs the claim it undoes (security 
 // B1 of 6cbe58f: the restart turn's report holds only the task; its origin is read back from the start, one
 // release per origin group, and a start no longer on record proves no origin (refused, as an unread one).
 describe("a restart task report keeps the origin of each start (B1 of 6cbe58f)", () => {
+  for (const field of ["sessionCreatedAt", "runId", "ownerAgentId"] as const) {
+    it(`N3 ignores a later start with a different ${field}`, () => {
+      const generation = getSession(sessionKey)!.createdAt;
+      const identity = { taskId: "shared", runId: "provider-run", ownerAgentId: "main", sessionCreatedAt: generation };
+      const event = (eventType: string, timestamp: number, payloadJson: Record<string, unknown>) =>
+        recordSessionEvent({
+          sessionKey,
+          sessionName,
+          agentId: "main",
+          eventType,
+          eventGroup: "session",
+          timestamp,
+          payloadJson,
+        });
+      event("background_task.started", bootStartedAt - 2, { ...identity, automationRunId: "original" });
+      event("background_task.started", bootStartedAt - 1, {
+        ...identity,
+        [field]: field === "sessionCreatedAt" ? generation + 1 : "different",
+        automationRunId: "foreign",
+      });
+      event(BACKGROUND_TASK_LOST_EVENT, bootStartedAt, {
+        ...identity,
+        restartEpoch: "epoch",
+        reason: "reported_by_restart_turn",
+      });
+      const taken = takeRestartTaskReport({
+        sessionKey,
+        sessionName,
+        agentId: "main",
+        restartEpoch: "epoch",
+        at: bootStartedAt,
+      });
+      expect(taken.map((task) => task.automationRunId)).toEqual(["original"]);
+    });
+  }
+
   it("reads each origin from its start, claims each group apart and marks a missing start unread", () => {
     const count = (eventType: string) =>
       (
@@ -634,6 +670,31 @@ describe("a restart task report keeps the origin of each start (B1 of 6cbe58f)",
 });
 
 describe("boot recovery and a session without a name (B2 of 6cbe58f)", () => {
+  it("B5 rejects a changed owner before retrying the receipt transport", async () => {
+    const owner = getSession(sessionKey)!;
+    const meta = {
+      kind: "native_task_finished",
+      taskIds: ["test"],
+      originSessionKey: sessionKey,
+      originAgentId: owner.agentId,
+      originAutomationRunId: null,
+    };
+    const outbox = () => getDb().query("SELECT id FROM native_task_wakes ORDER BY id").all();
+    const transport = mock(async () => {
+      throw new Error("first send failed");
+    });
+    const send = boundTaskPublisher(owner, sessionName, transport);
+    const payload = { prompt: "done", _backgroundTask: meta };
+    await expect(send(sessionName, payload)).rejects.toThrow("first send failed");
+    const pending = outbox();
+    expect(pending).toHaveLength(1);
+    getDb().query("UPDATE sessions SET agent_id='replacement' WHERE session_key=?").run(sessionKey);
+    const rejection = await send(sessionName, payload).catch((error: unknown) => error);
+    expect(rejection).toMatchObject({ mayHaveRun: false, retryable: false });
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(outbox()).toEqual(pending);
+  });
+
   it("skips a session without a name and leaves its task open", async () => {
     const nameless = "agent:owner-o:chat:visible:nameless-boot";
     getOrCreateSession(nameless, "owner-o", "/tmp/ravi");
