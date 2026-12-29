@@ -620,6 +620,22 @@ class HostLockCopyTest(unittest.TestCase):
             self.assertIn(line + "\n", renew)
 
 
+class ReadmeBlocksTest(unittest.TestCase):
+    """The README's blocks for an attempt take the host lock before they read the attempt's state."""
+
+    def test_every_block_that_reads_the_state_locks_first(self):
+        text = (HERE / "README.md").read_text()
+        blocks = re.findall(r"^### ([^\n]+)\n.*?^```\n(.*?)^```$", text, flags=re.S | re.M)
+        checked = 0
+        for heading, body in blocks:
+            if '"$A/state"' not in body:
+                continue
+            checked += 1
+            self.assertIn("flock -n 9", body, heading)
+            self.assertLess(body.index("flock -n 9"), body.index('"$A/state"'), heading)
+        self.assertGreaterEqual(checked, 4)
+
+
 class ModesWithoutUmaskTest(unittest.TestCase):
     """Under a directory with a default ACL the umask is ignored: every mode must come from prepare itself."""
 

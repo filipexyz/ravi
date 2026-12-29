@@ -13,9 +13,7 @@ RAVI_UPGRADES="$RAVI_STATE_BASE/upgrade"
 # or on an ACL of the host.
 open_host_lock() {
   install -d -m 0700 "$RAVI_RUN_DIR" || fail "could not create $RAVI_RUN_DIR. Nothing was changed."
-  if [ -L "$RAVI_RUN_DIR" ] || [ "$(stat -c '%u %a %F' "$RAVI_RUN_DIR")" != "0 700 directory" ]; then
-    fail "$RAVI_RUN_DIR is not root's own 0700 directory. Nothing was changed."
-  fi
+  check_lock_dir
   [ ! -L "$RAVI_LOCK" ] || fail "$RAVI_LOCK is a symbolic link. Nothing was changed."
   local mask
   mask="$(umask)"
@@ -23,17 +21,31 @@ open_host_lock() {
   exec 9>>"$RAVI_LOCK"
   umask "$mask"
   chmod 0600 "$RAVI_LOCK" || fail "could not set the mode of $RAVI_LOCK. Nothing was changed."
-  # A regular file (stat %F says "regular empty file" for an empty one, so -f is the test), root's, 0600, and fd 9 itself.
-  if [ ! -f "$RAVI_LOCK" ] || [ "$(stat -c '%u %a' "$RAVI_LOCK")" != "0 600" ] || ! [ /proc/self/fd/9 -ef "$RAVI_LOCK" ]; then
-    fail "$RAVI_LOCK is not root's own 0600 regular file. Nothing was changed."
+  check_lock_file
+}
+
+# check_lock_dir / check_lock_file: by kind (-d, -f, -L) and by number (stat), not by the words of stat %F, which depend
+# on the locale and say "regular empty file" for an empty one.
+check_lock_dir() {
+  if [ ! -d "$RAVI_RUN_DIR" ] || [ -L "$RAVI_RUN_DIR" ] || [ "$(LC_ALL=C stat -c '%u %a' "$RAVI_RUN_DIR")" != "0 700" ]; then
+    fail "$RAVI_RUN_DIR is not root's own 0700 directory. Nothing was changed."
+  fi
+}
+check_lock_file() {
+  if [ ! -f "$RAVI_LOCK" ] || [ -L "$RAVI_LOCK" ] || [ "$(LC_ALL=C stat -c '%u %a' "$RAVI_LOCK")" != "0 600" ] \
+    || ! [ /proc/self/fd/9 -ef "$RAVI_LOCK" ]; then
+    fail "$RAVI_LOCK is not root's own 0600 regular file on fd 9. Nothing was changed."
   fi
 }
 
-# take_host_lock: one backup, certificate renewal or upgrade at a time on this host, without waiting. An upgrade holds the
-# lock for its whole run and calls backup.sh with it on fd 9 (RAVI_STANDALONE_LOCK_FD=9): the inherited descriptor is used
-# when it is the lock file itself, since reopening would contend with the upgrade's own lock.
+# take_host_lock [inherit]: one backup, certificate renewal or upgrade at a time on this host, without waiting. An upgrade
+# holds the lock for its whole run and calls backup.sh with it on fd 9 (RAVI_STANDALONE_LOCK_FD=9): only backup.sh passes
+# "inherit", and then the inherited descriptor is used when it is the lock file itself, in the directory as checked, since
+# reopening would contend with the upgrade's own lock. Its open attempt is the upgrade's own.
 take_host_lock() {
-  if [ "${RAVI_STANDALONE_LOCK_FD:-}" = 9 ] && [ -e /proc/self/fd/9 ] && [ /proc/self/fd/9 -ef "$RAVI_LOCK" ]; then
+  if [ "${1:-}" = inherit ] && [ "${RAVI_STANDALONE_LOCK_FD:-}" = 9 ] && [ -e /proc/self/fd/9 ] && [ /proc/self/fd/9 -ef "$RAVI_LOCK" ]; then
+    check_lock_dir
+    check_lock_file
     flock -n 9 || fail "another backup, certificate renewal or upgrade is running on this host. Nothing was changed."
     return 0
   fi
@@ -48,7 +60,7 @@ refuse_open_upgrade() {
   local state
   for state in "$RAVI_UPGRADES"/*/state; do
     [ -f "$state" ] || continue
-    case "$(cat "$state")" in done | refused | restored) ;; *) fail "the upgrade in ${state%/state} is not closed (state: $(cat "$state")); see the README, Upgrade, "The state of an attempt". Nothing was changed." ;; esac
+    case "$(cat "$state")" in done | refused | restored) ;; *) fail "the upgrade in ${state%/state} is not closed (state: $(cat "$state")); see the README, Upgrade, \"The state of an attempt\". Nothing was changed." ;; esac
   done
 }
 

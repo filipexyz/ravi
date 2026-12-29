@@ -34,7 +34,8 @@ permissions:
 
 env:
   ADDRESS: 203.0.113.10
-  ROOT: /opt/ravi-standalone
+  # Not the default root: the scripts and the README blocks must take the root they are given or recorded.
+  ROOT: /opt/ravi-standalone-e2e
   OWNER_EMAIL: owner@example.com
   PAGES_DOMAIN: pages.ravi.internal
   # The signed release whose Ravi the installer starts as the daemon (docs/start/install.mdx): a `next` pre-release, not

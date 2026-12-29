@@ -93,7 +93,7 @@ refuse_overlap "$ROOT"
 # The record of each attempt lives outside the installation directory, in directories only root can open.
 install -d -m 0700 "$STATE_BASE" "$UPGRADES" || fail "could not create $UPGRADES. Nothing was changed."
 for dir in "$STATE_BASE" "$UPGRADES"; do
-  if [ -L "$dir" ] || [ "$(stat -c '%u %a %F' "$dir")" != "0 700 directory" ]; then fail "$dir is not root's own 0700 directory. Nothing was changed."; fi
+  if [ ! -d "$dir" ] || [ -L "$dir" ] || [ "$(LC_ALL=C stat -c '%u %a' "$dir")" != "0 700" ]; then fail "$dir is not root's own 0700 directory. Nothing was changed."; fi
 done
 
 # One operation at a time on this host, the same lock as backup.sh and renew-tls.sh (host-lock.sh), held until this
@@ -178,14 +178,26 @@ on_exit() {
         # Refused before the stop: the installation runs as it did. Loading the new images may have moved a tag the
         # installation uses (the new version shipped under the same tag): every tag reference names again the image it
         # named when it was recorded. Then the tags of this attempt go away.
-        local pending="" id ref
+        local pending="" unlisted=0 refs="" id ref
         if [ -n "${PINS:-}" ] && [ "$PINS" != "{}" ]; then
-          while read -r id ref; do
-            docker tag "$id" "$ref" >/dev/null 2>&1
-            [ "$(docker image inspect --format '{{.Id}}' "$ref" 2>/dev/null)" = "$id" ] || pending="$pending$ref $id"$'\n'
-          done < <(python3 -I -c 'import json,sys; [print(p["id"], p["ref"]) for p in json.loads(sys.argv[1]).values() if "@" not in p["ref"]]' "$PINS")
+          # The references to point back, listed first and the listing checked: a list that cannot be made is not an
+          # empty one.
+          if refs="$(python3 -I -c 'import json,sys; [print(p["id"], p["ref"]) for p in json.loads(sys.argv[1]).values() if "@" not in p["ref"]]' "$PINS")"; then
+            while read -r id ref; do
+              [ -n "$id" ] || continue
+              docker tag "$id" "$ref" >/dev/null 2>&1
+              [ "$(docker image inspect --format '{{.Id}}' "$ref" 2>/dev/null)" = "$id" ] || pending="$pending$ref $id"$'\n'
+            done <<<"$refs"
+          else
+            unlisted=1
+          fi
         fi
-        if [ -n "$pending" ]; then
+        if [ "$unlisted" -eq 1 ]; then
+          record retagPending '"the references of the attempt could not be listed"'
+          set_state "refused:tags-pending"
+          printf 'upgrade.sh: refused, but the references to point back could not be listed; the tags of the attempt are kept.\n' >&2
+          printf 'upgrade.sh: follow the README, Upgrade, "A refusal that left a tag behind", with the attempt %s.\n' "$ATTEMPT" >&2
+        elif [ -n "$pending" ]; then
           # A reference does not name the image it named before: the tags of the attempt keep those images, and the
           # attempt stays open until the operator points the references back.
           record retagPending "$(printf '%s' "$pending" | python3 -I -c 'import json,sys; print(json.dumps([dict(zip(("ref", "id"), l.split())) for l in sys.stdin.read().splitlines() if l]))')"
@@ -238,8 +250,9 @@ trap on_exit EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
-set_state checking
+# attempt.json exists before the attempt has a state: an attempt with a state always has its record.
 record root "\"$ROOT\""
+set_state checking
 # The bundle this attempt ran from and its helpers, so the README's way back runs with the same ones.
 record bundle "$(python3 -I -c 'import hashlib, json, os, sys
 here, names = sys.argv[1], sys.argv[2:]
@@ -494,6 +507,8 @@ wait_for_http() {
 wait_for_http "https://${ADDRESS}/login" "200 302 303 307 308" || fail "the Console does not answer"
 wait_for_http "https://${ADDRESS}:8443/realms/ravi/.well-known/openid-configuration" "200" || fail "the identity provider does not answer"
 [ -z "$PAGES_DOMAIN" ] || wait_for_http "https://${ADDRESS}:9443/pages/" "403" || fail "the Pages storage does not answer as expected"
+# Every service once more, now that all of them run: the images the plan says, before the attempt is done.
+for service in postgres keycloak "${INTERNAL[@]}" "${EXPOSING[@]}"; do check_image "$service" || fail "$service does not run its planned image"; done
 set_state "done"
 log "upgraded to $IMAGE${PAGES_IMAGE:+ and $PAGES_IMAGE}"
 printf '\nThe backup taken before the upgrade is %s (sha256 %s). Keep it until you are sure of the new version; the\n' "$BACKUP" "$SUM"

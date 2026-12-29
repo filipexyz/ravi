@@ -115,8 +115,11 @@ for item in "${REQUIRED[@]}"; do input "${item%:*}" "${item##*:}" needed; done
 # config/ and secrets/ hold only the installation's own files: a link there would be archived as a link, not as what it names.
 LINK="$(find "$ROOT/config" "$ROOT/secrets" -type l -print -quit)" || fail "cannot read $ROOT/config and $ROOT/secrets. Nothing was changed."
 [ -z "$LINK" ] || fail "$LINK is a symbolic link; the backup takes only the installation's own files. Nothing was changed."
-grep -Eq '^RAVI_AUTHORITY_SIGNING_KEY=("[^"]+"|[^"[:space:]].*)$' "$ROOT/secrets/console.env" \
-  || fail "$ROOT/secrets/console.env holds no RAVI_AUTHORITY_SIGNING_KEY; this installation needs it. Nothing was changed."
+# One assignment, in the form the installer writes it (a quoted, non-empty value), so no later line can empty it.
+if [ "$(grep -c '^RAVI_AUTHORITY_SIGNING_KEY=' "$ROOT/secrets/console.env")" != 1 ] \
+  || ! grep -Eq '^RAVI_AUTHORITY_SIGNING_KEY="[^"[:space:]]+"$' "$ROOT/secrets/console.env"; then
+  fail "$ROOT/secrets/console.env holds no RAVI_AUTHORITY_SIGNING_KEY; this installation needs it. Nothing was changed."
+fi
 # The root and what it holds at the top are root's own and no other user may change them: the root, config/, secrets/ and
 # data/ 0700, the manifests and compose.json not writable by others.
 [ "$(stat -c '%u %a' "$ROOT")" = "0 700" ] || fail "$ROOT is not root's own 0700 directory. Nothing was changed."
@@ -151,8 +154,9 @@ esac
 if [ -e "./$OUT_NAME" ] || [ -L "./$OUT_NAME" ]; then fail "$OUT already exists. Nothing was changed."; fi
 if [ -e "./$OUT_NAME.sha256" ] || [ -L "./$OUT_NAME.sha256" ]; then fail "$OUT.sha256 already exists. Nothing was changed."; fi
 
-# One backup, certificate renewal or upgrade at a time on this host (host-lock.sh).
-take_host_lock
+# One backup, certificate renewal or upgrade at a time on this host (host-lock.sh); called by upgrade.sh, it keeps the
+# upgrade's lock.
+take_host_lock inherit
 
 compose() { docker compose -p "$PROJECT" -f "$ROOT/compose.json" "$@"; }
 

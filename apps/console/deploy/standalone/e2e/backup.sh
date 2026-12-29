@@ -142,7 +142,7 @@ fake_root() {
   rm -rf "$fake"
   mkdir -p "$fake/config" "$fake/secrets/tls" "$fake/data/postgres" "$fake/data/keycloak" "$fake/data/pages" "$fake/data/s3"
   cp "$ROOT/installation.json" "$ROOT/installed.json" "$ROOT/compose.json" "$fake/"
-  printf 'RAVI_AUTHORITY_SIGNING_KEY=test\n' >"$fake/secrets/console.env"
+  printf 'RAVI_AUTHORITY_SIGNING_KEY="test"\n' >"$fake/secrets/console.env"
   for file in secrets/postgres.env secrets/keycloak.env secrets/tls/ca.crt data/postgres/PG_VERSION data/pages/runtime.sqlite secrets/pages.env secrets/s3.env; do
     : >"$fake/$file"
   done
@@ -203,12 +203,12 @@ part_refusals() {
   : >"$fake/secrets/console.env"
   refused "holds no RAVI_AUTHORITY_SIGNING_KEY" bash "$DIR/backup.sh" --root "$fake" --out "$out"
   # The signing key in a file outside the root, reached by a link: the check would read it and the archive hold only the link.
-  printf 'RAVI_AUTHORITY_SIGNING_KEY=test\n' >"$SCRATCH/outside.env"
+  printf 'RAVI_AUTHORITY_SIGNING_KEY="test"\n' >"$SCRATCH/outside.env"
   rm "$fake/secrets/console.env"
   ln -s "$SCRATCH/outside.env" "$fake/secrets/console.env"
   refused "$fake/secrets/console.env is a symbolic link" bash "$DIR/backup.sh" --root "$fake" --out "$out"
   rm "$fake/secrets/console.env" "$SCRATCH/outside.env"
-  printf 'RAVI_AUTHORITY_SIGNING_KEY=test\n' >"$fake/secrets/console.env"
+  printf 'RAVI_AUTHORITY_SIGNING_KEY="test"\n' >"$fake/secrets/console.env"
   # A directory where a needed file should be.
   rm "$fake/data/pages/runtime.sqlite"
   mkdir "$fake/data/pages/runtime.sqlite"

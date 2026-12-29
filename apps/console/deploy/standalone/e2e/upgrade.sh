@@ -173,6 +173,8 @@ ATTEMPT="$(attempt_of "$WORK/refused-tag.txt")"
 grep -qF "docker tag $A_ID $A_CONSOLE" "$WORK/refused-tag.txt" || fail "the refusal does not print the command that points the tag back"
 [ "$(docker image inspect --format '{{.Id}}' "$A_CONSOLE")" = "$BAD_ID" ] || fail "the stand-in did not keep the tag on the refused image"
 [ "$(pins_left "$(basename "$ATTEMPT")")" != 0 ] || fail "the tags of the attempt were removed with a tag pending"
+python3 -I -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1]))["retagPending"] == [{"ref": sys.argv[2], "id": sys.argv[3]}] else "retagPending is not the reference that failed")' \
+  "$ATTEMPT/attempt.json" "$A_CONSOLE" "$A_ID" || fail "retagPending does not name the reference that failed"
 if "$BUNDLE/renew-tls.sh" --root "$ROOT" >"$WORK/renew-pending.txt" 2>&1; then fail "renew-tls.sh ran with a refusal pending"; fi
 grep -q 'is not closed' "$WORK/renew-pending.txt" || { cat "$WORK/renew-pending.txt"; fail "renew-tls.sh did not name the open attempt"; }
 run_block "A refusal that left a tag behind" "$ATTEMPT" "$WORK/block-tag.txt" || fail "\"A refusal that left a tag behind\" failed"
@@ -180,6 +182,28 @@ run_block "A refusal that left a tag behind" "$ATTEMPT" "$WORK/block-tag.txt" ||
 [ "$(docker image inspect --format '{{.Id}}' "$A_CONSOLE")" = "$A_ID" ] || fail "after the block $A_CONSOLE does not name the installed image"
 [ "$(pins_left "$(basename "$ATTEMPT")")" = 0 ] || fail "tags of the attempt are left after the block"
 unchanged "a refusal with a tag pending"
+
+# The same refusal when the list of references to point back cannot be made: nothing is taken for an empty list.
+REAL_PYTHON="$(command -v python3)"
+mkdir -p "$WORK/nolist"
+{
+  printf '#!/bin/sh\n'
+  # shellcheck disable=SC2016 # expanded by the stand-in
+  printf 'for a in "$@"; do case "$a" in *"json.loads(sys.argv[1]).values()"*) echo "e2e: the list fails on purpose" >&2; exit 1 ;; esac; done\n'
+  printf 'exec %s "$@"\n' "$REAL_PYTHON"
+} >"$WORK/nolist/python3"
+chmod 0755 "$WORK/nolist/python3"
+if upgrade "$WORK/refused-nolist.txt" "$WORK/console-bad.tar.gz" "$WORK/nolist"; then fail "upgrade.sh accepted an image whose migrations do not extend the database's"; fi
+ATTEMPT="$(attempt_of "$WORK/refused-nolist.txt")"
+grep -q "the list fails on purpose" "$WORK/refused-nolist.txt" || fail "the injected failure of the list did not run"
+[ "$(cat "$ATTEMPT/state")" = "refused:tags-pending" ] || fail "a list that could not be made gave $(cat "$ATTEMPT/state"), not refused:tags-pending"
+[ "$(json "$ATTEMPT/attempt.json" retagPending)" = "the references of the attempt could not be listed" ] || fail "retagPending does not say the list failed"
+[ "$(pins_left "$(basename "$ATTEMPT")")" != 0 ] || fail "the tags of the attempt were removed when the list failed"
+[ "$(docker image inspect --format '{{.Id}}' "$A_CONSOLE")" = "$BAD_ID" ] || fail "something pointed the tag back without a list"
+run_block "A refusal that left a tag behind" "$ATTEMPT" "$WORK/block-nolist.txt" || fail "\"A refusal that left a tag behind\" failed after a list that failed"
+[ "$(cat "$ATTEMPT/state")" = refused ] || fail "the attempt is $(cat "$ATTEMPT/state") after the block"
+[ "$(docker image inspect --format '{{.Id}}' "$A_CONSOLE")" = "$A_ID" ] || fail "after the block $A_CONSOLE does not name the installed image"
+unchanged "a refusal whose list failed"
 
 # The same refusal when the tag is pointed back.
 if upgrade "$WORK/refused.txt" "$WORK/console-bad.tar.gz"; then fail "upgrade.sh accepted an image whose migrations do not extend the database's"; fi
@@ -248,7 +272,7 @@ grep -q 'is not closed' "$WORK/upgrade-open.txt" || { cat "$WORK/upgrade-open.tx
 none_running "after the refused commands"
 
 # ------------------------------------------------------------------------------------------------ 4. the README's way back
-step "4. Going back by hand and Closing the way back, the README's blocks as written"
+step "4. Going back by hand, the README's block as written: refused, stopped half way and run again"
 # The new version's database is given a high epoch, as a migration of it could: the way back must go above it.
 compose up -d --wait --wait-timeout 420 postgres
 psql_root "select to_regclass('public.upgrade_e2e_marker') is not null" | grep -qx t || fail "the new migration did not apply before the failure"
@@ -264,7 +288,24 @@ if run_block "Going back by hand" "$ATTEMPT" "$WORK/way-back-listing.txt" "" "$L
 grep -q 'the listing fails on purpose' "$WORK/way-back-listing.txt" || fail "the way back failed for another reason"
 if [ ! -d "$ROOT" ] || [ -e "$ROOT.failed-upgrade-$(basename "$ATTEMPT")" ]; then fail "the way back moved the root after a listing that failed"; fi
 [ "$(cat "$ATTEMPT/state")" = "failed:starting" ] || fail "a refused way back changed the attempt"
+# The last start leaves a service stopped: the attempt stays open.
+ONE_STOPPED="$(shim onestopped "case \" \$* \" in *' up -d --wait --wait-timeout 420 ') $REAL_DOCKER \"\$@\" || exit 1; $REAL_DOCKER stop \$($REAL_DOCKER ps -q --filter label=com.docker.compose.project=ravi-standalone --filter label=com.docker.compose.service=resolver) >/dev/null; exit 0 ;; esac")"
+if run_block "Going back by hand" "$ATTEMPT" "$WORK/way-back-partial.txt" "" "$ONE_STOPPED"; then fail "the way back closed with a service stopped"; fi
+grep -q 'not running on its image of before: resolver' "$WORK/way-back-partial.txt" || fail "the way back did not name the stopped service"
+[ "$(cat "$ATTEMPT/state")" = "failed:starting" ] || fail "a way back with a service stopped closed the attempt"
+[ -e "$ATTEMPT/way-back.moved" ] || fail "the way back did not record that the root moved"
+# Run again with a Console that answers 500: it does not move the root again, and the attempt stays open.
+FAKE_CURL="$WORK/curl500"
+mkdir -p "$FAKE_CURL"
+printf '#!/bin/sh\nprintf 500\n' >"$FAKE_CURL/curl"
+chmod 0755 "$FAKE_CURL/curl"
+if run_block "Going back by hand" "$ATTEMPT" "$WORK/way-back-500.txt" "" "$FAKE_CURL"; then fail "the way back closed with a Console that answers 500"; fi
+grep -q "the Console answers '500'" "$WORK/way-back-500.txt" || fail "the way back did not stop at the Console's answer"
+if grep -q '+ mv -T' "$WORK/way-back-500.txt"; then fail "a run after the move moved the root again"; fi
+[ "$(cat "$ATTEMPT/state")" = "failed:starting" ] || fail "a Console that answers 500 closed the attempt"
+# Run again: it closes the attempt.
 run_block "Going back by hand" "$ATTEMPT" "$WORK/way-back.txt" || fail "Going back by hand failed"
+[ "$(cat "$ATTEMPT/state")" = restored ] || fail "the attempt is $(cat "$ATTEMPT/state") after the way back"
 [ -d "$ROOT.failed-upgrade-$(basename "$ATTEMPT")" ] || fail "the failed root was not kept aside"
 for service in $(python3 -I -c 'import json,sys; print(" ".join(sorted(json.load(open(sys.argv[1]))["services"])))' "$ROOT/compose.json"); do
   ran="$(docker inspect --format '{{.Image}}' "$(compose ps -q "$service")")"
@@ -278,21 +319,49 @@ psql_root "select to_regclass('public.upgrade_e2e_marker') is null" | grep -qx t
 default="$(psql_root "select column_default from information_schema.columns where table_schema = 'public' and table_name = 'authority_documents' and column_name = 'epoch'")"
 [ "$default" -gt 40000000 ] || fail "the epoch default $default is not above the new version's epoch"
 echo "authority epoch default after the way back: $default"
-FAKE_CURL="$WORK/curl500"
-mkdir -p "$FAKE_CURL"
-printf '#!/bin/sh\nprintf 500\n' >"$FAKE_CURL/curl"
-chmod 0755 "$FAKE_CURL/curl"
-if run_block "Closing the way back" "$ATTEMPT" "$WORK/close-500.txt" "" "$FAKE_CURL"; then fail "the way back closed with a Console that answers 500"; fi
-[ "$(cat "$ATTEMPT/state")" = "failed:starting" ] || fail "a Console that answers 500 closed the attempt"
-run_block "Closing the way back" "$ATTEMPT" "$WORK/close.txt" || fail "Closing the way back failed"
-[ "$(cat "$ATTEMPT/state")" = restored ] || fail "the attempt is $(cat "$ATTEMPT/state") after the way back"
 case "$(login_code)" in 200 | 302 | 303 | 307 | 308) ;; *) fail "the Console does not answer after the way back" ;; esac
 rm -rf "${ROOT:?}.failed-upgrade-$(basename "$ATTEMPT")"
 
 # ------------------------------------------------------------------------------------------------ 5. the upgrade
-step "5. the upgrade goes through"
-"$BUNDLE/upgrade.sh" --root "$ROOT" --image-tar "$WORK/console-b.tar.gz" --pages-image ravi-pages:e2e-b 2>&1 | tee "$WORK/upgraded.txt"
-ATTEMPT="$(attempt_of "$WORK/upgraded.txt")"
+step "5. the upgrade: the lock against a way back, the Pages store failing after the acceptance, then done"
+# The Pages store answers 500 to upgrade.sh: the failure comes after the acceptance.
+REAL_CURL="$(command -v curl)"
+mkdir -p "$WORK/pages500"
+printf '#!/bin/sh\ncase "$*" in *:9443/*) printf 500; exit 0 ;; esac\nexec %s "$@"\n' "$REAL_CURL" >"$WORK/pages500/curl"
+chmod 0755 "$WORK/pages500/curl"
+PATH="$WORK/pages500:$PATH" "$BUNDLE/upgrade.sh" --root "$ROOT" --image-tar "$WORK/console-b.tar.gz" --pages-image ravi-pages:e2e-b \
+  >"$WORK/upgraded.txt" 2>&1 &
+UPGRADE_PID=$!
+# While it runs and holds the lock, "Going back by hand" on its attempt stops at the lock and changes nothing.
+RACED=""
+for _ in $(seq 1 600); do
+  ATTEMPT="$(sed -n 's/^==> attempt //p' "$WORK/upgraded.txt")"
+  if [ -n "$ATTEMPT" ] && [ -f "$ATTEMPT/state" ]; then
+    case "$(cat "$ATTEMPT/state")" in migrating | starting | publishing) RACED="$(cat "$ATTEMPT/state")"; break ;; esac
+  fi
+  kill -0 "$UPGRADE_PID" 2>/dev/null || break
+  sleep 0.5
+done
+[ -n "$RACED" ] || { cat "$WORK/upgraded.txt"; fail "the upgrade never reached a state the way back handles"; }
+if run_block "Going back by hand" "$ATTEMPT" "$WORK/way-back-race.txt"; then fail "the way back ran while the upgrade held the lock"; fi
+[ "$(grep '^+' "$WORK/way-back-race.txt" | tail -n 1)" = "+ flock -n 9" ] || fail "the way back did not stop at the lock"
+if [ -e "$ATTEMPT/way-back.floor" ] || [ -e "$ROOT.failed-upgrade-$(basename "$ATTEMPT")" ]; then fail "the way back acted while the upgrade ran"; fi
+echo "as expected: the way back stopped at the lock while the upgrade was $RACED"
+set +e
+wait "$UPGRADE_PID"
+status=$?
+set -e
+cat "$WORK/upgraded.txt"
+[ "$status" -ne 0 ] || fail "the upgrade succeeded with the Pages store answering 500"
+[ "$(cat "$ATTEMPT/state")" = "failed:after-accept" ] || fail "the attempt is $(cat "$ATTEMPT/state"), not failed:after-accept"
+grep -q 'A failure after the new version was accepted' "$WORK/upgraded.txt" || fail "upgrade.sh did not point at the section after the acceptance"
+[ -n "$(docker ps -q --filter "label=com.docker.compose.project=$PROJECT" --filter label=com.docker.compose.service=proxy)" ] \
+  || fail "the accepted version was stopped"
+if run_block "A failure after the new version was accepted" "$ATTEMPT" "$WORK/after-accept-500.txt" "" "$WORK/pages500"; then
+  fail "the block closed the attempt with the Pages store answering 500"
+fi
+[ "$(cat "$ATTEMPT/state")" = "failed:after-accept" ] || fail "a Pages store answering 500 closed the attempt"
+run_block "A failure after the new version was accepted" "$ATTEMPT" "$WORK/after-accept.txt" || fail "\"A failure after the new version was accepted\" failed"
 [ "$(cat "$ATTEMPT/state")" = "done" ] || fail "the attempt is $(cat "$ATTEMPT/state"), not done"
 grep -q '"acceptedAt"' "$ATTEMPT/attempt.json" || fail "the acceptance was not recorded"
 for service in $(python3 -I -c 'import json,sys; print(" ".join(sorted(json.load(open(sys.argv[1]))["services"])))' "$ROOT/compose.json"); do
