@@ -9,6 +9,7 @@
 // .ravi/specs/console/pages/chat-rooms/{SPEC,WORKER}.md.
 
 import { chatPanelHtml, chatPanelPolicy } from "./chat-panel";
+import { consoleEndpoint } from "./console-endpoint";
 
 export interface ChatRoomDurableObjectId {
   toString(): string;
@@ -226,7 +227,7 @@ function panelResponse(input: {
 /** Console auth start for a page URL: the same entry the Worker redirects to elsewhere. */
 export function pagesAuthStartUrl(env: Pick<ChatRoomEnv, "RAVI_CONSOLE_API_URL" | "RAVI_PAGES_AUTH_START_PATH">, returnTo: string): string | null {
   try {
-    const endpoint = new URL(env.RAVI_PAGES_AUTH_START_PATH ?? DEFAULT_AUTH_START_PATH, env.RAVI_CONSOLE_API_URL);
+    const endpoint = consoleEndpoint(env.RAVI_PAGES_AUTH_START_PATH ?? DEFAULT_AUTH_START_PATH, env.RAVI_CONSOLE_API_URL);
     endpoint.searchParams.set("returnTo", returnTo);
     return endpoint.toString();
   } catch {
@@ -242,7 +243,7 @@ type OpenedRoom = {
 
 /** POSTs one Console room endpoint with the control token. */
 async function callConsole(env: ChatRoomEnv, path: string, body: Record<string, unknown>, requestId: string): Promise<Response> {
-  const endpoint = new URL(`${(env.RAVI_PAGES_CHAT_ROOMS_PATH ?? DEFAULT_ROOMS_PATH).replace(/\/+$/, "")}${path}`, env.RAVI_CONSOLE_API_URL);
+  const endpoint = consoleEndpoint(`${(env.RAVI_PAGES_CHAT_ROOMS_PATH ?? DEFAULT_ROOMS_PATH).replace(/\/+$/, "")}${path}`, env.RAVI_CONSOLE_API_URL);
   return fetch(endpoint.toString(), {
     method: "POST",
     headers: {

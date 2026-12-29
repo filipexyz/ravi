@@ -249,6 +249,27 @@ describe("AuthorityDocumentReader", () => {
     expect(restarted.status().document).toMatchObject({ version: 2, epoch: 2 });
   });
 
+  test("after a restart, a restore is accepted only above the epoch the version it replaces served", async () => {
+    // The numbers of the standalone way back (deploy/standalone/README.md, Upgrade): the version being left served
+    // version 8 at epoch 40000000; a restore at the epoch of the Unix time in minutes is refused, one above is accepted.
+    await fakeConsole.serve(await sign({ version: 8, epoch: 40_000_000 }), '"8.b"');
+    await reader().tick();
+
+    clock += 2 * 60 * 60 * 1000;
+    const restarted = reader();
+    await fakeConsole.serve(await sign({ version: 7, epoch: 29_975_489 }), '"7.c"');
+    await restarted.tick();
+    expect(restarted.status()).toMatchObject({
+      document: null,
+      held: { version: 8, epoch: 40_000_000 },
+      lastError: { reason: "older_version" },
+    });
+
+    await fakeConsole.serve(await sign({ version: 7, epoch: 40_000_001 }), '"7.d"');
+    await restarted.tick();
+    expect(restarted.status().document).toMatchObject({ version: 7, epoch: 40_000_001 });
+  });
+
   test("a copy on disk signed by a key the Console does not publish is ignored, even with that key in the file", async () => {
     await fakeConsole.serve(await sign({ version: 8 }), '"8.a"');
     await reader().tick();

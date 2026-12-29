@@ -5,6 +5,7 @@
 // Console when the conversation ends.
 
 import { pageChatShellHtml } from "./page-chat-shell";
+import { consoleEndpoint } from "./console-endpoint";
 
 export interface PageChatDurableObjectId {
   toString(): string;
@@ -157,7 +158,7 @@ async function startPageChatSession(input: {
 
   let authorize: Response;
   try {
-    authorize = await fetch(new URL(env.RAVI_PAGES_CHAT_SESSION_PATH ?? DEFAULT_CHAT_SESSION_PATH, env.RAVI_CONSOLE_API_URL), {
+    authorize = await fetch(consoleEndpoint(env.RAVI_PAGES_CHAT_SESSION_PATH ?? DEFAULT_CHAT_SESSION_PATH, env.RAVI_CONSOLE_API_URL), {
       method: "POST",
       headers: consoleHeaders(env, requestId),
       body: JSON.stringify({
@@ -578,7 +579,7 @@ export class PageChatSession {
     state.reportAttempts += 1;
     let ok = false;
     try {
-      const response = await fetch(new URL(this.env.RAVI_PAGES_CHAT_CLOSE_PATH ?? DEFAULT_CHAT_CLOSE_PATH, this.env.RAVI_CONSOLE_API_URL), {
+      const response = await fetch(consoleEndpoint(this.env.RAVI_PAGES_CHAT_CLOSE_PATH ?? DEFAULT_CHAT_CLOSE_PATH, this.env.RAVI_CONSOLE_API_URL), {
         method: "POST",
         headers: consoleHeaders(this.env, crypto.randomUUID()),
         body: JSON.stringify(state.report),

@@ -27,7 +27,9 @@
   break-glass").
 - A contact turn in an ungoverned chat MUST NOT hold the shell tool unless the
   contact holds the shell permission (`use:tool:Bash`) or break-glass, even when the
-  agent has no break-glass; a contact who holds the shell permission without
+  agent has no break-glass, and the shell permission MUST NOT add the tool to an
+  agent ceiling that lacks it (`held-turn-read-confinement.test.ts`, "the shell
+  permission keeps the shell"); a contact who holds the shell permission without
   break-glass MUST keep the shell and MUST stay held (the held mark), and each of
   their commands MUST still need its executable. A person held below the agent or
   narrowed to chat grants without the shell permission MUST have every shell
@@ -38,6 +40,44 @@
   included (`restricted-turn.test.ts`), MUST NOT be shown the shell by Claude or
   Codex (`native-tools.test.ts`), and the owner MUST keep the shell in
   the same chat (`runtime-request-context.test.ts`).
+- Without the owner, a write to a contact's authority MUST be refused: a
+  chat grant (with or without the shell), a contact permission tag added or
+  removed, a revoked grant (even one that only denies), a change to a profile
+  any contact holds in any spelling (`permission.extra`, `permission_extra`,
+  `PERMISSION-EXTRA`, `permission:extra`, a grant in another case) MUST be
+  refused from an agent turn and written from the owner's turn or the
+  terminal; a profile no contact holds and a label-only write MUST NOT be
+  refused; a new profile a contact already holds, the removal of a contact that
+  holds permissions, the unlink of one of its identities and a change to the
+  agents allowed to serve it MUST be refused from an agent turn; a held turn MUST NOT grant any permission
+  (`contact-authority-writers.test.ts`, "refuses every write to a contact's
+  authority", "finds a profile's holders in every spelling", "refuses creating
+  a profile a contact already holds, removing a contact", "refuses unlinking an
+  identity of a contact with permissions", "refuses changing the agents allowed
+  to serve a contact with permissions";
+  `src/cli/commands/permissions.test.ts`, "refuses use:tool:Bash to a contact from an agent
+  turn, before any write", "refuses any grant written from a person's turn
+  held below the agent", "refuses a second profile with an executable";
+  `tags.test.ts`); a chat tag that scopes a chat grant MUST NOT be bound from
+  an agent turn, and a tag rule MUST NOT add or remove it
+  (`contact-authority-writers.test.ts`, "scopes a chat grant"; `engine.test.ts`,
+  "never adds to a chat a tag that scopes a shell chat grant", "never removes
+  from a chat a tag that scopes a contact's chat grant").
+- An agent's runtime ceiling written through `permissions allow --to agent`,
+  `resolve`, the executor ceiling of a grant or a grant's apply
+  (`ensureAgentCeilingCapability`) MUST be refused from an agent turn without
+  the owner, before any write and whether or not the write changes anything
+  (`contact-authority-writers.test.ts`, "writing an agent's ceiling, without the
+  owner"; `src/cli/commands/permissions.test.ts`, "refuses adding an executable to a profile that
+  already reaches the shell, from an agent turn"). `ravi agents permissions`
+  and the Library MUST keep their own break-glass guard only: an admin agent
+  without the owner still narrows another agent's profile
+  (`break-glass-identity.test.ts`, "lets the operator terminal raise an agent
+  and an agent narrow another"). The ratchet covers the contact authority
+  writers, not `agents.defaults`. The held mark MUST travel
+  through a relay and MUST NOT revoke a turn on renewal, also when the person
+  gains the shell mid-turn, and a turn that becomes held mid-turn MUST be
+  revoked (`relay-caller.test.ts`, `runtime-request-context-lifetime.test.ts`).
 - Every provider's file tools, under each name the provider uses, MUST read
   only the session workspace and the session's own temp directory for such a
   person; a tool whose effect on files is not known MUST be refused for them;
@@ -95,7 +135,7 @@
   `approvalPolicy: untrusted`, whatever sandbox the agent picks
   (`codex-provider.test.ts`).
 - A denial carrying `actorBreakGlassWithheld` MUST resolve to a chat-scoped
-  contact grant (`permissions.test.ts`, "withheld break-glass denial").
+  contact grant (`src/cli/commands/permissions.test.ts`, "withheld break-glass denial").
 - A turn relayed from a person's ungoverned-chat turn MUST keep ordinary
   capabilities and stay without admin and executables
   (`runtime-request-context.test.ts`, break-glass case, relay block).

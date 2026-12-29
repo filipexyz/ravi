@@ -40,6 +40,32 @@ Use this flow when adding or diagnosing a Ravi App manifest.
 7. Confirm the execution path still authorizes at runtime even if the manifest
    preflight passed.
 
+## Credential Debugging
+
+Use this flow when an app talks to a provider through the credential broker.
+
+1. Read the block: `ravi apps show <app-id>` prints one `credentials:` line per
+   provider (flag, default connection, health operation, how many operations
+   declare actions); `--json` returns the whole block.
+2. For an operation, take its declared actions and grant the caller
+   `use:credential:<provider>:<connection>` and `execute:<provider>:<action>`
+   for each. `ravi credentials policies explain` lists both capabilities for one
+   action. Its approval answer comes from the reads registered in the process
+   that runs it: a process that has not loaded the provider's integration
+   reports the provider's own reads as sensitive. A sensitive action still
+   cannot run from an agent turn.
+3. To install the app for another tenant, create that tenant's connection in
+   the broker and pass it with the declared flag (for example
+   `--connection <id>`); never write a tenant's connection id into the manifest.
+4. Run the declared health operation to see whether the connection is
+   configured and active.
+5. When an operation fails with a broker refusal for an action the manifest
+   does not list, the declaration drifted from the client: fix the manifest and
+   the test that compares them in the same change.
+6. A validation error under `credentials` names the path; a warning that a
+   provider declares no actions means the plan and the card cannot show what
+   the app asks the provider.
+
 ## Health Debugging
 
 1. Run the declared health command manually.

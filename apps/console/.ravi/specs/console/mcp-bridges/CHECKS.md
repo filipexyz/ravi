@@ -810,3 +810,8 @@
   input (`input_required` task status).
 - A stored per-token `resource` (audience) column; binding is bridge +
   scope family.
+- Console-mode calls of the MCP Worker resolve their URL with `consoleEndpoint`
+  on `RAVI_CONSOLE_BASE_URL`: a path prefix on the base is kept, the HMAC signs
+  the bare route path, and a result on another origin is refused before the
+  request. Guard: `workers/mcp/src/console-mode.test.ts` and
+  `workers/pages/src/console-endpoint.test.ts`.

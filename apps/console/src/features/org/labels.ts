@@ -1,6 +1,7 @@
 import { ApiError, describeError } from "@/lib/api/client";
 import type { ConsoleFeatureAccessItem, Member } from "@/features/console/types";
 import { roleLabel } from "@/features/shell/workspace";
+import { INVITES_MANAGED_BY_OPERATOR, MEMBERS_MANAGED_BY_OPERATOR, OPERATOR_ADDS_PEOPLE_TEXT } from "@/lib/auth/operator-adds-people";
 
 function joinWords(words: string[]) {
   if (words.length <= 1) return words[0] ?? "";
@@ -49,6 +50,8 @@ export function memberErrorMessage(error: unknown) {
       return "The organization needs at least one owner. Make someone else an owner first.";
     case "user_not_found":
       return "That person isn't a member anymore. Refresh the list.";
+    case MEMBERS_MANAGED_BY_OPERATOR:
+      return OPERATOR_ADDS_PEOPLE_TEXT;
     case "validation_failed":
       return "Enter a valid email address.";
     default:
@@ -66,6 +69,8 @@ export function inviteErrorMessage(error: unknown) {
       return "Only an owner can invite another owner.";
     case "invite_not_found":
       return "That invite is gone. Refresh the list.";
+    case INVITES_MANAGED_BY_OPERATOR:
+      return OPERATOR_ADDS_PEOPLE_TEXT;
     case "validation_failed":
       return "Enter a valid email address.";
     default:

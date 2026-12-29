@@ -106,6 +106,30 @@ export function prError(
   });
 }
 
+/**
+ * One text for the terminal and the gateway. It names no git command: which commits to redo, and how, depends on
+ * where they sit in the branch, so the refusal says what is wrong and the step ends with the new --expect-sha.
+ */
+export const COMMIT_IDENTITY_RECOVERY_ACTION =
+  "Redo the listed commits with your own identity, then publish the new HEAD with ravi pr publish --expect-sha <new HEAD>.";
+
+const COMMIT_IDENTITY_LISTED = 3;
+
+/** The refusal text: which commits, which role, who is expected. Never echoes the received e-mail. */
+export function commitIdentityRefusalMessage(
+  refused: ReadonlyArray<{ sha: string; roles: ReadonlySet<"author" | "committer"> }>,
+): string {
+  const roles = new Set<string>();
+  for (const entry of refused) for (const role of entry.roles) roles.add(role);
+  const roleText = roles.size > 1 ? "author and committer" : (roles.values().next().value ?? "author or committer");
+  const listed = refused
+    .slice(0, COMMIT_IDENTITY_LISTED)
+    .map((entry) => entry.sha.slice(0, 12))
+    .join(", ");
+  const more = refused.length > COMMIT_IDENTITY_LISTED ? ` and ${refused.length - COMMIT_IDENTITY_LISTED} more` : "";
+  return `Commit${refused.length > 1 ? "s" : ""} ${listed}${more} ${refused.length > 1 ? "have" : "has"} a ${roleText} e-mail without a real domain (a placeholder such as r@x); the verified operator's identity is expected, so pr publish did not start.`;
+}
+
 /** Next step per failed-publication code; a code without one gets the generic step. */
 const PUBLICATION_RECOVERY_ACTIONS: ReadonlyMap<string, string> = new Map([
   ["GIT_OBJECT_MISMATCH", "Compare local and remote object hashes; never accept a replacement SHA or move the ref."],
@@ -156,6 +180,7 @@ const PUBLICATION_RECOVERY_ACTIONS: ReadonlyMap<string, string> = new Map([
     "GIT_FORMAT_UNSUPPORTED",
     "Publish a branch without the unsupported git feature (signed or nonstandard commits, new submodules, LFS, SHA-256).",
   ],
+  ["COMMIT_IDENTITY_INVALID", COMMIT_IDENTITY_RECOVERY_ACTION],
   [
     "PUBLICATION_BUSY",
     "Wait for the other publication of this branch to finish, then rerun with the same --expect-sha.",
@@ -241,6 +266,13 @@ export function publicationFailureHeadline(code: string, details: Record<string,
       return "The branch exceeds a publication limit (commits, objects or bytes).";
     case "GIT_FORMAT_UNSUPPORTED":
       return "The branch uses a git format pr publish does not support.";
+    case "COMMIT_IDENTITY_INVALID": {
+      const role =
+        details.identityRole === "author" || details.identityRole === "committer" ? details.identityRole : null;
+      const sha =
+        typeof details.actualSha === "string" && SHA.test(details.actualSha) ? details.actualSha.slice(0, 12) : null;
+      return `${sha ? `Commit ${sha}` : "A commit to publish"} has ${role ? `a ${role}` : "an author and/or committer"} e-mail without a real domain (for example r@x), so pr publish did not start.`;
+    }
     case "PR_CONFLICT":
       return "An existing PR for this branch does not fit this publication; there is no automatic retarget or reopen.";
     case "PUBLICATION_BUSY":
@@ -269,6 +301,7 @@ export function projectPublicationDetails(value: Record<string, unknown>): Recor
   if (timeout.success) result.timeout = timeout.data;
   for (const key of ["expectedSha", "actualSha"])
     if (typeof value[key] === "string" && SHA.test(value[key] as string)) result[key] = value[key];
+  if (value.identityRole === "author" || value.identityRole === "committer") result.identityRole = value.identityRole;
   if (["blob", "tree", "commit"].includes(String(value.objectType))) result.objectType = value.objectType;
   return result;
 }

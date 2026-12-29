@@ -51,6 +51,7 @@ beforeAll(() => {
   writeFileSync(join(workspace, "notes.txt"), "ok\n");
   writeFileSync(join(outsideDir, "secret.json"), "{}\n");
   writeFileSync(join(outsideDir, ".env"), "X=1\n");
+  writeFileSync(join(outsideDir, "plain.txt"), "ok\n");
   writeFileSync(join(outsideDir, "credentials.json"), "{}\n");
   symlinkSync(join(outsideDir, "secret.json"), join(workspace, "link.json"));
   // A directory named like a URL scheme (the Write tool can create one), a subdirectory holding a link out, and a
@@ -109,6 +110,12 @@ describe("a person's turn has no shell without the shell permission", () => {
     ]);
     expect(breakGlass.map((d) => `${d.objectType}:${d.objectId}`)).not.toContain("tool:Bash");
     expect(breakGlass.map((d) => `${d.objectType}:${d.objectId}`)).not.toContain("turn:below-agent");
+    // It never adds the shell to an agent ceiling that lacks it (review of #1565, round 8 N1).
+    const readOnlyAgent = [{ permission: "use", objectType: "tool", objectId: "Read", source: "test" }];
+    const kept = breakGlassDeniesForContact(readOnlyAgent, "c-person", [
+      { permission: "use", objectType: "tool", objectId: "Bash", source: "test" },
+    ]);
+    expect(canWithCapabilities(withholdFromTurn(readOnlyAgent, kept), "use", "tool", "Bash")).toBe(false);
   });
 
   test("a person with the shell permission runs the commands whose executables the turn holds, and only those", () => {
@@ -125,6 +132,29 @@ describe("a person's turn has no shell without the shell permission", () => {
     const refused = evaluateBashPermission("python3 -c 1", ctx);
     expect(refused.allowed).toBe(false);
     expect(refused.reason ?? "").not.toContain("não roda comandos de shell");
+  });
+
+  test("only the exact held mark holds a turn: another permission, object type or object id does not (review of #1565, N4)", () => {
+    const deny = (permission: string, objectType: string, objectId: string) => ({
+      capabilities: [{ permission, objectType, objectId, source: "actor-break-glass" }],
+    });
+    expect(confinedToSessionWorkspace(deny("deny_use", "turn", "below-agent"))).toBe(true);
+    expect(confinedToSessionWorkspace(deny("deny_execute", "turn", "below-agent"))).toBe(false);
+    expect(confinedToSessionWorkspace(deny("deny_use", "session", "below-agent"))).toBe(false);
+    expect(confinedToSessionWorkspace(deny("deny_use", "turn", "other"))).toBe(false);
+  });
+
+  test("with the shell permission a command is checked by executable, not by path: it reads outside the workspace", () => {
+    // The operator's choice when granting the shell (spec permissions/agent-identity): the file tools stay in the
+    // session workspace, but an executable the turn holds reads wherever the agent's operating-system user reads.
+    const shellGrant = breakGlassDeniesForContact(floor, "c-person", [
+      { permission: "use", objectType: "tool", objectId: "Bash", source: "test" },
+    ]);
+    const ctx = heldCtx({ capabilities: withholdFromTurn(floor, shellGrant) });
+    expect(confinedToSessionWorkspace(ctx)).toBe(true);
+    expect(evaluateBashPermission(`cat ${join(outsideDir, "plain.txt")}`, ctx).allowed).toBe(true);
+    // Without the shell permission the same command is refused before any executable check.
+    expect(evaluateBashPermission(`cat ${join(outsideDir, "plain.txt")}`, heldCtx()).allowed).toBe(false);
   });
 
   // Every command of the earlier rounds of this change: what read or ran outside the workspace, and the everyday

@@ -1,6 +1,8 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { oidcModeEnabled } from "@/lib/auth/oidc-config";
+import { MEMBERS_MANAGED_BY_OPERATOR, OPERATOR_ADDS_PEOPLE_API_MESSAGE } from "@/lib/auth/operator-adds-people";
 import type { SettingsData } from "@/features/console/types";
 import { revokeRemovedMemberConnectorAccess } from "@/server/connectors/member-removal";
 import { publishUserRevoked } from "@/server/console/pages/live-events";
@@ -119,6 +121,12 @@ export async function upsertConsoleOrganizationMember({
 
     if (!membership) throw new Error("Failed to upsert organization membership.");
 
+    // Coming back from removed (or any status that is not active): nothing issued before this moment signs them in.
+    const signInSessions =
+      before && before.status !== "active"
+        ? await revokeMemberSignInSessions(tx, { organizationId: workspace.organization.id, userId: user.id, now })
+        : null;
+
     // A role change can take away what a Pages session (and a live socket on it) was opened for: the person signs in again.
     if (before?.status === "active") {
       await revokePagesSessionsForUser(tx, { organizationId: workspace.organization.id, userId: user.id, now });
@@ -136,6 +144,7 @@ export async function upsertConsoleOrganizationMember({
       beforeJson: before ? { membership: sanitizeMembership(before, beforeRole) } : null,
       afterJson: { membership: sanitizeMembership(membership, nextRole) },
       metadataJson: {
+        ...(signInSessions ? { signInSessions } : {}),
         source: SOURCE,
         userCreated: createdUser,
         userId: user.id,
@@ -196,6 +205,8 @@ export async function removeConsoleOrganizationMember({
     });
     // Their Pages sessions go with the membership, so a live socket on one is closed too (`pages/live-revoke.ts`).
     const pagesSessions = await revokePagesSessionsForUser(tx, { organizationId: workspace.organization.id, userId: user.id });
+    // So do the Console and CLI sessions opened while they were a member: adding them back later never restores one.
+    const signInSessions = await revokeMemberSignInSessions(tx, { organizationId: workspace.organization.id, userId: user.id });
     removedUserId = user.id;
 
     await tx.insert(schema.auditEvents).values({
@@ -211,6 +222,7 @@ export async function removeConsoleOrganizationMember({
       metadataJson: {
         connectors,
         pagesSessions,
+        signInSessions,
         source: SOURCE,
         userId: user.id,
       },
@@ -291,6 +303,11 @@ async function findOrCreateUser(
 ): Promise<{ created: boolean; user: UserRecord }> {
   const existing = await findUser(tx, input.email);
   if (existing) return { created: false, user: existing };
+  // Single-tenant OIDC: a person signs in only with an identity the operator provisioned by issuer and subject, so a
+  // user made here from an email could never sign in. The operator adds people (`scripts/add-single-tenant-member.ts`).
+  if (oidcModeEnabled()) {
+    throw new ConsoleApiError(409, { error: MEMBERS_MANAGED_BY_OPERATOR, message: OPERATOR_ADDS_PEOPLE_API_MESSAGE });
+  }
 
   const [created] = await tx
     .insert(schema.users)
@@ -312,6 +329,53 @@ async function findOrCreateUser(
   const user = await findUser(tx, input.email);
   if (!user) throw new Error("Failed to create or find Console user.");
   return { created: false, user };
+}
+
+/**
+ * Revokes what lets the person sign in to this organization: their Console browser sessions, their CLI sessions and
+ * the CLI device authorizations they approved and have not exchanged yet. Returns how many of each. Called when a
+ * member is removed and when a membership that is not active becomes active again, so that adding someone back never
+ * restores a credential issued before.
+ */
+export async function revokeMemberSignInSessions(
+  tx: Transaction,
+  input: { organizationId: string; userId: string; now?: Date },
+): Promise<{ browser: number; cli: number; deviceAuthorizations: number }> {
+  const now = input.now ?? new Date();
+  const browser = await tx
+    .update(schema.consoleBrowserSessions)
+    .set({ revokedAt: now })
+    .where(
+      and(
+        eq(schema.consoleBrowserSessions.organizationId, input.organizationId),
+        eq(schema.consoleBrowserSessions.userId, input.userId),
+        isNull(schema.consoleBrowserSessions.revokedAt),
+      ),
+    )
+    .returning({ id: schema.consoleBrowserSessions.id });
+  const cli = await tx
+    .update(schema.cliSessions)
+    .set({ status: "revoked", revokedAt: now, updatedAt: now })
+    .where(
+      and(
+        eq(schema.cliSessions.organizationId, input.organizationId),
+        eq(schema.cliSessions.userId, input.userId),
+        eq(schema.cliSessions.status, "active"),
+      ),
+    )
+    .returning({ id: schema.cliSessions.id });
+  const deviceAuthorizations = await tx
+    .update(schema.cliDeviceAuthorizations)
+    .set({ status: "denied", deniedAt: now, updatedAt: now })
+    .where(
+      and(
+        eq(schema.cliDeviceAuthorizations.organizationId, input.organizationId),
+        eq(schema.cliDeviceAuthorizations.userId, input.userId),
+        eq(schema.cliDeviceAuthorizations.status, "approved"),
+      ),
+    )
+    .returning({ id: schema.cliDeviceAuthorizations.id });
+  return { browser: browser.length, cli: cli.length, deviceAuthorizations: deviceAuthorizations.length };
 }
 
 async function findUser(tx: Transaction, userRef: string): Promise<UserRecord | null> {

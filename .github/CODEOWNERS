@@ -10,3 +10,10 @@
 /src/fs/safe-realpath.ts     @filipexyz
 /src/utils/account-home.ts   @filipexyz
 /bunfig.toml                 @filipexyz
+
+# Cloudflare Worker deploy configs and the Workers they publish: a changed `[vars]` value or path variable decides where
+# the control tokens of these Workers go on the next deploy. `package.json` holds the deploy
+# scripts that pick the config.
+/apps/console/wrangler*.toml @filipexyz
+/apps/console/workers/       @filipexyz
+/apps/console/package.json  @filipexyz

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 
+import { safeRequestRef, withoutStatementParams } from "@/server/console/pages/stage-timings";
 import { CliApiError, cliApiError, cliErrorPayload } from "./errors";
 
 type ReadJsonBodyOptions = {
@@ -51,9 +52,9 @@ export function cliFailure(error: unknown, requestId: string) {
 
   const fallback = cliApiError(500, "SERVER_UNAVAILABLE", "CLI API is temporarily unavailable.");
   console.error("CLI API failed", {
-    requestId,
+    requestRef: safeRequestRef(requestId),
     name: error instanceof Error ? error.name : "unknown",
-    message: error instanceof Error ? error.message : "unknown",
+    message: error instanceof Error ? withoutStatementParams(error.message) : "unknown",
   });
   return NextResponse.json(cliErrorPayload(fallback, requestId), { status: fallback.status });
 }

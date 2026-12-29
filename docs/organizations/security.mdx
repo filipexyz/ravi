@@ -7,7 +7,7 @@ icon: shield-check
 By the end of this page you will know every check between a message and the work an agent does. You will also know what Ravi records, how to add your own authority, and which limits exist today.
 
 <Note>
-This page describes `ravi.bot@next`. Command counts and defaults come from that branch.
+This page describes the `next` release channel. Command counts and defaults come from that branch.
 </Note>
 
 ## How it fits together
@@ -83,6 +83,8 @@ ravi agents permissions support explicit-only --capabilities use:tool:Bash,read:
 ravi permissions allow helper --to contact:<contact-id> --chat <chat-id> --capabilities use:tool:Bash,read:contacts:list --apply
 ravi permissions list --chat <chat-id>
 ```
+
+Run these from your own turn or the terminal. Another agent's turn is refused when it writes a contact's grants or an agent's ceiling with `permissions allow`.
 
 Console access calls made from a chat, such as `ravi pages share`, `ravi invites` and `ravi access request`, act for the person who wrote. The Console resolves that person through their `ravi link`. A turn that cannot be attributed is refused and never falls back to your login.
 

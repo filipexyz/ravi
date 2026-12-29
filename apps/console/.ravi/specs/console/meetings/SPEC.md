@@ -80,6 +80,26 @@ vendor refusal), `403 PROJECT_ACCESS_DENIED`, `403 ORG_ACCESS_DENIED` (feature
 off), `404 NOT_FOUND`, `409 CONFLICT`, `429 RATE_LIMITED` (limits, or no vendor
 bot available), `503 SERVER_UNAVAILABLE` (vendor not configured or failing).
 
+A vendor failure when creating the bot that the user cannot fix by retrying (billing `402`, credentials
+`401`/`403`, outage `5xx`, timeout, unknown error) MUST be reported to Sentry
+from the service, tagged `feature=meetings`, `provider`, `operation` and
+`provider_status`, with the meeting row id and no URL, key or vendor body; an error that is not a
+vendor response is reported with a fixed message and only its name. A
+typed CLI error is a handled response, so the router never reports it: a
+failure that is only turned into `503` is invisible (30/11: every join failed
+with the vendor's `402` and nothing reached Sentry). Vendor `400` and `507` are
+the caller's to fix or retry and are not reported. A `402` says in the message
+that the provider account needs payment and that a Console admin must settle it.
+
+A bot the vendor was asked to create that fails, on join or later, MUST leave a
+`meetings.recording.failed` inbox item: for the installation that asked for it,
+or, when no installation asked (calendar auto-join, Console UI), for the member
+who requested it. A refusal by a local limit, before anything is sent to the
+vendor, writes no item. A ready recording still goes only to the installation
+that will fetch it. Neither writing the item nor reporting the failure can
+change the answer of the join; a failed write is logged by name and is not
+retried.
+
 The recording response is Ravi's shape, never the vendor's:
 
 ```ts
@@ -112,7 +132,8 @@ MUST check `console.meetings` access before routing. Because the cookie signs
 it, every `POST` there MUST first pass the same-origin check
 (`isTrustedConsolePost`: `Sec-Fetch-Site: same-origin`, else a Console
 `Origin`) and answers `403 {"error":"forbidden"}` otherwise, before auth. Bots sent from the UI
-carry no local installation, so no inbox item is written for them; the UI
+carry no local installation, so a ready recording writes no inbox item for them, and a
+bot that fails writes one for the member who sent it (see Agent inbox); the UI
 shows `ravi meetings fetch <id>` to bring one into a local Ravi.
 
 - The list shows the project's bots newest first with their state in words
@@ -355,10 +376,12 @@ serving-plane usage ingest.
 
 ## Agent inbox
 
-When a bot is `done` and its transcript is no longer `pending`, or when it is
-`failed`, the Console MUST record one agent inbox item for the local
-installation that sent it (target `local_installation`), and none when that
-installation is gone:
+When a bot is `done` and its transcript is no longer `pending`, the Console MUST
+record one agent inbox item for the local installation that sent it (target
+`local_installation`), and none when there is no installation or it is gone.
+When a bot the vendor was asked to create is `failed`, the item goes to that
+installation or, with none, to the member who requested the bot (target
+`user`):
 
 | Field | Value |
 | --- | --- |

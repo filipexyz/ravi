@@ -1,0 +1,76 @@
+name: Console standalone Terraform mutants
+
+# The apply test of the AWS module (apps/console/deploy/aws/standalone/test/moto-apply.sh) has to fail when the module is broken.
+# Each job breaks one guarantee in a scratch copy and requires the test to fail with the message that guarantee
+# deserves (test/mutants.sh). It never touches AWS, and nothing here needs a person's machine: the AWS provider alone
+# is hundreds of MB for every run.
+
+on:
+  push:
+    branches: [dev]
+    paths:
+      - "apps/console/deploy/aws/standalone/**"
+      - "!apps/console/deploy/aws/standalone/PROOF.md"
+      - "!apps/console/deploy/aws/standalone/proof/**"
+      - ".github/workflows/console-standalone-terraform-mutants.yml"
+  pull_request:
+    paths:
+      - "apps/console/deploy/aws/standalone/**"
+      - "!apps/console/deploy/aws/standalone/PROOF.md"
+      - "!apps/console/deploy/aws/standalone/proof/**"
+      - ".github/workflows/console-standalone-terraform-mutants.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: standalone-terraform-mutants-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  names:
+    name: Mutant list
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      list: ${{ steps.list.outputs.list }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Shell checks
+        run: cd apps/console && shellcheck -x deploy/aws/standalone/test/mutants.sh deploy/aws/standalone/test/moto-apply.sh deploy/aws/standalone/test/iam-policy-check.sh
+
+      - id: list
+        name: The mutants of the table
+        run: |
+          list="$(apps/console/deploy/aws/standalone/test/mutants.sh list | jq -R . | jq -sc .)"
+          echo "$list"
+          echo "list=$list" >> "$GITHUB_OUTPUT"
+
+  mutant:
+    name: Mutant ${{ matrix.name }}
+    needs: names
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        name: ${{ fromJSON(needs.names.outputs.list) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+          terraform_wrapper: false
+
+      - name: Install moto
+        run: |
+          python3 -m venv "$RUNNER_TEMP/moto"
+          "$RUNNER_TEMP/moto/bin/pip" install --quiet 'moto[server]==5.2.6'
+
+      - name: The apply test fails on this mutant
+        env:
+          MUTANT: ${{ matrix.name }}
+        run: MOTO_SERVER="$RUNNER_TEMP/moto/bin/moto_server" apps/console/deploy/aws/standalone/test/mutants.sh run "$MUTANT"

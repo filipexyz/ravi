@@ -43,6 +43,7 @@ import {
   reportRestartTasks,
   createStoreLostBackgroundTaskDeps,
   recoverLostBackgroundTasks,
+  tasksOwnedBy,
 } from "./restart-background-tasks.js";
 import {
   buildOrphanedRestartTurnInput,
@@ -361,9 +362,15 @@ export async function recoverDaemonRestart(input: {
   function withdrawnTasks(ack: PendingRestartAck) {
     const before = ack.bootStartedAt;
     if (before === null) return [];
-    return taskStore
-      .listOpenTasks({ since: before - DEFAULT_RUNTIME_BACKGROUND_TASK_TTL_MS, before, sessionKey: ack.sessionKey })
-      .filter((task) => task.agentId === ack.agentId);
+    // The persisted owner, never the fallback executor that recorded the start (B5 of #1500).
+    return tasksOwnedBy(
+      taskStore.listOpenTasks({
+        since: before - DEFAULT_RUNTIME_BACKGROUND_TASK_TTL_MS,
+        before,
+        sessionKey: ack.sessionKey,
+      }),
+      ack.agentId,
+    );
   }
 
   /** Wake sessions whose native background task died with the previous process (never throws). */

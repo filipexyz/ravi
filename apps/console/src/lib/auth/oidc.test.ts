@@ -4,7 +4,7 @@ import { EncryptJWT, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { getOidcConfig, oidcProvider } from "./oidc-config";
 import { beginOidcLogin, completeOidcLogin, verifiedOidcIdentity } from "./oidc-client";
 import { hashBrowserSessionToken, newBrowserSessionToken, openOidcTransaction, sealOidcTransaction } from "./oidc-transaction";
-import { parseOidcBootstrap } from "./oidc-bootstrap";
+import { addOidcBootstrapUser, oidcBootstrapUserId, parseOidcBootstrap } from "./oidc-bootstrap";
 import { getCliAuthPublicConfig, getCliWorkosValidationConfig } from "@/server/cli/config";
 import { isAnonymousModeEnabled, isWorkOSConfigured } from "./config";
 import { oidcBrowserRequestAllowed, oidcInteractiveNavigationAllowed } from "./oidc-request-policy";
@@ -42,6 +42,32 @@ describe("OIDC closed installation config and bootstrap", () => {
     expect(() => parseOidcBootstrap({ ...manifest, issuer: "https://other.example.test" }, config)).toThrow();
     expect(() => parseOidcBootstrap({ ...manifest, users: [manifest.users[0], manifest.users[0]] }, config)).toThrow();
     expect(() => parseOidcBootstrap({ ...manifest, users: [{ ...manifest.users[0], role: "viewer" }] }, config)).toThrow();
+  });
+  test("the operator adds a person by issuer and subject: once, never by email, never rewriting an existing person", () => {
+    const parsed = parseOidcBootstrap(manifest, config);
+    const person = { subject: "subject-2", email: "Person@Example.test", name: "Person", role: "viewer" as const };
+    const first = addOidcBootstrapUser(parsed, person, config);
+    expect(first.added).toBe(true);
+    expect(first.user).toEqual({ id: oidcBootstrapUserId(config.issuer, "subject-2"), subject: "subject-2",
+      email: "person@example.test", name: "Person", role: "viewer" });
+    expect(first.manifest.users.map((user) => user.subject)).toEqual(["subject-1", "subject-2"]);
+    expect(oidcBootstrapUserId(config.issuer, "subject-2")).toBe(oidcBootstrapUserId(config.issuer, "subject-2"));
+    expect(oidcBootstrapUserId(config.issuer, "subject-2")).not.toBe(oidcBootstrapUserId("https://other.example.test", "subject-2"));
+    expect(oidcBootstrapUserId(config.issuer, "subject-2")).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    const again = addOidcBootstrapUser(first.manifest, person, config);
+    expect(again.added).toBe(false);
+    expect(again.manifest).toBe(first.manifest);
+    expect(() => addOidcBootstrapUser(first.manifest, { ...person, subject: "subject-3" }, config)).toThrow("another subject");
+    expect(() => addOidcBootstrapUser(first.manifest, { ...person, role: "admin" }, config)).toThrow("not rewritten");
+    expect(() => addOidcBootstrapUser(first.manifest, { ...person, email: "moved@example.test" }, config)).toThrow("not rewritten");
+  });
+  test("the operator's subject is stored exactly: whitespace at either end is refused, never trimmed", () => {
+    const parsed = parseOidcBootstrap(manifest, config);
+    const person = { email: "exact@example.test", name: "Exact", role: "viewer" as const };
+    expect(() => addOidcBootstrapUser(parsed, { ...person, subject: " subject-9" }, config)).toThrow("whitespace");
+    expect(() => addOidcBootstrapUser(parsed, { ...person, subject: "subject-9 " }, config)).toThrow("whitespace");
+    const added = addOidcBootstrapUser(parsed, { ...person, subject: "subject-9" }, config);
+    expect(added.user).toMatchObject({ subject: "subject-9", id: oidcBootstrapUserId(config.issuer, "subject-9") });
   });
 });
 

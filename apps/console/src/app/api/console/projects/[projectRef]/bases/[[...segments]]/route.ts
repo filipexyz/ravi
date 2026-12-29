@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
-import * as Sentry from "@sentry/nextjs";
+import { captureConsoleApiException } from "@/server/console/capture-exception";
+import { safeRequestRef, withoutStatementParams } from "@/server/console/pages/stage-timings";
 
 import { getConsoleApiAuthState } from "@/lib/auth/session";
 import { ConsoleApiError } from "@/server/console/api-error";
@@ -102,12 +103,12 @@ async function handle(request: NextRequest, context: RouteContext, method: "GET"
         consoleApi: {
           method: request.method,
           path: request.nextUrl.pathname,
-          requestId,
+          requestRef: safeRequestRef(requestId),
           segments,
         },
       },
     });
-    console.error("Console bases request failed", { error, requestId, segments });
+    console.error("Console bases request failed", { error: error instanceof Error ? { name: error.name, message: withoutStatementParams(error.message) } : "unknown", requestRef: safeRequestRef(requestId), segments });
     return NextResponse.json({ error: "internal_error", eventId }, { status: 500 });
   }
 }
@@ -119,23 +120,4 @@ function serializeBasesPayload(value: unknown): unknown {
     return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, serializeBasesPayload(item)]));
   }
   return value;
-}
-
-async function captureConsoleApiException(error: unknown, context: Parameters<typeof Sentry.captureException>[1]) {
-  ensureSentryServerClient();
-  const eventId = Sentry.captureException(error, context);
-  await Sentry.flush(2000);
-  return eventId;
-}
-
-function ensureSentryServerClient() {
-  if (Sentry.getClient()) return;
-  const dsn = process.env.SENTRY_DSN;
-  if (!dsn) return;
-  Sentry.init({
-    dsn,
-    environment: process.env.VERCEL_ENV ?? process.env.NODE_ENV,
-    tracesSampleRate: Number.parseFloat(process.env.SENTRY_TRACES_SAMPLE_RATE ?? "0.1"),
-    enableLogs: true,
-  });
 }

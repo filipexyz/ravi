@@ -1,0 +1,64 @@
+name = "ravi-connectors"
+main = "workers/connectors/src/index.ts"
+compatibility_date = "2026-05-19"
+compatibility_flags = ["nodejs_compat"]
+# account_id comes from CLOUDFLARE_ACCOUNT_ID in the deploy environment (not stored in the repo).
+workers_dev = true
+
+routes = [
+  { pattern = "link.ravi.so/*", zone_name = "ravi.so" }
+]
+
+# Hyperdrive binding for Postgres (Console database).
+# Create with:
+#   bunx wrangler hyperdrive create ravi-connectors-db \
+#     --connection-string "<the Console database connection string>" \
+#     --config wrangler.connectors.toml
+# Then paste the returned id below.
+[[hyperdrive]]
+binding = "RAVI_CONSOLE_DB"
+id = "f519d0c20aa143e5a8a3371ba379b9ed"
+
+# Durable Objects for KMS rate-limit counters (per-org and per-connector).
+[[durable_objects.bindings]]
+name = "RAVI_CONNECTORS_RATE_LIMIT_ORG"
+class_name = "OrgRateLimitDO"
+
+[[durable_objects.bindings]]
+name = "RAVI_CONNECTORS_RATE_LIMIT_CONN"
+class_name = "ConnectorRateLimitDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["OrgRateLimitDO", "ConnectorRateLimitDO"]
+
+# Scheduled maintenance (`scheduled()` in workers/connectors/src/router.ts):
+# reclassify legacy project rows, retry revoke_pending, process the
+# revocation outbox, expire pending grants/approvals/consent requests,
+# reject grants whose finish died after claiming them, drop expired turn
+# reads, backfill account identity.
+[triggers]
+crons = ["*/5 * * * *"]
+
+# Required secrets; set with:
+#   bunx wrangler secret put RAVI_CONNECTORS_ROOT_WRAP_KEY_BASE64 --config wrangler.connectors.toml
+#   bunx wrangler secret put RAVI_CONNECTORS_VERCEL_HMAC_KEY_CURRENT --config wrangler.connectors.toml
+#   bunx wrangler secret put RAVI_CONNECTORS_VERCEL_HMAC_KEY_CURRENT_ID --config wrangler.connectors.toml
+#   bunx wrangler secret put RAVI_CONNECTORS_VERCEL_HMAC_KEY_PREVIOUS --config wrangler.connectors.toml
+#   bunx wrangler secret put RAVI_CONNECTORS_VERCEL_HMAC_KEY_PREVIOUS_ID --config wrangler.connectors.toml
+#   bunx wrangler secret put RAVI_CONNECTORS_CLI_ACCESS_TOKEN_SECRET --config wrangler.connectors.toml
+#   bunx wrangler secret put GOOGLE_OAUTH_CLIENT_ID --config wrangler.connectors.toml
+#   bunx wrangler secret put GOOGLE_OAUTH_CLIENT_SECRET --config wrangler.connectors.toml
+#   bunx wrangler secret put WORKOS_API_KEY --config wrangler.connectors.toml
+
+[vars]
+RAVI_CONSOLE_BASE_URL = "https://console.ravi.bot"
+RAVI_CONNECTORS_BASE_URL = "https://link.ravi.so"
+RAVI_CONNECTORS_KEY_VERSION = "1"
+RAVI_CONNECTORS_PENDING_GRANT_TTL_SECONDS = "600"
+RAVI_CONNECTORS_STEPUP_TTL_SECONDS = "300"
+RAVI_CONNECTORS_REAUTH_AFTER_DAYS = "90"
+RAVI_CONNECTORS_SUSPEND_AFTER_DAYS = "120"
+
+[observability]
+enabled = true

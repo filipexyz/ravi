@@ -1035,8 +1035,8 @@ function checkExecutablePermissionsForContext(command: string, ctx: BashPermissi
           agentId: ctx.agentId,
           targets: [write.target],
           cwd,
-          // Defense in depth: a confined turn's shell is refused before this check, and its two exceptions carry no
-          // redirect; kept so a future exception still cannot write outside the workspace.
+          // A confined turn reaches this check only with the shell permission (or through one of its two exceptions,
+          // which carry no redirect): its redirects still cannot write outside the workspace.
           confined: confinedToSessionWorkspace(ctx),
           sessionTempRoot: sessionTempRoot(ctx.sessionKey),
         }),

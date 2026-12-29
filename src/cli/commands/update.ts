@@ -7,7 +7,7 @@ import { legacyHopRollbackRefusal, UPDATE_INTERRUPTED } from "../../distribution
 import { getRuntimeBootObservation } from "../../runtime-process-identity.js";
 import { BOOTSTRAP, activateFresh, planTransition, predecessor, verifiedCli } from "../../distribution/lifecycle.js";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import {
@@ -35,8 +35,10 @@ import {
   planOperatorRollback,
   isRaviRelease,
   UPDATE_LEGACY_SERVICE,
+  UPDATE_NPM_UNSUPPORTED,
   UPDATE_ROLLBACK_UNAVAILABLE,
   UpdateLegacyServiceError,
+  UpdateNpmUnsupportedError,
   UpdateRollbackUnavailableError,
   type OperatorRollbackPlan,
 } from "../../update-rollback.js";
@@ -76,7 +78,6 @@ export interface RaviUpdateOptions {
   next?: boolean;
   stable?: boolean;
   version?: string;
-  expectedIntegrity?: string;
   json?: boolean;
   /** Back to the release before the last update, with its state (preview unless `execute`). */
   rollback?: boolean;
@@ -228,7 +229,6 @@ interface UpdateReporter {
 const PACKAGE_NAME = "ravi.bot";
 const LOCAL_BIN = join(homedir(), ".local", "bin");
 const EXACT_VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?$/;
-const SRI_PATTERN = /^sha512-[A-Za-z0-9+/]+={0,2}$/;
 
 export { findRaviPackageRoot as findPackageRoot };
 
@@ -411,15 +411,6 @@ export function packageTagForVersion(version: string): string {
   return `${PACKAGE_NAME}@${normalizeExactVersion(version)}`;
 }
 
-export function validateExpectedIntegrity(value: string): string {
-  const integrity = value.trim();
-  const digest = integrity.slice("sha512-".length);
-  if (!SRI_PATTERN.test(integrity) || Buffer.from(digest, "base64").byteLength !== 64) {
-    fail("Expected integrity must be a valid sha512 SRI.", "USAGE_ERROR", CONTRACT_EXIT_USAGE);
-  }
-  return integrity;
-}
-
 function whichRavi(): string | null {
   const which = runCommandSilent("which", ["ravi"]);
   if (!which.success) return null;
@@ -485,9 +476,9 @@ function sameRuntimePath(left: string | null | undefined, right: string | null |
   return normalizedLeft !== null && normalizedLeft === normalizeRuntimePath(right);
 }
 
-function globalInstallCommand(method: GlobalInstallMethod, packageTag: string): string {
-  return method === "bun" ? `bun install -g ${packageTag}` : `npm install -g ${packageTag}`;
-}
+/** What to do with a bun/npm global install of Ravi: it cannot be updated from npm any more. */
+const STALE_GLOBAL_INSTALL_FIX =
+  "Ravi is no longer updated from npm: reinstall from a signed GitHub release (docs/start/install), or remove that install";
 
 function channelFlag(channel: UpdateChannel): string {
   return channel === "next" ? "--next" : "--stable";
@@ -506,7 +497,6 @@ export function buildSourceUpdateOutcome(input: SourceUpdateOutcomeInput): Sourc
     (install) => !sameRuntimePath(install.packageRoot, input.sourceRoot),
   );
 
-  const packageTag = packageTagForChannel(input.channel);
   const warnings: string[] = [];
   if (pathCli && !pathCli.updated) {
     const install = staleInstalls.find((candidate) => sameRuntimePath(candidate.packageRoot, pathCli.packageRoot));
@@ -514,7 +504,7 @@ export function buildSourceUpdateOutcome(input: SourceUpdateOutcomeInput): Sourc
     const location = install
       ? `a ${install.method} global install`
       : `a separate install (${pathCli.packageRoot ?? pathCli.path})`;
-    const alternative = install ? `  (or: ${globalInstallCommand(install.method, packageTag)})` : "";
+    const alternative = install ? `  (or: ${STALE_GLOBAL_INSTALL_FIX})` : "";
     warnings.push(
       `ravi on PATH (${pathCli.path}) is ${location}${version}, not this checkout; it was not updated. ` +
         `Fix: ravi update ${channelFlag(input.channel)}${alternative}`,
@@ -525,7 +515,7 @@ export function buildSourceUpdateOutcome(input: SourceUpdateOutcomeInput): Sourc
     const version = install.version ? ` at ${install.version}` : "";
     const location = install.packageRoot ? ` (${install.packageRoot})` : "";
     warnings.push(
-      `${install.method} global install${version}${location} was not updated. Fix: ${globalInstallCommand(install.method, packageTag)}`,
+      `${install.method} global install${version}${location} was not updated. Fix: ${STALE_GLOBAL_INSTALL_FIX}.`,
     );
   }
 
@@ -553,29 +543,6 @@ function readManagedProcesses(): Pm2Process[] {
       1,
       { cause },
     );
-  }
-}
-
-async function verifyRegistryIntegrity(version: string, expectedIntegrity: string): Promise<void> {
-  let response: Response;
-  try {
-    response = await fetch(`https://registry.npmjs.org/${PACKAGE_NAME}/${encodeURIComponent(version)}`, {
-      signal: AbortSignal.timeout(15_000),
-    });
-  } catch {
-    fail("The requested version could not be verified with the npm registry.", "REGISTRY_UNAVAILABLE");
-  }
-  if (!response.ok) {
-    fail(
-      response.status === 404
-        ? `Version ${version} does not exist in the npm registry.`
-        : "The requested version could not be verified with the npm registry.",
-      response.status === 404 ? "VERSION_NOT_FOUND" : "REGISTRY_UNAVAILABLE",
-    );
-  }
-  const metadata = (await response.json()) as { dist?: { integrity?: unknown } };
-  if (metadata.dist?.integrity !== expectedIntegrity) {
-    fail("Published integrity does not match the authorized release.", "INTEGRITY_MISMATCH");
   }
 }
 
@@ -762,30 +729,6 @@ function reportManagedRuntimeWarnings(target: ManagedRuntimeTarget, reporter: Up
   return warnings;
 }
 
-async function updateViaBun(packageTag: string, label: string, reporter: UpdateReporter): Promise<boolean> {
-  try {
-    unlinkSync(join(homedir(), ".bun", "install", "global", "bun.lock"));
-  } catch {
-    // Lockfile may not exist.
-  }
-
-  reporter.log(`Updating via bun (${packageTag})`);
-  const result = await runCommand("bun", ["install", "-g", "--force", "--no-cache", packageTag], {
-    stream: !reporter.json,
-  });
-  if (!result.success) return false;
-  reporter.ok(`Updated via bun (${label})`);
-  return true;
-}
-
-async function updateViaNpm(packageTag: string, label: string, reporter: UpdateReporter): Promise<boolean> {
-  reporter.log(`Updating via npm (${packageTag})`);
-  const result = await runCommand("npm", ["install", "-g", packageTag], { stream: !reporter.json });
-  if (!result.success) return false;
-  reporter.ok(`Updated via npm (${label})`);
-  return true;
-}
-
 export function detectGlobalInstalls(): Set<GlobalInstallMethod> {
   return new Set(describeGlobalInstalls().map((install) => install.method));
 }
@@ -836,7 +779,7 @@ function reportSourceUpdate(
 }
 
 function assertUpdateSelectors(options: RaviUpdateOptions): void {
-  if (options.rollback && (options.next || options.stable || options.version || options.expectedIntegrity)) {
+  if (options.rollback && (options.next || options.stable || options.version)) {
     fail(
       "--rollback goes back to the release before the last update; it takes no release selector.",
       "USAGE_ERROR",
@@ -863,18 +806,13 @@ function assertUpdateSelectors(options: RaviUpdateOptions): void {
   if (selectorCount > 1) {
     fail("Use only one update selector: --version, --next, or --stable.", "USAGE_ERROR", CONTRACT_EXIT_USAGE);
   }
-  if (options.expectedIntegrity && !options.version) {
-    fail("--expected-integrity requires --version.", "USAGE_ERROR", CONTRACT_EXIT_USAGE);
-  }
   if (options.version) normalizeExactVersion(options.version);
-  if (options.expectedIntegrity) validateExpectedIntegrity(options.expectedIntegrity);
 }
 
 /** The same request, for the detached worker. Always JSON: the worker's output is the run log. */
 export function updateCommandArgs(options: RaviUpdateOptions): string[] {
   const args = ["update"];
   if (options.version) args.push("--version", options.version);
-  if (options.expectedIntegrity) args.push("--expected-integrity", options.expectedIntegrity);
   if (options.next) args.push("--next");
   if (options.stable) args.push("--stable");
   if (options.runningRelease) args.push("--running-release", options.runningRelease);
@@ -886,7 +824,6 @@ export function updateCommandArgs(options: RaviUpdateOptions): string[] {
 export function daemonUpdateArgs(options: RaviUpdateOptions): string[] {
   const args: string[] = [];
   if (options.version) args.push("--version", options.version);
-  if (options.expectedIntegrity) args.push("--expected-integrity", options.expectedIntegrity);
   if (options.next) args.push("--next");
   if (options.stable) args.push("--stable");
   if (options.runningRelease) args.push("--running-release", options.runningRelease);
@@ -1198,6 +1135,13 @@ async function updateGitHub(
   };
 }
 
+/** Code of the refusal for an install that would update from the npm registry, which Ravi no longer uses. */
+const NPM_UPDATE_UNSUPPORTED = UPDATE_NPM_UNSUPPORTED;
+const NPM_UPDATE_UNSUPPORTED_MESSAGE =
+  "Ravi is no longer updated from npm. This install is a bun/npm global install (or none was found), so nothing " +
+  "was changed. Reinstall Ravi from a signed GitHub release (see docs/start/install); after that, `ravi update` " +
+  "follows the signed releases.";
+
 async function performUpdate(options: RaviUpdateOptions, reporter: UpdateReporter): Promise<RaviUpdateResult> {
   assertUpdateSelectors(options);
   try {
@@ -1219,16 +1163,15 @@ async function performUpdate(options: RaviUpdateOptions, reporter: UpdateReporte
   }
 
   const exactVersion = options.version ? normalizeExactVersion(options.version) : null;
-  const expectedIntegrity = options.expectedIntegrity ? validateExpectedIntegrity(options.expectedIntegrity) : null;
   const channel = exactVersion ? null : resolveUpdateChannel(options);
   const requested = exactVersion ?? (channel as UpdateChannel);
-  const packageTag = exactVersion ? packageTagForVersion(exactVersion) : packageTagForChannel(channel as UpdateChannel);
-  const label = exactVersion ?? (channel as UpdateChannel);
 
-  if (exactVersion && expectedIntegrity) await verifyRegistryIntegrity(exactVersion, expectedIntegrity);
+  // Ravi is not published to npm any more: a bun/npm global install (or none at all) has no registry to update
+  // from, and the old registry path had no integrity check left. Refuse before reading or touching anything.
+  const installType = detectInstallationType();
+  if (installType !== "source") fail(NPM_UPDATE_UNSUPPORTED_MESSAGE, NPM_UPDATE_UNSUPPORTED, 1);
 
   const previousProcesses = readManagedProcesses();
-  const installType = detectInstallationType();
   const sourceRoot = installType === "source" ? resolveSourceRoot() : null;
   // A source update rewrites the checkout, so "previous" must be the checkout's
   // own version rather than whatever `ravi` on PATH happens to report.
@@ -1238,120 +1181,31 @@ async function performUpdate(options: RaviUpdateOptions, reporter: UpdateReporte
   reporter.line("-----------");
   reporter.line(
     exactVersion
-      ? `Version: ${exactVersion}${expectedIntegrity ? " (integrity verified)" : ""}`
+      ? `Version: ${exactVersion}`
       : `Channel: ${channel}${channel === "next" ? " (dev builds)" : " (stable)"}`,
   );
   reporter.line(`Install: ${installType}${sourceRoot ? ` (${sourceRoot})` : ""}\n`);
 
-  if (installType === "unknown") {
-    fail(`No Ravi installation found. Install with: bun install -g ${packageTag}`);
-  }
-
-  if (installType === "source") {
-    if (exactVersion) {
-      fail(
-        "Source checkout updates do not accept --version; use --next or --stable.",
-        "USAGE_ERROR",
-        CONTRACT_EXIT_USAGE,
-      );
-    }
-    if (!sourceRoot) fail("Could not resolve Ravi source checkout. Set RAVI_REPO or use a global install.");
-
-    const branch = await updateSource(sourceRoot, channel as UpdateChannel, reporter);
-    const target = resolveUpdatedManagedRuntimeTarget(sourceRoot);
-    if (!target) fail("Source checkout updated, but its runnable bundle could not be resolved.");
-
-    const outcome = buildSourceUpdateOutcome({
-      sourceRoot: target.cwd,
-      channel: channel as UpdateChannel,
-      pathCli: describePathCli(whichRavi()),
-      globalInstalls: describeGlobalInstalls(),
-    });
-    reportSourceUpdate(outcome, target, branch, previousVersion, reporter);
-
-    const { restarted, runtime } = await reconcileManagedRuntime(
-      previousProcesses,
-      target,
-      reporter,
-      options.runningRelease ?? null,
+  if (exactVersion) {
+    fail(
+      "Source checkout updates do not accept --version; use --next or --stable.",
+      "USAGE_ERROR",
+      CONTRACT_EXIT_USAGE,
     );
-    if (runtime.rebound && outcome.pathCli && !outcome.pathCli.updated) {
-      reporter.line("  The daemon now runs from this checkout; `ravi daemon status` from the PATH install reports");
-      reporter.line("  drift until that install is updated too.");
-    }
-    if (options.next || options.stable) persistUpdateChannel(channel as UpdateChannel);
-    outcome.warnings.push(...reportManagedRuntimeWarnings(target, reporter));
-    const runnerWarning = await readNativeChannelRunnerUpdateWarning(previousProcesses);
-    if (runnerWarning) {
-      outcome.warnings.push(runnerWarning);
-      reporter.warn(`Warning: ${runnerWarning}`);
-    }
-    return {
-      success: true,
-      package: PACKAGE_NAME,
-      requested,
-      channel,
-      previousVersion,
-      currentVersion: target.version,
-      installMethod: installType,
-      restarted,
-      integrityVerified: false,
-      updated: { kind: "source", sourceRoot: target.cwd, branch },
-      cliUpdated: outcome.cliUpdated,
-      pathCli: outcome.pathCli,
-      staleInstalls: outcome.staleInstalls,
-      runtime,
-      warnings: outcome.warnings,
-    };
   }
+  if (!sourceRoot) fail("Could not resolve Ravi source checkout. Set RAVI_REPO to a Ravi source checkout.");
 
-  const warnings: string[] = [];
-  const primary = installType as GlobalInstallMethod;
-  const updated =
-    primary === "bun"
-      ? await updateViaBun(packageTag, label, reporter)
-      : await updateViaNpm(packageTag, label, reporter);
-  if (!updated) fail(`Failed to update via ${primary}`);
-  const methods: GlobalInstallMethod[] = [primary];
+  const branch = await updateSource(sourceRoot, channel as UpdateChannel, reporter);
+  const target = resolveUpdatedManagedRuntimeTarget(sourceRoot);
+  if (!target) fail("Source checkout updated, but its runnable bundle could not be resolved.");
 
-  const secondary = primary === "bun" ? "npm" : "bun";
-  if (detectGlobalInstalls().has(secondary)) {
-    reporter.line();
-    reporter.log(`Also updating ${secondary} global install`);
-    const secondaryUpdated =
-      secondary === "bun"
-        ? await updateViaBun(packageTag, label, reporter)
-        : await updateViaNpm(packageTag, label, reporter);
-    if (secondaryUpdated) {
-      methods.push(secondary);
-    } else {
-      const warning = `secondary ${secondary} update failed`;
-      warnings.push(warning);
-      reporter.warn(`Warning: ${warning}`);
-    }
-  }
-
-  const currentVersion = detectInstalledVersion();
-  if (exactVersion && currentVersion !== exactVersion) {
-    fail(`The installation resolved to ${currentVersion ?? "an unknown version"}, not ${exactVersion}.`);
-  }
-  const target = resolveUpdatedManagedRuntimeTarget();
-  if (!target) fail("Ravi updated, but its runnable bundle could not be resolved.");
-  if (currentVersion && target.version !== currentVersion) {
-    fail(`The updated CLI reports ${currentVersion}, but its runtime bundle reports ${target.version}.`);
-  }
-
-  const pathCliSnapshot = describePathCli(whichRavi());
-  const pathCli: UpdatedPathCli | null = pathCliSnapshot
-    ? { ...pathCliSnapshot, updated: pathCliSnapshot.version === target.version }
-    : null;
-  reporter.line();
-  reporter.ok(`Ravi CLI updated to ${target.version} (${primary} global install)`);
-  if (pathCli && !pathCli.updated) {
-    const warning = `ravi on PATH (${pathCli.path}) reports ${pathCli.version ?? "an unknown version"}, not the updated ${target.version}.`;
-    warnings.push(warning);
-    reporter.warn(`Warning: ${warning}`);
-  }
+  const outcome = buildSourceUpdateOutcome({
+    sourceRoot: target.cwd,
+    channel: channel as UpdateChannel,
+    pathCli: describePathCli(whichRavi()),
+    globalInstalls: describeGlobalInstalls(),
+  });
+  reportSourceUpdate(outcome, target, branch, previousVersion, reporter);
 
   const { restarted, runtime } = await reconcileManagedRuntime(
     previousProcesses,
@@ -1359,11 +1213,15 @@ async function performUpdate(options: RaviUpdateOptions, reporter: UpdateReporte
     reporter,
     options.runningRelease ?? null,
   );
-  if (!exactVersion && (options.next || options.stable)) persistUpdateChannel(channel as UpdateChannel);
-  warnings.push(...reportManagedRuntimeWarnings(target, reporter));
+  if (runtime.rebound && outcome.pathCli && !outcome.pathCli.updated) {
+    reporter.line("  The daemon now runs from this checkout; `ravi daemon status` from the PATH install reports");
+    reporter.line("  drift until that install is updated too.");
+  }
+  if (options.next || options.stable) persistUpdateChannel(channel as UpdateChannel);
+  outcome.warnings.push(...reportManagedRuntimeWarnings(target, reporter));
   const runnerWarning = await readNativeChannelRunnerUpdateWarning(previousProcesses);
   if (runnerWarning) {
-    warnings.push(runnerWarning);
+    outcome.warnings.push(runnerWarning);
     reporter.warn(`Warning: ${runnerWarning}`);
   }
   return {
@@ -1373,15 +1231,15 @@ async function performUpdate(options: RaviUpdateOptions, reporter: UpdateReporte
     channel,
     previousVersion,
     currentVersion: target.version,
-    installMethod: primary,
+    installMethod: installType,
     restarted,
-    integrityVerified: Boolean(expectedIntegrity),
-    updated: { kind: "global", methods },
-    cliUpdated: pathCli?.updated ?? false,
-    pathCli,
-    staleInstalls: [],
+    integrityVerified: false,
+    updated: { kind: "source", sourceRoot: target.cwd, branch },
+    cliUpdated: outcome.cliUpdated,
+    pathCli: outcome.pathCli,
+    staleInstalls: outcome.staleInstalls,
     runtime,
-    warnings,
+    warnings: outcome.warnings,
   };
 }
 
@@ -1427,7 +1285,9 @@ function failUpdate(options: RaviUpdateOptions, error: unknown): never {
         suggestedAction:
           error.code === "UPDATE_DETACH_FAILED"
             ? "Run ravi update from a terminal."
-            : "Verify the requested release and retry.",
+            : error.code === NPM_UPDATE_UNSUPPORTED
+              ? "Reinstall Ravi from a signed GitHub release (docs/start/install)."
+              : "Verify the requested release and retry.",
       },
     },
     diagnostic: errorDiagnostic(error, { operation: "ravi update" }),
@@ -1593,6 +1453,8 @@ async function runOperatorRollback(
       legacyServices: deps.rollbackRuntime?.legacyServices,
     });
   } catch (cause) {
+    if (cause instanceof UpdateNpmUnsupportedError)
+      throw new UpdateFailure(cause.message, UPDATE_NPM_UNSUPPORTED, 1, { cause });
     if (cause instanceof UpdateRollbackUnavailableError)
       throw new UpdateFailure(cause.message, UPDATE_ROLLBACK_UNAVAILABLE, 1, { cause });
     // The refusal's own code reaches the contract (an unconverted error would come out as UNHANDLED_ERROR).
@@ -1634,10 +1496,7 @@ async function runOperatorRollback(
         discarded:
           `What Ravi ${manifest.targetRelease} wrote since ${manifest.createdAt} leaves the live state; its files ` +
           `are kept in ${candidateDir}.`,
-        install:
-          plan.method === "github"
-            ? { source: "local", manifest: plan.distribution?.from }
-            : `${plan.method} install -g ravi.bot@${plan.previousRelease}`,
+        install: { source: "local", manifest: plan.distribution?.from },
         processes: rollback.previousProcesses
           .filter((process) => process.status === "online")
           .map((process) => process.name),

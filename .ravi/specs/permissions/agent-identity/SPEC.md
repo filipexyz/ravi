@@ -96,7 +96,78 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   capabilities hold the shell permission (`use:tool:Bash`) or break-glass (rule
   of the operator, 28/12: "todo mundo precisa ter shell se tiver permissão de
   shell"); each command then still needs its executable
-  (`execute:executable:<name>`). Because of the shell's deny, a person's turn in
+  (`execute:executable:<name>`). Where the executables come from: in an
+  ungoverned chat the turn keeps the agent's explicit executables (only the
+  `execute:executable:*` wildcard is withheld), so a person with only the shell
+  permission runs every executable named on the agent; in a chat governed by
+  contact grants, the turn holds the agent's ceiling intersected with the
+  contact's chat capabilities (`resolveContactChatOverlay`: the chat grants, the
+  grants on tags the chat carries, and the global permission tags of an allowed
+  contact), so the person runs there the executables both sides name. The shell
+  permission keeps the shell tool from being withheld; it never adds the tool to
+  an agent ceiling that lacks it. Commands are checked by
+  executable, not by path: an executable that reads files (`cat`, `git`) reads
+  outside the session workspace too; the file tools stay confined. That reach
+  is what the operator grants with the shell. Without the owner, a write to a
+  contact's authority is refused: from a turn that is not the verified owner's
+  own (or the operator terminal, or an owner-approved grant), every write that
+  changes a contact's authority is refused with `FULL_ACCESS_APPROVAL_REQUIRED`
+  and nothing is written, whatever it gives or takes (no content analysis).
+  That code is the store guard's, proven by calling the writers directly
+  (`src/permissions/contact-authority-writers.test.ts`, "refuses every write
+  to a contact's authority from an agent turn; the owner's turn and the
+  terminal write it (round 7)"). A command that judges first refuses earlier with its
+  own code, also writing nothing: removing a permission tag without admin
+  authority gives `PERMISSION_DENIED`
+  (`src/permissions/privileged-contact-writes.test.ts`, "refuses removing the
+  owner's permission tag without admin authority"); any grant from a turn held
+  below the agent gives `PERMISSION_DENIED`
+  (`src/cli/commands/permissions.test.ts`, "refuses any grant written from a
+  person's turn held below the agent, even one with the admin shortcut");
+  blocking an ordinary contact from a turn that is not the owner's gives
+  `OWNER_REQUIRED_TO_BLOCK` (`src/permissions/source/block-policy.test.ts`,
+  "a refused block through the command leaves nothing half done: the grants
+  stay and the contact stays allowed"). The owner contact is protected
+  separately: blocking it gives `OWNER_PROTECTED`, the owner's own turn
+  included (same file, "refuses to block the installation owner, even for the
+  owner", which drives it as the owner; the order for another caller is read in
+  `src/permissions/source/block-policy.ts`). Every one of
+  these refusals keeps the contact's previous status and grants.
+  The writes: a contact's permission tag or policy tag added or removed, a
+  chat grant created or revoked, a chat tag that scopes a chat grant bound to
+  or removed from a chat, a change to what a permission profile confers while
+  any contact holds it (a new profile included), and a contact's activation,
+  merge, removal or identity change (an unlinked identity included), or a change
+  to the agents allowed to serve it, while it holds any authority. Linking an
+  identity and changing a contact's email are refused by the command guards
+  (`contacts link`, `contacts set email`), not by the storage writers; today only
+  those commands call them. An agent's runtime ceiling written through `permissions
+  allow --to agent:<id>`, `permissions resolve`, the executor ceiling of a grant
+  and the apply of a grant (`ensureAgentCeilingCapability`) follows the same
+  rule, before any check of whether the write changes anything. `ravi agents
+  permissions` (setting, clearing or resetting a profile or capabilities) and
+  the Library keep their own guard, which refuses only raising an agent to
+  break-glass: an admin agent without the owner still replaces another agent's
+  profile with an explicit one. One rule for every write of a ceiling is a
+  separate change. A profile's holders are found in every
+  spelling the provider reads (`normalizePermissionTag` for tags, the tag
+  store's slug normalizer for grants). One decision decides
+  (`contactAuthorityWriteRefused`, permissions/break-glass); the storage
+  writers (`src/tags/tag-db.ts`, `src/permissions/contact-chat-grants.ts`,
+  `src/contacts.ts`) ask it, and the command guards ask it first for the good
+  error. The owner's turn writes a contact's authority, the shell included;
+  break-glass still needs the operator terminal or an approved request. Tag
+  rules run outside any turn, so they never add or remove a chat tag that
+  scopes a chat grant. A ratchet (`contact-authority-writers.test.ts`) fails
+  when a file outside the known writers inserts, updates or deletes rows of the
+  contact authority tables, or when a known writer has fewer guard calls than
+  writers; it counts per file, so a new writer inside a listed file is
+  caught only by review. It does not cover an agent's defaults
+  (`agents.defaults`), `apply-grant` nor `platform_identities`. A held turn (or one narrowed to chat grants)
+  grants no permission through `permissions allow` or `resolve` with
+  `--apply` (refused with `PERMISSION_DENIED`), to itself or anyone; the other
+  writers of permission tags and profiles need admin authority, which the
+  break-glass deny of a held turn withholds. Because of the shell's deny, a person's turn in
   an agent without break-glass is held below the agent too; a person who keeps
   the shell without break-glass carries the held mark instead
   (`HELD_TURN_MARK`, `deny_use:turn:below-agent`, a deny of an object no check
@@ -108,7 +179,9 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   PreToolUse hook honors it before the live executor ceiling, so the person gets
   neither system admin nor arbitrary commands. The contact's own capabilities
   count in full; turns with no contact actor (cron, trigger, agent-to-agent)
-  are unchanged. The withheld list is recorded as `actorBreakGlassWithheld`.
+  are unchanged. The withheld list is recorded as `actorBreakGlassWithheld`;
+  for a person who kept the shell it lists the held mark
+  (`use:turn:below-agent`), which is a marker, not withheld power.
 - A denial born from that rule resolves to a chat-scoped grant for the contact
   (`permissions resolve`), not to the executor agent.
 - The limit follows derived turns. A turn relayed from that person's turn
@@ -201,7 +274,8 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   config and shell startup files are always refused for the limited person,
   and moving an agent's `cwd` or creating an agent is refused in a limited
   turn (`dbUpdateAgent`, `dbCreateAgent`).
-- A person held below the agent, or narrowed to chat grants, runs the shell
+- A person held below the agent, a held relay of one, or a person narrowed to
+  chat grants, runs the shell
   only when the turn holds the shell permission (`use:tool:Bash`) or
   break-glass (`confinedShellDenial`, `confinedToSessionWorkspace`); each
   command then still needs its executable. Without it, every shell command of
@@ -315,7 +389,8 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   exist. The CLI's own file reads and writes use the same predicate.
   Break-glass lifts it.
 - A relay or thread opened from such a turn is held too (`relayNarrowing`),
-  so it carries the same withheld shell and the same confinement.
+  so it carries the same confinement and the same shell: withheld when the
+  person's turn withheld it, kept (with the held mark) when the person kept it.
 - Derived contexts inherit the hold through `inheritedTurnLimits`
   (`permissions/source/lineage.ts`): the `deny_*` capabilities and the
   `actorBreakGlassWithheld` and `actorAuthorizationMode` metadata.

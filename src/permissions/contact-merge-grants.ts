@@ -8,7 +8,7 @@ import {
 } from "./contact-chat-grants.js";
 import { dbGetTagDefinition } from "../tags/tag-db.js";
 import { logger } from "../utils/logger.js";
-import { grantProfileBreakGlassReasons } from "./break-glass.js";
+import { breakGlassOnlyReasons, grantProfileBreakGlassReasons } from "./break-glass.js";
 import { formatContactGrantScope } from "./contact-policy-permissions-provider.js";
 
 const log = logger.child("permissions:contact-merge-grants");
@@ -51,7 +51,9 @@ export interface ReassignResult {
 
 /** One rule for break-glass (spec permissions/break-glass), read like the provider reads grants (#952 review N6). */
 export function profileCarriesBreakGlass(profileSlug: string): boolean {
-  return grantProfileBreakGlassReasons(profileSlug, dbGetTagDefinition).length > 0;
+  // The shell is not break-glass here: a merge moves a shell grant like any other (only the owner's turn or the
+  // operator terminal can merge a contact that holds it, `assertNoBreakGlassContactChange`).
+  return breakGlassOnlyReasons(grantProfileBreakGlassReasons(profileSlug, dbGetTagDefinition)).length > 0;
 }
 
 function grantScopeLabel(grant: ContactChatGrant): string {

@@ -9,6 +9,7 @@
  * cap. A value the agent typed is also labelled as given by the agent, so a
  * crafted path can never pass for a line the core wrote.
  */
+import { CREDENTIAL_ID_PATTERN } from "../../apps/service.js";
 import { safeId } from "./labels.js";
 import { ownerCommandDefinition } from "./owner-commands.js";
 import type {
@@ -56,6 +57,29 @@ function list(items: readonly string[], none: string): string {
   const shownItems = items.slice(0, MAX_LISTED).map((item) => shown(item, 60));
   const joined = shownItems.join(", ");
   return items.length > MAX_LISTED ? `${joined} (+${items.length - MAX_LISTED})` : joined;
+}
+
+/** An `_` without a letter or digit on one side: Slack and WhatsApp can pair it with another into italics. */
+const PAIRABLE_UNDERSCORE = /(?:^|[^a-z0-9])_|_(?:[^a-z0-9]|$)/;
+
+/**
+ * A credential provider id as the card names it. An id the broker accepts (`apps check` refuses any other) is shown
+ * whole, never cut and with its `_` kept, so two providers never read the same; when one of its `_` could pair into
+ * italics (`legacy_`, `a._b`), the id is shown as inline code instead. Any other value goes through `shown`.
+ */
+function providerShown(id: string): string {
+  if (!CREDENTIAL_ID_PATTERN.test(id)) return shown(id, 60);
+  return PAIRABLE_UNDERSCORE.test(id) ? `\`${id}\`` : id;
+}
+
+/**
+ * What a change gains or loses: every credential provider, then the other grants through `list`. Only those are
+ * capped, so no number of operations or providers hides the providers the app will ask the credential broker for.
+ */
+function grantsText(providers: readonly string[] | undefined, grants: readonly string[], none: string): string {
+  const named = (providers ?? []).map((provider) => `credential provider ${providerShown(provider)}`);
+  if (named.length === 0) return list(grants, none);
+  return grants.length === 0 ? named.join(", ") : `${named.join(", ")}, ${list(grants, none)}`;
 }
 
 function short(hash: string): string {
@@ -221,6 +245,7 @@ export function describeAppPlan(
   const folder = shown(plan.sourceDir);
   const allowAgents = plan.allowAgents.map((entry) => safeId(entry));
   const dropped = (plan.exposureDropped ?? []).map((entry) => safeId(entry));
+  const providers = plan.credentialProviders;
   const rollback = origin === "rollback";
   const verbPt = rollback ? "voltar" : from ? "atualizar" : "instalar";
   const verbEn = rollback ? "roll back" : from ? "update" : "install";
@@ -250,7 +275,7 @@ export function describeAppPlan(
             ? `${who} pede para voltar o app ${plan.appLabel} (app:${appId}) de ${fromVersion} para ${version}.`
             : `${who} pede para ${verbPt} o app ${plan.appLabel} (app:${appId}) ${version}${from ? ` (hoje ${fromVersion})` : ""}.`,
           sourcePt,
-          `Passa a poder: ${list(plan.grantsAdded, "nada novo")}. Deixa de poder: ${list(plan.grantsRemoved, "nada")}.`,
+          `Passa a poder: ${grantsText(providers?.added, plan.grantsAdded, "nada novo")}. Deixa de poder: ${grantsText(providers?.removed, plan.grantsRemoved, "nada")}.`,
           ...(code ? ["Atenção: este app roda comandos próprios (não só ravi), com a autoridade do operador."] : []),
           ...(plan.skipCooldown ? ["Atenção: pula a espera de 24 h depois da publicação desta versão."] : []),
           ...(dropped.length > 0
@@ -278,7 +303,7 @@ export function describeAppPlan(
             ? `${who} asks to roll back app ${plan.appLabel} (app:${appId}) from ${fromVersion} to ${version}.`
             : `${who} asks to ${verbEn} app ${plan.appLabel} (app:${appId}) ${version}${from ? ` (today ${fromVersion})` : ""}.`,
           sourceEn,
-          `Gains: ${list(plan.grantsAdded, "nothing new")}. Loses: ${list(plan.grantsRemoved, "nothing")}.`,
+          `Gains: ${grantsText(providers?.added, plan.grantsAdded, "nothing new")}. Loses: ${grantsText(providers?.removed, plan.grantsRemoved, "nothing")}.`,
           ...(code ? ["Warning: this app runs its own commands (not only ravi), with the operator's authority."] : []),
           ...(plan.skipCooldown ? ["Warning: skips the 24-hour wait after this version was published."] : []),
           ...(dropped.length > 0

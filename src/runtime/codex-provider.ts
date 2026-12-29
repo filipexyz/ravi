@@ -536,6 +536,8 @@ export function createCodexRuntimeProvider(options: CreateCodexRuntimeProviderOp
           protocols: ["openai-responses"],
           principalIsolation: "none",
         },
+        // A held turn always opens a fresh, confined thread (see bootstrap), so its history must come from the host.
+        resumesHeldTurns: false,
         supportsSessionResume: true,
         supportsSessionFork: true,
         supportsPartialText: true,

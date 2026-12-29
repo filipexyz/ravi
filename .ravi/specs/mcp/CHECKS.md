@@ -222,7 +222,7 @@ regressions).
 
 ## Gateway (`src/mcp/gateway.test.ts`)
 
-Against fixtures built with server 2.4.0 (`src/mcp/test-fixtures/`): a
+Against fixtures built with server 2.6.0 (`src/mcp/test-fixtures/`): a
 dual-era server over HTTP (`createMcpHandler` on `Bun.serve`) and a stdio
 server that is legacy only or dual-era.
 
@@ -339,7 +339,7 @@ server that is legacy only or dual-era.
 ## Credentials and login (`src/mcp/oauth-provider.test.ts`, `src/cli/commands/mcp.test.ts`)
 
 Against a fake authorization server and an OAuth-protected MCP server built
-with server 2.4.0 (`src/mcp/test-fixtures/oauth-server.ts`, after SDK probe d1).
+with server 2.6.0 (`src/mcp/test-fixtures/oauth-server.ts`, after SDK probe d1).
 
 - Dynamic registration over the loopback redirect: S256, the state, the
   redirect URI and the `resource` reach the authorization server; the login
@@ -746,7 +746,7 @@ tables).
 ## Raw dispatch (`src/mcp/raw-dispatch.test.ts`, `src/mcp/input-loop.test.ts`)
 
 Against `src/mcp/test-fixtures/task-server.ts`: hand-written tasks on server
-2.4.0 (as SDK probe b4), answering like the Console as built (no `content` on
+2.6.0 (as SDK probe b4), answering like the Console as built (no `content` on
 `task` and `upload_required`, a cancel that may still complete).
 
 - Every request carries the modern headers and the envelope from the SDK
@@ -784,7 +784,7 @@ Against `src/mcp/test-fixtures/task-server.ts`: hand-written tasks on server
 
 ## Skills (`src/mcp/skills.test.ts`)
 
-Against a skills fixture server (SDK 2.4.0 skills extension), through a real
+Against a skills fixture server (SDK 2.6.0 skills extension), through a real
 host CLI gateway socket:
 
 - `skills list` returns manifests and ids and sends no `resources/read`.

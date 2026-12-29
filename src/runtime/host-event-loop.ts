@@ -111,8 +111,15 @@ import {
   decideIdleEviction,
   observeNativeBackgroundTaskEvent,
   deliverBackgroundWake,
+  groupNativeTasksByOrigin,
+  nativeTaskOwnerOf,
+  nativeTaskWakeMeta,
+  originGuardedWakePublisher,
+  resolveNativeTaskOrigin,
   resolveRuntimeBackgroundTaskTtlMs,
+  type BackgroundWakeMeta,
   type NativeBackgroundTask,
+  type NativeTaskOrigin,
 } from "./background-work.js";
 import {
   decideSilentTurnReplay,
@@ -1890,10 +1897,13 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
    * Entrega pela fila durável um aviso de background. Se nem a fila aceitar, o
    * motivo fica no trace da sessão: ninguém pode ficar sem resposta em silêncio.
    */
-  const wakeSessionForBackgroundWork = (
-    prompt: string,
-    meta: { kind: "native_task_finished" | "native_task_lost"; taskIds: string[] },
-  ) => {
+  /**
+   * A origem da task (dono persistido e execução de automação) é fixada no início, nunca no fim: depois da
+   * poda a conversa visível sobrevive igual, e o executor de contingência não é o dono (B2 e B5 da #1500).
+   */
+  const nativeTaskOrigin = (capturedAt: NativeTaskOrigin["capturedAt"]) =>
+    resolveNativeTaskOrigin(nativeTaskOwnerOf(streaming, session.sessionKey, agent.id), capturedAt);
+  const wakeSessionForBackgroundWork = (prompt: string, meta: BackgroundWakeMeta) => {
     // O desfecho de uma task terminada fica pendente na sessão até a fila
     // aceitar; o de uma task perdida sai depois do despejo, sem sessão para segurar.
     void deliverBackgroundWake({
@@ -1901,6 +1911,9 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       prompt,
       meta,
       ...(meta.kind === "native_task_finished" ? { holder: streaming } : {}),
+      // Cada tentativa confere que o nome ainda é da chave e do dono da origem: outro dono nunca recebe o
+      // desfecho, e a recusa definitiva não é repetida (B5 da #1500).
+      ...(meta.originSessionKey ? { publish: originGuardedWakePublisher(meta) } : {}),
       onAttemptFailed: ({ error, attempt, willRetry, retryInMs }) => {
         log.error("Could not wake session for background work", { sessionName, meta, attempt, willRetry, error });
         recordTraceEvent({
@@ -1922,11 +1935,12 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
     });
   };
   const reportLostBackgroundTasks = (tasks: NativeBackgroundTask[], idleMs: number) => {
-    if (tasks.length === 0) return;
-    wakeSessionForBackgroundWork(buildBackgroundTaskLostPrompt({ tasks, idleMs }), {
-      kind: "native_task_lost",
-      taskIds: tasks.map((task) => task.taskId),
-    });
+    // Uma task de cada execução: o aviso é admitido, ou barrado, pela origem do grupo.
+    for (const group of groupNativeTasksByOrigin(tasks))
+      wakeSessionForBackgroundWork(
+        buildBackgroundTaskLostPrompt({ tasks: group, idleMs }),
+        nativeTaskWakeMeta("native_task_lost", group),
+      );
   };
   const scheduleIdleSessionEviction = (delayMs = IDLE_SESSION_TTL_MS) => {
     if (!ownsRuntimeSlot() || IDLE_SESSION_TTL_MS <= 0) {
@@ -3613,7 +3627,12 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       // canonical assistant/tool event. Hold that raw envelope until the
       // canonical event has crossed its durable write-ahead fence.
       if (event.type === "provider.raw") {
-        const backgroundTask = observeNativeBackgroundTaskEvent(streaming, event.rawEvent);
+        const backgroundTask = observeNativeBackgroundTaskEvent(
+          streaming,
+          event.rawEvent,
+          Date.now(),
+          nativeTaskOrigin,
+        );
         if (backgroundTask.kind !== "ignored") {
           recordTraceEvent({
             provider: runtimeSession.provider,
@@ -3626,16 +3645,26 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
               toolUseId: backgroundTask.task.toolUseId ?? null,
               description: backgroundTask.task.description ?? null,
               turnActive: streaming.turnActive,
+              // O boot lê dono e execução daqui, não do agente que gravou o evento (o executor).
+              ...(backgroundTask.task.origin
+                ? {
+                    ownerAgentId: backgroundTask.task.origin.ownerAgentId,
+                    automationRunId: backgroundTask.task.origin.automationRunId,
+                    originCapturedAt: backgroundTask.task.origin.capturedAt,
+                    // Persisted so a restart still refuses an origin that could not be read at start.
+                    ...(backgroundTask.task.origin.unresolved ? { originUnresolved: true } : {}),
+                  }
+                : {}),
             },
           });
           // Dentro de um turno o provider entrega a notificação ao próprio
           // modelo. Fora de turno ninguém começa um turno sozinho: a conclusão
           // entra pela fila durável e acorda a sessão.
           if (backgroundTask.kind === "finished" && !streaming.turnActive && !streaming.done) {
-            wakeSessionForBackgroundWork(buildNativeBackgroundTaskOutcomePrompt(backgroundTask), {
-              kind: "native_task_finished",
-              taskIds: [backgroundTask.task.taskId],
-            });
+            wakeSessionForBackgroundWork(
+              buildNativeBackgroundTaskOutcomePrompt(backgroundTask),
+              nativeTaskWakeMeta("native_task_finished", [backgroundTask.task]),
+            );
           }
         }
         await settlePreviousProviderRawEvents();
