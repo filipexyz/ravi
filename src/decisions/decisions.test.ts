@@ -463,8 +463,15 @@ describe("generic decisions and managed threads", () => {
 
   it("re-reads a frozen payload when another reconciler overtakes its batch", async () => {
     const origin = await thread();
-    const first = (await askDecision(origin, { key: "a", ask: "First?" })).decision;
-    const second = (await askDecision(origin, { key: "b", ask: "Second?" })).decision;
+    // The text notice is the path of a decision with no human owner; an agent owner keeps it there
+    // (the unfiltered reconcile pass below would otherwise give an ownerless row the installation's owner).
+    const first = askDecisionRecord(origin, { key: "a", ask: "First?", ownerType: "agent", ownerId: "main" }).decision;
+    const second = askDecisionRecord(origin, {
+      key: "b",
+      ask: "Second?",
+      ownerType: "agent",
+      ownerId: "main",
+    }).decision;
     // Stable FIFO order for the deterministic interleaving below.
     runThreadMutation(getDb(), "UPDATE decision_deliveries SET created_at=0 WHERE decision_id=?", first.id);
     const firstId = decisionDeliveries(first.id)[0]!.id;
