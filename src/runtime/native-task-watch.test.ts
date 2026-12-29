@@ -9,7 +9,7 @@ import { ClaudeBackgroundTasks } from "./claude-background-tasks.js";
 import { watchNativeTasks } from "./native-task-watch.js";
 import { classifyTurnProvenance } from "./turn-provenance.js";
 
-function harness(sessionName = "thread") {
+function harness(sessionName = "thread", turnAuthority: "unrestricted" | "restricted" = "unrestricted") {
   const holder: BackgroundWorkHolder = {};
   const deliveries: { target: string; prompt: string; meta: BackgroundWakeMeta }[] = [];
   const records: string[] = [];
@@ -22,7 +22,7 @@ function harness(sessionName = "thread") {
       ownerAgentId: "main",
       automationRunId: null,
       capturedAt: "start",
-      turnAuthority: "unrestricted",
+      turnAuthority,
     }),
     holder,
     sessionName,
@@ -113,6 +113,23 @@ describe("provider background wake", () => {
     expect(h.records).toEqual(["started"]);
     expect(h.timers).toEqual([]);
     h.monitor.close();
+  });
+
+  it("B8 records restricted outcomes without calling wake for the session or parent", () => {
+    const held = harness("thread", "restricted");
+    held.start("late", 100);
+    held.start("patch", 100);
+    held.start("lost", 100);
+    held.idle();
+    held.timers[0]!.fire();
+    held.raw("task_notification", "late", { status: "completed" }, false);
+    held.raw("task_updated", "patch", { patch: { status: "failed" } });
+    // Retiring the reader drains the confirmed patch before reporting the remaining loss.
+    held.stream.retireAtCapacity();
+    held.monitor.close();
+    expect(held.records).toEqual(["started", "started", "started", "overdue", "finished", "finished", "lost"]);
+    expect(held.holder.pendingBackgroundTasks?.size).toBe(0);
+    expect(held.deliveries).toEqual([]);
   });
 
   it("preserves confirmed outcomes and only reports still-owned tasks lost at capacity", () => {

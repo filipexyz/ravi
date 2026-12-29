@@ -63,11 +63,14 @@ export interface OpenBackgroundTask {
   /** Persisted owner of the session when the task started (B5 of #1500); absent on starts recorded before it. */
   ownerAgentId?: string | null;
   /**
-   * Automation execution of the task's origin, fixed at its start (B2 of #1500). `null` proves there was none;
-   * `undefined` means the start predates the field, and the wake keeps the old rule.
+   * Automation execution fixed at registration. `null` proves there was none.
+   * Absence of this field never grants turn authority.
    */
   automationRunId?: string | null;
-  /** The origin execution could not be read at start: its wake is refused at admission, as live. */
+  /**
+   * On a boot candidate this also marks missing wake authority (restricted, unknown or legacy start).
+   * It does not imply a failed automation lookup. Only an explicit unrestricted stamp allows a wake.
+   */
   originUnresolved?: true;
   /** Read only from the matching start. No inference from the session or boot context. */
   turnAuthority?: "unrestricted";

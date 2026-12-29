@@ -23,6 +23,10 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/recover
     }
     // Require the intended assertion in the copied fixture, not another failure with the same matcher.
     const assertionSites: Record<string, string> = {
+      "b8-watch-deadline": "expect(held.deliveries).toEqual(",
+      "b8-watch-loss": "expect(held.deliveries).toEqual(",
+      "b8-watch-finish": "expect(held.deliveries).toEqual(",
+      "b8-boot-split": "expect(boot.skipped).toEqual(",
       "b8-origin": "expect(stamps).toEqual(",
       "b8-return": "expect(returned.map((item) => item.taskId)).toEqual(",
       "b6-tool-replay": "expect(lifecycle).toEqual(",
@@ -101,7 +105,40 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/recover
       "const messageSource = prompt.source ?? live.currentSource;\n          if (!prompt._resumeStashedMessages && !prompt[bootstrapBinding]";
     const startingHistory =
       "updateRuntimeSessionMetadata(sessionEntry.sessionKey, prompt);\n  }\n  if (!prompt._resumeStashedMessages && !prompt[bootstrapBinding]";
+    const heldWatch = "B8 records restricted outcomes without calling wake for the session or parent";
     const cases = [
+      [
+        "b8-watch-deadline",
+        "native-task-watch",
+        'if (!allowsNativeWake(task.origin)) return;\n          const notice = meta("native_task_overdue");',
+        'const notice = meta("native_task_overdue");',
+        heldWatch,
+        "toEqual",
+      ],
+      [
+        "b8-watch-loss",
+        "native-task-watch",
+        "if (!allowsNativeWake(task.origin)) return;\n      input.wake(",
+        "input.wake(",
+        heldWatch,
+        "toEqual",
+      ],
+      [
+        "b8-watch-finish",
+        "native-task-watch",
+        "allowsNativeWake(task.origin) && (outcome.detached || !input.active())",
+        "outcome.detached || !input.active()",
+        heldWatch,
+        "toEqual",
+      ],
+      [
+        "b8-boot-split",
+        "restart-background-tasks",
+        'const sessionTasks = owned.filter((task) => task.turnAuthority === "unrestricted");',
+        "const sessionTasks = owned;",
+        "B8 separates held and eligible starts before boot publication",
+        "toEqual",
+      ],
       [
         "b8-origin",
         "host-event-loop",
@@ -2819,7 +2856,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/recover
                     ? "session-dispatcher"
                     : label.startsWith("page") || label === "native-manual"
                       ? "prompt-subscription"
-                      : source.startsWith("codex-")
+                      : source === "native-task-watch" || source.startsWith("codex-")
                         ? source
                         : source.startsWith("claude-")
                           ? "claude-provider"

@@ -145,6 +145,32 @@ describe("background tasks lost in a daemon restart", () => {
     },
   );
 
+  it("B8 separates held and eligible starts before boot publication", async () => {
+    recordSessionEvent({
+      sessionKey,
+      sessionName,
+      agentId: "main",
+      eventType: "background_task.started",
+      eventGroup: "session",
+      timestamp: bootStartedAt - 200,
+      payloadJson: {
+        taskId: "held",
+        sessionCreatedAt: getSession(sessionKey)!.createdAt,
+        origin: { turnAuthority: "restricted" },
+      },
+    });
+    task("background_task.started", "allowed", bootStartedAt - 100);
+
+    const boot = await recover();
+    // A late refusal by the publisher would add publish_failed here.
+    expect(boot.skipped).toEqual([{ sessionKey, reason: "no_turn_authority" }]);
+    expect(boot.woken).toEqual([sessionName]);
+    expect(publish).toHaveBeenCalledTimes(1);
+    const notice = readNativeWake(publish.mock.calls[0]![1]._nativeWakeId);
+    expect(notice?.prompt._backgroundTask?.taskIds).toEqual(["allowed"]);
+    expect(await recover()).toEqual({ woken: [], skipped: [] });
+  });
+
   it("B8 never revives a held, missing or malformed registration through a report", async () => {
     for (const [taskId, turnAuthority] of [
       ["held", "restricted"],

@@ -14714,6 +14714,7 @@ describe("recovery admission under contention", () => {
           (event) => (event.payloadJson as { origin: { turnAuthority: string } }).origin.turnAuthority,
         );
         expect(stamps).toEqual(Array(4).fill(expected));
+        expect(events.filter((e) => e.eventType === "background_task.delivery_failed")).toHaveLength(0);
         expect(events.filter((e) => e.eventType === "background_task.overdue")).toHaveLength(1);
         expect(events.filter((e) => e.eventType === "background_task.finished")).toHaveLength(2);
         expect(events.filter((e) => e.eventType === "background_task.lost")).toHaveLength(2);
