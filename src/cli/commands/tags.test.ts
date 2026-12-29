@@ -8,6 +8,7 @@ import { runWithContext, type ToolContext } from "../context.js";
 import type { ContextCapability } from "../../router/router-db.js";
 import { tagsDoctorReturnSchema } from "./operational-return-schemas.js";
 import { TagCommands } from "./tags.js";
+import { dbEnsureContactChatGrant } from "../../permissions/contact-chat-grants.js";
 
 let stateDir: string | null = null;
 
@@ -31,6 +32,109 @@ function withoutLogs<T>(run: () => T): T {
 }
 
 describe("TagCommands", () => {
+  it("refuses tags set metadata on a permission profile a contact holds, from an agent turn (review of #1565)", () => {
+    dbCreateTagDefinition({
+      slug: "permission-viewer",
+      label: "Viewer",
+      kind: "system",
+      source: "permissions",
+      metadata: { permissions: { capabilities: ["use:tool:WebFetch"] } },
+    });
+    // A contact holds the profile (written from the terminal), so the profile is that contact's authority.
+    dbEnsureContactChatGrant({
+      contactId: "tags-holder",
+      profileSlug: "permission-viewer",
+      scopeType: "chat",
+      scopeId: "chat-t",
+    });
+    const admin = {
+      agentId: "tags-shell-agent",
+      sessionKey: "agent:tags-shell-agent:main",
+      sessionName: "tags-shell-agent",
+      context: {
+        contextId: "ctx_tags_shell",
+        contextKey: "rctx_tags_shell",
+        kind: "agent-runtime",
+        agentId: "tags-shell-agent",
+        sessionKey: "agent:tags-shell-agent:main",
+        sessionName: "tags-shell-agent",
+        capabilities: [{ permission: "admin", objectType: "system", objectId: "*", source: "test" }],
+        createdAt: 0,
+      },
+    } as unknown as ToolContext;
+    let code: unknown;
+    try {
+      runWithContext(admin, () =>
+        withoutLogs(() =>
+          new TagCommands().set(
+            "permission-viewer",
+            "metadata",
+            JSON.stringify({ permissions: { capabilities: ["use:tool:WebFetch", "use:tool:Bash"] } }),
+            true,
+          ),
+        ),
+      );
+    } catch (error) {
+      code = (error as { code?: unknown }).code;
+    }
+    expect(code).toBe("FULL_ACCESS_APPROVAL_REQUIRED");
+    const row = getDb()
+      .prepare("SELECT metadata_json FROM tag_definitions WHERE slug = ?")
+      .get("permission-viewer") as {
+      metadata_json: string;
+    };
+    expect(row.metadata_json).not.toContain("Bash");
+  });
+
+  it("refuses tags set metadata that adds an executable to a shell profile, from an agent turn (round 4, B1)", () => {
+    dbCreateTagDefinition({
+      slug: "permission-media",
+      label: "Media",
+      kind: "system",
+      source: "permissions",
+      metadata: { permissions: { capabilities: ["use:tool:Bash", "execute:executable:ravi"] } },
+    });
+    dbEnsureContactChatGrant({
+      contactId: "tags-holder",
+      profileSlug: "permission-media",
+      scopeType: "chat",
+      scopeId: "chat-t",
+    });
+    const admin = {
+      agentId: "tags-widen-agent",
+      context: {
+        contextId: "ctx_tags_widen",
+        contextKey: "rctx_tags_widen",
+        kind: "agent-runtime",
+        agentId: "tags-widen-agent",
+        capabilities: [{ permission: "admin", objectType: "system", objectId: "*", source: "test" }],
+        createdAt: 0,
+      },
+    } as unknown as ToolContext;
+    let code: unknown;
+    try {
+      runWithContext(admin, () =>
+        withoutLogs(() =>
+          new TagCommands().set(
+            "permission-media",
+            "metadata",
+            JSON.stringify({
+              permissions: { capabilities: ["use:tool:Bash", "execute:executable:ravi", "execute:executable:bun"] },
+            }),
+            true,
+          ),
+        ),
+      );
+    } catch (error) {
+      code = (error as { code?: unknown }).code;
+    }
+    expect(code).toBe("FULL_ACCESS_APPROVAL_REQUIRED");
+    const row = getDb().prepare("SELECT metadata_json FROM tag_definitions WHERE slug = ?").get("permission-media") as {
+      metadata_json: string;
+    };
+    expect(row.metadata_json).not.toContain("bun");
+  });
+
   it("returns bounded list pages with next cursor metadata", () => {
     const tags = ["cli-page-test-a", "cli-page-test-b", "cli-page-test-c"].map((slug) =>
       dbCreateTagDefinition({

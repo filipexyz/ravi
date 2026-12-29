@@ -4,11 +4,19 @@ import { canWithCapabilities, materializeSubjectCapabilities } from "./provider-
 
 /**
  * The shell tool. A person's turn runs on the agent's operating-system user, so a shell there reaches every file that
- * user reaches, whatever the command; no per-command check closes that. The shell is withheld from a person's turn
- * like break-glass unless the person holds break-glass, and its deny is what marks the turn as held below the agent, so the
- * file tools of that turn stay in the session workspace (spec permissions/agent-identity).
+ * user reaches. The shell is a permission like any other: a person keeps it when their own capabilities hold it (or
+ * break-glass), and each command still needs its executable (`execute:executable:<name>`). Without it the shell is
+ * withheld, and its deny marks the turn as held below the agent, so the file tools of that turn stay in the session
+ * workspace (spec permissions/agent-identity).
  */
 export const SHELL_TOOL_CAPABILITY = { permission: "use", objectType: "tool", objectId: "Bash" } as const;
+
+/**
+ * The mark of a person's turn held below the agent when nothing else marks it: a person who holds the shell but no
+ * break-glass keeps the shell, and their turn stays held (file tools in the session workspace, no automation). A deny of
+ * an object no check ever asks for, so it withholds nothing; carried in the capabilities so derived contexts keep it.
+ */
+export const HELD_TURN_MARK = { permission: "use", objectType: "turn", objectId: "below-agent" } as const;
 
 /** The break-glass set of permissions/break-glass and the shell tool, as targets to withhold. */
 const BREAK_GLASS_TARGETS: ReadonlyArray<Pick<ContextCapability, "permission" | "objectType" | "objectId">> = [
@@ -33,22 +41,25 @@ export function breakGlassDeniesForContact(
   contactId: string,
   contactCapabilities: ContextCapability[] = materializeSubjectCapabilities("contact", contactId),
 ): ContextCapability[] {
-  // The shell stays with a person only together with break-glass: a grant of the shell alone would reach the
-  // operator's files through it, which is what break-glass means.
+  // Everyone with the shell permission keeps the shell (Luis, 28/12: "todo mundo precisa ter shell se tiver permissão
+  // de shell"); break-glass keeps it too. Each command still needs its executable.
   const holds = (target: Pick<ContextCapability, "permission" | "objectType" | "objectId">) =>
     canWithCapabilities(contactCapabilities, target.permission, target.objectType, target.objectId);
+  const holdsBreakGlass = BREAK_GLASS_TARGETS.some((other) => other !== SHELL_TOOL_CAPABILITY && holds(other));
   const contactHolds = (target: Pick<ContextCapability, "permission" | "objectType" | "objectId">) =>
-    target === SHELL_TOOL_CAPABILITY
-      ? BREAK_GLASS_TARGETS.some((other) => other !== SHELL_TOOL_CAPABILITY && holds(other))
-      : holds(target);
-  // The shell is withheld from the person whether or not the agent holds it: its deny is what marks the turn as held,
-  // so a contact in an agent without a shell is confined to the session workspace too.
-  return BREAK_GLASS_TARGETS.filter(
+    target === SHELL_TOOL_CAPABILITY ? holdsBreakGlass || holds(target) : holds(target);
+  // The shell is withheld from a person without it whether or not the agent holds it: its deny is what marks the turn
+  // as held, so a contact in an agent without a shell is confined to the session workspace too.
+  const denies = BREAK_GLASS_TARGETS.filter(
     (target) =>
       (target === SHELL_TOOL_CAPABILITY ||
         canWithCapabilities(agentCapabilities, target.permission, target.objectType, target.objectId)) &&
       !contactHolds(target),
-  ).map((target) => ({
+  );
+  // A person who keeps the shell without break-glass is still held below the agent: the mark says so when no
+  // withheld power does.
+  const marked = !holdsBreakGlass && !denies.includes(SHELL_TOOL_CAPABILITY) ? [...denies, HELD_TURN_MARK] : denies;
+  return marked.map((target) => ({
     permission: `deny_${target.permission}`,
     objectType: target.objectType,
     objectId: target.objectId,
@@ -85,7 +96,7 @@ export const ACTOR_BREAK_GLASS_SOURCE = "actor-break-glass";
 export function isActorBreakGlassDeny(capability: ContextCapability): boolean {
   if (!capability.permission.startsWith("deny_")) return false;
   const permission = capability.permission.slice("deny_".length);
-  return BREAK_GLASS_TARGETS.some(
+  return [...BREAK_GLASS_TARGETS, HELD_TURN_MARK].some(
     (target) =>
       target.permission === permission &&
       target.objectType === capability.objectType &&

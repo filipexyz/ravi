@@ -1252,8 +1252,10 @@ describe("runtime request context authority", () => {
     expect(Number(runtimeContext.metadata?.effectiveCapabilityCount)).toBeGreaterThanOrEqual(7);
     expect(canWithCapabilities(runtimeContext.capabilities, "mutate", "image", "generate")).toBe(true);
     expect(canWithCapabilities(runtimeContext.capabilities, "use", "tool", "image_generate")).toBe(true);
-    // A profile that grants the shell without break-glass does not keep it: the shell reaches the operator's files.
-    expect(canWithCapabilities(runtimeContext.capabilities, "use", "tool", "Bash")).toBe(false);
+    // A profile that grants the shell keeps it (spec permissions/agent-identity), and the turn stays held: the file
+    // tools stay in the session workspace.
+    expect(canWithCapabilities(runtimeContext.capabilities, "use", "tool", "Bash")).toBe(true);
+    expect(confinedToSessionWorkspace(runtimeContext)).toBe(true);
     expect(canWithCapabilities(runtimeContext.capabilities, "execute", "executable", "ravi")).toBe(true);
     expect(canWithCapabilities(runtimeContext.capabilities, "read", "skills", "show")).toBe(true);
     expect(canWithCapabilities(runtimeContext.capabilities, "admin", "system", "*")).toBe(false);

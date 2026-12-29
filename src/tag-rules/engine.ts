@@ -3,7 +3,7 @@ import { nats } from "../nats.js";
 import { isPermissionPolicyTag } from "../permissions/permission-tags.js";
 import { dbDeleteTagBinding } from "../tags/tag-db.js";
 import { attachTagSlugsToAsset, canonicalTagSlugsForAsset } from "../tags/helpers.js";
-import { tryNormalizeTagSlug } from "../tags/tag-db.js";
+import { chatTagScopeGrantReasons, tryNormalizeTagSlug } from "../tags/tag-db.js";
 import { evaluateChatConditions, evaluateContactConditions, type TagRuleEvaluationContext } from "./conditions.js";
 import type { AppliedTagAction, ApplyAction, ChatCondition, ContactCondition, TagRule } from "./types.js";
 
@@ -54,6 +54,22 @@ function withoutPermissionTags(
   return slugs.filter((slug) => {
     if (!isPermissionPolicyTag(slug)) return true;
     skipped.push({ reason: "permission-tag-forbidden", detail: { tag: slug, action } });
+    return false;
+  });
+}
+
+/**
+ * Tag rules never add to or remove from a chat a tag that scopes contact chat grants: the rule runs outside any turn,
+ * so it would change those contacts' authority in that chat without the owner (review of #1565, rounds 4 and 7).
+ */
+function withoutAuthorityScopeChatTags(
+  slugs: string[],
+  action: "add" | "remove",
+  skipped: Array<{ reason: string; detail?: Record<string, unknown> }>,
+): string[] {
+  return slugs.filter((slug) => {
+    if (chatTagScopeGrantReasons(slug).length === 0) return true;
+    skipped.push({ reason: "authority-scope-tag-forbidden", detail: { tag: slug, action } });
     return false;
   });
 }
@@ -240,8 +256,16 @@ export function applyChatRule(options: ApplyChatRuleOptions): ApplyRuleResult {
       continue;
     }
     const { added, removed } = appliedTags(action);
-    const normalizedAdded = withoutPermissionTags(normalizeSlugs(added), "add", skipped);
-    const normalizedRemoved = withoutPermissionTags(normalizeSlugs(removed), "remove", skipped);
+    const normalizedAdded = withoutAuthorityScopeChatTags(
+      withoutPermissionTags(normalizeSlugs(added), "add", skipped),
+      "add",
+      skipped,
+    );
+    const normalizedRemoved = withoutAuthorityScopeChatTags(
+      withoutPermissionTags(normalizeSlugs(removed), "remove", skipped),
+      "remove",
+      skipped,
+    );
 
     const guardedAdded: string[] = [];
     for (const slug of normalizedAdded) {

@@ -36,7 +36,7 @@ import {
   RAVI_TURN_OWNER_AUTHORITY_ENV,
 } from "../permissions/source/hold.js";
 import { ensureSessionScratchDir } from "../permissions/provider-config-paths.js";
-import { isActorBreakGlassDeny } from "../permissions/actor-break-glass.js";
+import { HELD_TURN_MARK, isActorBreakGlassDeny } from "../permissions/actor-break-glass.js";
 import { consoleIdentityFromBinding, readActorBindingForActiveLogin } from "../cloud-auth/actor-bindings.js";
 import { dbResolveActiveTaskBindingForSession } from "../tasks/task-db.js";
 import type { TaskRuntimeResolution } from "../tasks/types.js";
@@ -214,10 +214,22 @@ export function startActiveRuntimeRequestContextLease(
       const newDeny = current.capabilities.filter(isActorBreakGlassDeny).some((deny) => {
         const [key] = capabilityKeys([deny]);
         if (!key || issuedDenyKeys.has(key)) return false;
+        // The held mark withholds nothing: a person who gains the shell mid-turn carries it now, which is not a
+        // reduction (the grant applies on the next turn).
+        if (deny.objectType === HELD_TURN_MARK.objectType && deny.objectId === HELD_TURN_MARK.objectId) return false;
         const target = deny.permission.slice("deny_".length);
         return canWithCapabilities(issuedPositive, target, deny.objectType, deny.objectId);
       });
-      if (!sameIdentity || newDeny || !capabilityKeys(issuedPositive).every((key) => retainedKeys.has(key))) {
+      // A turn that was not held below the agent and now is (e.g. the person lost break-glass but kept the shell) lost
+      // its unconfined file tools and automation: that is a reduction, even when no positive key changed (review of
+      // #1565, N2). The held mark skipped above is only "not new power", never a free pass.
+      const newlyHeld = !isTurnHeldBelowAgent(issued) && isTurnHeldBelowAgent(current);
+      if (
+        !sameIdentity ||
+        newDeny ||
+        newlyHeld ||
+        !capabilityKeys(issuedPositive).every((key) => retainedKeys.has(key))
+      ) {
         stop(true, "turn_authority_reduced");
         return;
       }

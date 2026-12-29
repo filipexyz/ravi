@@ -356,8 +356,9 @@ describe("the other doors out of a block", () => {
       scopeId: "chat_z",
     });
     runWithContext(ADMIN_NOT_OWNER, () => {
-      expect(codeOf(() => new ContactsCommands().merge(other.id, contact.id, true, true))).toBe(
-        "IDENTITY_OF_BLOCKED_CONTACT",
+      // Both rules refuse it: the block keeps the identities, and the other contact's grant is its authority (#1565).
+      expect(["IDENTITY_OF_BLOCKED_CONTACT", "FULL_ACCESS_APPROVAL_REQUIRED"]).toContain(
+        String(codeOf(() => new ContactsCommands().merge(other.id, contact.id, true, true))),
       );
     });
     runWithContext(OWNER, () => new ContactsCommands().merge(other.id, contact.id, true, true));
