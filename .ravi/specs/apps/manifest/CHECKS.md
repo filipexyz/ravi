@@ -33,7 +33,7 @@
 - Operation check
   - Fail if `operations` exists and is not an object.
   - Fail if operation ids are not fully qualified dot ids.
-  - Fail if operation `interface` is not `builtin` or `cli`.
+  - Fail if operation `interface` is not `builtin`, `cli` or `script`.
   - Fail if builtin operations omit an allowlisted `handler`.
   - Fail if CLI operations omit `command` or target a different undeclared CLI.
   - Fail if a CLI operation resolves back through its own dynamic app alias.

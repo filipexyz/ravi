@@ -22,7 +22,8 @@ Ravi Apps sao a camada de aplicacoes do Ravi OS.
 Um app e um CLI real acompanhado de `ravi.app.json`. O App Router recebe uma
 operation, aplica autorizacao, emite um contexto-filho minimo e executa o CLI
 diretamente, sem shell; uma operation `script` roda o JavaScript do pacote no
-sandbox, sem CLI.
+sandbox, sem CLI nessa etapa (um `handoff` opcional entrega os arquivos a um
+comando CLI que o router executa depois, fora do sandbox).
 
 SDK, UI, tools e automacoes nao sao executores paralelos. Eles sao consumidores
 do mesmo App Router e das mesmas operations.
@@ -436,10 +437,10 @@ e chamado por outros, avise-os antes: passam a ser recusados ate declarar
 - Nao ensine agentes a usar `ravi apps run` como caminho normal do app; use `ravi <app-id> <operation>`.
 - `interfaces.cli.command` deve apontar para o CLI real. Ele nunca deve chamar o
   proprio alias dinamico `ravi <app-id>`, pois isso cria recursao.
-- Operations executam `builtin` (handlers internos do registry: help, show,
-  check), `cli` (o CLI real, sem shell) ou `script` (JavaScript do pacote no
+- Operations executam `builtin` (handlers internos do registry, por exemplo help,
+  show, check), `cli` (o CLI real, sem shell) ou `script` (JavaScript do pacote no
   sandbox QuickJS, sem disco, rede, ambiente ou processos, com `handoff`
-  opcional para um comando `ravi`). Streaming e interatividade continuam
+  opcional para um comando CLI declarado, por exemplo `ravi pages ship`). Streaming e interatividade continuam
   sendo comportamento do CLI/launcher, nao tipos de executor.
 - Operations com caminho pontuado podem ser chamadas em CLI como tokens separados quando declaradas. Exemplo: `app.test.a` pode ser invocado como `ravi app test a`.
 - Nao raspe stdout quando houver JSON.
