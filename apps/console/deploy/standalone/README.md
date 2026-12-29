@@ -25,8 +25,8 @@ stays as it is.
 With `--pages-domain` it also runs **Pages** (see [Pages](#pages)): the Pages runtime, an S3-compatible store and a
 small resolver. Pages is the only piece that needs DNS: one name per site, under the domain you give.
 
-Not here yet: Ravi Messages, the Cloudflare Workers, Omni and the channels that need it (WhatsApp), backups, upgrades
-and removal. See [Limits](#limits).
+Not here yet: Ravi Messages, the Cloudflare Workers, Omni and the channels that need it (WhatsApp), upgrades and
+removal. A verified backup is below ([Backup](#backup)); restoring it is not a command yet. See [Limits](#limits).
 
 ## Requirements
 
@@ -79,9 +79,8 @@ and removal. See [Limits](#limits).
 
 Re-running after a failure is safe: the files it generated are kept and the steps that follow are idempotent. The Ravi
 CLI is never installed or changed by this script (moving it to another release is the job of `ravi update`, which restarts
-the daemon around the change) and a daemon that is up is not restarted. The workflow proves it: it removes the marker of a
-finished installation, runs the same command again, and checks that no secret, certificate or generated file changed, that
-the daemon is the same process, and that the owner's `ravi` link still works.
+the daemon around the change) and a daemon that is up is not restarted. The public workflow does not prove the re-run nor
+the daemon: it installs with `--skip-ravi` (see [Checks](#checks)).
 Running it over a finished installation is refused (`installed.json` exists), and so is another `--root` on a host that
 already has one. It never deletes anything.
 `--skip-daemon` uses the Ravi CLI that is already installed but does not start the daemon; `--skip-ravi` uses neither: the Console
@@ -149,8 +148,8 @@ WhatsApp nor Omni ("Run without Omni"), and does not run the setup wizard:
    environment a process is started with. The `ravi` CLI loads `~/.ravi/.env` into its environment and hands it to PM2
    whenever it starts or restarts the daemon, and `pm2 save` keeps it for a reboot; without this line an agent's call to
    the Console fails the TLS check of the private CA. Restart the daemon with `ravi daemon restart`, which does that;
-   `pm2 restart ravi --update-env` from a shell without the variable would lose it. The workflow checks the daemon
-   process itself and the saved PM2 dump, not only the file.
+   `pm2 restart ravi --update-env` from a shell without the variable would lose it. No workflow checks the daemon process
+   or the saved PM2 dump.
 5. `ravi daemon start` and a wait for the daemon's own `Daemon ready` line (PM2 saying `online` only says it was
    launched), then `ravi settings set defaultTimezone`. The order matters: the daemon creates the state database as it
    starts, and the CLI refuses to create one (`STATE_SCHEMA_NOT_READY`). The Ravi docs list the settings first, which
@@ -231,6 +230,50 @@ The choice is made once: a run that resumes keeps the domain the files were gene
 Port 9443 joins 443 and 8443 as a port only the people who administer the machine should reach; the store answers only
 signed requests and the bucket is never public (the installer checks that an unsigned request for the bucket is refused).
 
+## Backup
+
+```
+sudo ./deploy/standalone/backup.sh --out /root/ravi-standalone-backup.tar.gz
+```
+
+Before anything stops, `backup.sh` checks that the installation holds what its profile needs: `installation.json`,
+`installed.json`, `compose.json`, `config/`, `secrets/` with the Console's `RAVI_AUTHORITY_SIGNING_KEY` and the Postgres and
+Keycloak env files and CA, the Postgres and Keycloak data, and with Pages the store, the Pages runtime state and their env
+files. Each of these must be the installation's own file or directory: one that is a symbolic link (or sits under one), or
+a directory where a file should be, is refused, and so is any symbolic link in `config/` or `secrets/`. It also checks
+that `verify-backup.py` is next to it (run `backup.sh` from the bundle) and that it can write in the archive's directory.
+Then it notes which services run, stops them, writes one archive (mode 0600) with those files and `data/` (the `console`,
+`workflow` and `keycloak` databases, Keycloak, and with Pages the store and the Pages runtime state), and starts again only
+the services that ran, also when writing fails: a service you stopped before the backup stays stopped. A hard-linked file
+is archived under each of its names as a regular file. Its `backup.json` records the root, the address, for every service
+its image reference, the local id of that image and of the image its container ran, and the SHA-256 of every file. Before
+the archive gets its name, `backup.sh` reads it back (`verify-backup.py`): the whole gzip stream, only files, directories
+and links, every name in the installation layout, every file with the recorded SHA-256 and none missing or extra, the same
+links and the same `backup.json`; an archive that does not match is not kept. If the services do not come back, the
+archive is still read back and, when it matches, kept, and `backup.sh` fails saying the backup is good and the restart
+is not. The SHA-256 of the archive goes to `<archive>.sha256`. The archive's directory must be owned by root and writable
+by root only, so no other user can swap a name for a link while root writes there; `backup.sh` works inside that
+directory, so renaming a directory above it does not move where the archive is written. The archive holds the secrets:
+keep it like `secrets/`. It does not hold `logs/` nor the Ravi daemon state of the invoking user (`~/.ravi`). One backup or
+certificate renewal runs at a time on the host (a lock in `/run/ravi-standalone/`, a directory only root can open); a
+second one is refused before it changes anything, so a daily renewal that falls during a backup exits 1 and runs again
+the next day.
+
+**Restoring is not supported by a command yet.** The backup is verified as above; a restore that puts it back and keeps the
+Ravi daemons' authority documents valid is separate work.
+
+The end-to-end workflow proves the backup on a fresh installation with Pages (`e2e/backup.sh`): the archive's mode, its
+`.sha256`, `backup.json` with every service, a hard link archived under both names, `config/` and `secrets/` equal to the
+installation's; the refusals of an existing archive or `.sha256`, a missing directory, a destination inside the root, a
+`backup.sh` without `verify-backup.py`, another installation in the host record, an installation missing a file its
+profile needs, a needed file that is a link to a file outside the root and a directory where a needed file should be,
+each time with the same containers running since the same time; a second backup and a certificate renewal refused while a
+backup runs; a tar that leaves a file out, whose archive is refused and not kept, and archives with a changed or an added
+file refused by the check; a stopped service that stays stopped after a backup and after one whose writing fails; a good
+archive kept when the services do not come back; and a directory above the destination renamed away by its owner during
+the backup, with the archive in the directory that was checked. After it, the private page published before opens with
+the owner's same login.
+
 ## Why the address is made local
 
 The browser, the Console container and the Ravi CLI of the same machine must all use one URL, because OIDC
@@ -279,7 +322,7 @@ without spending retries on the queued reports. To turn it on, add `RAVI_BUG_TRI
 ```
 python3 -m unittest discover -s deploy/standalone -p 'test_*.py'
 node --test deploy/standalone/scheduler.check.mjs
-shellcheck -x deploy/standalone/install.sh deploy/standalone/bundle.sh deploy/standalone/renew-tls.sh
+shellcheck -x deploy/standalone/install.sh deploy/standalone/bundle.sh deploy/standalone/renew-tls.sh deploy/standalone/backup.sh deploy/standalone/e2e/backup.sh
 ```
 
 `.github/workflows/standalone-e2e.yml` runs them, and the installer with Pages on a clean runner. `ci.yml` calls it, and
@@ -287,8 +330,9 @@ its Quality Gate requires it, when a change touches what the install depends on.
 TEST-NET address, proves the store and the capture browser are reachable only by the services that need them, cuts the
 containers off from the internet, signs in through the browser flows of `e2e/flows.mjs`, links the CLI of the checkout,
 publishes a private page, reads it back, takes a thumbnail capture of it, creates a base with a row and reads it back,
-runs the Bases job through the scheduler, and renews the server certificate, reading the page with the CLI before and
-after the proxy restarts. It installs with `--skip-ravi`, so the daemon
+runs the Bases job through the scheduler, renews the server certificate, reading the page with the CLI before and
+after the proxy restarts, then takes a verified backup and reads the page again. It installs with
+`--skip-ravi`, so the daemon
 bring-up is not part of that run.
 
 ## Limits
@@ -312,8 +356,8 @@ These are facts about today, not promises.
   Bun, which runs the Ravi CLI, rejects any chain with an IP name constraint, so the CLI could not log in. What stays
   open is a certificate for an IP address, which matters only for an HTTPS service reached by a literal IP. The key
   stays in `secrets/tls/ca.key`, readable by root only.
-- **Backups, upgrades and rollback** are not proven. The data is in `data/` and in Postgres; stop the services or
-  use `pg_dump` before copying anything.
+- **Upgrades, rollback and restore** are not proven. The backup is (see [Backup](#backup)); the services stop while the
+  archive is written, and the daemon state in `~/.ravi` is not in it.
 - **Single tenant, and one installation per host.** One organization, created with one owner. The Compose project, ports 443 and 8443 (and 9443),
   the address unit and the Ravi processes belong to the host, so `/etc/ravi-standalone-root` names the one directory
   that owns them, and an installer started with another `--root` is refused before it changes anything. People are
@@ -341,8 +385,10 @@ These are facts about today, not promises.
   (`docker compose -p ravi-standalone -f /opt/ravi-standalone/compose.json restart proxy`). The file is only read when the
   proxy starts: **take them out and restart the proxy again** when you are done, or the admin console stays open.
   Keep ports 443 and 8443 (and 9443 with Pages) open to administrators only, as the Requirements say.
-- **An agent answering a turn is not proven by the workflow**, because that needs a model credential. The workflow
-  proves that the daemon is up, ready, private and persistent; the turn is proven on the real machine.
+- **The Ravi daemon is not proven by the public workflow**, which installs with `--skip-ravi`, and neither is an agent
+  answering a turn, which needs a model credential. Proven outside CI: `e2e/bare-ubuntu-pm2.sh`, run by hand in a bare
+  `ubuntu:24.04` container (its first lines say how), checks the apt packages, Node.js 18+, the pinned `nats-server` and
+  NATS with JetStream under PM2. The rest of the daemon bring-up is not proven.
 - **No Omni**: channels that go through it (WhatsApp) are not available. The daemon logs `Omni not configured`, which
   is expected here. `ravi doctor` reports the parts that are not set up (channels, model credential).
 - **PM2 and NATS belong to the invoking user.** `nats-server` is installed in `/usr/local/bin` when the machine has

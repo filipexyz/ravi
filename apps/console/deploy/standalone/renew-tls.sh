@@ -49,6 +49,15 @@ canonical_root() {
   printf '%s' "$path"
 }
 
+# take_host_lock: the lock lives in a directory only root can open, so no other user can hold it and stall a backup or a
+# renewal. Exclusive and without waiting: a second operation is refused before it changes anything.
+take_host_lock() {
+  install -d -m 0700 /run/ravi-standalone || fail "could not create /run/ravi-standalone. Nothing was changed."
+  [ "$(stat -c '%u %a' /run/ravi-standalone)" = "0 700" ] || fail "/run/ravi-standalone is not root's own 0700 directory. Nothing was changed."
+  exec 9>/run/ravi-standalone/lock
+  flock -n 9 || fail "another backup or certificate renewal is running on this host. Nothing was changed."
+}
+
 [ "$(id -u)" -eq 0 ] || fail "run as root (sudo ./deploy/standalone/renew-tls.sh ...)"
 [ "$(uname -s)" = Linux ] || fail "Linux only"
 case "$ROOT" in /*) ;; *) fail "--root must be an absolute path" ;; esac
@@ -69,9 +78,9 @@ done
 # -I: as root, never import a module planted in the current directory.
 ADDRESS="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["address"])' "$ROOT/installed.json")"
 
-# One renewal at a time: a scheduled run and a manual one must not swap the certificate under each other.
-exec 9>"$TLS/.renew.lock"
-flock -n 9 || fail "another renew-tls.sh is running for $ROOT. Nothing was changed."
+# One renewal at a time, and never during a backup (the same lock as backup.sh, outside the installation directory): a
+# scheduled run and a manual one must not swap the certificate under each other, nor a renewal change it under a backup.
+take_host_lock
 
 compose() { docker compose -p "$PROJECT" -f "$ROOT/compose.json" "$@"; }
 serial() { openssl x509 -noout -serial -in "$1"; }

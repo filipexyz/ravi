@@ -50,7 +50,7 @@ jobs:
         run: node --test deploy/standalone/scheduler.check.mjs
       - name: Shell checks
         working-directory: apps/console
-        run: shellcheck -x deploy/standalone/install.sh deploy/standalone/bundle.sh deploy/standalone/renew-tls.sh
+        run: shellcheck -x deploy/standalone/install.sh deploy/standalone/bundle.sh deploy/standalone/renew-tls.sh deploy/standalone/backup.sh deploy/standalone/e2e/backup.sh
       - name: The installer asks for a Ravi from a signed release
         working-directory: apps/console
         run: sudo bash deploy/standalone/e2e/ravi-required.sh
@@ -500,6 +500,21 @@ jobs:
           test "$(served -serial)" = "$before_serial"
           code="$(curl -sS -o /dev/null -w '%{http_code}' --cacert "$ca" "https://$ADDRESS/login")"
           case "$code" in 200 | 302 | 303 | 307 | 308) ;; *) echo "console /login after the refused runs -> $code"; exit 1 ;; esac
+
+      - name: backup
+        run: |
+          set -euo pipefail
+          export NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/ravi-standalone.crt
+          export RAVI_STATE_DIR="$RUNNER_TEMP/ravi-state"
+          ravi() { bun "$GITHUB_WORKSPACE/src/cli/index.ts" "$@"; }
+          # A verified backup, the refusals e2e/backup.sh lists before anything stops, the host lock, archives that do not
+          # match their backup.json refused and not kept, a stopped service left stopped, a good archive kept when the
+          # services do not come back, and a directory swapped above the destination: deploy/standalone/e2e/backup.sh.
+          sudo bash "$GITHUB_WORKSPACE/apps/console/deploy/standalone/e2e/backup.sh" \
+            "$MACHINE/deploy/standalone" "$ROOT" "$RUNNER_TEMP/backup" | tee "$RUNNER_TEMP/evidence/backup.txt"
+          # The services are back after the backups, and the page published before them still opens.
+          ravi pages read "$PAGE_URL" --custom-domain --console "https://$ADDRESS" --json | tee "$RUNNER_TEMP/evidence/pages-read-after-backup.json"
+          grep -q "$PAGE_MARKER" "$RUNNER_TEMP/evidence/pages-read-after-backup.json"
 
       - name: Collect evidence
         if: always()
