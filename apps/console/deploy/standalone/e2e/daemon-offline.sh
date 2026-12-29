@@ -80,7 +80,7 @@ identity() {
   uid="$(awk '/^Uid:/ { print $3 }' "/proc/$pid/status" 2>/dev/null)" || return 1
   cg="$(grep '^0::' "/proc/$pid/cgroup" 2>/dev/null)" || return 1
   start="$(sed 's/.*) //' "/proc/$pid/stat" 2>/dev/null | awk '{ print $20 }')" || return 1
-  [ -n "$uid" ] && [ -n "$cg" ] && [ -n "$start" ] || return 1
+  if [ -z "$uid" ] || [ -z "$cg" ] || [ -z "$start" ]; then return 1; fi
   printf '%s %s %s\n' "$uid" "$cg" "$start"
 }
 
@@ -141,7 +141,7 @@ finish_in_unit() {
   local out="$work/probe-$1"
   for _ in $(seq 1 30); do [ -s "$out" ] && [ "$(wc -l <"$out")" -ge 5 ] && break; sleep 1; done
   pm2 delete egress-probe >/dev/null 2>&1 || true
-  [ -s "$out" ] && [ "$(wc -l <"$out")" -ge 5 ] || die "$1: the probe under PM2 wrote no verdict in 30 s"
+  if [ ! -s "$out" ] || [ "$(wc -l <"$out")" -lt 5 ]; then die "$1: the probe under PM2 wrote no verdict in 30 s"; fi
   [ "$(sed -n 1p "$out")" = "$me" ] || die "$1: the probe ran as uid $(sed -n 1p "$out"), not $me"
   [ "$(sed -n 2p "$out")" = "0::$cgroup" ] || die "$1: the probe ran in $(sed -n 2p "$out"), not in the cgroup of $unit ($cgroup)"
 }
