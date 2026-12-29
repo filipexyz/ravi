@@ -388,12 +388,36 @@ async function* runClaudeTurns(
     // The host rotates `input.env` before yielding each turn. Snapshot it here
     // so authority changes apply between queries, never during an active one.
     const env = buildClaudeCodeEnvironment(input.env);
+    const terminalTracker = createRuntimeTerminalEventTracker();
+    const localAbort = new AbortController();
+    const parentSignal = input.abortController.signal;
+    // Each query owns its terminal tracker even when the host reuses a context.
+    // Both MCP entry points synchronously read this list before host dispatch.
+    // An interrupted foreground query can still be waiting for its SDK result.
+    const contextKey = input.env?.RAVI_CONTEXT_KEY;
+    let nativeRevoked = false;
+    const ownsNativeTools = () => {
+      if (input.env?.RAVI_CONTEXT_KEY !== contextKey) nativeRevoked = true;
+      return (
+        !nativeRevoked &&
+        !terminalTracker.terminalEmitted &&
+        !runtime.closed() &&
+        !parentSignal.aborted &&
+        !localAbort.signal.aborted
+      );
+    };
+    const listed = input.listDynamicTools;
+    const hostServers = withRaviNativeServer({
+      mcpServers: input.mcpServers,
+      handleRuntimeToolCall: input.handleRuntimeToolCall,
+      listDynamicTools: listed && (() => (ownsNativeTools() ? listed() : [])),
+    });
     const queryOptions = buildClaudeQueryOptions(
       {
         ...input,
         // The facades the host built for this turn, beside the host servers and the
         // native tools this turn may use (read now: the host refreshed the turn's context).
-        mcpServers: mergeClaudeMcpServers(withRaviNativeServer(input), input.gatewayMcpServers?.current(), (names) => {
+        mcpServers: mergeClaudeMcpServers(hostServers, input.gatewayMcpServers?.current(), (names) => {
           claudeLog.warn("MCP gateway servers left out of this turn: a host server holds their names", { names });
           input.gatewayMcpServers?.reportNameOverlap?.(names);
         }),
@@ -414,12 +438,8 @@ async function* runClaudeTurns(
         pathToClaudeCodeExecutable: resolveClaudeCodeExecutable(env),
       },
     );
-    const terminalTracker = createRuntimeTerminalEventTracker();
     let droppedSelfStartedTurn = false;
-    // Closing a retired query must never abort the session or its next prompt.
-    const localAbort = new AbortController();
     const abortQuery = () => localAbort.abort();
-    const parentSignal = input.abortController.signal;
     const release = () => parentSignal.removeEventListener("abort", abortQuery);
     queryOptions.abortController = localAbort;
     let held: Extract<RuntimeEvent, { type: "turn.complete" }> | undefined;
@@ -448,6 +468,7 @@ async function* runClaudeTurns(
     parentSignal.addEventListener("abort", abortQuery, { once: true });
     if (parentSignal.aborted) abortQuery();
     runtime.setActiveQuery(queryResult, () => {
+      nativeRevoked = true;
       if (held) abortQuery();
     });
 
@@ -606,6 +627,7 @@ async function* runClaudeTurns(
         yield terminal;
       }
     } finally {
+      nativeRevoked = true;
       if (!detached) release();
       runtime.releaseActiveQuery(queryResult, !detached && !exhausted);
     }

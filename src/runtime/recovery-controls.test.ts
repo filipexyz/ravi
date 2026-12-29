@@ -23,6 +23,10 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/recover
     }
     // Require the intended assertion in the copied fixture, not another failure with the same matcher.
     const assertionSites: Record<string, string> = {
+      "b9-native-owner": "expect({ retired, refused: refused.isError, calls }).toEqual(",
+      "b9-native-context": "expect(await list(active)).toEqual([])",
+      "b9-native-terminal": "expect(await list(old)).toEqual([])",
+      "b9-spec-transport": "expect(specReads).toBe(2)",
       "b8-watch-deadline": "expect(held.deliveries).toEqual(",
       "b8-watch-loss": "expect(held.deliveries).toEqual(",
       "b8-watch-finish": "expect(held.deliveries).toEqual(",
@@ -107,6 +111,38 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/recover
       "updateRuntimeSessionMetadata(sessionEntry.sessionKey, prompt);\n  }\n  if (!prompt._resumeStashedMessages && !prompt[bootstrapBinding]";
     const heldWatch = "B8 records restricted outcomes without calling wake for the session or parent";
     const cases = [
+      [
+        "b9-native-owner",
+        "claude-provider",
+        "ownsNativeTools() ? listed() : []",
+        "listed()",
+        "B9 isolates native MCP servers across a pending Monitor with same list",
+        "error: expect(received).toEqual",
+      ],
+      [
+        "b9-native-context",
+        "claude-provider",
+        "if (input.env?.RAVI_CONTEXT_KEY !== contextKey) nativeRevoked = true;",
+        "",
+        "B9 isolates native MCP servers across a pending Monitor with expanded list",
+        "error: expect(received).toEqual",
+      ],
+      [
+        "b9-native-terminal",
+        "claude-provider",
+        "!terminalTracker.terminalEmitted &&\n        !runtime.closed()",
+        "!runtime.closed()",
+        "B9 isolates native MCP servers across a pending Monitor with reused context",
+        "error: expect(received).toEqual",
+      ],
+      [
+        "b9-spec-transport",
+        "claude-provider",
+        "...(input.mcpServers ?? {}),",
+        "...(input.mcpServers ?? {}), ...(input.mcpServers ?? {}),",
+        "B9 isolates native MCP servers across a pending Monitor with reused context",
+        "error: expect(received).toBe",
+      ],
       [
         "b8-watch-deadline",
         "native-task-watch",

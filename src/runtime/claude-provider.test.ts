@@ -1,3 +1,6 @@
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import type { RaviNativeMcpServerConfig } from "./native-tools.js";
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { logger } from "../utils/logger.js";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -815,6 +818,131 @@ describe("createClaudeRuntimeProvider", () => {
       await session.close?.();
     }
   });
+
+  for (const mode of ["expanded list", "same list", "reused context"] as const) {
+    it(`B9 isolates native MCP servers across a pending Monitor with ${mode}`, async () => {
+      const sessionAbort = new AbortController();
+      const first = heldFrame();
+      const tail = heldFrame();
+      const second = heldFrame();
+      const result = { type: "result", subtype: "success", session_id: "shared", usage: zeroUsage };
+      nextMessages = [
+        { type: "system", subtype: "task_started", task_id: "watch", task_type: "monitor" },
+        first.frame,
+        tail.frame,
+      ];
+      const env = { PATH: "", RAVI_CONTEXT_KEY: "rctx_first" };
+      const calls: string[] = [];
+      const names = ["media_send"];
+      const listed = mock(() => names.map((name) => ({ name, description: name, inputSchema: { type: "object" } })));
+      let specReads = 0;
+      const session = createClaudeRuntimeProvider().startSession(
+        makeStartRequest(
+          (async function* () {
+            for (const content of ["first", "second"]) {
+              if (content === "second") {
+                nextMessages = [second.frame];
+                if (mode !== "reused context") env.RAVI_CONTEXT_KEY = "rctx_second";
+                if (mode === "expanded list") names.push("pages_ship");
+              }
+              yield {
+                type: "user" as const,
+                message: { role: "user" as const, content },
+                session_id: "",
+                parent_tool_use_id: null,
+              };
+            }
+          })(),
+          {
+            env,
+            abortController: sessionAbort,
+            mcpServers: {
+              get spec() {
+                specReads++;
+                return { type: "sdk", name: "spec", instance: {} };
+              },
+            },
+            listDynamicTools: listed,
+            handleRuntimeToolCall: async ({ toolName }) => {
+              calls.push(env.RAVI_CONTEXT_KEY + "/" + toolName);
+              return { success: true, contentItems: [] };
+            },
+          },
+        ),
+      );
+      const clients: Client[] = [];
+      async function connect(index: number) {
+        await waitFor(() => queryCalls.length === index + 1);
+        const servers = queryCalls[index]!.options.mcpServers as { ravi: RaviNativeMcpServerConfig };
+        const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+        await servers.ravi.instance.connect(serverTransport);
+        const client = new Client({ name: "test", version: "1.0.0" });
+        clients.push(client);
+        await client.connect(clientTransport);
+        return client;
+      }
+      session.observeBackgroundTasks!(() => {});
+      const resume = heldFrame();
+      let terminal = false;
+      const events = (async () => {
+        for await (const event of session.events) {
+          if (event.type === "turn.complete" && !terminal) {
+            terminal = true;
+            await resume.frame;
+          }
+        }
+      })();
+      const list = async (client: Client) => (await client.listTools()).tools.map((tool) => tool.name);
+      const call = (client: Client, name: string) => client.callTool({ name, arguments: {} });
+      try {
+        const old = await connect(0);
+        expect(await list(old)).toEqual(["media_send"]);
+        expect((await call(old, "media_send")).isError).toBeFalsy();
+        first.send(result);
+        await waitFor(() => terminal);
+        if (mode === "reused context") {
+          // The host can pause on the result before the generator's finally runs.
+          expect(await list(old)).toEqual([]);
+          expect((await call(old, "media_send")).isError).toBe(true);
+        }
+        resume.send(null);
+        const active = await connect(1);
+        expect(queryCloseCalls).toBe(0);
+        expect(specReads).toBe(2);
+        const reads = listed.mock.calls.length;
+        const retired = await list(old);
+        const refused = await call(old, "media_send");
+        expect({ retired, refused: refused.isError, calls }).toEqual({
+          retired: [],
+          refused: true,
+          calls: ["rctx_first/media_send"],
+        });
+        if (mode === "expanded list") expect((await call(old, "pages_ship")).isError).toBe(true);
+        expect(listed.mock.calls.length).toBe(reads);
+        expect(await list(active)).toEqual(names);
+        const tool = names.at(-1)!;
+        expect((await call(active, tool)).isError).toBeFalsy();
+        expect(calls).toEqual(["rctx_first/media_send", env.RAVI_CONTEXT_KEY + "/" + tool]);
+
+        // Revoke before the SDK has emitted the second result.
+        if (mode === "expanded list") env.RAVI_CONTEXT_KEY = "rctx_third";
+        else if (mode === "same list") await session.interrupt();
+        else sessionAbort.abort();
+        expect(await list(active)).toEqual([]);
+        if (mode === "expanded list") env.RAVI_CONTEXT_KEY = "rctx_second";
+        expect((await call(active, tool)).isError).toBe(true);
+        expect(calls).toHaveLength(2);
+      } finally {
+        resume.send(null);
+        first.send(result);
+        tail.send({ type: "system", subtype: "task_notification", task_id: "watch", status: "completed" });
+        second.send(result);
+        await events;
+        await session.close?.();
+        for (const client of clients) await client.close();
+      }
+    });
+  }
 
   for (const action of ["abort session", "abort retired query", "finish task"] as const) {
     it(`isolates hooks and permissions across two live queries: ${action}`, async () => {
