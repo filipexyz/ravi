@@ -47,6 +47,8 @@ import { materializeRuntimeModelBroker } from "./model-broker-materializer.js";
 import { SANITIZED_ENV_VARS } from "../hooks/sanitize-bash.js";
 import { logger } from "../utils/logger.js";
 import { coalesceAssistantTextBlocks } from "./assistant-transcript.js";
+import { createRaviNativeMcpServer, filterNativeDynamicTools, RAVI_NATIVE_MCP_SERVER_NAME } from "./native-tools.js";
+import { RAVI_TURN_NO_SHELL_ENV } from "../permissions/source/hold.js";
 import { applyClaudeRequiredPromptEnv } from "./claude-prompt-env.js";
 import { isRuntimeProviderLoginStub } from "./provider-login-stub.js";
 import { normalizeProviderResetEpochMs } from "./credential-reset-time.js";
@@ -131,7 +133,9 @@ export function createClaudeRuntimeProvider(): ClaudeRuntimeProvider {
           operations: [],
         },
         dynamicTools: {
-          mode: "none",
+          // Only the short native set, as the in-process `ravi` server (spec runtime/native-tools).
+          mode: "host",
+          set: "native",
         },
         execution: {
           mode: "sdk",
@@ -387,8 +391,9 @@ async function* runClaudeTurns(
     const queryOptions = buildClaudeQueryOptions(
       {
         ...input,
-        // The facades the host built for this turn, beside the host servers.
-        mcpServers: mergeClaudeMcpServers(input.mcpServers, input.gatewayMcpServers?.current(), (names) => {
+        // The facades the host built for this turn, beside the host servers and the
+        // native tools this turn may use (read now: the host refreshed the turn's context).
+        mcpServers: mergeClaudeMcpServers(withRaviNativeServer(input), input.gatewayMcpServers?.current(), (names) => {
           claudeLog.warn("MCP gateway servers left out of this turn: a host server holds their names", { names });
           input.gatewayMcpServers?.reportNameOverlap?.(names);
         }),
@@ -608,6 +613,18 @@ async function* runClaudeTurns(
   }
 }
 
+/** Claude's shell tool, not shown to a confined turn without shell (`RAVI_TURN_NO_SHELL_ENV`). */
+export const CLAUDE_SHELL_TOOLS: readonly string[] = ["Bash"];
+
+/** `disallowedTools` with the shell added when the turn has none; nothing otherwise. */
+export function claudeNoShellToolOptions(
+  input: Pick<RuntimeStartRequest, "env" | "permissionOptions">,
+): Pick<Options, "disallowedTools"> | Record<string, never> {
+  if (input.env?.[RAVI_TURN_NO_SHELL_ENV] !== "1") return {};
+  const current = (input.permissionOptions as Partial<Options> | undefined)?.disallowedTools ?? [];
+  return { disallowedTools: [...new Set([...current, ...CLAUDE_SHELL_TOOLS])] };
+}
+
 export function buildClaudeQueryOptions(
   input: RuntimeStartRequest,
   env: Record<string, string>,
@@ -628,6 +645,8 @@ export function buildClaudeQueryOptions(
     ...(runtime.forkSession ? { forkSession: true } : {}),
     abortController: input.abortController,
     ...(input.permissionOptions as Partial<Options> | undefined),
+    // A confined turn without shell does not see the shell at all (spec runtime/native-tools).
+    ...claudeNoShellToolOptions(input),
     // Registered-only loading (spec mcp): Claude Code starts only the servers in
     // `mcpServers`, never those of `.mcp.json`, user or local configuration,
     // plugins or claude.ai connectors. Set after the caller's options so
@@ -670,6 +689,35 @@ export function buildClaudeQueryOptions(
       : {}),
     ...(input.allowedSkills && input.allowedSkills.length > 0 ? { skills: input.allowedSkills } : {}),
     ...(input.remoteSpawn ? { spawnClaudeCodeProcess: input.remoteSpawn as Options["spawnClaudeCodeProcess"] } : {}),
+  };
+}
+
+/**
+ * The host servers of one query plus the `ravi` server of the native tools
+ * when this turn may use at least one (spec runtime/native-tools). The server
+ * lists the turn's tools again when Claude Code asks, and runs only those.
+ */
+export function withRaviNativeServer(
+  input: Pick<RuntimeStartRequest, "mcpServers" | "listDynamicTools" | "handleRuntimeToolCall">,
+): Record<string, unknown> | undefined {
+  const listed = input.listDynamicTools;
+  const callTool = input.handleRuntimeToolCall;
+  if (!listed || !callTool) return input.mcpServers;
+  // Only the native set is ever shown to Claude, whatever the caller lists (spec runtime/native-tools).
+  const listTools = () => filterNativeDynamicTools(listed());
+  let tools: ReturnType<typeof listTools>;
+  try {
+    tools = listTools();
+  } catch (error) {
+    claudeLog.warn("Native tool list failed; this turn gets no native tools", {
+      errorType: error instanceof Error ? error.name : typeof error,
+    });
+    return input.mcpServers;
+  }
+  if (tools.length === 0) return input.mcpServers;
+  return {
+    ...(input.mcpServers ?? {}),
+    [RAVI_NATIVE_MCP_SERVER_NAME]: createRaviNativeMcpServer({ listTools, callTool }),
   };
 }
 

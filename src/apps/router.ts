@@ -301,6 +301,9 @@ export function printAppRunResult(result: RaviAppRunResult, options: { json?: bo
   }
 
   if (result.interface === "cli") {
+    // Through the terminal the app printed for itself. Captured (a tool call), its text is the result.
+    if (result.stdout?.trim()) console.log(result.stdout.trimEnd());
+    if (result.stderr?.trim()) console.error(result.stderr.trimEnd());
     return;
   }
 

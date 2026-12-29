@@ -14,6 +14,8 @@ import type {
   RuntimeReportedMcpServers,
 } from "./types.js";
 
+import { RAVI_NATIVE_MCP_SERVER_NAME } from "./host-mcp-server-names.js";
+
 export { HOST_MCP_SERVER_NAMES } from "./host-mcp-server-names.js";
 
 export interface RuntimeHostAttachmentsOptions {
@@ -74,7 +76,13 @@ export function buildRuntimeHostAttachments(options: RuntimeHostAttachmentsOptio
         ? createNatsRemoteSpawn(options.agent.remote.slice("worker:".length))
         : createRemoteSpawn(options.agent.remote, options.agent.remoteUser)
       : undefined;
-  const hostMcpServers = Object.keys(mcpServers);
+  // The native tools server is attached per query by the provider (spec runtime/native-tools); its
+  // tools are authorized at call time, so the tool gate treats it as a host server like the others.
+  const nativeToolsServer =
+    options.runtimeCapabilities.supportsMcpServers &&
+    options.runtimeCapabilities.dynamicTools?.mode === "host" &&
+    options.runtimeCapabilities.dynamicTools?.set === "native";
+  const hostMcpServers = [...Object.keys(mcpServers), ...(nativeToolsServer ? [RAVI_NATIVE_MCP_SERVER_NAME] : [])];
   const getTurnContext = options.getTurnContext;
   const gatewayMcpServers =
     options.runtimeCapabilities.supportsMcpServers && getTurnContext

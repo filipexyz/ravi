@@ -1,3 +1,4 @@
+import { requireThreadDecisionOwner, OWNER_REFUSAL_CODES, type DecisionOwnerDeps } from "./owner-resolution.js";
 import { runThreadMutation } from "../threads/schema-fence.js";
 import { buildSessionRelayTurnOrigin } from "../runtime/turn-origin.js";
 import { CliExpectedError } from "../cli/expected-error.js";
@@ -17,8 +18,6 @@ import {
 } from "../router/router-db.js";
 import { acknowledgeHandoffsForDecision, type Handoff, openHandoff } from "../handoffs/store.js";
 import { publishHandoffEvent, publishOpenedHandoff } from "../handoffs/events.js";
-import { findContactsByTag } from "../contacts.js";
-import { OWNER_CONTACT_TAG } from "../knowledge/owner.js";
 import {
   getSlackThreadLifecycle,
   findSlackThreadLifecycleByChildSession,
@@ -250,16 +249,23 @@ export async function askDecision(
   input: DecisionAsk,
   /** Runs in the same write, after the question is recorded: what it throws rolls the question back. */
   inSameWrite?: (decision: Decision) => void,
+  ownerDeps: DecisionOwnerDeps = {},
 ) {
   // A task keeps its own decision projection; structured choices are a thread question's (card v2) for now.
   if (origin.type === "task" && input.choice)
     throw new DecisionError("DECISION_INVALID_ASK", "A task decision takes no structured choice in this version.", {
       exitCode: 2,
     });
+  // A thread decision always has a human owner: one asked without (no --owner, or `unassigned`) is given the
+  // caller when they own the installation, else its single owner, or refused (`requireThreadDecisionOwner`).
+  const owned =
+    origin.type === "thread" && (input.ownerType === undefined || input.ownerType === "unassigned" || !input.ownerId)
+      ? { ...input, ...requireThreadDecisionOwner(ownerDeps) }
+      : input;
   const result = decisionWrite(() => {
     validateDecisionMutation(origin, "ask");
-    if (origin.type === "task") return decideTask(origin.id, { ...input, ...actor() });
-    const recorded = askDecisionRecord(origin, { ...input, ...actor() });
+    if (origin.type === "task") return decideTask(origin.id, { ...owned, ...actor() });
+    const recorded = askDecisionRecord(origin, { ...owned, ...actor() });
     inSameWrite?.(recorded.decision);
     return recorded;
   });
@@ -1072,16 +1078,19 @@ export function assertRedundantDecisionWait(
 }
 
 /**
- * `sessions report --awaiting decision` from a thread: record the question as a decision of that thread, owned
- * by the installation's owner (the single `permission-owner` contact) when there is exactly one. Asked again
- * with the same ref, it updates the same open decision instead of opening another.
+ * `sessions report --awaiting decision` from a thread: record the question as a decision of that thread, owned by
+ * the owner `askDecision` gives a thread decision asked without one (the reporter when an owner, else the single owner,
+ * else refused: `owner-resolution`). Asked again with the same ref, it updates the same open decision instead of
+ * opening another.
  */
 export async function askDecisionForWait(
   childSessionKey: string,
   ref: string | null | undefined,
   question: string,
   deps: {
+    /** Test seam for the owner set; the caller preference is then off. Default: the permission source. */
     ownerContactIds?: () => string[];
+    ownerDeps?: DecisionOwnerDeps;
     choice?: DecisionChoice | null;
     /** Runs in the write that records the question (see `recordDecisionWait`). */
     inSameWrite?: (decision: Decision) => void;
@@ -1091,9 +1100,6 @@ export async function askDecisionForWait(
   // Checked again here, at the write: a decision answered or asked between the report's check and this call is
   // refused, and the report keeps its wait without a decision (`decisionError`).
   const { key, decisionId } = resolveDecisionWaitRef(childSessionKey, ref, origin);
-  const owners = [...new Set((deps.ownerContactIds ?? defaultOwnerContactIds)())];
-  const owner =
-    owners.length === 1 ? { ownerType: "human" as const, ownerId: owners[0]! } : { ownerType: "unassigned" as const };
   const { decision } = await askDecision(
     origin,
     {
@@ -1102,9 +1108,11 @@ export async function askDecisionForWait(
       ask: question,
       choice: ownerConfirmsEveryOption(deps.choice ?? null),
       blocks: true,
-      ...owner,
+      ownerType: "unassigned",
+      ownerId: null,
     },
     deps.inSameWrite,
+    deps.ownerDeps ?? ownerDepsFromContactIds(deps.ownerContactIds),
   );
   return decision;
 }
@@ -1131,7 +1139,11 @@ export async function askDecisionForSettledWait(
   childSessionKey: string,
   ref: string | null | undefined,
   settled: { text: string; choice: DecisionChoice | null },
-  deps: { ownerContactIds?: () => string[]; inSameWrite?: (decision: Decision) => void } = {},
+  deps: {
+    ownerContactIds?: () => string[];
+    ownerDeps?: DecisionOwnerDeps;
+    inSameWrite?: (decision: Decision) => void;
+  } = {},
 ): Promise<Decision> {
   return askDecisionForWait(childSessionKey, ref, settled.text, { ...deps, choice: settled.choice });
 }
@@ -1161,7 +1173,7 @@ export class DecisionWaitNotRecorded extends Error {
 export async function recordDecisionWait(
   wait: Omit<Parameters<typeof openHandoff>[0], "decisionId">,
   settled: { text: string; choice: DecisionChoice | null },
-  deps: { ownerContactIds?: () => string[] } = {},
+  deps: { ownerContactIds?: () => string[]; ownerDeps?: DecisionOwnerDeps } = {},
 ): Promise<Handoff> {
   let opened: ReturnType<typeof openHandoff> | null = null;
   let waitStarted = false;
@@ -1182,6 +1194,44 @@ export async function recordDecisionWait(
   return publishOpenedHandoff(opened, wait.now);
 }
 
-function defaultOwnerContactIds(): string[] {
-  return findContactsByTag(OWNER_CONTACT_TAG).map((contact) => contact.id);
+/**
+ * `sessions report --awaiting decision`, before anything is published: the owner the question would get (the owner
+ * rule of `askDecision`), or the refusal thrown. A report refused here sends nothing and leaves any open wait and its
+ * decision as they are (#1604 review B2).
+ */
+export function assertDecisionWaitOwner(deps: DecisionOwnerDeps = {}): void {
+  try {
+    requireThreadDecisionOwner(deps);
+  } catch (error) {
+    // `sessions report` has no --owner: the advice names the step that exists (#1604 review, Sonnet N1).
+    if (error instanceof DecisionError && error.code === "DECISION_OWNER_AMBIGUOUS")
+      throw new DecisionError(error.code, error.message, {
+        exitCode: error.exitCode,
+        suggestedAction: REPORT_AMBIGUOUS_OWNER_ACTION,
+      });
+    throw error;
+  }
+}
+
+/** What a report refused for several owners can do: `sessions report` takes no owner, the parent's ask does. */
+export const REPORT_AMBIGUOUS_OWNER_ACTION =
+  "sessions report takes no owner. Ask the parent session to record the question with ravi decisions ask --thread <this thread> --owner human:<contact-id> --execute, then report without --awaiting decision.";
+
+/** Whether a decision wait's error is the owner rule refusing (`owner-resolution`): no fallback wait is declared then. */
+export function isDecisionOwnerRefusal(error: unknown): boolean {
+  return error instanceof DecisionError && (OWNER_REFUSAL_CODES as readonly string[]).includes(error.code);
+}
+
+/** The old test seam (a list of owner contacts) as owner deps: an empty list is "no owner", and no caller preference. */
+function ownerDepsFromContactIds(ids: (() => string[]) | undefined): DecisionOwnerDeps {
+  if (!ids) return {};
+  return {
+    ownerPresence: () => {
+      const owners = [...new Set(ids())];
+      return owners.length
+        ? { kind: "owner", ownerContactIds: owners, blockedOwnerCount: 0 }
+        : { kind: "no_owner", blockedOwnerCount: 0 };
+    },
+    callerContactId: () => null,
+  };
 }

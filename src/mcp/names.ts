@@ -15,9 +15,9 @@ export const MCP_TOOL_NAME_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 export const MCP_EXPOSED_TOOL_NAME_MAX = 64;
 export const MCP_TOOL_NAME_PREFIX = "mcp__";
 
-/** `ravi` plus every in-process host server name. */
+/** `ravi` plus every in-process host server name (`ravi` is also one: the native tools). */
 export function reservedMcpServerNames(): readonly string[] {
-  return ["ravi", ...HOST_MCP_SERVER_NAMES];
+  return [...new Set(["ravi", ...HOST_MCP_SERVER_NAMES])];
 }
 
 export type McpServerNameProblem = "invalid_name" | "reserved_name";

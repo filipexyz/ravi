@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { seedDecisionOwner } from "../test/decision-owner.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { runWithContext, type ToolContext } from "../cli/context.js";
 import { dbUpsertChat, dbUpsertChatMessage, getDb } from "../router/router-db.js";
@@ -26,8 +27,15 @@ import {
   DecisionWaitNotRecorded,
   recordDecisionWait,
 } from "./service.js";
-import { decisionRetirement, getDecision, listDecisions } from "./store.js";
-import { decisionDeliveries, decisionQuestionNotice } from "./delivery.js";
+import { askDecisionRecord, decisionRetirement, getDecision, listDecisions } from "./store.js";
+import {
+  decisionDeliveries,
+  decisionQuestionNotice,
+  reconcileDecisionDeliveries,
+  type DecisionDeliveryDeps,
+} from "./delivery.js";
+import { findContactsByTag } from "../contacts.js";
+import { runThreadMutation } from "../threads/schema-fence.js";
 import { formatDecisionQuestion } from "./question.js";
 import { listHandoffs } from "../handoffs/store.js";
 import type { DecisionOrigin } from "./types.js";
@@ -35,6 +43,7 @@ import type { DecisionOrigin } from "./types.js";
 let state: string | null = null;
 beforeEach(async () => {
   state = await createIsolatedRaviState("ravi-decision-handoff-");
+  seedDecisionOwner();
 });
 afterEach(async () => {
   await cleanupIsolatedRaviState(state);
@@ -355,13 +364,14 @@ describe("decision waits are recorded decisions", () => {
     expect(decisionDeliveries(original.id)).toEqual(deliveries);
   });
 
-  it("no single owner leaves the decision unassigned", async () => {
+  it("several owners and no caller among them refuses the question instead of leaving it without an owner", async () => {
     const origin = await thread();
-    const decision = await runWithContext(caller(origin.sessionKey!), () =>
-      askDecisionForWait(origin.sessionKey!, null, "Pergunta?", { ownerContactIds: () => ["a", "b"] }),
-    );
-    expect(decision.ownerType).toBe("unassigned");
-    expect(decision.key).toBe("default");
+    await expect(
+      runWithContext(caller(origin.sessionKey!), () =>
+        askDecisionForWait(origin.sessionKey!, null, "Pergunta?", { ownerContactIds: () => ["a", "b"] }),
+      ),
+    ).rejects.toMatchObject({ code: "DECISION_OWNER_AMBIGUOUS" });
+    expect(listDecisions({ type: "thread", id: origin.id })).toEqual([]);
   });
 
   it("a message to the thread does not close a recorded decision wait; a legacy decision wait still closes by message", async () => {
@@ -510,11 +520,17 @@ describe("a retired wait retires its question", () => {
     expect(getDecision(answeredWait.decision.id)?.status).toBe("answered");
   });
 
-  it("a decision with no human owner cannot take a message as its source", async () => {
+  it("no owner refuses the question; a stored decision with no human owner still cannot take a message", async () => {
     const origin = await thread();
-    const decision = await runWithContext(caller(origin.sessionKey!), () =>
-      askDecisionForWait(origin.sessionKey!, null, "Pergunta?", { ownerContactIds: () => [] }),
+    await expect(
+      runWithContext(caller(origin.sessionKey!), () =>
+        askDecisionForWait(origin.sessionKey!, null, "Pergunta?", { ownerContactIds: () => [] }),
+      ),
+    ).rejects.toMatchObject({ code: "DECISION_NO_OWNER" });
+    const owned = await runWithContext(caller(origin.sessionKey!), () =>
+      askDecisionForWait(origin.sessionKey!, null, "Pergunta?", { ownerContactIds: () => [OWNER] }),
     );
+    const decision = { ...owned, ownerType: "unassigned" as const, ownerId: null };
     const msg = message({ providerMessageId: "m-any", actorType: "contact", contactId: OWNER });
     expect(() => resolveDecisionAnswerSource(decision, msg.id)).toThrow(
       expect.objectContaining({ code: "DECISION_SOURCE_NOT_OWNER" }),
@@ -782,7 +798,7 @@ describe("a decision wait whose ref names a decision (Console #220, 22/12)", () 
     expect(openDecisionIds(origin)).toEqual([asked.id]);
     const parentDecision = getDecision(asked.id)!;
     expect(parentDecision.revision).toBe(asked.revision);
-    expect(parentDecision.ownerType).toBe("unassigned");
+    expect(parentDecision.ownerType).toBe(asked.ownerType);
     expect(parentDecision.ask).toBe("Posso retomar a #220?");
   });
 
@@ -837,7 +853,7 @@ describe("a decision wait whose ref names a decision (Console #220, 22/12)", () 
     const after = getDecision(replacement.id)!;
     expect(after.revision).toBe(replacement.revision);
     expect(after.ask).toBe("Pergunta k de novo?");
-    expect(after.ownerType).toBe("unassigned");
+    expect(after.ownerType).toBe(replacement.ownerType);
   });
 
   it("a ref naming an answered, retired, missing or other thread's decision is refused with one text", async () => {
@@ -1192,5 +1208,114 @@ describe("a report overtaken by a newer report of its thread changes neither the
     expect(getDecision(next.decisionId!)).toMatchObject({ ask: "Pergunta A, revista?", revision: before.revision + 1 });
     expect(getHandoff(first.id)?.status).toBe("superseded");
     expect(getHandoff(next.id)).toMatchObject({ status: "open", note: "Pergunta A, revista?" });
+  });
+});
+
+// #1604 review B4 (Codex): the whole path, with no owner injected. A report asks without an owner, the installation's
+// owner gets the card, writes in their direct message citing the decision, the parent records that message as the
+// source: the decision is answered, the source is kept, the wait is closed. The same after the reconciler gives an
+// old ownerless decision its owner (review B1: a message written before the reconcile still answers it).
+describe("from the report to the owner's answer, no owner injected (#1604)", () => {
+  const transport: DecisionDeliveryDeps = {
+    publishPrompt: async () => {},
+    publishOutbound: async () => ({ ok: true }),
+  };
+  const seededOwner = () => findContactsByTag("permission-owner")[0]!.id;
+
+  it("a report without an owner reaches the installation's owner, whose cited DM the parent records: answered, wait closed", async () => {
+    const owner = seededOwner();
+    const origin = await thread();
+    const handoff = await runWithContext(caller(origin.sessionKey!), () =>
+      recordDecisionWait(
+        {
+          childSessionKey: origin.sessionKey!,
+          parentSessionKey: PARENT,
+          kind: "decision",
+          ref: null,
+          note: "Pode seguir?",
+          now: Date.now(),
+        },
+        { text: "Pode seguir?", choice: null },
+      ),
+    );
+    const decision = getDecision(handoff.decisionId!)!;
+    expect(decision).toMatchObject({ ownerType: "human", ownerId: owner });
+    await reconcileDecisionDeliveries(transport, decision.id);
+    expect(decisionDeliveries(decision.id).find((d) => d.kind === "question")?.status).toBe("delivered");
+    const text = `${decision.id}: sim, pode seguir`;
+    const msg = message({
+      providerMessageId: "m-e2e-owner",
+      actorType: "contact",
+      contactId: owner,
+      text,
+      providerTimestamp: Date.now() + 1_000,
+    });
+    const answered = await runWithContext(caller(PARENT), () => answerDecision(decision.id, "Sim", "luis", msg.id));
+    expect(answered.status).toBe("answered");
+    expect(getDecision(decision.id)).toMatchObject({
+      status: "answered",
+      sourceMessageId: msg.id,
+      sourceExcerpt: text,
+    });
+    expect(getHandoff(handoff.id)?.status).toBe("acknowledged");
+  });
+
+  it("after the reconciler gives an old ownerless decision its owner, a DM written before that still answers it", async () => {
+    const owner = seededOwner();
+    const origin = await thread();
+    const asked = Date.now() - 3_600_000;
+    const old = askDecisionRecord(origin, { key: "antiga", ask: "Pergunta antiga?", ownerType: "unassigned" }).decision;
+    // As stored before `revised_at` existed.
+    runThreadMutation(
+      getDb(),
+      "UPDATE decisions SET revised_at=NULL,asked_at=?,updated_at=? WHERE id=?",
+      asked,
+      asked,
+      old.id,
+    );
+    const handoff = await declareHandoff({
+      childSessionKey: origin.sessionKey!,
+      parentSessionKey: PARENT,
+      kind: "decision",
+      ref: "antiga",
+      note: "Pergunta antiga?",
+      decisionId: old.id,
+    });
+    const text = `${old.id}: pode seguir`;
+    const msg = message({
+      providerMessageId: "m-e2e-before",
+      actorType: "contact",
+      contactId: owner,
+      text,
+      providerTimestamp: asked + 60_000,
+    });
+    await reconcileDecisionDeliveries(transport);
+    expect(getDecision(old.id)).toMatchObject({ ownerType: "human", ownerId: owner, revisedAt: asked });
+    await runWithContext(caller(PARENT), () => answerDecision(old.id, "pode seguir", "luis", msg.id));
+    expect(getDecision(old.id)).toMatchObject({ status: "answered", sourceMessageId: msg.id });
+    expect(getHandoff(handoff.id)?.status).toBe("acknowledged");
+  });
+
+  it("the global pass run twice gives each orphan one revision and one question, and leaves answered and retired rows", async () => {
+    const owner = seededOwner();
+    const origin = await thread();
+    const orphans = ["o1", "o2", "o3"].map(
+      (key) => askDecisionRecord(origin, { key, ask: `${key}?`, ownerType: "unassigned" }).decision.id,
+    );
+    const answered = askDecisionRecord(origin, { key: "respondida", ask: "R?", ownerType: "unassigned" }).decision.id;
+    const retired = askDecisionRecord(origin, { key: "retirada", ask: "X?", ownerType: "unassigned" }).decision.id;
+    runThreadMutation(getDb(), "UPDATE decisions SET status='answered',answer='sim' WHERE id=?", answered);
+    runThreadMutation(getDb(), "UPDATE decisions SET status='superseded' WHERE id=?", retired);
+    const untouched = (id: string) => ({ ...decisionState(id), ownerId: getDecision(id)!.ownerId });
+    const before = [untouched(answered), untouched(retired)];
+    await reconcileDecisionDeliveries(transport);
+    await reconcileDecisionDeliveries(transport);
+    for (const id of orphans) {
+      const decision = getDecision(id)!;
+      expect(decision).toMatchObject({ ownerType: "human", ownerId: owner, revision: 2 });
+      expect(decisionDeliveries(id).filter((d) => d.kind === "question" && d.revision === 2)).toHaveLength(1);
+      expect(decisionHistory(id).filter((entry) => entry.type === "asked")).toHaveLength(2);
+    }
+    expect([untouched(answered), untouched(retired)]).toEqual(before);
   });
 });

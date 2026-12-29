@@ -9,6 +9,7 @@ import { ContractError, contractDryRun, contractFail } from "./agent-contract.js
 import { fail, runWithContext } from "./context.js";
 import { CliOnly, Command, CommandAccess, Group, Option, Returns } from "./decorators.js";
 import { extractTools } from "./tools-export.js";
+import { activeToolOutputCaptures } from "./tool-output-capture.js";
 import { createHash } from "node:crypto";
 import { recordTurnRead } from "../knowledge/store/turn-reads.js";
 import { setWriteAfterReadDefaultsForTests } from "../knowledge/safety/write-after-read.js";
@@ -35,6 +36,21 @@ class MixedOptionsCommands {
     @Option({ flags: "--last <text>" }) last?: string,
   ) {
     console.log(JSON.stringify({ first, hostOnly, last }));
+  }
+}
+
+/** Gates the overlap fixture: each call prints, waits for its gate, then prints again. */
+const overlapGates = new Map<string, Promise<void>>();
+
+@Group({ name: "negated", description: "Overlapping calls fixture", scope: "open" })
+class OverlapCommands {
+  @Command({ name: "run", description: "Print around an await" })
+  @CommandAccess({ kind: "read", resource: "negated", action: "run", risk: "low", input: ["who"] })
+  async run(@Option({ flags: "--who <name>" }) who: string) {
+    console.log(`${who}:before`);
+    await overlapGates.get(who);
+    console.log(`${who}:after`);
+    console.error(`${who}:error`);
   }
 }
 
@@ -195,6 +211,48 @@ describe("tools export negated options", () => {
 
     expect(JSON.parse(omitted.content[0]?.text ?? "{}")).toEqual({ noCache: false });
     expect(JSON.parse(present.content[0]?.text ?? "{}")).toEqual({ noCache: true });
+  });
+});
+
+describe("tools export output of overlapping calls", () => {
+  it("keeps each call's output to itself and restores the console when the last call ends", async () => {
+    const tool = extractTools([OverlapCommands]).find((candidate) => candidate.name === "negated_run")!;
+    const realLog = console.log;
+    const realError = console.error;
+    const outside: string[] = [];
+    const recordLog = (...args: unknown[]) => outside.push(args.map(String).join(" "));
+    console.log = recordLog;
+    let releaseA!: () => void;
+    let releaseB!: () => void;
+    overlapGates.set("A", new Promise<void>((resolve) => (releaseA = resolve)));
+    overlapGates.set("B", new Promise<void>((resolve) => (releaseB = resolve)));
+    try {
+      const otherContext: ContextRecord = { ...context, contextId: "ctx_negated_other", agentId: "negated-other" };
+      const a = runWithContext({ agentId: context.agentId, context }, () => tool.handler({ who: "A" }));
+      const b = runWithContext({ agentId: otherContext.agentId, context: otherContext }, () =>
+        tool.handler({ who: "B" }),
+      );
+      await Promise.resolve();
+      // A line printed outside any call while both run goes to the real console.
+      console.log("daemon-line");
+      // B finishes first, as when the host already answered A's call (a timeout does not cancel it).
+      releaseB();
+      const resultB = await b;
+      expect(activeToolOutputCaptures()).toBe(1);
+      releaseA();
+      const resultA = await a;
+
+      expect(resultA.content[0]?.text).toBe("A:before\nA:after\n[ERROR] A:error");
+      expect(resultB.content[0]?.text).toBe("B:before\nB:after\n[ERROR] B:error");
+      expect(outside).toEqual(["daemon-line"]);
+      expect(activeToolOutputCaptures()).toBe(0);
+      expect(console.log).toBe(recordLog);
+      expect(console.error).toBe(realError);
+    } finally {
+      overlapGates.clear();
+      console.log = realLog;
+      console.error = realError;
+    }
   });
 });
 

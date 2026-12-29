@@ -18,6 +18,7 @@ import {
 import { extractOptionName, inferOptionType } from "./utils.js";
 import { nats } from "../nats.js";
 import { getContext, runWithContext } from "./context.js";
+import { captureToolOutput } from "./tool-output-capture.js";
 import { enforceCliCommandAuthorization, redactCommandAccessInput } from "./command-access.js";
 import { resolveCommandSkillGate, type SkillGateMetadata } from "./skill-gates.js";
 import {
@@ -291,92 +292,82 @@ function buildHandler(
       };
     }
 
-    // Capture console output
+    // What the command prints goes to this call only (see tool-output-capture.ts): calls can overlap in the daemon.
     const output: string[] = [];
-    const originalLog = console.log;
-    const originalError = console.error;
-
-    console.log = (...args: unknown[]) => {
-      output.push(args.map(String).join(" "));
-    };
-    console.error = (...args: unknown[]) => {
-      output.push(`[ERROR] ${args.map(String).join(" ")}`);
-    };
 
     let isError = false;
     let outcome: "succeeded" | "blocked" | "usage_error" | "denied" | "failed" = "succeeded";
     let contractExitCode: number | undefined;
     let contractErrorCode: string | undefined;
 
-    try {
-      // Build args array in parameter order
-      const finalArgs: unknown[] = [];
-      const totalParams = args.length + options.length;
+    await captureToolOutput(output, async () => {
+      try {
+        // Build args array in parameter order
+        const finalArgs: unknown[] = [];
+        const totalParams = args.length + options.length;
 
-      for (let i = 0; i < totalParams; i++) {
-        const argAtIndex = args.find((a) => a.index === i);
-        if (argAtIndex) {
-          finalArgs.push(toolArgs[argAtIndex.name]);
-          continue;
-        }
+        for (let i = 0; i < totalParams; i++) {
+          const argAtIndex = args.find((a) => a.index === i);
+          if (argAtIndex) {
+            finalArgs.push(toolArgs[argAtIndex.name]);
+            continue;
+          }
 
-        const optAtIndex = options.find((o) => o.index === i);
-        if (optAtIndex) {
-          const optName = extractOptionName(optAtIndex.flags);
-          // Keep the original method slot even when the option is absent from the tool schema.
-          if (optAtIndex.localOnly) {
-            if (optName in toolArgs) throw cliOnlyOptionError(commandOperation(group, command));
-            finalArgs.push(undefined);
-          } else {
-            finalArgs.push(toolArgs[optName]);
+          const optAtIndex = options.find((o) => o.index === i);
+          if (optAtIndex) {
+            const optName = extractOptionName(optAtIndex.flags);
+            // Keep the original method slot even when the option is absent from the tool schema.
+            if (optAtIndex.localOnly) {
+              if (optName in toolArgs) throw cliOnlyOptionError(commandOperation(group, command));
+              finalArgs.push(undefined);
+            } else {
+              finalArgs.push(toolArgs[optName]);
+            }
           }
         }
-      }
 
-      // Call the method
-      const method = (instance as Record<string, Function>)[methodName];
-      const result = runWithContext({ ...(ctx ?? {}), transport: "tool" }, () => method.apply(instance, finalArgs));
-      const returnValue = result instanceof Promise ? await result : result;
-      if (returnValue instanceof Response) {
-        if (!returnValue.ok) {
-          throw binaryResponseToContractError(commandOperation(group, command), returnValue.status);
+        // Call the method
+        const method = (instance as Record<string, Function>)[methodName];
+        const result = runWithContext({ ...(ctx ?? {}), transport: "tool" }, () => method.apply(instance, finalArgs));
+        const returnValue = result instanceof Promise ? await result : result;
+        if (returnValue instanceof Response) {
+          if (!returnValue.ok) {
+            throw binaryResponseToContractError(commandOperation(group, command), returnValue.status);
+          }
+          output.push(
+            JSON.stringify({
+              success: true,
+              op: commandOperation(group, command),
+              binary: true,
+              status: returnValue.status,
+              contentType: returnValue.headers.get("content-type"),
+              contentLength: returnValue.headers.get("content-length"),
+              suggestedAction: "Use the SDK or gateway binary response to consume the bytes",
+            }),
+          );
         }
-        output.push(
-          JSON.stringify({
-            success: true,
-            op: commandOperation(group, command),
-            binary: true,
-            status: returnValue.status,
-            contentType: returnValue.headers.get("content-type"),
-            contentLength: returnValue.headers.get("content-length"),
-            suggestedAction: "Use the SDK or gateway binary response to consume the bytes",
-          }),
-        );
+      } catch (err) {
+        isError = true;
+        const contractError =
+          err instanceof ContractError
+            ? err
+            : isCloudAuthError(err)
+              ? cloudErrorToContractError(commandOperation(group, command), err)
+              : mapExecutionErrorToContractError(commandOperation(group, command), err);
+        if (contractError) {
+          contractExitCode = contractError.exitCode;
+          contractErrorCode = contractError.code;
+          outcome = contractFailureOutcome(contractError);
+          isError = outcome !== "blocked";
+          // A tool result must contain exactly one machine-readable envelope.
+          // Preserve an already-emitted envelope; otherwise replace any captured
+          // human rendering or incidental output with the canonical structure.
+          const envelope = contractError.envelope();
+          const renderedEnvelope = output.find((line) => isSameContractEnvelope(line, envelope));
+          output.splice(0, output.length, renderedEnvelope ?? JSON.stringify(envelope));
+        }
       }
-    } catch (err) {
-      isError = true;
-      const contractError =
-        err instanceof ContractError
-          ? err
-          : isCloudAuthError(err)
-            ? cloudErrorToContractError(commandOperation(group, command), err)
-            : mapExecutionErrorToContractError(commandOperation(group, command), err);
-      if (contractError) {
-        contractExitCode = contractError.exitCode;
-        contractErrorCode = contractError.code;
-        outcome = contractFailureOutcome(contractError);
-        isError = outcome !== "blocked";
-        // A tool result must contain exactly one machine-readable envelope.
-        // Preserve an already-emitted envelope; otherwise replace any captured
-        // human rendering or incidental output with the canonical structure.
-        const envelope = contractError.envelope();
-        const renderedEnvelope = output.find((line) => isSameContractEnvelope(line, envelope));
-        output.splice(0, output.length, renderedEnvelope ?? JSON.stringify(envelope));
-      }
-    } finally {
-      console.log = originalLog;
-      console.error = originalError;
-    }
+    });
 
     const text = output.join("\n").trim() || "(no output)";
 

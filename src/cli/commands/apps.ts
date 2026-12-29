@@ -626,13 +626,25 @@ export class AppsCommands {
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
     @Option({ flags: "--execute", description: "Execute a mutating app operation" }) execute?: boolean,
   ) {
-    const wantsJson = asJson === true || getContext({ localOnly: true })?.suppressCliOutput === true;
+    const callContext = getContext({ localOnly: true });
+    const wantsJson = asJson === true || callContext?.suppressCliOutput === true;
+    // The native apps_run runs in the daemon: the app is looked up in the session workspace the runtime host recorded
+    // for the turn (`turnCwd`), the same one its trust gate read (spec runtime/native-tools). `cwd` is never read here:
+    // through the gateway it is the caller's x-ravi-cwd, and `tools invoke` re-stamps that context as transport "tool".
+    // Without `turnCwd` apps are looked up as before, from the process cwd (the daemon's, or the local CLI's).
+    const toolCall = callContext?.transport === "tool";
+    const turnCwd = callContext?.turnCwd;
+    const callerCwd = toolCall && typeof turnCwd === "string" && turnCwd ? turnCwd : undefined;
+    // A tool call runs in the daemon, where an app's inherited stdout reaches nobody: its output is captured and given
+    // back to the caller as text even without --json (printAppRunResult).
+    const captureOutput = wantsJson || toolCall;
     const result = await runAppOperation({
       appId: id,
       operation,
       args: rest ?? [],
-      json: wantsJson,
+      json: captureOutput,
       execute: execute === true,
+      ...(callerCwd ? { cwd: callerCwd } : {}),
     });
 
     enforceRaviAppRunResult(result, wantsJson);

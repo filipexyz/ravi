@@ -717,6 +717,30 @@ describe("tool gate on the registered PreToolUse chain", () => {
     expect(first.spec?.instance).not.toBe(second.spec?.instance);
   });
 
+  it("exempts the native tools server `ravi` only when the runtime advertises the native set (spec runtime/native-tools)", async () => {
+    const build = (runtimeCapabilities: RuntimeCapabilities) =>
+      buildRuntimeHostAttachments({
+        runtimeCapabilities,
+        agent: { id: GATE_AGENT_ID, cwd: `/tmp/${GATE_AGENT_ID}` },
+        sessionName: GATE_SESSION,
+        sessionCwd: `/tmp/${GATE_AGENT_ID}`,
+        streamingSession: { currentCrashRecoveryAttemptId: "attempt-1", currentTurnToolStarted: false },
+        crashRecovery: { markTurnAttemptSafety: () => undefined } as unknown as Pick<
+          RuntimeCrashRecoveryCoordinator,
+          "markTurnAttemptSafety"
+        >,
+      }).hooks?.PreToolUse ?? [];
+    const native = build({ ...claudeLike, dynamicTools: { mode: "host", set: "native" } } as RuntimeCapabilities);
+    const hostCall = { tool_name: "mcp__ravi__media_send", mcp_server: { name: "ravi", source: "sdk" } };
+    const lookalike = { tool_name: "mcp__ravi__media_send", mcp_server: { name: "ravi", source: "project" } };
+
+    // The tool is authorized at call time by the host, so the gate lets the host server's call through.
+    expect(await runPreToolUse(native, [], hostCall)).toBeNull();
+    expect(await runPreToolUse(native, [], lookalike)).toContain("tool:mcp__ravi__media_send");
+    // Without the native set the same call is an ordinary tool and needs its own grant.
+    expect(await runPreToolUse(build(claudeLike), [], hostCall)).toContain("tool:mcp__ravi__media_send");
+  });
+
   it("blocks the subagent tool under both of its names while spec mode is on, and only then", async () => {
     const { attachments, preToolUse } = buildSession({ specMode: true });
     // A grant of every tool: what denies below is the spec-mode block, not the tool gate.

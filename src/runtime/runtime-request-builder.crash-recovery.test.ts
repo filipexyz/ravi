@@ -15,6 +15,7 @@ import { createQueuedRuntimeUserMessage } from "./delivery-queue.js";
 import type { RuntimeHostStreamingSession, RuntimeMessageTarget } from "./host-session.js";
 import { authorizePiToolCall, createPiApprovalHandler } from "./pi-tool-permissions.js";
 import { installCrashRecoveryApprovalFences } from "./runtime-request-builder.js";
+import { RAVI_NATIVE_TOOL_NAMES } from "./native-tools.js";
 import { buildRuntimeStartRequest } from "./runtime-request-builder.js";
 import {
   attachMcpServer,
@@ -43,6 +44,7 @@ function createHostServices(overrides: Partial<RuntimeHostServices> = {}): Runti
     authorizeToolUse: async () => ({ approved: true }),
     requestUserInput: async () => ({ approved: true }),
     listDynamicTools: () => [],
+    listNativeDynamicTools: () => [],
     executeDynamicTool: async () => ({ success: true, contentItems: [] }),
     ...overrides,
   };
@@ -899,6 +901,69 @@ describe("runtime request durable attempt preparation", () => {
     } finally {
       setMcpConfigChangedEmitterForTests(null);
     }
+  });
+
+  it("gives a native-set provider the turn's native list and a guarded handler (spec runtime/native-tools)", async () => {
+    const sessionCwd = stateDir!;
+    dbUpdateAgent(TRACE_AGENT_ID, {
+      defaults: { runtimePermissions: { profile: "explicit-only", capabilities: ["use:tool:*"] } },
+    });
+    const nativeCapabilities: RuntimeCapabilities = {
+      ...traceCapabilities,
+      supportsMcpServers: true,
+      dynamicTools: { mode: "host", set: "native" },
+    };
+    const runtimeProvider: SessionRuntimeProvider = {
+      id: TRACE_PROVIDER_ID,
+      getCapabilities: () => nativeCapabilities,
+      startSession: () => emptyRuntimeSession(),
+    };
+    const crashRecovery = {
+      startTurnAttempt: () => {
+        throw new Error("attempt ledger unavailable");
+      },
+      markTurnAttemptSafety: () => undefined,
+    } as unknown as RuntimeCrashRecoveryCoordinator;
+    const { runtimeRequest } = await buildRuntimeStartRequest({
+      runId: "run-builder-native",
+      sessionName: TRACE_SESSION_NAME,
+      prompt: { prompt: "native" },
+      session: traceSession(sessionCwd),
+      agent: traceAgent(sessionCwd),
+      runtimeProviderId: TRACE_PROVIDER_ID,
+      runtimeProvider,
+      runtimeCapabilities: nativeCapabilities,
+      sessionCwd,
+      dbSessionKey: TRACE_SESSION_KEY,
+      model: TRACE_MODEL,
+      runtimeResolution: {
+        options: { model: TRACE_MODEL },
+        sources: { model: "agent_default", effort: null, thinking: null },
+        hasTaskRuntimeContext: false,
+      },
+      storedRuntimeSessionParams: undefined,
+      canResumeStoredSession: false,
+      streamingSession: {
+        ...traceStreamingSession(),
+        currentSource: undefined,
+        pendingMessages: [createQueuedRuntimeUserMessage({ prompt: "native" })],
+      },
+      stashedMessages: new Map(),
+      defaultRuntimeProviderId: "claude",
+      crashRecovery,
+    });
+
+    // The list read per turn is the native set, not the whole catalog.
+    const listed = runtimeRequest.listDynamicTools!().map((tool) => tool.name);
+    expect(listed.length).toBeGreaterThan(0);
+    expect(listed.every((name) => RAVI_NATIVE_TOOL_NAMES.includes(name))).toBe(true);
+    expect(runtimeRequest.dynamicTools?.map((tool) => tool.name)).toEqual(listed);
+    // The handler is guarded: a catalog tool outside the native set is refused before the host runs it.
+    const refused = await runtimeRequest.handleRuntimeToolCall!({ toolName: "contacts_list", arguments: {} });
+    expect(refused.success).toBe(false);
+    expect(refused.contentItems.map((item) => ("text" in item ? item.text : "")).join("")).toContain(
+      "is not available in this turn",
+    );
   });
 
   it("terminalizes the historical trace when durable attempt creation fails before provider delivery", async () => {

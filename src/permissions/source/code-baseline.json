@@ -46,7 +46,6 @@
       "src/cli/commands/permissions.ts": 1,
       "src/cli/commands/voice.ts": 2,
       "src/cloud-agents/chat-people.ts": 3,
-      "src/decisions/service.ts": 3,
       "src/jobs/continuation.ts": 1,
       "src/knowledge/curator/runner.ts": 2,
       "src/knowledge/owner.ts": 4,

@@ -56,7 +56,7 @@ The Claude Code provider adapts the current default cloud execution bridge into 
   in-process gateway facades (`mcp`, Claude Facade). Servers from `.mcp.json`,
   plugins, user or managed settings and claude.ai connectors do not load.
 - Remote spawn: supported.
-- Dynamic tools through Ravi host services: not supported in the same path as Codex.
+- Dynamic tools through Ravi host services: the native set only (`dynamicTools: { mode: "host", set: "native" }`), as the in-process MCP server `ravi` attached per query (spec `runtime/native-tools`).
 - Runtime control operations: no provider-native `control()` handle today.
 - Live model switch: supported through `setModel` on active query when available, with fallback to next turn.
 
@@ -153,6 +153,7 @@ The Claude Code provider adapts the current default cloud execution bridge into 
 - Gateway facades are built per turn from the cached catalog with no network
   call. A facade tool call runs `authorizeMcpUse` again and forwards under an
   inline budget of 240 seconds, below the five-minute tool watchdog.
+- The native-tools server (`ravi`, spec `runtime/native-tools`) MUST declare a per-call limit strictly above the largest host tool limit (`DYNAMIC_TOOL_MAX_TIMEOUT_MS`, 120 s for `apps_run`, plus a 30 s margin). The margin is nominal, counted from the start of the host's handler; the time a call spends before the handler is not inside it. A call the host timed out MUST answer the model that it may have run and must be checked before calling it again; any other error keeps the closed answer.
 - The tool watchdog MUST ignore a declared `timeout` argument for `mcp__`
   names that are not host tools, so a remote tool cannot extend its own
   inactivity window.

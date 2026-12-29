@@ -67,6 +67,14 @@ export const RAVI_TURN_HELD_BELOW_AGENT_ENV = "RAVI_TURN_HELD_BELOW_AGENT";
  */
 export const RAVI_TURN_OWNER_AUTHORITY_ENV = "RAVI_TURN_OWNER_AUTHORITY";
 
+/**
+ * Set by the daemon on the runtime env of a turn confined to the session workspace that has no shell
+ * (`confinedShellDenial`: no shell permission and no break-glass). The provider reads it in the daemon and does not
+ * show the shell at all: Claude drops `Bash`, Codex switches `shell_tool` and `unified_exec` off. The person reaches
+ * Ravi through the native tools the turn may use (spec `runtime/native-tools`).
+ */
+export const RAVI_TURN_NO_SHELL_ENV = "RAVI_TURN_NO_SHELL";
+
 export type NativeTaskTurnAuthority = "restricted" | "unrestricted" | "unknown";
 
 /** A native outcome has no caller to narrow a later model turn. Snapshot only the

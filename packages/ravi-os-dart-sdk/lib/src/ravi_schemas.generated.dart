@@ -73834,7 +73834,7 @@ class RaviSchemas {
       "type": "string"
     },
     "owner": {
-      "description": "human:<contact>|agent:<id>|unassigned; ownership is not approval authority",
+      "description": "human:<contact>|agent:<id>|unassigned; on a thread, omitted or unassigned means the asker if they own the installation, else its single owner, else refused; ownership is not approval authority",
       "type": "string"
     },
     "scope": {
