@@ -876,6 +876,9 @@ describe("runtime request context authority", () => {
     expect(dbGetContext(initialContextId)?.revokedAt).toBeNumber();
     expect(toolContext.contextId).toBe(runtimeContext.contextId);
     expect(toolContext.context).toBe(runtimeContext);
+    // A relative path in a host tool call resolves in the session workspace (spec runtime/native-tools).
+    expect(toolContext.cwd).toBe("/tmp/provider-agent");
+    expect(toolContext.turnCwd).toBe("/tmp/provider-agent");
     expect(runtimeEnv.RAVI_CONTEXT_KEY).toBe(runtimeContext.contextKey);
     expect(runtimeEnv.RAVI_CONTACT_ID).toBe("ana");
     expect(runtimeEnv.RAVI_ACTOR_TYPE).toBe("contact");
@@ -1230,7 +1233,7 @@ describe("runtime request context authority", () => {
     });
 
     const prompt = promptForContact(family.id, "generate an image");
-    const { runtimeContext } = buildRuntimeRequestContext({
+    const { runtimeContext, raviEnv: familyEnv } = buildRuntimeRequestContext({
       dbSessionKey: sessionKey,
       sessionName,
       sessionCwd: "/tmp/provider-agent",
@@ -1256,6 +1259,8 @@ describe("runtime request context authority", () => {
     // tools stay in the session workspace.
     expect(canWithCapabilities(runtimeContext.capabilities, "use", "tool", "Bash")).toBe(true);
     expect(confinedToSessionWorkspace(runtimeContext)).toBe(true);
+    // With the shell permission the provider shows the shell (spec runtime/native-tools).
+    expect(familyEnv.RAVI_TURN_NO_SHELL).toBeUndefined();
     expect(canWithCapabilities(runtimeContext.capabilities, "execute", "executable", "ravi")).toBe(true);
     expect(canWithCapabilities(runtimeContext.capabilities, "read", "skills", "show")).toBe(true);
     expect(canWithCapabilities(runtimeContext.capabilities, "admin", "system", "*")).toBe(false);
@@ -2539,6 +2544,8 @@ describe("runtime request context chat-scoped user overlay", () => {
     const runtimeEnv: Record<string, string> = { ...built.raviEnv };
     expect(runtimeEnv.RAVI_TURN_HELD_BELOW_AGENT).toBe("1");
     expect(runtimeEnv.RAVI_TURN_OWNER_AUTHORITY).toBeUndefined();
+    // The stranger has no shell: the provider does not show it (spec runtime/native-tools).
+    expect(runtimeEnv.RAVI_TURN_NO_SHELL).toBe("1");
 
     const ownerPrompt = promptInChat(owner.id, chat);
     refreshRuntimeRequestContextForTurn({
@@ -2558,6 +2565,8 @@ describe("runtime request context chat-scoped user overlay", () => {
     expect(runtimeEnv.RAVI_TURN_HELD_BELOW_AGENT).toBeUndefined();
     // The owner's turn tells the provider not to apply the agent profile's sandbox.
     expect(runtimeEnv.RAVI_TURN_OWNER_AUTHORITY).toBe("1");
+    // The owner keeps the shell: the no-shell mark of the earlier turn does not carry over.
+    expect(runtimeEnv.RAVI_TURN_NO_SHELL).toBeUndefined();
 
     // Once the chat has contact grants, a contact narrowed to them carries no
     // break-glass deny: it is held because its grants run no executable.
@@ -2580,6 +2589,8 @@ describe("runtime request context chat-scoped user overlay", () => {
     expect(governed.metadata?.userOverlay).toBe("active");
     expect(governed.metadata?.actorBreakGlassWithheld).toBeUndefined();
     expect(runtimeEnv.RAVI_TURN_HELD_BELOW_AGENT).toBe("1");
+    // Chat grants without the shell permission: still no shell.
+    expect(runtimeEnv.RAVI_TURN_NO_SHELL).toBe("1");
     // The owner mark does not carry over to the next turn.
     expect(runtimeEnv.RAVI_TURN_OWNER_AUTHORITY).toBeUndefined();
   });

@@ -899,6 +899,7 @@ describe("Pi runtime provider", () => {
       authorizeToolUse: async () => ({ approved: true }),
       requestUserInput: async () => ({ approved: true, answers: {} }),
       listDynamicTools: () => [],
+      listNativeDynamicTools: () => [],
       executeDynamicTool: async () => ({ success: true, contentItems: [] }),
     };
     const prepared = await createPiRuntimeProvider().prepareSession?.({

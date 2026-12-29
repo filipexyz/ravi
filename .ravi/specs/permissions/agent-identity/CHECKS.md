@@ -35,9 +35,10 @@
   narrowed to chat grants without the shell permission MUST have every shell
   command refused, every command of the earlier rounds of this rule included, with
   the Portuguese reason; the shell permission or break-glass lifts it and the
-  agent's own turn keeps its shell (`held-turn-read-confinement.test.ts`). The held turn's escalations
-  (a trusted app call, one literal host Ravi CLI call) MUST keep working for
-  that person (`restricted-turn.test.ts`), and the owner MUST keep the shell in
+  agent's own turn keeps its shell (`held-turn-read-confinement.test.ts`). A person without shell MUST
+  have no shell exception, a trusted app call and a literal host Ravi CLI call
+  included (`restricted-turn.test.ts`), MUST NOT be shown the shell by Claude or
+  Codex (`native-tools.test.ts`), and the owner MUST keep the shell in
   the same chat (`runtime-request-context.test.ts`).
 - Without the owner, a write to a contact's authority MUST be refused: a
   chat grant (with or without the shell), a contact permission tag added or

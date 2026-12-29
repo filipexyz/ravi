@@ -189,6 +189,41 @@ function callable(record: RaviAppManifestRecord, context: ContextRecord, options
   );
 }
 
+/**
+ * The refusal of an app run from a turn held below the agent, or undefined.
+ * A held turn runs only an app the operator trusted for restricted turns
+ * (`callableFromRestrictedTurns`, `ravi apps trust`, the person's
+ * `use:app:<id>`), through the native `apps_run` tool as it did through Bash
+ * (spec apps/manifest, "Restricted Turn Calls"). A turn that is not held is
+ * not gated here; the app router still authorizes every run.
+ */
+export function heldTurnAppRunDenial(
+  appId: unknown,
+  context: ContextRecord | null | undefined,
+  options: RestrictedAppOptions = {},
+): string | undefined {
+  if (!context || !isTurnHeldBelowAgent(context)) return undefined;
+  const id = typeof appId === "string" ? appId.trim() : "";
+  // A human-bridge turn keeps its own protocol (spec apps/manifest): the trusted-app exception was never its own, as
+  // in `authorizeRestrictedAppCommand` and `hasCallableRestrictedApp`.
+  if (context.metadata?.bridgeTurnId !== undefined) {
+    return `apps_run did not run ${id || "the app"}: a human-bridge turn does not run apps through the trusted-app exception. Nothing was run.`;
+  }
+  let record: RaviAppManifestRecord | null = null;
+  try {
+    record = id ? getAppManifest(id, options) : null;
+  } catch (error) {
+    // no-cause: an app that cannot be read is not callable from a held turn; the run is refused below.
+    void error;
+    record = null;
+  }
+  if (record && callable(record, context, options)) return undefined;
+  return (
+    `apps_run did not run ${id || "the app"}: the person you answer may run only an app the operator ` +
+    "trusted for restricted turns (ravi apps trust). Nothing was run."
+  );
+}
+
 export function hasCallableRestrictedApp(
   context: ContextRecord | null | undefined,
   options: RestrictedAppOptions = {},

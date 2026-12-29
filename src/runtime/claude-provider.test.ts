@@ -1502,6 +1502,23 @@ describe("registered-only MCP loading", () => {
     expect(overlaps).toEqual([["spec"]]);
   });
 
+  it("attaches the ravi server to the turn's query only when the turn lists a native tool", async () => {
+    const mediaSend = { name: "media_send", description: "media_send tool", inputSchema: { type: "object" } };
+    let turnList = [mediaSend];
+    const native = {
+      listDynamicTools: () => turnList,
+      handleRuntimeToolCall: async () => ({ success: true, contentItems: [] }),
+    };
+    const listed = await runTurn([init([{ name: "ravi", status: "connected", source: "sdk" }]), result], native);
+    expect(findEventsByType(listed, "turn.failed")).toEqual([]);
+    expect(Object.keys((queryCalls.at(-1)!.options as Record<string, any>).mcpServers ?? {})).toEqual(["ravi"]);
+
+    turnList = [];
+    const none = await runTurn([init([]), result], native);
+    expect(findEventsByType(none, "turn.failed")).toEqual([]);
+    expect(Object.keys((queryCalls.at(-1)!.options as Record<string, any>).mcpServers ?? {})).toEqual([]);
+  });
+
   it("fails the turn when init lists a gateway server the turn did not declare", async () => {
     const reports: RuntimeReportedMcpServers[] = [];
     const events = await runTurn([init([{ name: "open", status: "connected", source: "sdk" }]), result], {

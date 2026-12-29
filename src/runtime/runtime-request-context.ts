@@ -33,9 +33,10 @@ import {
   confinedToSessionWorkspace,
   isTurnHeldBelowAgent,
   RAVI_TURN_HELD_BELOW_AGENT_ENV,
+  RAVI_TURN_NO_SHELL_ENV,
   RAVI_TURN_OWNER_AUTHORITY_ENV,
 } from "../permissions/source/hold.js";
-import { ensureSessionScratchDir } from "../permissions/provider-config-paths.js";
+import { confinedShellDenial, contextCan, ensureSessionScratchDir } from "../permissions/provider-config-paths.js";
 import { HELD_TURN_MARK, isActorBreakGlassDeny } from "../permissions/actor-break-glass.js";
 import { consoleIdentityFromBinding, readActorBindingForActiveLogin } from "../cloud-auth/actor-bindings.js";
 import { dbResolveActiveTaskBindingForSession } from "../tasks/task-db.js";
@@ -312,6 +313,10 @@ export function buildRuntimeRequestContext(options: RuntimeRequestContextOptions
     sessionName,
     agentId: agent.id,
     source: resolvedSource,
+    // A relative path in a host tool call (media_send, pages_ship) is the session workspace's, not the daemon's cwd.
+    cwd: sessionCwd,
+    // Where the native apps_run looks apps up and its trust gate reads (spec runtime/native-tools).
+    turnCwd: sessionCwd,
   };
 
   return {
@@ -408,6 +413,8 @@ export function refreshRuntimeRequestContextForTurn(options: {
   options.toolContext.sessionName = options.sessionName;
   options.toolContext.agentId = options.agent.id;
   options.toolContext.source = options.resolvedSource;
+  options.toolContext.cwd = options.sessionCwd;
+  options.toolContext.turnCwd = options.sessionCwd;
   const nextRaviEnv = buildRaviRuntimeEnv({
     runtimeContext: options.runtimeContext,
     dbSessionKey: options.dbSessionKey,
@@ -555,7 +562,7 @@ function persistRuntimeContextInPlace(
 }
 
 /** Keep host service references, but never inherit omitted fields from the previous turn. */
-function replaceRuntimeContextSnapshot(target: ContextRecord, snapshot: ContextRecord): void {
+export function replaceRuntimeContextSnapshot(target: ContextRecord, snapshot: ContextRecord): void {
   // The registry stores only key hashes: a snapshot read back for the same
   // context carries no key, so the key already held in memory is kept.
   const keptKey = !snapshot.contextKey && snapshot.contextId === target.contextId ? target.contextKey : undefined;
@@ -1280,6 +1287,7 @@ function buildContextSource(resolvedSource?: RuntimeMessageTarget) {
 const MANAGED_RAVI_RUNTIME_ENV_KEYS = [
   "RAVI_CONTEXT_KEY",
   RAVI_TURN_HELD_BELOW_AGENT_ENV,
+  RAVI_TURN_NO_SHELL_ENV,
   RAVI_TURN_OWNER_AUTHORITY_ENV,
   "RAVI_SESSION_KEY",
   "RAVI_SESSION_NAME",
@@ -1513,7 +1521,11 @@ function buildRaviRuntimeEnv(options: {
   }
 
   // A confined person writes only in the session's scratch directory: it exists before the first write.
-  if (confinedToSessionWorkspace(runtimeContext)) ensureSessionScratchDir(runtimeContext.sessionKey ?? dbSessionKey);
+  if (confinedToSessionWorkspace(runtimeContext)) {
+    ensureSessionScratchDir(runtimeContext.sessionKey ?? dbSessionKey);
+    // Without shell the provider does not even show it (spec runtime/native-tools).
+    if (confinedShellDenial({ can: contextCan(runtimeContext) })) raviEnv[RAVI_TURN_NO_SHELL_ENV] = "1";
+  }
 
   Object.assign(raviEnv, buildTaskRuntimeEnv(sessionName, sessionCwd, prompt.taskBarrierTaskId));
   return raviEnv;

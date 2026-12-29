@@ -33,7 +33,6 @@ import {
   canWithCapabilityContext,
   materializeSubjectCapabilities,
 } from "../permissions/provider-runtime.js";
-import { authorizeRestrictedAppCommand, restrictedRaviCliArgv } from "../apps/restricted-turn.js";
 import { isWithheldByDeny } from "../permissions/capability-snapshot.js";
 import { SAFE_EXECUTABLES } from "../permissions/runtime-bootstrap-provider.js";
 import { emitPermissionDeniedAudit, recordAndEmitPermissionDenial } from "../permissions/denials.js";
@@ -1286,17 +1285,6 @@ function checkTerminalOnlyCommands(command: string): { allowed: true } | { allow
   return { allowed: true };
 }
 
-/**
- * The commands a person with no shell may still run, the escalations a held turn already had: one literal
- * `ravi apps run|show` of an operator-trusted app (`authorizeRestrictedAppCommand`), and one literal call to the host's
- * own Ravi CLI (`restrictedRaviCliArgv`), which the daemon authorizes as that person and whose file reads stay in the
- * session workspace (`assertCallerFileAccess`). Literal words only: no expansion, redirect, pipe or second command.
- */
-function isConfinedShellException(command: string, ctx: BashPermissionContext): boolean {
-  if (ctx.context && authorizeRestrictedAppCommand(command, ctx.context, { cwd: ctx.cwd }).approved) return true;
-  return restrictedRaviCliArgv(command, { cwd: ctx.cwd, env: process.env }) !== null;
-}
-
 function decideBashPermission(command: string, ctx: BashPermissionContext): BashPermissionDecision {
   // Before any capability: no grant, superadmin included, makes a terminal-only command an agent's to run.
   const terminalOnly = checkTerminalOnlyCommands(command);
@@ -1311,13 +1299,13 @@ function decideBashPermission(command: string, ctx: BashPermissionContext): Bash
 
   // A person whose reads stay in the session workspace runs the shell only with the shell permission (`use:tool:Bash`)
   // or break-glass: it runs on the agent's operating-system user. Each command then still needs its executable, below.
-  // The exceptions are the existing escalations of a held turn, which never grant shell authority
-  // (`isConfinedShellException`).
+  // Without it there is no exception: the provider does not show the shell (`RAVI_TURN_NO_SHELL_ENV`) and the person
+  // reaches Ravi through the native tools the turn may use (spec runtime/native-tools).
   if (confinedToSessionWorkspace(ctx)) {
     const shellDenial = confinedShellDenial({
       can: (permission, objectType, objectId) => canWithBashContext(ctx, permission, objectType, objectId),
     });
-    if (shellDenial && !isConfinedShellException(command, ctx)) {
+    if (shellDenial) {
       return {
         allowed: false,
         reason: shellDenial,
@@ -1516,15 +1504,9 @@ export function createToolPermissionHook(options: BashHookOptions): HookCallback
       metadata: scopeCtx.context?.metadata,
     };
 
-    // This is an exception for this invocation, never a Bash grant.
-    const trustedAppCall =
-      toolName === "Bash" &&
-      typeof input.tool_input?.command === "string" &&
-      authorizeRestrictedAppCommand(input.tool_input.command, scopeCtx.context, {
-        cwd: typeof input.cwd === "string" ? input.cwd : undefined,
-      }).approved;
-    // Check whether the agent can use this tool.
-    if (!trustedAppCall && !canWithBashContext(bashContext, "use", "tool", toolName)) {
+    // Check whether the agent can use this tool. A turn without shell has no exception here: it runs a trusted app
+    // through the native `apps_run` tool (spec runtime/native-tools).
+    if (!canWithBashContext(bashContext, "use", "tool", toolName)) {
       const provenance = buildAuditContextProvenance(scopeCtx);
       const mcpServer = describeMcpServer(input.mcp_server);
       const unattributedHostTool = isUnattributedHostMcpName(input, toolName, options.hostMcpServers);

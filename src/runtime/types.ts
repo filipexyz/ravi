@@ -258,6 +258,8 @@ export interface RuntimeHostServices {
   authorizeToolUse(request: RuntimeToolUseAuthorizationRequest): Promise<RuntimeApprovalResult>;
   requestUserInput(request: RuntimeUserInputRequest): Promise<RuntimeApprovalResult>;
   listDynamicTools(): RuntimeDynamicToolSpec[];
+  /** The tools of `RAVI_NATIVE_TOOL_NAMES` the current turn may use (read on every call). */
+  listNativeDynamicTools(): RuntimeDynamicToolSpec[];
   executeDynamicTool(
     request: RuntimeDynamicToolCallRequest,
     options?: RuntimeDynamicToolExecutionOptions,
@@ -359,6 +361,13 @@ export type RuntimeConcurrentInputStrategy = "interrupt" | "native_steer";
 
 export interface RuntimeDynamicToolCapabilities {
   mode: RuntimeDynamicToolMode;
+  /**
+   * Which Ravi tools a `host` provider advertises. `all` (the default) is every
+   * Ravi command the turn may run (Pi). `native` is the short set of
+   * `RAVI_NATIVE_TOOL_NAMES` (Claude and Codex): advertising the whole CLI would
+   * fill the model's context with about a thousand tools.
+   */
+  set?: "all" | "native";
 }
 
 export interface RuntimeExecutionCapabilities {
@@ -577,6 +586,13 @@ export interface RuntimeStartRequest {
   canUseTool?: RuntimeToolPermissionHandler;
   approveRuntimeRequest?: RuntimeApprovalHandler;
   dynamicTools?: RuntimeDynamicToolSpec[];
+  /**
+   * The Ravi tools the current turn may use, read again before every turn. A
+   * session can change speakers between turns, so a provider that advertises
+   * tools per turn reads this instead of `dynamicTools`, which is only the list
+   * of the session's first turn.
+   */
+  listDynamicTools?: () => RuntimeDynamicToolSpec[];
   handleRuntimeToolCall?: RuntimeDynamicToolCallHandler;
   mcpServers?: Record<string, unknown>;
   /**
