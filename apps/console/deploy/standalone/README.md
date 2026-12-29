@@ -261,7 +261,9 @@ ravi pages chat set <site> --project <project> --ravi-agent <installationId>/pag
 Use an agent made for the Pages (here `pages`), not `main`: every member who can chat on the site talks to it, and its
 workspace instructions go to the model with each request, so they can show up in an answer. The agent needs its own
 provider and a credential that allows it: the credential set up for `main` above covers only `main`, so the block gives
-`pages` its own label (Claude shown, like above). `ravi agents directory --json` shows the installation id of this
+`pages` its own label (Claude shown, like above). Paste the same token you gave `main`. The label is separate, but the
+token is not: both credentials read the one `CLAUDE_CODE_OAUTH_TOKEN`, so a different token here also replaces the
+token `main` uses after the restart. `ravi agents directory --json` shows the installation id of this
 machine next to the agent. The daemon looks for new requests every 30 seconds while an agent takes them, so an answer
 can take up to that long plus the agent's turn. The conversation waits five minutes; a later answer is posted in it as a
 new message. Turning requests on does not wake an idle daemon: until its next scheduled pull (up to the five-minute pin
