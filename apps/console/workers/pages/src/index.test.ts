@@ -3102,6 +3102,7 @@ describe("Page chat rooms", () => {
     expect(html).toContain('<iframe class="ravi-chat-frame" src="/_ravi/chat?mode=page');
     const guest = html.match(/<script data-ravi-page-guest-chat="1">([\s\S]*?)<\/script>/)?.[1] ?? "";
     expect(guest).toContain("dock.toggle(link)");
+    expect(guest).toContain("addEventListener('keydown'");
     expect(() => new Function(guest)).not.toThrow();
     expect(html).not.toContain("/_ravi/page-chat");
     expect(html).not.toContain("r.pageChat=r.pageChat");

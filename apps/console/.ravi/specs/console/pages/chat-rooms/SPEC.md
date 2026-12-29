@@ -136,7 +136,8 @@ The Worker side (routes, room Durable Object, panel) is `WORKER.md` in this fold
      at most the 10 earlier non-system messages of the room (each cut to 600
      characters, the whole request to 8 000; deleted messages and the
      turn's own notices, its refusals, failures and "still working" text,
-     never go, and the 10 are counted after leaving them out) go
+     never go, and the 10 are counted after leaving them out, reading back
+     at most 1 000 messages) go
      to the site's `pageChat.raviAgent` as one Library agent request (24 h
      TTL) that names the person who asked. The daemon runs it as an unknown
      sender from outside the machine, with no capabilities and no tool that

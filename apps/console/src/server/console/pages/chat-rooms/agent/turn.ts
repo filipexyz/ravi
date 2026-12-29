@@ -475,6 +475,8 @@ export async function postRaviFollowUp(turnId: string, requestId: string, deps: 
     roomId: context.room.id,
     events: [{ type: "message.created", message: toChatMessage(message) }],
   });
+  // The turn already finished and projected the room; the late answer has to reach the Base too.
+  await (deps.project ?? defaultProject)(context.room.id);
   return { done: true };
 }
 
@@ -483,8 +485,10 @@ export async function postRaviFollowUp(turnId: string, requestId: string, deps: 
 
 /** Room messages sent along with the question so the agent sees the conversation. */
 export const RAVI_TURN_HISTORY_MESSAGES = 10;
-/** Room messages read before filtering the history (deleted, system and notices do not count). */
-const RAVI_TURN_HISTORY_SCAN = RAVI_TURN_HISTORY_MESSAGES * 5;
+/** Room messages read per page while collecting the history (deleted, system and notices do not count). */
+const RAVI_TURN_HISTORY_PAGE = 50;
+/** Most pages read back before giving up on filling the history. */
+const RAVI_TURN_HISTORY_MAX_PAGES = 20;
 /** Longest stretch of one earlier message in the request. */
 const RAVI_TURN_HISTORY_MESSAGE_MAX = 600;
 /** Longest question taken from the person's message. */
@@ -509,10 +513,20 @@ export async function askRaviForTurn(turnId: string, deps: TurnDeps = {}): Promi
     await writeRaviTurnReply(context, `O agente da organização não pode responder aqui agora.`, deps);
     return { ok: false };
   }
-  // Read a wider window before filtering, so deleted, system and the turn's own notices do not eat the 10 slots.
-  const earlier = (await store.listMessages(context.room.id, { beforeSeq: trigger?.seq ?? context.reply.seq, limit: RAVI_TURN_HISTORY_SCAN }))
-    .filter((message) => !message.deletedAt && message.body.trim() && message.status !== "streaming" && message.authorType !== "system")
-    .filter((message) => message.authorType !== "agent" || (message.status !== "failed" && !isRaviTurnNotice(message.body)))
+  // Page back until 10 eligible messages: deleted, system and the turn's own notices do not take a slot.
+  const eligible: ChatMessageRecord[] = [];
+  let beforeSeq = trigger?.seq ?? context.reply.seq;
+  for (let page = 0; page < RAVI_TURN_HISTORY_MAX_PAGES && eligible.length < RAVI_TURN_HISTORY_MESSAGES; page++) {
+    const batch = await store.listMessages(context.room.id, { beforeSeq, limit: RAVI_TURN_HISTORY_PAGE });
+    if (!batch.length) break;
+    const kept = batch
+      .filter((message) => !message.deletedAt && message.body.trim() && message.status !== "streaming" && message.authorType !== "system")
+      .filter((message) => message.authorType !== "agent" || (message.status !== "failed" && !isRaviTurnNotice(message.body)));
+    eligible.unshift(...kept);
+    beforeSeq = batch[0]!.seq;
+    if (batch.length < RAVI_TURN_HISTORY_PAGE) break;
+  }
+  const earlier = eligible
     .slice(-RAVI_TURN_HISTORY_MESSAGES)
     .map((message) => {
       // One line per message, with who wrote it: nobody in the room can forge a line for someone else.
@@ -550,13 +564,16 @@ export async function askRaviForTurn(turnId: string, deps: TurnDeps = {}): Promi
 }
 
 /** Texts the Ravi turn writes itself (refusals, failures, "still working"): never the agent's own words. */
+const RAVI_TURN_NOTICES = new Set([
+  RAVI_TURN_PENDING_BODY,
+  "O agente da organização não pode responder aqui agora.",
+  "O agente da organização não está recebendo pedidos agora.",
+]);
+const RAVI_TURN_FAILURE_NOTICE = /^O (agente|Ravi) da organização não conseguiu responder \([^\n]*\)\.$/;
+
 function isRaviTurnNotice(body: string): boolean {
   const text = body.trim();
-  return (
-    text === RAVI_TURN_PENDING_BODY ||
-    text.startsWith("O agente da organização não ") ||
-    text.startsWith("O Ravi da organização não conseguiu responder")
-  );
+  return RAVI_TURN_NOTICES.has(text) || RAVI_TURN_FAILURE_NOTICE.test(text);
 }
 
 function oneLine(text: string): string {

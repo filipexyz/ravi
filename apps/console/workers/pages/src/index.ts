@@ -3374,7 +3374,9 @@ function guestChatButtonSnippet(options: { voice: boolean }) {
         ]
       : [
           // Text only: the button only opens the conversation panel; there is no voice page to fall back to.
-          "link.href='#';link.setAttribute('role','button');link.addEventListener('click',function(e){e.preventDefault();var dock=window.__raviChatDock;if(dock)dock.toggle(link);});",
+          "link.href='#';link.setAttribute('role','button');var open=function(e){e.preventDefault();var dock=window.__raviChatDock;if(dock)dock.toggle(link);};",
+          // A role=button link must answer Space too (Enter already clicks it).
+          "link.addEventListener('click',open);link.addEventListener('keydown',function(e){if(e.key===' '||e.key==='Spacebar')open(e);});",
         ]),
     "root.appendChild(link);(document.body||document.documentElement).appendChild(host);",
     "if(current)current.remove();",

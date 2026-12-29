@@ -354,6 +354,19 @@ describe("Page chat turn answered by the installation's Ravi", () => {
     expect(raviTurnRequestId("another-turn")).not.toBe(raviTurnRequestId(t.turn.id));
   });
 
+  test("a late answer is projected into the Base after it is posted", async () => {
+    const t = await setup();
+    capture(t);
+    const projected: string[] = [];
+    t.deps.project = async (roomId) => {
+      projected.push(roomId);
+    };
+    await askRaviForTurn(t.turn.id, t.deps);
+    t.requests.set("req-r", { status: "answered", reply: "Chegou depois.", failureReason: null });
+    expect(await postRaviFollowUp(t.turn.id, "req-r", t.deps)).toEqual({ done: true });
+    expect(projected).toEqual([t.turn.roomId]);
+  });
+
   test("metering names the agent the request went to when the site changed agent before the first ask", async () => {
     const t = await setup();
     const sent = capture(t);
@@ -453,10 +466,11 @@ describe("Page chat turn answered by the installation's Ravi", () => {
         clientMessageId: `h${++n}`, anchor: null, turnId: null,
       })).message;
     await insert({ authorType: "agent", body: "Resposta boa de antes" });
+    await insert({ authorType: "agent", body: "O agente da organização não é o mesmo de ontem." });
     await insert({ authorType: "agent", body: "O agente da organização não conseguiu responder (sem credencial).", status: "failed" });
     await insert({ authorType: "agent", body: RAVI_TURN_PENDING_BODY });
     await insert({ authorType: "agent", body: "O Ravi da organização não conseguiu responder (o prazo acabou)." });
-    for (let i = 0; i < 12; i++) {
+    for (let i = 0; i < 60; i++) {
       const removed = await insert({ authorType: "user", body: `apagada ${i}` });
       await t.store.updateMessage(removed.id, { deletedAt: new Date() });
     }
@@ -476,6 +490,8 @@ describe("Page chat turn answered by the installation's Ravi", () => {
     const text = sent[0]?.message ?? "";
     expect(text).toContain("- Ana (membro): Quantos pedidos abertos?");
     expect(text).toContain("- Lia (agente): Resposta boa de antes");
+    // An ordinary answer that happens to start like a notice stays.
+    expect(text).toContain("- Lia (agente): O agente da organização não é o mesmo de ontem.");
     expect(text).not.toContain("sem credencial");
     expect(text).not.toContain(RAVI_TURN_PENDING_BODY);
     expect(text).not.toContain("o prazo acabou");

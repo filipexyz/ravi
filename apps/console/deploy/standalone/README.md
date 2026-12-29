@@ -248,18 +248,25 @@ To turn it on for a site, as the user who runs the daemon, after `ravi login` an
 (see [The Ravi daemon](#the-ravi-daemon)):
 
 ```
+ravi agents create pages ~/ravi/pages
+read -rs CLAUDE_TOKEN
+printf '%s' "$CLAUDE_TOKEN" | ravi runtime providers claude configure --stdin --agents pages --label claude-oauth-pages --set-provider
+unset CLAUDE_TOKEN
 ravi agents requests pages on --execute
+ravi daemon restart -m "pages takes requests"
 ravi agents directory --json
 ravi pages chat set <site> --project <project> --ravi-agent <installationId>/pages --execute
 ```
 
-Use an agent made for the Pages (here `pages`, created with `ravi agents create pages <dir>`), not `main`: every member
-who can chat on the site talks to it, and its workspace instructions go to the model with each request, so they can
-show up in an answer. `ravi agents directory --json` shows the installation id of this machine next to the agent. The
-daemon looks for new requests every 30 seconds while an agent takes them, so an answer can take up to that long plus the agent's turn. The
-conversation waits five minutes; a later answer is posted in it as a new message. A daemon that started before its
-`ravi login` waits a full pin interval (five minutes by default) before it first looks, so run
-`ravi daemon restart -m "logged in"` after the first login.
+Use an agent made for the Pages (here `pages`), not `main`: every member who can chat on the site talks to it, and its
+workspace instructions go to the model with each request, so they can show up in an answer. The agent needs its own
+provider and a credential that allows it: the credential set up for `main` above covers only `main`, so the block gives
+`pages` its own label (Claude shown, like above). `ravi agents directory --json` shows the installation id of this
+machine next to the agent. The daemon looks for new requests every 30 seconds while an agent takes them, so an answer
+can take up to that long plus the agent's turn. The conversation waits five minutes; a later answer is posted in it as a
+new message. Turning requests on does not wake an idle daemon: until its next scheduled pull (up to the five-minute pin
+interval) it does not look, and the same holds for a daemon that started before its `ravi login`. The restart in the
+block makes it look right away; run it again after the first `ravi login` if the daemon was already running.
 
 A site without an agent gets a notice instead of an answer. Only a member of the organization gets an answer; a guest
 of a site gets a refusal and no request is sent. In a shared conversation a guest's earlier messages can still reach a
