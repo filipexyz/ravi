@@ -72,7 +72,8 @@ open_host_lock() {
   exec 9>>"$RAVI_LOCK"
   umask "$mask"
   chmod 0600 "$RAVI_LOCK" || fail "could not set the mode of $RAVI_LOCK. Nothing was changed."
-  if [ "$(stat -c '%u %a %F' "$RAVI_LOCK")" != "0 600 regular file" ] || ! [ /proc/self/fd/9 -ef "$RAVI_LOCK" ]; then
+  # A regular file (stat %F says "regular empty file" for an empty one, so -f is the test), root's, 0600, and fd 9 itself.
+  if [ ! -f "$RAVI_LOCK" ] || [ "$(stat -c '%u %a' "$RAVI_LOCK")" != "0 600" ] || ! [ /proc/self/fd/9 -ef "$RAVI_LOCK" ]; then
     fail "$RAVI_LOCK is not root's own 0600 regular file. Nothing was changed."
   fi
 }

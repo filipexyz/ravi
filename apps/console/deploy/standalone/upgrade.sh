@@ -82,7 +82,7 @@ if [ ! -d "$ROOT" ] || [ -L "$ROOT" ]; then fail "$ROOT is not a directory. Noth
 [ -e "$HOST_RECORD" ] || fail "this host has no installation record ($HOST_RECORD). Nothing was changed."
 [ "$(canonical_root "$(cat "$HOST_RECORD")")" = "$ROOT" ] || fail "this host's installation is $(cat "$HOST_RECORD"), not $ROOT. Nothing was changed."
 
-# shellcheck source=host-lock.sh
+# shellcheck source=host-lock.sh source-path=SCRIPTDIR
 . "$HERE/host-lock.sh"
 STATE_BASE="$RAVI_STATE_BASE"
 UPGRADES="$RAVI_UPGRADES"

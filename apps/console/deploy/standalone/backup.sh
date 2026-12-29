@@ -72,7 +72,7 @@ for tool in python3 docker tar sha256sum flock; do
 done
 [ -f "$HERE/verify-backup.py" ] || fail "$HERE/verify-backup.py, which reads the archive back, is missing; run backup.sh from the bundle. Nothing was changed."
 [ -f "$HERE/host-lock.sh" ] || fail "$HERE/host-lock.sh, the host lock, is missing; run backup.sh from the bundle. Nothing was changed."
-# shellcheck source=host-lock.sh
+# shellcheck source=host-lock.sh source-path=SCRIPTDIR
 . "$HERE/host-lock.sh"
 refuse_overlap "$ROOT"
 [ -e "$ROOT/installed.json" ] || fail "$ROOT holds no finished installation (no installed.json). Nothing was changed."

@@ -382,7 +382,8 @@ install -d -m 0700 /run/ravi-standalone
 umask 077
 exec 9>>/run/ravi-standalone/lock
 chmod 0600 /run/ravi-standalone/lock
-test "$(stat -c '%u %a %F' /run/ravi-standalone /run/ravi-standalone/lock | tr '\n' ' ')" = "0 700 directory 0 600 regular file "
+test -d /run/ravi-standalone && test ! -L /run/ravi-standalone && test -f /run/ravi-standalone/lock && test ! -L /run/ravi-standalone/lock
+test "$(stat -c '%u %a' /run/ravi-standalone /run/ravi-standalone/lock | tr '\n' ' ')" = "0 700 0 600 "
 flock -n 9
 python3 -I -c 'import json,sys; [print(p["id"], p["ref"]) for p in json.load(open(sys.argv[1]))["pins"].values() if "@" not in p["ref"]]' "$A/attempt.json" \
   | while read -r id ref; do docker tag "$id" "$ref"; test "$(docker image inspect --format '{{.Id}}' "$ref")" = "$id"; done
@@ -409,7 +410,8 @@ install -d -m 0700 /run/ravi-standalone
 umask 077
 exec 9>>/run/ravi-standalone/lock
 chmod 0600 /run/ravi-standalone/lock
-test "$(stat -c '%u %a %F' /run/ravi-standalone /run/ravi-standalone/lock | tr '\n' ' ')" = "0 700 directory 0 600 regular file "
+test -d /run/ravi-standalone && test ! -L /run/ravi-standalone && test -f /run/ravi-standalone/lock && test ! -L /run/ravi-standalone/lock
+test "$(stat -c '%u %a' /run/ravi-standalone /run/ravi-standalone/lock | tr '\n' ' ')" = "0 700 0 600 "
 flock -n 9
 running="$(docker ps -q --filter label=com.docker.compose.project=ravi-standalone)"
 test -z "$running"
@@ -444,7 +446,8 @@ install -d -m 0700 /run/ravi-standalone
 umask 077
 exec 9>>/run/ravi-standalone/lock
 chmod 0600 /run/ravi-standalone/lock
-test "$(stat -c '%u %a %F' /run/ravi-standalone /run/ravi-standalone/lock | tr '\n' ' ')" = "0 700 directory 0 600 regular file "
+test -d /run/ravi-standalone && test ! -L /run/ravi-standalone && test -f /run/ravi-standalone/lock && test ! -L /run/ravi-standalone/lock
+test "$(stat -c '%u %a' /run/ravi-standalone /run/ravi-standalone/lock | tr '\n' ' ')" = "0 700 0 600 "
 flock -n 9
 
 # 1. The backup is the one this attempt recorded and reads back whole.
@@ -536,7 +539,8 @@ install -d -m 0700 /run/ravi-standalone
 umask 077
 exec 9>>/run/ravi-standalone/lock
 chmod 0600 /run/ravi-standalone/lock
-test "$(stat -c '%u %a %F' /run/ravi-standalone /run/ravi-standalone/lock | tr '\n' ' ')" = "0 700 directory 0 600 regular file "
+test -d /run/ravi-standalone && test ! -L /run/ravi-standalone && test -f /run/ravi-standalone/lock && test ! -L /run/ravi-standalone/lock
+test "$(stat -c '%u %a' /run/ravi-standalone /run/ravi-standalone/lock | tr '\n' ' ')" = "0 700 0 600 "
 flock -n 9
 compose up -d --wait --wait-timeout 420
 address="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["address"])' "$ROOT/installed.json")"
