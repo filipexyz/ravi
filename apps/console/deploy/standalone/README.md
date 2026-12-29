@@ -323,9 +323,11 @@ From here the installation is stopped and stays stopped until the new version is
    `/login`, the identity provider its discovery document, and with Pages the store must refuse an anonymous read;
 5. `installation.json` and `installed.json` get the new images and revision.
 
-If any of these fails, `upgrade.sh` stops every container of the installation again, starts nothing, and prints the backup
-and the attempt. **It never goes back by itself.** The installation stays stopped until you follow "Going back by hand"
-or fix the cause and run the steps of this section again with a new bundle.
+If any of these fails, `upgrade.sh` stops every container of the installation again, starts nothing, and prints the
+attempt and which section to follow. **It never goes back by itself.** The installation stays stopped until you follow
+that section. A failure in step 1 or 2 (`failed:stopping`, `failed:backing-up`) changed nothing in the installation
+directory: follow "Starting again after a failure before the new version". A failure from step 3 on (`failed:migrating`,
+`failed:starting`, `failed:publishing`) may have changed the database or `compose.json`: follow "Going back by hand".
 
 Each attempt is recorded outside the installation, in `/var/lib/ravi-standalone/upgrade/<attempt>/` (root only, mode
 0700): `state` (`checking`, `refused`, `stopping`, `backing-up`, `migrating`, `starting`, `publishing`, `done`, or
@@ -335,6 +337,28 @@ attempt is in any state other than `done`, `refused` or `restored`, `backup.sh`,
 to run. After a successful upgrade, keep the attempt's backup until you are sure of the new version, and with it the
 tags of the attempt, which keep the previous images on the host; remove them together
 (`docker rmi ravi-standalone-pin/<service>:<attempt>`).
+
+### Starting again after a failure before the new version
+
+Documented, not a command. The installation directory is as it was: only the images the references name may have moved
+(the new images were loaded before the stop). Run it as root, in one shell, with `A` the attempt `upgrade.sh` printed:
+
+```
+set -euo pipefail
+A=/var/lib/ravi-standalone/upgrade/<attempt>
+ROOT=/opt/ravi-standalone
+compose() { docker compose -p ravi-standalone -f "$ROOT/compose.json" "$@"; }
+install -d -m 0700 /run/ravi-standalone
+exec 9>/run/ravi-standalone/lock
+flock -n 9
+case "$(cat "$A/state")" in failed:stopping | failed:backing-up) ;; *) echo "not this section: $(cat "$A/state")"; exit 1 ;; esac
+python3 -I -c 'import json,sys; [print(p["id"], p["ref"]) for p in json.load(open(sys.argv[1]))["pins"].values() if "@" not in p["ref"]]' "$A/attempt.json" \
+  | while read -r id ref; do docker tag "$id" "$ref" || exit 1; done
+compose up -d --wait --wait-timeout 420
+echo refused >"$A/state"
+```
+
+The end-to-end workflow does not exercise this section.
 
 ### Going back by hand
 

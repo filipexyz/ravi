@@ -197,12 +197,17 @@ on_exit() {
           printf 'upgrade.sh: some containers of the installation could not be stopped: %s\n' "$(project_running | tr '\n' ' ')" >&2
         fi
         set_state "failed:$failed"
-        if [ -f "$BACKUP" ]; then
-          printf 'upgrade.sh: the backup taken before anything changed is %s (sha256 %s).\n' "$BACKUP" "$(cut -d' ' -f1 "$BACKUP.sha256" 2>/dev/null)" >&2
-          printf 'upgrade.sh: to go back to the previous version, follow the README, Upgrade, "Going back by hand", with the attempt %s.\n' "$ATTEMPT" >&2
-        else
-          printf 'upgrade.sh: no backup was taken; the installation directory was not changed by the upgrade (attempt %s).\n' "$ATTEMPT" >&2
-        fi
+        case "$failed" in
+          stopping | backing-up)
+            # Nothing of the installation directory was changed yet: it starts again as it was.
+            printf 'upgrade.sh: the installation directory was not changed (the upgrade stopped before the new Compose file).\n' >&2
+            printf 'upgrade.sh: to start it again as it was, follow the README, Upgrade, "Starting again after a failure before the new version", with the attempt %s.\n' "$ATTEMPT" >&2
+            ;;
+          *)
+            printf 'upgrade.sh: the backup taken before anything changed is %s (sha256 %s).\n' "$BACKUP" "$(cut -d' ' -f1 "$BACKUP.sha256" 2>/dev/null)" >&2
+            printf 'upgrade.sh: to go back to the previous version, follow the README, Upgrade, "Going back by hand", with the attempt %s.\n' "$ATTEMPT" >&2
+            ;;
+        esac
         ;;
     esac
   fi
@@ -272,7 +277,8 @@ sys.exit(1 if d else 0)' "$ATTEMPT/plan.json" \
 # Room for the backup (at most the size of the installation) and for the new images (twice the archives: compressed and
 # unpacked), with a margin each. When both live on the same filesystem, the two are counted together.
 margin=536870912
-need_backup=$(($(du -sxb "$ROOT" | cut -f1) + margin))
+# -l: a file with two names is counted under each, as backup.sh archives it (tar --hard-dereference).
+need_backup=$(($(du -sxbl "$ROOT" | cut -f1) + margin))
 images_size=0
 for tarball in "$IMAGE_TAR" "$PAGES_IMAGE_TAR"; do [ -z "$tarball" ] || images_size=$((images_size + $(stat -c %s "$tarball"))); done
 need_images=$((images_size * 2 + margin))
@@ -343,6 +349,12 @@ if whens[:len(applied)] != applied:
     sys.exit(f"the database applied {len(applied)} migrations that are not the first ones of the new image's {len(whens)}")
 print(f"{len(whens) - len(applied)} new migration(s)")
 PY
+
+# Loading the images used space the estimate could only guess (an archive unpacks to more than twice its size): the room
+# for the backup is measured again, still before anything stops.
+free_backup=$(($(stat -f -c '%a * %S' "$UPGRADES")))
+[ "$free_backup" -ge "$need_backup" ] \
+  || fail "after loading the new images $UPGRADES has $free_backup bytes free; the backup needs about $need_backup. The installation still runs."
 
 # -------------------------------------------------------------- the stop: from here the installation stays stopped
 log "stopping the installation"
