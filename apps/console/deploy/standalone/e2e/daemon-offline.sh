@@ -88,7 +88,9 @@ echo "rule: OUTPUT -o $iface -m cgroup --path $path -j DROP"
 
 after="$(probe_in_unit after)"
 echo "a process of $unit after the rule: $after"
-case "$after" in "blocked "*) ;; *) die "after the rule a process of $unit still reaches the internet ($after)" ;; esac
+# The rule drops silently, so the probe can only time out; a socket error (an unreachable network, say) would be another
+# cause and is not read as the rule.
+[ "$after" = "blocked timeout" ] || die "after the rule a process of $unit gave '$after', not the timeout the rule causes"
 outside="$(probe_here)"
 echo "this shell, outside $unit, after the rule: $outside"
 [ "$outside" = reached ] || die "the rule cut more than $unit: this shell does not reach the internet ($outside)"
@@ -105,5 +107,5 @@ second="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.arg
 [ "$second" != "$first" ] || die "after pm2 restart ravi the ready daemon is still pid $first"
 [ "$(ravi --version)" = "$VERSION" ] || die "ravi --version is not $VERSION"
 again="$(probe_in_unit restarted)"
-case "$again" in "blocked "*) ;; *) die "after the restart a process of $unit reaches the internet ($again)" ;; esac
+[ "$again" = "blocked timeout" ] || die "after the restart a process of $unit gave '$again', not the timeout the rule causes"
 echo "after pm2 restart ravi: a new daemon (pid $second, was $first) wrote its own readiness receipt with its way out cut; a process of $unit is still blocked ($again)"
