@@ -9856,11 +9856,27 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
           if (attempts.at(-1) === "uncertain") throw new Error("fixture transport result unknown");
         },
       });
+      // One injected fault per publish attempt. Both the restart guard and the
+      // bound receipt resolver can read the owner before the same INSERT.
+      const work = await import("./background-work.js");
+      const deliver = work.deliverBackgroundWake;
+      let firstLookup = false;
+      const delivery = spyOn(work, "deliverBackgroundWake").mockImplementationOnce((input) => {
+        const publish = input.publish!;
+        return deliver({
+          ...input,
+          publish: (...args) => {
+            firstLookup = true;
+            return publish(...args);
+          },
+        });
+      });
       const lookup = sessionsModule.getUnexpiredSession;
       const db = getDb();
       const spy = spyOn(sessionsModule, "getUnexpiredSession").mockImplementation((key, now) => {
         // Let admission and the claim transaction read the real owner. Fail only after commit.
-        if (key === sessionKey && report().claims.includes("released")) {
+        if (firstLookup && key === sessionKey && report().claims.includes("released")) {
+          firstLookup = false;
           const step = steps[attempts.length];
           attempts.push(step);
           db.exec("DROP TRIGGER IF EXISTS refuse_report_insert");
@@ -9876,6 +9892,7 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
         await dispatcher["releaseDroppedRestart"](sessionName, { sessionKey, restartEpoch });
       } finally {
         spy.mockRestore();
+        delivery.mockRestore();
         db.exec("DROP TRIGGER IF EXISTS refuse_report_insert");
       }
       expect(attempts).toEqual(steps);
