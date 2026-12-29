@@ -5,6 +5,7 @@
 import { z } from "zod";
 
 import { cliApiError } from "@/server/cli/errors";
+import { captureConsoleApiException } from "@/server/console/capture-exception";
 import { getConsoleFeatureAccessForOrganizationRole } from "@/server/console/feature-access";
 import {
   dbMeetingKnowledgeStore,
@@ -31,6 +32,7 @@ import {
   type RecallClient,
   type RecallRecording,
 } from "./recall";
+import { buildMeetingRecordingInboxItem } from "./webhook";
 import { dbMeetingBotStore, OPEN_MEETING_BOT_STATUSES, type MeetingBotRow, type MeetingBotStore } from "./store";
 import {
   normalizeRecallChatMessages,
@@ -61,7 +63,54 @@ export type MeetingsDeps = {
   now?: () => Date;
   /** Stored transcripts, retention and capture repair (Knowledge). */
   knowledge?: MeetingKnowledgeStore;
+  /** Reports a provider failure the caller cannot fix (default: Sentry). */
+  reportProviderFailure?: (error: unknown, context: MeetingProviderFailureContext) => unknown;
 };
+
+export type MeetingProviderFailureContext = {
+  operation: "create_bot";
+  provider: "recall";
+  status: number | null;
+  meetingBotId: string;
+  organizationId: string;
+};
+
+// A typed cliApiError is returned as a handled response, so the router never
+// sends it to Sentry. Provider failures the user cannot fix (billing, auth,
+// outage) must be reported here, or they stay invisible. The error goes through
+// the sanitizing capture helper.
+async function reportProviderFailureToSentry(error: unknown, context: MeetingProviderFailureContext) {
+  await captureConsoleApiException(error, {
+    level: "error",
+    tags: {
+      feature: "meetings",
+      provider: context.provider,
+      operation: context.operation,
+      provider_status: context.status === null ? "none" : String(context.status),
+    },
+    contexts: { meetingBot: { id: context.meetingBotId, organizationId: context.organizationId } },
+  });
+}
+
+// A provider client error carries our own message. Any other error (for example
+// a SyntaxError from parsing a vendor body) may quote vendor text, so it is
+// reported as a fixed neutral error that keeps only the original name.
+function reportableProviderError(error: unknown): Error {
+  if (error instanceof RecallApiError) return error;
+  const neutral = new Error("The meeting bot provider failed.");
+  neutral.name = error instanceof Error ? error.name : "Error";
+  return neutral;
+}
+
+// Best-effort effects of a failed join. Only the error name is logged: its message may carry provider text.
+function warnMeetingSideEffectFailed(effect: "inbox_item" | "provider_report", meetingBotId: string, requestId: string, error: unknown) {
+  console.warn("[meetings] a side effect of a failed join did not complete", {
+    effect,
+    meetingBotId,
+    requestId,
+    error: error instanceof Error ? error.name : typeof error,
+  });
+}
 
 export const MEETING_BOT_NAME_DEFAULT = "Ravi";
 export const MEETING_LANGUAGE_DEFAULT = "pt";
@@ -224,9 +273,28 @@ export async function createMeetingBot(
     });
   } catch (error) {
     const reason = error instanceof RecallApiError ? error.message : "The meeting bot provider is unavailable.";
-    await store.update(row.id, { status: "failed", failureReason: reason });
+    const failed = await store.update(row.id, { status: "failed", failureReason: reason });
+    // A failure leaves an inbox item: for the installation that asked or, with none (calendar auto-join, Console UI),
+    // for the member who requested it. Writing it is best effort and never changes the answer.
+    try {
+      const notice = buildMeetingRecordingInboxItem(failed, "failed", input.requestId);
+      if (notice) await store.recordInboxItem(notice);
+    } catch (noticeError) {
+      warnMeetingSideEffectFailed("inbox_item", row.id, input.requestId, noticeError);
+    }
     if (error instanceof RecallApiError && error.status === 507) throw cliApiError(429, "RATE_LIMITED", reason);
     if (error instanceof RecallApiError && error.status === 400) throw cliApiError(400, "PAYLOAD_INVALID", reason);
+    try {
+      await (deps.reportProviderFailure ?? reportProviderFailureToSentry)(reportableProviderError(error), {
+        operation: "create_bot",
+        provider: "recall",
+        status: error instanceof RecallApiError ? error.status : null,
+        meetingBotId: row.id,
+        organizationId,
+      });
+    } catch (reportError) {
+      warnMeetingSideEffectFailed("provider_report", row.id, input.requestId, reportError);
+    }
     throw cliApiError(503, "SERVER_UNAVAILABLE", reason);
   }
 

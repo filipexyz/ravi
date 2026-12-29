@@ -379,19 +379,67 @@ async function executeRuntimeDynamicTool(
   }
 
   const args = normalizeDynamicToolArguments(dynamicArguments);
-  const DYNAMIC_TOOL_TIMEOUT_MS = 60_000;
-  let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-  const timeoutError = new Promise<never>((_, reject) => {
-    timeoutHandle = setTimeout(
-      () => reject(new Error(`Dynamic tool ${tool.name} timed out after ${DYNAMIC_TOOL_TIMEOUT_MS}ms`)),
-      DYNAMIC_TOOL_TIMEOUT_MS,
+  const result = await withDynamicToolTimeout(tool.name, () =>
+    runWithContext(options.toolContext, () => tool.handler(args)),
+  );
+  return buildRuntimeDynamicToolResult(result);
+}
+
+/** Host limit for one native tool call. `apps_run` gets more room than the other tools. */
+export const DYNAMIC_TOOL_DEFAULT_TIMEOUT_MS = 60_000;
+export const DYNAMIC_TOOL_TIMEOUT_MS_BY_NAME: Readonly<Record<string, number>> = Object.freeze({
+  apps_run: 120_000,
+});
+
+/** The largest limit any native tool has: the server limit the model runtime applies must stay above it. */
+export const DYNAMIC_TOOL_MAX_TIMEOUT_MS = Math.max(
+  DYNAMIC_TOOL_DEFAULT_TIMEOUT_MS,
+  ...Object.values(DYNAMIC_TOOL_TIMEOUT_MS_BY_NAME),
+);
+
+export function dynamicToolTimeoutMs(toolName: string): number {
+  return DYNAMIC_TOOL_TIMEOUT_MS_BY_NAME[toolName] ?? DYNAMIC_TOOL_DEFAULT_TIMEOUT_MS;
+}
+
+export class DynamicToolTimeoutError extends Error {
+  readonly toolName: string;
+  readonly timeoutMs: number;
+  constructor(toolName: string, timeoutMs: number) {
+    super(
+      `Dynamic tool ${toolName} timed out after ${timeoutMs}ms. The operation was not cancelled and may have run: ` +
+        "check its effect before calling it again.",
     );
+    this.name = "DynamicToolTimeoutError";
+    this.toolName = toolName;
+    this.timeoutMs = timeoutMs;
+  }
+}
+
+export interface DynamicToolTimers {
+  set(callback: () => void, ms: number): unknown;
+  clear(handle: unknown): void;
+}
+
+const REAL_TIMERS: DynamicToolTimers = {
+  set: (callback, ms) => setTimeout(callback, ms),
+  clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+};
+
+/** Races the handler against the tool's limit. The limit does not cancel the handler. */
+export async function withDynamicToolTimeout<T>(
+  toolName: string,
+  run: () => Promise<T>,
+  timers: DynamicToolTimers = REAL_TIMERS,
+): Promise<T> {
+  const timeoutMs = dynamicToolTimeoutMs(toolName);
+  let handle: unknown;
+  const timeoutError = new Promise<never>((_, reject) => {
+    handle = timers.set(() => reject(new DynamicToolTimeoutError(toolName, timeoutMs)), timeoutMs);
   });
   try {
-    const result = await Promise.race([runWithContext(options.toolContext, () => tool.handler(args)), timeoutError]);
-    return buildRuntimeDynamicToolResult(result);
+    return await Promise.race([run(), timeoutError]);
   } finally {
-    clearTimeout(timeoutHandle);
+    timers.clear(handle);
   }
 }
 
@@ -578,7 +626,7 @@ async function authorizeRuntimeCommandExecution(
     (preliminary.denialType === "env_spoofing" ||
       preliminary.denialType === "shell_syntax" ||
       preliminary.denialType === "terminal_only" ||
-      // A confined person has no shell: no executable grant would change that, so nobody is asked.
+      // A confined person without the shell permission has no shell: no executable grant would change that, so nobody is asked.
       preliminary.blockType === "bash_confined_person_shell")
   ) {
     emitBashDeniedAudit(command, preliminary, options.agentId, buildBashContext());

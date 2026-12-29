@@ -160,7 +160,7 @@ function buildScopeDenialDiagnosis(
         detail:
           `User overlay scope denied for ${grant}: ${chat} is governed by contact grants, so effective caps are ` +
           `${identityPrincipal} ∩ contact caps of ${actorLabel} in ${chat}. Grant ${grant} to ${actorPrincipal} in ${chat} ` +
-          `(and make sure ${executorAgentPrincipal} holds it): ${allowCommand}.`,
+          `(and make sure ${executorAgentPrincipal} holds it): ${allowCommand}. The owner writes it, from their own turn or the operator terminal.`,
         missingPrincipals: [actorPrincipal],
         missingPrincipalDetails: [
           {

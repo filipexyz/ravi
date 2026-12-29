@@ -1,3 +1,4 @@
+import { CliExpectedError } from "../expected-error.js";
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import "reflect-metadata";
 import { Arg, Command, CommandAccess, Group, Option } from "../decorators.js";
@@ -369,6 +370,8 @@ function failTagNotFound(op: string, slug: string, asJson?: boolean): never {
  */
 function rethrowTagCommandError(op: string, slug: string, err: unknown, asJson?: boolean): never {
   if (err instanceof ContractError) throw err;
+  // A refusal of the authority store (break-glass or the shell, review of #1565) keeps its code and next step.
+  if (err instanceof CliExpectedError && err.code === "FULL_ACCESS_APPROVAL_REQUIRED") throw err;
   const message = err instanceof Error ? err.message : String(err);
   if (/^tag not found:/i.test(message)) failTagNotFound(op, slug, asJson);
   fail(message);

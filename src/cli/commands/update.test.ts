@@ -281,6 +281,10 @@ function pm2Process(
   };
 }
 
+/** The text `buildSourceUpdateOutcome` gives for a bun/npm global install of Ravi: npm no longer serves it. */
+const STALE_GLOBAL_INSTALL_FIX =
+  "Ravi is no longer updated from npm: reinstall from a signed GitHub release (docs/start/install), or remove that install";
+
 describe("update command helpers", () => {
   it("resolves explicit channel flags before persisted config", () => {
     expect(resolveUpdateChannel({ next: true }, { updateChannel: "latest" })).toBe("next");
@@ -468,7 +472,7 @@ describe("update command helpers", () => {
     expect(separate.staleInstalls).toHaveLength(1);
     expect(separate.warnings).toEqual([
       "ravi on PATH (/home/tester/.bun/bin/ravi) is a bun global install at 3.260918.1, not this checkout; " +
-        "it was not updated. Fix: ravi update --next  (or: bun install -g ravi.bot@next)",
+        `it was not updated. Fix: ravi update --next  (or: ${STALE_GLOBAL_INSTALL_FIX})`,
     ]);
   });
 
@@ -488,8 +492,8 @@ describe("update command helpers", () => {
       "ravi on PATH (/usr/local/bin/ravi) is a separate install (/opt/other-ravi) at 3.260901.2, not this checkout; " +
         "it was not updated. Fix: ravi update --stable",
       "npm global install at 3.260901.2 (/opt/homebrew/lib/node_modules/ravi.bot) was not updated. " +
-        "Fix: npm install -g ravi.bot@latest",
-      "bun global install was not updated. Fix: bun install -g ravi.bot@latest",
+        `Fix: ${STALE_GLOBAL_INSTALL_FIX}.`,
+      `bun global install was not updated. Fix: ${STALE_GLOBAL_INSTALL_FIX}.`,
     ]);
 
     expect(
@@ -530,7 +534,7 @@ describe("update command helpers", () => {
       expect(result.stderr).toContain("Not updated by this run:");
       expect(result.stderr).toContain(
         `ravi on PATH (${scenario.pathRavi}) is a bun global install at ${OLD_VERSION}, not this checkout; ` +
-          "it was not updated. Fix: ravi update --next  (or: bun install -g ravi.bot@next)",
+          `it was not updated. Fix: ravi update --next  (or: ${STALE_GLOBAL_INSTALL_FIX})`,
       );
       expect(result.stdout).toContain("No managed Ravi processes in PM2; nothing to rebind.");
       expect(readFileSync(join(scenario.globalRoot, "package.json"), "utf8")).toContain(OLD_VERSION);
@@ -563,7 +567,7 @@ describe("update command helpers", () => {
         runtime: { managed: false, rebound: false, bundlePath: null, cwd: null, version: null },
         warnings: [
           `ravi on PATH (${scenario.pathRavi}) is a bun global install at ${OLD_VERSION}, not this checkout; ` +
-            "it was not updated. Fix: ravi update --next  (or: bun install -g ravi.bot@next)",
+            `it was not updated. Fix: ravi update --next  (or: ${STALE_GLOBAL_INSTALL_FIX})`,
         ],
       });
     } finally {
@@ -582,7 +586,7 @@ describe("update command helpers", () => {
         pathCli: { path: scenario.pathRavi, packageRoot: scenario.checkout, version: NEW_VERSION, updated: true },
         staleInstalls: [{ method: "bun", version: OLD_VERSION, packageRoot: scenario.globalRoot }],
         warnings: [
-          `bun global install at ${OLD_VERSION} (${scenario.globalRoot}) was not updated. Fix: bun install -g ravi.bot@next`,
+          `bun global install at ${OLD_VERSION} (${scenario.globalRoot}) was not updated. Fix: ${STALE_GLOBAL_INSTALL_FIX}.`,
         ],
       });
     } finally {

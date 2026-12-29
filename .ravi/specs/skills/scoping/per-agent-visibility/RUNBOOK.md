@@ -59,7 +59,7 @@ pm2 logs ravi --lines 200 --nostream | grep -ic "permission denied"   # esperado
 ```bash
 R="bun dist/bundle/index.js"
 $R agents create canary /tmp/canary --provider claude --model claude-sonnet-4-6
-$R permissions allow canary-cron --capabilities execute:group:cron --to agent:canary --apply
+$R permissions allow canary-cron --capabilities execute:group:cron --to agent:canary --apply   # do terminal do operador ou turno do dono; outro agente é recusado
 $R skills inspect canary --json   # esperado: 5 skills (kit-4 + cron), hasConfiguration=true, NAO admin
 $R sessions send canary-test "Liste as skills disponiveis pra voce." --agent canary
 $R sessions read canary-test    # esperado: so cron/sessions/skills/specs/tasks — NAO whatsapp/image/crm

@@ -67,13 +67,21 @@ catalog for ids, schemas and dispatch. Code: `src/server/console/operations/`.
    input names no project (`PROJECT_SCOPED_IDS`) gets a required `project`
    (slug or id); an operation whose own schema already has an optional
    `projectRef` (the Pages lists) gets `projectRef` required instead, because MCP
-   has no site to fall back to. In a Page chat neither is required: the site's
-   project is used and the person must still read it.
+   has no site to fall back to. `ravi.projects.list` takes no project (it lists
+   the projects the actor can see, only the bound one when the actor is bound).
+   In a Page chat neither field is required: an explicit reference is resolved
+   first, and the site's project is the default only when none is given; either
+   way the person must be able to read the project, and a bound actor stays in
+   its project.
 7. Guests see and run only guest operations; `listOperationsForActor` can be
    narrowed to an allow-list (a Page's `uses`).
 8. Each actor may run 120 operations per minute per surface
-   (`operation_rate_limited`). Every run writes an audit event
-   `operations.run.allowed` or `operations.run.denied` with its outcome.
+   (`operation_rate_limited`). The refusals before dispatch (unknown operation,
+   guest, role with no action, missing confirmation) write
+   `operations.run.denied`, and every dispatched run writes
+   `operations.run.allowed` or `operations.run.denied` with its outcome. Two
+   refusals write no audit event: the rate limit (`operation_rate_limited`) and a
+   failure of the caller's step that runs right before dispatch.
 9. Errors: `operation_not_found` 404, `operation_forbidden` 403,
    `operation_confirmation_required` 409, `payload_invalid` 400,
    `operation_rate_limited` 429, `operation_unavailable` 503.

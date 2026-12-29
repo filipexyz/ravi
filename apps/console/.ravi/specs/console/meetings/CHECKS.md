@@ -21,7 +21,7 @@ status: draft
 - Status never moves backwards and never leaves `done` or `failed`.
 - A bot that recorded nothing ends `failed` with the vendor's sub-code.
 - Usage is written once per bot with stable idempotency keys and a priced estimate.
-- One inbox item per bot, only for the installation that sent it, with ids and states but no transcript, link or media.
+- One inbox item per bot, with ids and states but no transcript, link or media: a ready recording goes only to the installation that sent it, a failure to that installation or, with none, to the member who requested the bot.
 - The recording response carries no participant email.
 - The session envelope checks `console.meetings`, records UI bots with no local installation, points `media[].path` at its own route, and passes only a single-range `Range` to the media stream (`206` with `content-range`).
 - The Meetings tab shows only with `console.meetings`; states and failures read as words with no vendor name or sub-code.
@@ -38,3 +38,7 @@ status: draft
 - `meetings.external_agents` is off by default, only owners and admins change it, and a no-op change writes no audit.
 - A cross-organization CLI read is refused with `external_agents_disabled` unless the meeting's organization allows it, and both outcomes are audited there; a same-organization read writes no audit.
 - `/api/cli/meetings/read` returns no media paths and names no vendor.
+- A vendor `402` on join marks the row failed, answers `503` with a message naming `402` and billing, and calls `reportProviderFailure` once with the row id; a `507` calls it zero times (`flows.test.ts`).
+- A join that fails at the vendor records one `meetings.recording.failed` inbox item that names no vendor; a failed bot with no installation targets its requesting member, a ready one targets no one (`flows.test.ts`).
+- A failed report or a failed inbox write does not change the answer of a failed join: `503` for a `402`, `429` for a `507`, `400` for a `400`, and a `400` is not reported (`flows.test.ts`).
+- An error that is not a vendor response reaches the reporter as a fixed-message error that keeps only its name (a `SyntaxError` quoting a vendor body does not leak it), and a vendor `402` error reaches it as the same instance (`flows.test.ts`).

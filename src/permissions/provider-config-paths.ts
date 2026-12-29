@@ -398,14 +398,15 @@ export function confinedToolDenial(input: {
 }
 
 /**
- * Why a confined person's turn may not run a shell command, or undefined: the shell runs on the agent's
- * operating-system user and reaches every file that user reaches, so a person whose reads stay in the session
- * workspace (the confined predicate of `source/hold.ts`, checked by the caller) has no shell. Break-glass lifts it. One sentence in
- * Portuguese, with the reason and what to use instead.
+ * Why a confined person's turn may not run a shell command, or undefined: the shell is a permission like any other
+ * (`use:tool:Bash`), so a person whose reads stay in the session workspace (the confined predicate of `source/hold.ts`,
+ * checked by the caller) runs it only when the turn holds it; break-glass lifts it too. Each command still needs its
+ * executable. One sentence in Portuguese, with the reason and what to use instead.
  */
 export function confinedShellDenial(input: { can: CanCheck }): string | undefined {
   if (input.can("admin", "system", "*") || input.can("execute", "executable", "*")) return undefined;
-  return "Permissão negada: o turno de quem pediu não roda comandos de shell, porque o shell do agente alcança arquivos fora do workspace da sessão; use as ferramentas de arquivo: elas leem só no workspace da sessão e escrevem só no rascunho privado dela (no Codex, não escrevem).";
+  if (input.can("use", "tool", "Bash")) return undefined;
+  return "Permissão negada: o turno de quem pediu não roda comandos de shell sem a permissão de shell (use:tool:Bash), porque o shell do agente alcança arquivos fora do workspace da sessão; use as ferramentas de arquivo: elas leem só no workspace da sessão e escrevem só no rascunho privado dela (no Codex, não escrevem).";
 }
 
 export function contextCan(context: CapabilityContextLike | undefined): CanCheck {

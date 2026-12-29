@@ -24,6 +24,13 @@ Unknown identities, suspended users/orgs, and revoked memberships MUST fail clos
 Bootstrap is an explicit installation operation, not a login side effect. Its
 manifest MUST match the configured issuer/org, name user IDs/subjects/roles, and
 MUST NOT overwrite existing links, reactivate membership, or grant global operator.
+People are added after installation only by the operator command
+`scripts/add-single-tenant-member.ts` (a removed member can still be re-added through
+the settings API), which records one person in the manifest and applies these rules to
+that person alone. In this mode invite links, adding a
+member by a new email and sharing a page or meeting with an email that has no user
+MUST be refused (`invites_managed_by_operator`, `members_managed_by_operator`);
+outside it they are unchanged.
 
 Browser sessions MUST have high-entropy opaque tokens, stored only as hashes in a
 dedicated table, bounded expiry, and per-request active user/org/membership checks.

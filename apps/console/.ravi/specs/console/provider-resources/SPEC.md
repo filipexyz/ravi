@@ -44,9 +44,13 @@ diagnostics, matching, and audit.
 Proposed: this tree has no general provider resource table yet. What exists
 today is a provider resource id stored as text on watches and on webhook
 deliveries (`provider_resource_id` in `console_watches` and
-`provider_webhook_deliveries`, `src/server/db/schema.ts`), set by the watch
-service from the integration's own resource lookup
-(`src/server/console/watches.ts`). The identity below is the target model.
+`provider_webhook_deliveries`, `src/server/db/schema.ts`). Each writer sets it
+from its own source: on a watch, the watch service from the integration's
+resource lookup (`src/server/console/watches.ts`); on a GitHub webhook delivery,
+the repository id of the event, or its full name when the event has no id
+(`src/server/console/github-webhook.ts`); on a meeting bot delivery, the bot id
+(`src/server/console/meetings/store.ts`). The identity below is the target
+model.
 
 Every provider resource MUST have:
 

@@ -12,6 +12,8 @@ import {
   type TagRule,
 } from "./index.js";
 import { canonicalTagSlugsForAsset } from "../tags/helpers.js";
+import { dbCreateTagDefinition, dbUpsertTagBinding } from "../tags/tag-db.js";
+import { dbEnsureContactChatGrant } from "../permissions/contact-chat-grants.js";
 import { evaluateContactConditions } from "./conditions.js";
 
 let stateDir: string | null = null;
@@ -579,6 +581,104 @@ describe("tag-rules apply", () => {
     expect(outcomes[0]!.matched).toBe(true);
     expect(outcomes[0]!.applied[0]!.added).toEqual(["chat:engaged"]);
     expect(canonicalTagSlugsForAsset("chat", chat.id)).toContain("chat:engaged");
+  });
+
+  it("never adds to a chat a tag that scopes a shell chat grant (review of #1565, round 4)", () => {
+    const chat = dbUpsertChat({
+      channel: "whatsapp",
+      instanceId: "sde",
+      platformChatId: "chat-media@s.whatsapp.net",
+      chatType: "group",
+      title: "Media",
+      rawProvenance: { source: "test" },
+    });
+    dbCreateTagDefinition({
+      slug: "permission-media",
+      label: "Media",
+      kind: "system",
+      source: "permissions",
+      metadata: { permissions: { capabilities: ["use:tool:Bash", "execute:executable:ravi"] } },
+    });
+    dbEnsureContactChatGrant({
+      contactId: "contact-media",
+      profileSlug: "permission-media",
+      scopeType: "chat_tag",
+      scopeId: "media-rooms",
+    });
+    const rule: TagRule = {
+      id: "media-room",
+      scope: "chat",
+      enabled: true,
+      priority: 0,
+      conditions: [],
+      apply: [
+        { target: "chat", tag: "media-rooms", when: "matched" },
+        { target: "chat", tag: "chat:plain", when: "matched" },
+      ],
+      evaluation: { reactive: true, cron: null },
+    } as TagRule;
+    const outcomes = evaluateRulesForChat({
+      rules: [rule],
+      chatId: chat.id,
+      cause: { evaluation: "manual", triggerType: "test" },
+      apply: true,
+    });
+    expect(outcomes[0]!.skipped).toContainEqual({
+      reason: "authority-scope-tag-forbidden",
+      detail: { tag: "media-rooms", action: "add" },
+    });
+    expect(canonicalTagSlugsForAsset("chat", chat.id)).toEqual(["chat:plain"]);
+  });
+
+  it("never removes from a chat a tag that scopes a contact's chat grant (review of #1565, round 8 N1)", () => {
+    const chat = dbUpsertChat({
+      channel: "whatsapp",
+      instanceId: "sde",
+      platformChatId: "chat-media-rm@s.whatsapp.net",
+      chatType: "group",
+      title: "Media",
+      rawProvenance: { source: "test" },
+    });
+    dbCreateTagDefinition({
+      slug: "permission-media",
+      label: "Media",
+      kind: "system",
+      source: "permissions",
+      // No shell: the tag still scopes the contact's grant in that chat, which is the contact's authority.
+      metadata: { permissions: { capabilities: ["use:tool:WebFetch"] } },
+    });
+    dbCreateTagDefinition({ slug: "media-rooms", label: "Media rooms", kind: "user" });
+    dbCreateTagDefinition({ slug: "chat:plain", label: "Plain", kind: "user" });
+    dbEnsureContactChatGrant({
+      contactId: "contact-media",
+      profileSlug: "permission-media",
+      scopeType: "chat_tag",
+      scopeId: "media-rooms",
+    });
+    // Bound from the operator terminal (no turn), the way an owner sets it up.
+    dbUpsertTagBinding({ slug: "media-rooms", assetType: "chat", assetId: chat.id });
+    dbUpsertTagBinding({ slug: "chat:plain", assetType: "chat", assetId: chat.id });
+    const rule: TagRule = {
+      id: "media-room-off",
+      scope: "chat",
+      enabled: true,
+      priority: 0,
+      conditions: [],
+      apply: [{ target: "chat", removeTag: ["media-rooms", "chat:plain"], when: "matched" }],
+      evaluation: { reactive: true, cron: null },
+    } as TagRule;
+    const outcomes = evaluateRulesForChat({
+      rules: [rule],
+      chatId: chat.id,
+      cause: { evaluation: "manual", triggerType: "test" },
+      apply: true,
+    });
+    expect(outcomes[0]!.skipped).toContainEqual({
+      reason: "authority-scope-tag-forbidden",
+      detail: { tag: "media-rooms", action: "remove" },
+    });
+    // The ordinary tag goes, the scope tag stays.
+    expect(canonicalTagSlugsForAsset("chat", chat.id)).toEqual(["media-rooms"]);
   });
 
   it("tick iterates all contacts and applies matching rules", async () => {

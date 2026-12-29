@@ -185,6 +185,8 @@ function parseRecallBot(value: unknown): RecallBot {
 function recallErrorMessage(status: number, body: string) {
   if (status === 507) return "No cloud meeting bot is available right now. Try again in a few minutes.";
   if (status === 429) return "The meeting bot provider is rate limiting requests.";
+  if (status === 402)
+    return "The meeting bot provider account needs payment or credit (402). A Console admin must settle the provider billing.";
   if (status === 401 || status === 403) return "The meeting bot provider rejected the Console credentials.";
   if (status === 400) {
     try {
