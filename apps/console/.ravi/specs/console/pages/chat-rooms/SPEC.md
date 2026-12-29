@@ -137,8 +137,10 @@ The Worker side (routes, room Durable Object, panel) is `WORKER.md` in this fold
      characters, the whole request to 8 000; deleted messages never go) go
      to the site's `pageChat.raviAgent` as one Library agent request (24 h
      TTL) from the person. The request id is derived from the turn id, so a
-     retried step reuses the request it already made. No tool, widget or
-     confirmation runs in the Console.
+     retried step reuses the request it already made while the same agent
+     still takes requests on an active installation; otherwise the retry
+     closes the turn with the refusal. No tool, widget or confirmation runs
+     in the Console.
 22c. The turn checks the request about every 3 s for one minute and every
      10 s for four more. An answer replaces the reply's text and closes the
      turn complete. A failed, expired, cancelled or missing request writes a
