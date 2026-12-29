@@ -23,6 +23,12 @@ import {
   readCodexTurnDynamicTools,
 } from "./codex-provider.js";
 import { createRuntimeContext } from "./context-registry.js";
+import {
+  DYNAMIC_TOOL_MAX_TIMEOUT_MS,
+  DynamicToolTimeoutError,
+  dynamicToolTimeoutMs,
+  withDynamicToolTimeout,
+} from "./dynamic-tool-timeout.js";
 import { createRuntimeHostServices } from "./host-services.js";
 import { HOST_MCP_SERVER_NAMES } from "./host-mcp-server-names.js";
 import {
@@ -31,8 +37,10 @@ import {
   guardNativeToolCalls,
   RAVI_NATIVE_MCP_SERVER_NAME,
   RAVI_NATIVE_TOOL_NAMES,
+  raviNativeMcpRuntimeTimeoutMs,
 } from "./native-tools.js";
 import type {
+  RuntimeDynamicToolCallHandler,
   RuntimeDynamicToolCallRequest,
   RuntimeDynamicToolCallResult,
   RuntimeDynamicToolSpec,
@@ -94,13 +102,19 @@ describe("native tool calls", () => {
 });
 
 describe("Claude native tools server", () => {
-  async function connect(listTools: () => RuntimeDynamicToolSpec[], executed: string[] = []) {
+  async function connect(
+    listTools: () => RuntimeDynamicToolSpec[],
+    executed: string[] = [],
+    callTool?: RuntimeDynamicToolCallHandler,
+  ) {
     const config = createRaviNativeMcpServer({
       listTools,
-      callTool: async (request) => {
-        executed.push(request.toolName);
-        return { success: true, contentItems: [{ type: "inputText", text: `ran ${request.toolName}` }] };
-      },
+      callTool:
+        callTool ??
+        (async (request) => {
+          executed.push(request.toolName);
+          return { success: true, contentItems: [{ type: "inputText", text: `ran ${request.toolName}` }] };
+        }),
     });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await config.instance.connect(serverTransport);
@@ -126,6 +140,53 @@ describe("Claude native tools server", () => {
     const refused = await client.callTool({ name: "media_send", arguments: {} });
     expect(refused.isError).toBe(true);
     expect(executed).toEqual(["media_send"]);
+  });
+
+  it("gives Claude Code a server limit strictly above every host tool limit", async () => {
+    const { config } = await connect(() => []);
+    expect(config.timeout).toBe(raviNativeMcpRuntimeTimeoutMs());
+    expect(config.timeout).toBeGreaterThan(DYNAMIC_TOOL_MAX_TIMEOUT_MS);
+    for (const name of RAVI_NATIVE_TOOL_NAMES) expect(config.timeout).toBeGreaterThan(dynamicToolTimeoutMs(name));
+    expect(config.timeout).toBeGreaterThan(dynamicToolTimeoutMs("apps_run"));
+  });
+
+  it("answers a call the host timed out with a sentence that it may have run, not that it did not complete", async () => {
+    const immediate = {
+      set: (callback: () => void) => {
+        callback();
+        return 0;
+      },
+      clear: () => {},
+    };
+    const { client } = await connect(
+      () => [spec("apps_run")],
+      [],
+      () => withDynamicToolTimeout("apps_run", () => new Promise<never>(() => {}), immediate),
+    );
+    const result = await client.callTool({ name: "apps_run", arguments: {} });
+    expect(result.isError).toBe(true);
+    const text = (result.content as Array<{ type: string; text: string }>).map((part) => part.text).join("\n");
+    expect(text).toBe(
+      "apps_run took longer than 120 s inside Ravi. It was not cancelled and may have run: " +
+        "check its effect before calling it again.",
+    );
+    expect(text).not.toContain("not completed");
+  });
+
+  it("keeps the closed answer for any other error, without its message", async () => {
+    const { client } = await connect(
+      () => [spec("media_send")],
+      [],
+      async () => {
+        throw new Error("internal detail");
+      },
+    );
+    const result = await client.callTool({ name: "media_send", arguments: {} });
+    expect(result.isError).toBe(true);
+    const text = (result.content as Array<{ type: string; text: string }>).map((part) => part.text).join("\n");
+    expect(text).toBe("media_send failed inside Ravi, so it was not completed.");
+    expect(text).not.toContain("internal detail");
+    expect(new DynamicToolTimeoutError("media_send", 60_000)).toBeInstanceOf(Error);
   });
 
   it("is attached to a query only when the turn may use a native tool", () => {

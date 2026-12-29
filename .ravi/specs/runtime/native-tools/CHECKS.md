@@ -15,6 +15,7 @@ bun test src/runtime/codex-provider.test.ts src/runtime/claude-provider.test.ts 
 - `guardNativeToolCalls` MUST refuse a tool outside the current list, and MUST refuse a name it ran in an earlier turn once the list no longer has it.
 - The Claude `ravi` server MUST list the turn's tools, run a listed one and refuse one that left the list.
 - The `ravi` server MUST be attached to a query only when the turn lists a tool.
+- The `ravi` server's limit MUST be strictly above every host tool limit, `apps_run` included; a call the host timed out MUST answer that it may have run and must be checked before a retry, and any other error MUST keep the closed answer without its message (`native-tools.test.ts`, "gives Claude Code a server limit strictly above every host tool limit", "answers a call the host timed out…", "keeps the closed answer…").
 - Codex MUST open a thread with `dynamicTools: null` when the turn has no tool, and two lists with the same names MUST have the same signature.
 - Claude and Codex MUST declare `dynamicTools: { mode: "host", set: "native" }`.
 - A held contact turn without shell and with the right permissions MUST send a file (`media_send`) and publish a Page (`pages_ship`) through the native tool in Claude (the `ravi` server) and in Codex (the thread's list and the turn's handler); a tool it was not granted MUST be refused (`native-tools.test.ts`).

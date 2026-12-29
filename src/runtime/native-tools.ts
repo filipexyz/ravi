@@ -24,6 +24,7 @@ import {
 
 import { logger } from "../utils/logger.js";
 import { RAVI_NATIVE_MCP_SERVER_NAME } from "./host-mcp-server-names.js";
+import { DYNAMIC_TOOL_MAX_TIMEOUT_MS, DynamicToolTimeoutError } from "./dynamic-tool-timeout.js";
 import type {
   RuntimeDynamicToolCallHandler,
   RuntimeDynamicToolCallRequest,
@@ -38,8 +39,25 @@ export const RAVI_NATIVE_TOOL_NAMES: readonly string[] = Object.freeze(["media_s
 
 export { RAVI_NATIVE_MCP_SERVER_NAME };
 
-/** Claude Code's own per-call limit for the server: a little over the host's 60 s tool timeout. */
-export const RAVI_NATIVE_MCP_RUNTIME_TIMEOUT_MS = 90_000;
+/** How far Claude Code's per-call limit for the server stays above the largest host tool limit. */
+export const RAVI_NATIVE_MCP_TIMEOUT_MARGIN_MS = 30_000;
+
+/**
+ * Claude Code's own per-call limit for the server. It stays strictly above the
+ * largest host tool limit (`DYNAMIC_TOOL_MAX_TIMEOUT_MS`), so the host's own
+ * timeout answers first. The limits live in `dynamic-tool-timeout.ts`, which imports nothing of the runtime.
+ */
+export function raviNativeMcpRuntimeTimeoutMs(): number {
+  return DYNAMIC_TOOL_MAX_TIMEOUT_MS + RAVI_NATIVE_MCP_TIMEOUT_MARGIN_MS;
+}
+
+/** The answer to a call the host timed out: it was not cancelled, so it may have run. */
+export function nativeToolTimedOutText(toolName: string, timeoutMs: number): string {
+  return (
+    `${toolName} took longer than ${Math.round(timeoutMs / 1000)} s inside Ravi. ` +
+    "It was not cancelled and may have run: check its effect before calling it again."
+  );
+}
 
 const NATIVE_TOOL_NAME_SET = new Set(RAVI_NATIVE_TOOL_NAMES);
 
@@ -157,6 +175,16 @@ export function createRaviNativeMcpServer(options: {
       const result = await guarded({ toolName: request.params.name, arguments: request.params.arguments ?? {} });
       return nativeToolCallResult(result);
     } catch (error) {
+      if (error instanceof DynamicToolTimeoutError) {
+        log.warn("Native tool call timed out in the host; it may have run", {
+          toolName: request.params.name,
+          timeoutMs: error.timeoutMs,
+        });
+        return {
+          content: [{ type: "text", text: nativeToolTimedOutText(request.params.name, error.timeoutMs) }],
+          isError: true,
+        };
+      }
       log.error("Native tool call failed closed", {
         toolName: request.params.name,
         errorType: error instanceof Error ? error.name : typeof error,
@@ -173,6 +201,6 @@ export function createRaviNativeMcpServer(options: {
     type: "sdk",
     name: RAVI_NATIVE_MCP_SERVER_NAME,
     instance: server,
-    timeout: RAVI_NATIVE_MCP_RUNTIME_TIMEOUT_MS,
+    timeout: raviNativeMcpRuntimeTimeoutMs(),
   };
 }
