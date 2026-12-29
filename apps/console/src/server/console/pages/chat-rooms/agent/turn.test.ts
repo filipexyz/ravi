@@ -368,6 +368,22 @@ describe("Page chat turn answered by the installation's Ravi", () => {
     expect(projected).toEqual([t.turn.roomId]);
   });
 
+  test("a late answer that comes back empty is posted as an ellipsis, and a late failure reads like the quick one", async () => {
+    const empty = await setup();
+    capture(empty);
+    await askRaviForTurn(empty.turn.id, empty.deps);
+    empty.requests.set("req-r", { status: "answered", reply: "   ", failureReason: null });
+    expect(await postRaviFollowUp(empty.turn.id, "req-r", empty.deps)).toEqual({ done: true });
+    expect((await empty.store.listMessages(empty.turn.roomId, { limit: 10 })).at(-1)?.body).toBe("…");
+
+    const failed = await setup();
+    capture(failed);
+    await askRaviForTurn(failed.turn.id, failed.deps);
+    failed.requests.set("req-r", { status: "failed", reply: null, failureReason: "sem credencial" });
+    await postRaviFollowUp(failed.turn.id, "req-r", failed.deps);
+    expect((await failed.store.listMessages(failed.turn.roomId, { limit: 10 })).at(-1)?.body).toBe("O agente da organização não conseguiu responder (sem credencial).");
+  });
+
   test("metering names the agent the request went to when the site changed agent before the first ask", async () => {
     const t = await setup();
     const sent = capture(t);

@@ -454,8 +454,8 @@ export async function postRaviFollowUp(turnId: string, requestId: string, deps: 
   const context = await loadTurnContext(turnId, deps);
   const body =
     request.status === "answered"
-      ? (request.reply ?? "").trim()
-      : `O Ravi da organização não conseguiu responder (${request.status === "failed" ? (request.failureReason ?? "falhou") : "o prazo acabou"}).`;
+      ? (request.reply ?? "").trim() || "…"
+      : `O agente da organização não conseguiu responder (${request.status === "failed" ? (request.failureReason ?? "falhou") : "o prazo acabou"}).`;
   const { message } = await store.insertMessage({
     room: context.room,
     authorType: "agent",

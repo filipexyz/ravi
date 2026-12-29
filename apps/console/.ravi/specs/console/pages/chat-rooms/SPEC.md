@@ -154,9 +154,11 @@ The Worker side (routes, room Durable Object, panel) is `WORKER.md` in this fold
 22c. The turn checks the request about every 3 s for one minute and every
      10 s for four more. An answer replaces the reply's text and closes the
      turn complete. A failed, expired, cancelled or missing request writes a
-     Portuguese sentence into the reply and closes the turn failed; for a
-     failed request the reason inside it is the text the daemon recorded,
-     which is not guaranteed to be Portuguese. Still
+     Portuguese sentence into the reply and closes the turn failed ("O agente
+     da organização não conseguiu responder (…)", the same words when the
+     follow-up posts a late failure); for a failed request the reason inside
+     it is the text the daemon recorded, which is not guaranteed to be
+     Portuguese. An empty answer, quick or late, shows "…". Still
      open after the last check: the follow-up workflow of rule 22 is started
      first, then the reply says the answer will come and the turn closes
      complete (it no longer holds the room); the follow-up posts the late
