@@ -84,7 +84,8 @@
       (not released) and the answer comes before the budget;
     - P22: a browser session without a lineage reads as signed out;
     - P23: after a renewal that presented the token and got no answer, no one presents it
-      again during the takeover grace;
+      again during the takeover grace, with the same budget as the first call (the claim
+      id is kept); after the grace, the same budget presents it;
     - P24: a database wait inside the confirmation counts against the budget (`expired` in
       time, no IdP call);
     - P25: a CLI refresh whose rotation cannot commit before its deadline answers 503 and
@@ -96,6 +97,15 @@
       while its lineage is confirmed.
     - P29: a Pages session revoked while its lineage is confirmed is refused for the Page
       Chat (the session is read again after the confirmation).
+    - P30: a person's CLI refresh whose first lookup waits past the deadline answers 503
+      in time; the refresh token is not rotated and still works;
+    - P31: a CLI exchange whose approval lookup waits past the deadline answers 503 in
+      time; the approval is not consumed and still exchanges;
+    - P32: a CLI refresh whose due renewal gets no IdP answer answers 503 and writes
+      nothing (hash, lineage version and V unchanged); with an answer, it rotates and the
+      access token ends by the new V;
+    - P33: a refused CLI refresh (unknown token) answers 401 by the deadline while its
+      audit write is held.
   - `src/lib/auth/oidc.test.ts`: a token request through the real openid-client is
     aborted by the renewal's signal (through `customFetch`), well before its own 10 s
     timeout.

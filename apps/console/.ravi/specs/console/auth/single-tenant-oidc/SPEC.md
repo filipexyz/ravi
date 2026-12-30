@@ -106,12 +106,31 @@ request":
   callers wait for that renewal and never present the refresh token again. A
   revocation written during the IdP call wins. A renewal that presented the token
   and got no answer ends its claim instead of releasing it, so the grace still
-  applies. A CLI exchange or refresh has 25 seconds in all, below the CLI's
-  30-second client deadline: at most 22 on the lineage (renewing, waiting, and
-  the database waits in between), then the session is issued or rotated in one
-  transaction that commits only before the deadline less one second. Past it the
-  CLI gets 503 and its refresh token or device approval is unchanged; only a
-  commit already started can finish late.
+  applies. A person's CLI exchange or refresh has one deadline, 25 seconds from
+  the request's entry, below the CLI's 30-second client deadline. It bounds every
+  wait of the request: the first lookups of the token or device approval, the
+  lineage (at most 22 seconds: renewing, waiting, and the database waits in
+  between), the commit, and the conflict and refusal paths. The session is issued
+  or rotated in one transaction that commits only before the deadline less one
+  second. A read or a transaction past the deadline gives the CLI 503 and its
+  refresh token or device approval is unchanged. A refusal already decided (an
+  invalid or reused token, a revoked lineage) answers 401 or 409 at the deadline
+  at the latest; its audit row or revocation is left to finish;
+- a CLI credential carries the deadline, so a CLI exchange or refresh issues or
+  rotates only on an IdP answer: when a renewal is due (within 90 seconds of V or
+  past it) and no answer was recorded, by this request or another one, it answers
+  503 and writes nothing for the CLI session (the lineage keeps its version,
+  token and V; at most its renewal claim changes). A recorded answer and the rotation are
+  separate commits; a rotation that then fails leaves the new V stored and the
+  refresh token valid, and the next refresh uses that V.
+
+Limit of the CLI deadline: a commit that started before the deadline may still
+be running when the deadline passes. The CLI then gets 503 with a message that
+the renewal may have happened. If the rotation committed, the refresh token the
+CLI keeps is the previous one: a retry within 2 minutes gets 409 `AUTH_PENDING`,
+a later one is treated as reuse and revokes the session (401 `AUTH_EXPIRED`); in
+both cases the person runs `ravi login` again. The deadline covers a person's
+session; an installation credential's refresh keeps its own path and has none.
 
 In OIDC mode every person's credential carries a lineage. A CLI device
 approval, a CLI session, a Pages claim code or a person's Pages session without
