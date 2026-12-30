@@ -558,4 +558,19 @@ describeDb("OIDC login lineage: every credential of a sign-in ends within 300 s 
     expect(refreshCalls).toEqual([]);
     expect((await lineageRow(lineageId)).renewalClaimId).toBeNull();
   });
+
+  test("P19: a sealed refresh token that no longer opens (the auth secret changed) ends the sign-in as a refusal, not a server error", async () => {
+    const token = await signIn(member);
+    const lineageId = await lineageOf(token);
+    await setDeadline(lineageId, 30);
+    await db.update(schema.oidcLoginLineages).set({ refreshTokenSealed: "v1.AAAA.BBBB.CCCC" })
+      .where(eq(schema.oidcLoginLineages.id, lineageId));
+    useRefresher(() => ({ kind: "confirmed", refreshToken: `${IDP_REFRESH}-never`, subject: member.subject }));
+    expect(await readOidcBrowserSession(token, config())).toBeNull();
+    expect(refreshCalls).toEqual([]);
+    const row = await lineageRow(lineageId);
+    expect(row.revokedAt).not.toBeNull();
+    expect(row.revokedReason).toBe("sealed_token_unreadable");
+    expect(row.renewalClaimId).toBeNull();
+  });
 });

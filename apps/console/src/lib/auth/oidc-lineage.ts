@@ -155,8 +155,21 @@ export async function confirmLoginLineage(lineageId: string, config: OidcConfig,
     await release();
     return storedDeadline(lineageId);
   }
+  let refreshToken: string;
+  try {
+    refreshToken = openLineageRefreshToken(row.refreshTokenSealed, lineageId, config);
+  } catch {
+    // The sealed token no longer opens (the auth secret changed): it can never be presented, so the sign-in ends here,
+    // and the caller sees a refusal (signed out), not a server error.
+    const unreadableAt = new Date();
+    const [revoked] = await db.update(schema.oidcLoginLineages).set({ revokedAt: unreadableAt, updatedAt: unreadableAt,
+      renewalClaimId: null, renewalClaimedUntil: null, revokedReason: "sealed_token_unreadable" })
+      .where(mine).returning({ id: schema.oidcLoginLineages.id });
+    if (revoked) throw new OidcLineageRefusedError("revoked");
+    return storedDeadline(lineageId);
+  }
   const sentAt = new Date();
-  const result = await refresh(openLineageRefreshToken(row.refreshTokenSealed, lineageId, config));
+  const result = await refresh(refreshToken);
   const at = new Date();
   if (result.kind === "confirmed" && (!result.subject || result.subject === row.subject)) {
     const verifiedUntil = lineageDeadline(sentAt);

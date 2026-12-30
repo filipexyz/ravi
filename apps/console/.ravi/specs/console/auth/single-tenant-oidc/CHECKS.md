@@ -73,6 +73,8 @@
     - P18: a caller with a budget (CLI exchange and refresh, 25 s) stops waiting for a
       stalled renewer at the budget and answers the stored deadline, or expired after it;
       a budget too short for a whole renewal claims nothing.
+    - P19: a sealed refresh token that no longer opens (auth secret changed) revokes the
+      lineage and reads as signed out, with no IdP call.
   - `src/lib/auth/oidc.test.ts`: the manifest gains a person once, never by email, and
     never rewrites an existing subject's email or role, and a subject with whitespace at
     either end is refused instead of trimmed.
