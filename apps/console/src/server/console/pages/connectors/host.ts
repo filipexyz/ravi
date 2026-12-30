@@ -1299,8 +1299,9 @@ function roomAccess(deps: PagesConnectorHostDeps, initial: PagesConnectorSite,
         current.id !== scope.pagesSessionId || current.userId !== scope.userId ||
         current.siteId !== site.id || current.organizationId !== site.organizationId ||
         current.projectId !== site.projectId || current.issuedForHost !== signedIn.issuedForHost) return null;
-    // The stored session counts only while its OIDC sign-in lineage does, and no decision lasts past that deadline.
-    const lineageCutoff = await pagesSessionLineageCutoff(current);
+    // The stored session counts only while its OIDC sign-in lineage does, and no decision lasts past that deadline. The
+    // check never waits for the IdP (its lease is seconds); a renewal near the deadline runs in the background.
+    const lineageCutoff = await pagesSessionLineageCutoff(current, { renew: "background" });
     if (lineageCutoff === null) return null;
     return { ...scope, releaseId, requestedByUserId: owner,
       expiresAt: Math.min(until, current.expiresAt.getTime(), lineageCutoff) };

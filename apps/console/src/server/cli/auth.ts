@@ -285,6 +285,9 @@ export async function refreshCliAuth(input: {
   const lineageDeadline = row.cliSession.lineageId
     ? await confirmCliLineage(row.cliSession.lineageId, input.requestId, "cli.auth.refresh.denied", row.user.id, row.cliSession.id)
     : null;
+  // The rotation is stamped after the lineage check (which may wait for the IdP): a concurrent refresh of the same
+  // token is then compared with a time no older than its own.
+  const rotatedAt = new Date();
 
   const secret = getCliAccessTokenSecret();
   if (!secret) {
@@ -298,7 +301,7 @@ export async function refreshCliAuth(input: {
     organizationId: row.organization.id,
     userId: row.user.id,
     scopes: row.cliSession.scopesJson,
-    now,
+    now: rotatedAt,
     notAfter: lineageDeadline,
   });
 
@@ -309,8 +312,8 @@ export async function refreshCliAuth(input: {
       previousRefreshTokenHash: row.cliSession.refreshTokenHash,
       accessTokenJti: refresh.accessTokenJti,
       expiresAt: refresh.refreshTokenExpiresAt,
-      lastUsedAt: now,
-      updatedAt: now,
+      lastUsedAt: rotatedAt,
+      updatedAt: rotatedAt,
     })
     .where(
       and(
@@ -327,7 +330,7 @@ export async function refreshCliAuth(input: {
       latest?.cliSession.id === row.cliSession.id &&
       latest.cliSession.status === "active" &&
       latest.cliSession.previousRefreshTokenHash === refreshTokenHash &&
-      isRefreshReuseRace(latest.cliSession.updatedAt, now)
+      isRefreshReuseRace(latest.cliSession.updatedAt, new Date())
     ) {
       await auditCliEvent({
         records: await recordsFromJoined(latest),

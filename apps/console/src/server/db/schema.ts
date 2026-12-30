@@ -1150,6 +1150,7 @@ export const oidcLoginLineages = pgTable(
     version: integer("version").default(0).notNull(),
     revokedAt: timestamp("revoked_at", { withTimezone: true }),
     revokedReason: text("revoked_reason"),
+    renewalClaimId: uuid("renewal_claim_id"),
     renewalClaimedUntil: timestamp("renewal_claimed_until", { withTimezone: true }),
     ...lifecycleColumns(),
   },

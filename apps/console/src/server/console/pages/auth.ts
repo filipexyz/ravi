@@ -853,25 +853,38 @@ async function activePagesSessionForSite({
  * A Pages credential of an OIDC sign-in is accepted only while its login lineage is (`oidc-lineage.ts`). In OIDC mode a
  * person's credential without a lineage is refused: no session predating the lineage keeps working. Returns the last
  * instant (epoch ms) the credential may be accepted at, `Infinity` when no lineage applies (a capture session, or a mode
- * without OIDC), or null when it is refused.
+ * without OIDC), or null when it is refused. `renew: "background"` never waits for the IdP: it reads the stored deadline
+ * and, inside the refresh window, starts the renewal without awaiting it (a Salas room check must answer within its lease).
  */
-async function pagesLineageCutoff(input: { lineageId?: string | null; personBound: boolean }): Promise<number | null> {
+async function pagesLineageCutoff(input: { lineageId?: string | null; personBound: boolean; renew?: "await" | "background" }):
+  Promise<number | null> {
   const { getOidcConfig, oidcModeEnabled } = await import("@/lib/auth/oidc-config");
   if (!input.lineageId) return input.personBound && oidcModeEnabled() ? null : Number.POSITIVE_INFINITY;
-  const { confirmLoginLineage, OidcLineageRefusedError } = await import("@/lib/auth/oidc-lineage");
+  const lineage = await import("@/lib/auth/oidc-lineage");
   try {
-    return (await confirmLoginLineage(input.lineageId, getOidcConfig())).getTime();
+    if (input.renew !== "background") return (await lineage.confirmLoginLineage(input.lineageId, getOidcConfig())).getTime();
+    const deadline = await lineage.readUsableLineageDeadline(input.lineageId);
+    if (deadline.getTime() - Date.now() < lineage.LINEAGE_REFRESH_WINDOW_SECONDS * 1000) {
+      const lineageId = input.lineageId;
+      void lineage.confirmLoginLineage(lineageId, getOidcConfig()).catch(() => undefined);
+    }
+    return deadline.getTime();
   } catch (error) {
-    if (error instanceof OidcLineageRefusedError) return null;
+    if (error instanceof lineage.OidcLineageRefusedError) return null;
     throw error;
   }
 }
 
-/** `pagesLineageCutoff` for a stored Pages session: every use of it (route, Salas, Page Chat turn) asks this. */
+/**
+ * `pagesLineageCutoff` for a stored Pages session: every use of it (route, Salas, Page Chat turn) asks this. A Salas room
+ * check passes `renew: "background"`, so a slow IdP never outlasts its lease; the next check reads the renewed deadline.
+ */
 export function pagesSessionLineageCutoff(
   session: Pick<PagesSessionRecord, "lineageId" | "issuedFromClaimCodeId" | "metadataJson">,
+  options: { renew?: "await" | "background" } = {},
 ) {
-  return pagesLineageCutoff({ lineageId: session.lineageId, personBound: pagesSessionActorKind(session) === "human_viewer" });
+  return pagesLineageCutoff({ lineageId: session.lineageId, personBound: pagesSessionActorKind(session) === "human_viewer",
+    renew: options.renew });
 }
 
 export async function findPagesSessionByToken({

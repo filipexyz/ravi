@@ -87,16 +87,20 @@ request":
 - the browser session, the CLI session and the Pages session read the lineage
   on every use, and a revoked or past-V lineage is refused. A Pages session is
   read on every use the Console decides: a private route, each Salas room
-  check (the decision it returns also ends at V), and each operation of a Page
-  Chat turn;
+  check (the decision it returns also ends at V; the check never waits for the
+  IdP and, inside the refresh window, renews in the background), and each
+  operation of a Page Chat turn;
 - the CLI access token is a JWT checked against the CLI session on each request;
   its `exp` is never later than V, and the request also reads the lineage;
 - a use or renewal within 90 seconds of V refreshes at the IdP first, one
   renewer per lineage; a later successful confirmation legitimately moves V.
-  The renewer claims the lineage and calls the IdP with no row lock and no
-  database connection held, and the call times out after 10 seconds (treated
-  as unreachable); other callers wait for that renewal and never present the
-  refresh token again.
+  The renewer claims the lineage (a claim id, valid 30 seconds on the database
+  clock) and calls the IdP with no row lock and no database connection held;
+  each IdP call (discovery, token request) times out after 10 seconds (treated
+  as unreachable), and the token is presented only while the claim outlasts
+  both. Only the claim holder writes the outcome (new deadline, revocation on
+  refusal); other callers wait for that renewal and never present the refresh
+  token again. A revocation written during the IdP call wins.
 
 In OIDC mode every person's credential carries a lineage. A CLI device
 approval, a CLI session, a Pages claim code or a person's Pages session without

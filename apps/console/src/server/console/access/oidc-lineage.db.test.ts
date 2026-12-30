@@ -485,4 +485,50 @@ describeDb("OIDC login lineage: every credential of a sign-in ends within 300 s 
     expect(await verifyPagesSessionForSite({ host: open.host, requestId: "req-lineage-none-use", sessionToken: issued.sessionToken, site })).toBeNull();
     expect(await defaultSessionActive(issued.sessionId)).toBe(false);
   });
+
+  test("P15: a revocation committed while the IdP is unreachable wins; the old deadline is not returned", async () => {
+    const lineageId = await lineageOf(await signIn(member));
+    await setDeadline(lineageId, 30);
+    useRefresher(async () => {
+      await db.update(schema.oidcLoginLineages).set({ revokedAt: new Date(), revokedReason: "member_removed" })
+        .where(eq(schema.oidcLoginLineages.id, lineageId));
+      return { kind: "unreachable" };
+    });
+    await expect(confirmLoginLineage(lineageId, config())).rejects.toBeInstanceOf(OidcLineageRefusedError);
+  });
+
+  test("P16: a renewer whose claim lapsed and was taken does not write its outcome; an IdP refusal it sees revokes nothing", async () => {
+    const lineageId = await lineageOf(await signIn(member));
+    await setDeadline(lineageId, 30);
+    useRefresher(async () => {
+      // Another caller took the claim after this one lapsed (moved on the database clock).
+      await db.update(schema.oidcLoginLineages).set({ renewalClaimId: randomUUID() })
+        .where(eq(schema.oidcLoginLineages.id, lineageId));
+      return { kind: "refused", reason: "invalid_grant" };
+    });
+    const deadline = await confirmLoginLineage(lineageId, config());
+    const row = await lineageRow(lineageId);
+    expect(row.revokedAt).toBeNull();
+    expect(deadline.getTime()).toBe(row.verifiedUntil.getTime());
+  });
+
+  test("P17: a Salas room check never waits for the IdP; inside the refresh window it answers the stored deadline and renews in the background", async () => {
+    const { lineageId, host, code } = await pagesClaimFor(member, "room");
+    const issued = await consumePagesClaimCode({ code, host, requestId: "req-lineage-room-consume" });
+    if (!issued) throw new Error("the claim code issued no session");
+    const session = await storedPagesSession(issued.sessionId);
+    const stored = { ...session, metadataJson: session.metadataJson as Record<string, unknown> };
+    await setDeadline(lineageId, 30);
+    const before = (await lineageRow(lineageId)).verifiedUntil.getTime();
+    let release!: () => void;
+    const idpAnswers = new Promise<void>((resolve) => { release = resolve; });
+    useRefresher(async () => { await idpAnswers; return { kind: "confirmed", refreshToken: `${IDP_REFRESH}-room`, subject: member.subject }; });
+    const startedAt = Date.now();
+    expect(await pagesSessionLineageCutoff(stored, { renew: "background" })).toBe(before);
+    expect(Date.now() - startedAt).toBeLessThan(2000);
+    release();
+    for (let i = 0; i < 50 && (await lineageRow(lineageId)).verifiedUntil.getTime() === before; i += 1) await Bun.sleep(100);
+    expect((await lineageRow(lineageId)).verifiedUntil.getTime()).toBeGreaterThan(before);
+    expect(refreshCalls.length).toBe(1);
+  });
 });
