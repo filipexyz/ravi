@@ -27,7 +27,13 @@ import {
 } from "../src/update-snapshot.js";
 import { check } from "../src/distribution/artifact.js";
 import { choose, currentId, ReleaseStore } from "../src/distribution/releases.js";
-import { firstHopRefusal, hostEligibilityProbe, pm2DaemonAlive } from "../src/distribution/first-hop-eligibility.js";
+import {
+  firstHopRefusal,
+  hostEligibilityProbe,
+  pm2DaemonAlive,
+  stateEnvFileSets,
+} from "../src/distribution/first-hop-eligibility.js";
+import { readHopSandbox, recordHopSandbox, recoverySandboxRefusal } from "../src/distribution/legacy-sandbox.js";
 import { anchorGate, anchorPolicyFor } from "../src/distribution/anchor-notice.js";
 import {
   bNotConfirmed,
@@ -227,6 +233,19 @@ if (import.meta.main) {
     }
     if (tx && legacyTx) {
       const store = offline;
+      // B1 (30/12): a return starts the legacy daemon again from THIS shell. It must have the IS_SANDBOX the hop
+      // checked, or a root Ravi comes back without it; refused before any read of PM2, lock or write.
+      const sandbox = recoverySandboxRefusal({
+        uid: process.getuid?.() ?? -1,
+        to: tx.pair.to,
+        record: readHopSandbox(stateDir),
+        stateEnvSets: stateEnvFileSets(stateDir, "IS_SANDBOX"),
+        env: process.env,
+      });
+      if (sandbox) {
+        console.error(sandbox);
+        process.exit(1);
+      }
       // First hop from a legacy global install: A predates protocol v3 and cannot recover
       // itself. This bootstrap (R) runs the recovery in-process, under the update lock, and is
       // idempotent: it acts only on the retained transaction and the processes it proves.
@@ -396,7 +415,14 @@ if (import.meta.main) {
             // no-cause: a directory the user cannot write is reported by the refusal itself.
             writable = false;
           }
-          return { resolved: found.resolved, writable };
+          let dir: { uid: number; openToOthers: boolean } | null = null;
+          try {
+            const info = statSync(dirname(found.link));
+            dir = { uid: info.uid, openToOthers: Boolean(info.mode & 0o022) };
+          } catch {
+            // no-cause: an unreadable directory is refused for root by the eligibility itself.
+          }
+          return { resolved: found.resolved, writable, dir };
         },
         accountHome,
       ),
@@ -465,6 +491,8 @@ if (import.meta.main) {
       const link = legacyPathLink();
       // Recorded now; the supervisor moves it once B is active, before the journal closes.
       if (link && !active) recordLegacyPath(stateDir, link);
+      // B1: the IS_SANDBOX this hop checked, bound to its target, for a later recovery run by another process.
+      if (!active) recordHopSandbox(stateDir, pin.sha256, process.env);
       if (!active) {
         // The hop stops A, copies its databases and starts B; meanwhile PM2's saved list has no Ravi.
         console.error(

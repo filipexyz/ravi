@@ -37,9 +37,14 @@ account's own home in the password database (the same account lookup by UID as t
 diverging RAVI_STATE_DIR in which every entry belongs to this account (lstat of the whole tree, links not followed:
 no mixed owners), the running daemon's `IS_SANDBOX` equal to the one the new daemon will get (it is what lets
 Claude Code run as root; the new daemon gets it from `~/.ravi/.env` when the file sets it, else from the shell that
-runs the hop, so the hop compares that shell with `/proc/<pid>/environ` of the running `ravi`), and a legacy version whose cleanup rules were read: the range 3.261113.3 to 3.261213.13, as listed by the generated inventory
-(`src/distribution/legacy-cleanup-inventory.json`, `scripts/legacy-cleanup-inventory.ts`). Older than 3.261113.3 is refused and pointed to
-the 3.261113.3 waypoint (the first release with the schema fence).
+runs the hop, so the hop compares that shell with `/proc/<pid>/environ` of the running `ravi`; the value is recorded in
+`distribution/legacy-sandbox.json`, bound to the hop's target, and `--recover` compares its own shell with it before any
+read of PM2, lock or write, because a return starts A again from that shell: `legacy-sandbox.test.ts`), as root no entry
+of the state and not the folder of the `ravi` link writable by the group or others, and a legacy version whose cleanup rules were read: the range 3.261116.4 to 3.261213.13, as listed by the generated inventory
+(`src/distribution/legacy-cleanup-inventory.json`, `scripts/legacy-cleanup-inventory.ts`). Older than 3.261116.4 is refused and pointed to
+3.261116.4, the first release whose source has the thread schema fence (`thread_schema_fence`). 3.261113.3 (the
+fence-adoption waypoint, `state_schema_versions`) and the five releases after it predate the thread fence and were
+never rehearsed; no known client runs them (30/12), so they are refused rather than proven.
 Anything else is refused in Portuguese, saying what to do, before the catalog is read and before any
 download, staging, stop or write. The only processes R starts before such a refusal are READ probes,
 listed here: the account lookup by UID that finds the trust anchor's home (`getent passwd <uid>` on Linux,
@@ -205,7 +210,7 @@ also from the installed bundle's source map):
 
 | Legacy version | Deletes |
 |---|---|
-| 3.261113.3 to 3.261119.17 (class `bun-lock-only`, 58 tags) | no snapshot mechanism (`src/update-snapshot.ts` absent); only `~/.bun/install/global/bun.lock` |
+| 3.261116.4 to 3.261119.17 (class `bun-lock-only`, 52 tags) | no snapshot mechanism (`src/update-snapshot.ts` absent); only `~/.bun/install/global/bun.lock` |
 | 3.261119.18 to 3.261213.13 (class `snapshot-prune`, 451 tags, 3.261213.12 included) | on each snapshot: `updates/snapshots/<id>` matching `^\d{8}T\d{6}Z-[0-9a-f]{6}$` (except the kept one), and `.ravi-update-candidate-*` / `.ravi-update-restore-*` next to the stores; its own `runtime-processes/<name>.json` |
 
 The classes are not assumed: `scripts/legacy-cleanup-inventory.ts` reads every tag in the range and writes
@@ -213,7 +218,8 @@ The classes are not assumed: `scripts/legacy-cleanup-inventory.ts` reads every t
 updater files (`src/update*.ts`, `src/cli/commands/update.ts`, tests excluded) must name `bun.lock`. For a tag with it,
 the three pruning literals (`SNAPSHOT_ID_PATTERN`, `CANDIDATE_PREFIX`, `STAGED_PREFIX`) must be exactly the ones above.
 No updater file in any of them names `distribution`. A tag that fits neither class fails the script, and the first hop
-accepts only the versions the file lists (`--check` rereads the tags and fails on any difference). The script reads
+accepts only the versions the file lists (`--check` rereads the tags and fails on any difference; CI runs it in the
+"Ratchet, build, runtime checks" job, with full history and the v3 tags fetched). The script reads
 code; it does not run any legacy release. 3.261213.12 has a tag but no npm package (it was unpublished). Between the v3.261213.12 and v3.261213.13 tags `src/update-snapshot.ts` is
 identical and no table or index changes (read for PR #1606).
 

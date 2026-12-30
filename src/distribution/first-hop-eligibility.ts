@@ -43,11 +43,16 @@ export type EligibilityProbe = {
    * B5: the `ravi` this user's PATH finds: where it resolves (null when it is not a symlink into a global
    * `ravi.bot` package: a regular wrapper, another program, nothing) and whether its directory is writable.
    */
-  pathLink: () => { resolved: string | null; writable: boolean } | null;
+  pathLink: () => {
+    resolved: string | null;
+    writable: boolean;
+    /** The owner of the link's directory, and whether its group or others can write it (null when unreadable). */
+    dir?: { uid: number; openToOthers: boolean } | null;
+  } | null;
   /** B15: whether this user's PM2 daemon is alive (read from its pid file; nothing is spawned). */
   pm2Alive: () => boolean;
-  /** The first path under `dir` (itself included) not owned by `uid`, links not followed; null when all are. */
-  foreignOwned: (dir: string, uid: number) => string | null;
+  /** The first entry under `dir` (itself included) of another owner, unreadable, or (root) writable by others; null when none. */
+  foreignOwned: (dir: string, uid: number) => StateEntryProblem | null;
   /** Whether `<state>/.env` sets `name` (the daemon loads it over what it inherited). */
   stateEnvSets: (name: string) => boolean;
   /** The environment the process `pid` was started with (/proc/<pid>/environ); null when unreadable. */
@@ -70,20 +75,7 @@ export function hostEligibilityProbe(
     home: homedir(),
     accountHome,
     foreignOwned,
-    stateEnvSets: (name) => {
-      try {
-        const text = readFileSync(join(stateDir, ".env"), "utf8");
-        return text.split("\n").some((line) => {
-          const trimmed = line.trim();
-          return (
-            !trimmed.startsWith("#") && trimmed.slice(0, trimmed.indexOf("=")).trim() === name && trimmed.includes("=")
-          );
-        });
-      } catch {
-        // no-cause: no .env (or an unreadable one) sets nothing; the shell's value is then compared.
-        return false;
-      }
-    },
+    stateEnvSets: (name) => stateEnvFileSets(stateDir, name),
     launchEnv: (pid) => {
       try {
         const env: Record<string, string> = {};
@@ -127,28 +119,57 @@ export function hostEligibilityProbe(
   };
 }
 
-/** Reads only: lstat of every entry (no link followed), stopping at the first one another account owns. */
-export function foreignOwned(dir: string, uid: number): string | null {
+export type StateEntryProblem = { path: string; reason: "owner" | "writable" | "unreadable" };
+
+type TreeReader = {
+  lstat: (path: string) => { uid: number; mode: number; isDirectory(): boolean; isSymbolicLink(): boolean };
+  readdir: (path: string) => string[];
+};
+const hostTree: TreeReader = { lstat: (path) => lstatSync(path), readdir: (path) => readdirSync(path) };
+
+/**
+ * Reads only: lstat of every entry of `dir` (itself included, no link followed), stopping at the first one another
+ * account owns, one that cannot be read or listed, or, for root, one that is not a link and that the group or others
+ * can write (another local user could swap what the hop copies or restores there).
+ */
+export function foreignOwned(dir: string, uid: number, fs: TreeReader = hostTree): StateEntryProblem | null {
   const pending = [dir];
   while (pending.length) {
     const path = pending.pop()!;
-    let info: ReturnType<typeof lstatSync>;
+    let info: ReturnType<TreeReader["lstat"]>;
     try {
-      info = lstatSync(path);
+      info = fs.lstat(path);
     } catch {
       // no-cause: an entry that vanished or cannot be read is reported as not provably this account's.
-      return path;
+      return { path, reason: "unreadable" };
     }
-    if (info.uid !== uid) return path;
+    if (info.uid !== uid) return { path, reason: "owner" };
+    if (uid === 0 && !info.isSymbolicLink() && info.mode & 0o022) return { path, reason: "writable" };
     if (!info.isDirectory()) continue;
     try {
-      for (const name of readdirSync(path)) pending.push(join(path, name));
+      for (const name of fs.readdir(path)) pending.push(join(path, name));
     } catch {
       // no-cause: a directory this account cannot list is not provably its own.
-      return path;
+      return { path, reason: "unreadable" };
     }
   }
   return null;
+}
+
+/** Whether `<state>/.env` sets `name`: a `name=` line, not commented (the daemon loads the file over what it inherited). */
+export function stateEnvFileSets(stateDir: string, name: string): boolean {
+  try {
+    const text = readFileSync(join(stateDir, ".env"), "utf8");
+    return text.split("\n").some((line) => {
+      const trimmed = line.trim();
+      return (
+        !trimmed.startsWith("#") && trimmed.includes("=") && trimmed.slice(0, trimmed.indexOf("=")).trim() === name
+      );
+    });
+  } catch {
+    // no-cause: no .env (or an unreadable one) sets nothing; the shell's value is then compared.
+    return false;
+  }
 }
 
 type Pm2DaemonProbe = {
@@ -222,8 +243,14 @@ export function firstHopRefusal(p: EligibilityProbe): string | null {
   const foreign = p.foreignOwned(defaultState, p.uid);
   if (foreign)
     return no(
-      `${foreign} não pertence ao usuário que está migrando (uid ${p.uid}), ou não consegui lê-lo`,
-      `deixe tudo em ${defaultState} com o mesmo dono do Ravi e rode de novo, ou ${CALL}`,
+      foreign.reason === "owner"
+        ? `${foreign.path} não pertence ao usuário que está migrando (uid ${p.uid})`
+        : foreign.reason === "writable"
+          ? `${foreign.path} pode ser alterado por outros usuários (escrita para o grupo ou para todos)`
+          : `não consegui ler ${foreign.path}`,
+      foreign.reason === "writable"
+        ? `tire a escrita do grupo e de outros (chmod go-w) em ${foreign.path} e rode de novo, ou ${CALL}`
+        : `deixe tudo em ${defaultState} com o mesmo dono do Ravi e rode de novo, ou ${CALL}`,
     );
   // B15: PM2 is read (one `pm2 jlist`) only when its daemon is alive; without it there is no Ravi to migrate.
   if (!p.pm2Alive()) return no("o PM2 deste usuário não está no ar, então não há um Ravi rodando para migrar");
@@ -280,5 +307,12 @@ export function firstHopRefusal(p: EligibilityProbe): string | null {
   if (link.resolved !== p.resolveReal(join(root, "bin/ravi")))
     return no('o comando "ravi" do PATH aponta para outra instalação', CALL);
   if (!link.writable) return no('não tenho permissão para trocar o link do "ravi" no PATH', CALL);
+  // As root, the hop rewrites this link: its directory must be root's and closed to others, or another user could
+  // swap the command root runs.
+  if (p.uid === 0 && (!link.dir || link.dir.uid !== 0 || link.dir.openToOthers))
+    return no(
+      'a pasta do comando "ravi" no PATH não é só do root (outro dono, escrita para o grupo ou para todos, ou não consegui lê-la)',
+      `deixe a pasta do link com dono root e sem escrita para o grupo e outros, e rode de novo, ou ${CALL}`,
+    );
   return null;
 }

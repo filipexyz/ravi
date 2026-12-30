@@ -1,8 +1,9 @@
 // Which legacy versions the first hop accepts, and why (design/first-migration-legacy.md, section
 // "Where the first hop keeps what it still needs").
 //
-// The range starts at 3.261113.3, the first release with the schema fence (an older state needs the
-// fence-adoption waypoint first), and ends at 3.261213.13, the last npm release. Inside it, every tag was
+// The range starts at 3.261116.4, the first release with the thread schema fence (`thread_schema_fence`; 3.261113.3,
+// the fence-adoption waypoint, and the five releases after it predate it and were never rehearsed, so they are
+// refused and pointed to the floor), and ends at 3.261213.13, the last npm release. Inside it, every tag was
 // read by scripts/legacy-cleanup-inventory.ts and falls in one of two cleanup classes, neither of which
 // touches `<state>/distribution/` or the `-legacy` snapshot id:
 // - bun-lock-only: no snapshot mechanism; the updater deletes only ~/.bun/install/global/bun.lock;
@@ -10,7 +11,7 @@
 // A version is eligible only when the generated inventory lists it; nothing in the range is assumed.
 import inventory from "./legacy-cleanup-inventory.json" with { type: "json" };
 
-export const LEGACY_RANGE = Object.freeze({ from: "3.261113.3", to: "3.261213.13" });
+export const LEGACY_RANGE = Object.freeze({ from: "3.261116.4", to: "3.261213.13" });
 
 /** The literals of the snapshot pruning, copied as written in src/update-snapshot.ts of every such tag. */
 export const SNAPSHOT_PRUNE_CONSTANTS = Object.freeze({

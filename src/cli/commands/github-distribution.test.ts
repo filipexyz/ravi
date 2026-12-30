@@ -468,7 +468,7 @@ describe("activation, migration and recovery without a registry", () => {
     const live = boot(global, main.version, 101);
     // B13 (inverted on 22/12): a global install whose version is NOT an eligible legacy one is refused,
     // pinned in the catalog or not; the managed predecessor keeps its own rehearsal below.
-    // The default list is now the generated inventory (3.261113.3 to 3.261213.13), which includes this fixture's
+    // The default list is now the generated inventory (3.261116.4 to 3.261213.13), which includes this fixture's
     // version; the narrow list keeps the case of a version outside it.
     expect(() => planTransition(store, next.sha256, [live], ["3.261213.13"])).toThrow("legacy version not eligible");
     // The eligible legacy path (unpinned): drift is still refused before anything stops.

@@ -56,7 +56,11 @@ describe("first-hop eligibility (narrow, decided 22/12)", () => {
       [{ platform: "darwin", arch: "arm64" }, "só cobre Linux x64"],
       [{ arch: "arm64" }, "só cobre Linux x64"],
       [{ uid: 0, accountHome: "/root" }, "não é a pasta do usuário que está rodando"],
-      [{ foreignOwned: () => `${home}/.ravi/ravi.db` }, "não pertence ao usuário que está migrando"],
+      [
+        { foreignOwned: () => ({ path: `${home}/.ravi/ravi.db`, reason: "owner" }) },
+        "não pertence ao usuário que está migrando",
+      ],
+      [{ foreignOwned: () => ({ path: `${home}/.ravi/jobs`, reason: "unreadable" }) }, "não consegui ler"],
       [{ launchEnv: () => null }, "não consegui ler o ambiente do processo ravi"],
       [{ env: { RAVI_STATE_DIR: "/srv/other" } }, "não é o padrão"],
       [{ stateDir: "/srv/other" }, "não é o padrão"],
@@ -95,7 +99,8 @@ describe("first-hop eligibility (narrow, decided 22/12)", () => {
         "mesmo pacote global",
       ],
       [{ readVersion: () => "3.261213.14" }, "não está entre as provadas"],
-      [{ readVersion: () => "3.261113.2" }, "é anterior a 3.261113.3"],
+      [{ readVersion: () => "3.261113.2" }, "é anterior a 3.261116.4"],
+      [{ readVersion: () => "3.261116.3" }, "é anterior a 3.261116.4"],
       [{ readVersion: () => null }, "desconhecida"],
       [{ pm2Alive: () => false }, "não está no ar"],
       [{ processes: () => [{ name: "ravi", execPath: bundle, status: "stopped", pid: 0 }] }, "está parado ou sem pid"],
@@ -144,7 +149,7 @@ describe("first-hop eligibility (narrow, decided 22/12)", () => {
       { arch: "arm64" },
       { uid: 0, accountHome: "/root" },
       { accountHome: "/home/other" },
-      { foreignOwned: () => `${home}/.ravi/ravi.db` },
+      { foreignOwned: () => ({ path: `${home}/.ravi/ravi.db`, reason: "owner" as const }) },
       { env: { RAVI_STATE_DIR: "/srv/other" } },
       { isRealDirectory: () => false },
       { pm2Alive: () => false },
@@ -215,19 +220,20 @@ describe("first-hop eligibility: the legacy range (inventory read from the tags)
   });
 
   test("both ends of the range are eligible", () => {
-    expect(refusalOf("3.261113.3")).toBeNull();
+    expect(refusalOf("3.261116.4")).toBeNull();
     expect(refusalOf("3.261213.13")).toBeNull();
   });
 
-  test("below the range: refused with the exact text, pointing to the 3.261113.3 waypoint", () => {
-    expect(refusalOf("3.261113.2")).toBe(
-      'ravi: esta instalação não pode migrar por aqui: a versão instalada (3.261113.2) é anterior a 3.261113.3, a primeira que o salto sabe ler. Nada foi mudado. Próximo passo: atualize antes pelo "ravi update" da instalação atual para 3.261113.3, ou chame o suporte do Ravi antes de migrar.',
-    );
+  test("below the range: refused with the exact text, pointing to 3.261116.4 (the first with the thread fence)", () => {
+    for (const v of ["3.261113.2", "3.261113.3", "3.261116.3"])
+      expect(refusalOf(v)).toBe(
+        `ravi: esta instalação não pode migrar por aqui: a versão instalada (${v}) é anterior a 3.261116.4, a primeira que o salto sabe ler. Nada foi mudado. Próximo passo: atualize antes pelo "ravi update" da instalação atual para 3.261116.4, ou chame o suporte do Ravi antes de migrar.`,
+      );
   });
 
   test("above the range, or a version the inventory did not read: refused with the exact text", () => {
     const text = (v: string) =>
-      `ravi: esta instalação não pode migrar por aqui: a versão instalada (${v}) não está entre as provadas (3.261113.3 a 3.261213.13, as versões cujas tags o inventário leu). Nada foi mudado. Próximo passo: chame o suporte do Ravi antes de migrar.`;
+      `ravi: esta instalação não pode migrar por aqui: a versão instalada (${v}) não está entre as provadas (3.261116.4 a 3.261213.13, as versões cujas tags o inventário leu). Nada foi mudado. Próximo passo: chame o suporte do Ravi antes de migrar.`;
     expect(refusalOf("3.261213.14")).toBe(text("3.261213.14"));
     expect(refusalOf("3.261229.1")).toBe(text("3.261229.1"));
     // inside the range by number, but no tag was read for it
@@ -255,7 +261,11 @@ describe("root (30/12): accepted as its own account, with its home, one owner an
           pid: 11,
         },
       ],
-      pathLink: () => ({ resolved: "/root/.bun/install/global/node_modules/ravi.bot/bin/ravi", writable: true }),
+      pathLink: () => ({
+        resolved: "/root/.bun/install/global/node_modules/ravi.bot/bin/ravi",
+        writable: true,
+        dir: { uid: 0, openToOthers: false },
+      }),
       ...change,
     });
   const head = "ravi: esta instalação não pode migrar por aqui: ";
@@ -283,9 +293,36 @@ describe("root (30/12): accepted as its own account, with its home, one owner an
   });
 
   test("a file of another owner in /root/.ravi is refused (no mixed owners)", () => {
-    expect(firstHopRefusal(asRoot({ foreignOwned: () => "/root/.ravi/knowledge.db" }))).toBe(
-      `${head}/root/.ravi/knowledge.db não pertence ao usuário que está migrando (uid 0), ou não consegui lê-lo. Nada foi mudado. Próximo passo: deixe tudo em /root/.ravi com o mesmo dono do Ravi e rode de novo, ou chame o suporte do Ravi antes de migrar.`,
+    expect(
+      firstHopRefusal(asRoot({ foreignOwned: () => ({ path: "/root/.ravi/knowledge.db", reason: "owner" }) })),
+    ).toBe(
+      `${head}/root/.ravi/knowledge.db não pertence ao usuário que está migrando (uid 0). Nada foi mudado. Próximo passo: deixe tudo em /root/.ravi com o mesmo dono do Ravi e rode de novo, ou chame o suporte do Ravi antes de migrar.`,
     );
+  });
+
+  test("an entry of root's state the group or others can write is refused (another user could swap it)", () => {
+    expect(firstHopRefusal(asRoot({ foreignOwned: () => ({ path: "/root/.ravi/jobs", reason: "writable" }) }))).toBe(
+      `${head}/root/.ravi/jobs pode ser alterado por outros usuários (escrita para o grupo ou para todos). Nada foi mudado. Próximo passo: tire a escrita do grupo e de outros (chmod go-w) em /root/.ravi/jobs e rode de novo, ou chame o suporte do Ravi antes de migrar.`,
+    );
+  });
+
+  test("as root, the directory of the PATH link must be root's and closed to others", () => {
+    const text = `${head}a pasta do comando "ravi" no PATH não é só do root (outro dono, escrita para o grupo ou para todos, ou não consegui lê-la). Nada foi mudado. Próximo passo: deixe a pasta do link com dono root e sem escrita para o grupo e outros, e rode de novo, ou chame o suporte do Ravi antes de migrar.`;
+    const resolved = "/root/.bun/install/global/node_modules/ravi.bot/bin/ravi";
+    for (const dir of [{ uid: 1003, openToOthers: false }, { uid: 0, openToOthers: true }, null, undefined])
+      expect(firstHopRefusal(asRoot({ pathLink: () => ({ resolved, writable: true, dir }) }))).toBe(text);
+    // A regular account is not held to it (its own link directory was already required writable).
+    expect(
+      firstHopRefusal(
+        probe({
+          pathLink: () => ({
+            resolved: `${home}/.bun/install/global/node_modules/ravi.bot/bin/ravi`,
+            writable: true,
+            dir: { uid: 0, openToOthers: true },
+          }),
+        }),
+      ),
+    ).toBeNull();
   });
 
   test("the running daemon has IS_SANDBOX=1 and this shell does not: refused, with the value to set", () => {
@@ -322,7 +359,7 @@ describe("root (30/12): accepted as its own account, with its home, one owner an
 });
 
 describe("host probes for root: owners and the state's .env", () => {
-  test("foreignOwned walks the tree without following links and names the first entry of another owner", () => {
+  test("foreignOwned walks a real tree without following links and names a missing path", () => {
     const dir = mkdtempSync(join(tmpdir(), "ravi-owner-"));
     try {
       mkdirSync(join(dir, "jetstream/stream"), { recursive: true });
@@ -330,11 +367,68 @@ describe("host probes for root: owners and the state's .env", () => {
       symlinkSync("/etc/passwd", join(dir, "jetstream/stream/link"));
       const uid = process.getuid!();
       expect(foreignOwned(dir, uid)).toBeNull();
-      expect(foreignOwned(dir, uid + 1)).toBe(dir);
-      expect(foreignOwned(join(dir, "missing"), uid)).toBe(join(dir, "missing"));
+      expect(foreignOwned(dir, uid + 1)).toEqual({ path: dir, reason: "owner" });
+      expect(foreignOwned(join(dir, "missing"), uid)).toEqual({ path: join(dir, "missing"), reason: "unreadable" });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  // A modeled tree (lstat and readdir injected): uids and modes a test cannot create without root.
+  const tree = (entries: Record<string, { uid: number; mode: number; dir?: string[]; link?: true }>) => ({
+    lstat: (path: string) => {
+      const e = entries[path];
+      if (!e) throw new Error("ENOENT");
+      return { uid: e.uid, mode: e.mode, isDirectory: () => Boolean(e.dir), isSymbolicLink: () => Boolean(e.link) };
+    },
+    readdir: (path: string) => {
+      const e = entries[path];
+      if (!e?.dir) throw new Error("ENOTDIR");
+      return e.dir;
+    },
+  });
+
+  test("foreignOwned descends: a deep file of another uid under a root-owned tree is found by its exact path", () => {
+    const fs = tree({
+      "/root/.ravi": { uid: 0, mode: 0o40700, dir: ["jetstream", "ravi.db"] },
+      "/root/.ravi/ravi.db": { uid: 0, mode: 0o100600 },
+      "/root/.ravi/jetstream": { uid: 0, mode: 0o40700, dir: ["stream"] },
+      "/root/.ravi/jetstream/stream": { uid: 0, mode: 0o40700, dir: ["msgs.blk"] },
+      "/root/.ravi/jetstream/stream/msgs.blk": { uid: 1003, mode: 0o100600 },
+    });
+    expect(foreignOwned("/root/.ravi", 0, fs)).toEqual({
+      path: "/root/.ravi/jetstream/stream/msgs.blk",
+      reason: "owner",
+    });
+  });
+
+  test("for root, a deep entry the group or others can write is refused; a link (always 0777) is not", () => {
+    const base = {
+      "/root/.ravi": { uid: 0, mode: 0o40700, dir: ["jobs", "current"] },
+      "/root/.ravi/current": { uid: 0, mode: 0o120777, link: true as const },
+    };
+    expect(
+      foreignOwned("/root/.ravi", 0, tree({ ...base, "/root/.ravi/jobs": { uid: 0, mode: 0o40700, dir: [] } })),
+    ).toBeNull();
+    for (const mode of [0o40770, 0o40707, 0o40777])
+      expect(foreignOwned("/root/.ravi", 0, tree({ ...base, "/root/.ravi/jobs": { uid: 0, mode, dir: [] } }))).toEqual({
+        path: "/root/.ravi/jobs",
+        reason: "writable",
+      });
+    // A regular account keeps the owner rule only (its own group-writable files are its business).
+    expect(
+      foreignOwned("/home/u/.ravi", 1000, tree({ "/home/u/.ravi": { uid: 1000, mode: 0o40775, dir: [] } })),
+    ).toBeNull();
+  });
+
+  test("foreignOwned reports a directory it cannot list as unreadable", () => {
+    const fs = {
+      lstat: () => ({ uid: 0, mode: 0o40700, isDirectory: () => true, isSymbolicLink: () => false }),
+      readdir: () => {
+        throw new Error("EACCES");
+      },
+    };
+    expect(foreignOwned("/root/.ravi", 0, fs)).toEqual({ path: "/root/.ravi", reason: "unreadable" });
   });
 
   test("stateEnvSets reads <state>/.env: a set line counts, a comment or another name does not", () => {

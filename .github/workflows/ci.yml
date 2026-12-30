@@ -185,6 +185,15 @@ jobs:
         if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
         run: bun run lint
 
+      # The first hop accepts only the legacy versions the inventory read from the tags
+      # (design/first-migration-legacy.md, section 1): rebuild it from every v3 tag and fail on any
+      # difference from the committed src/distribution/legacy-cleanup-inventory.json.
+      - name: Legacy cleanup inventory matches the tags
+        if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
+        run: |
+          git fetch --no-tags origin '+refs/tags/v3.*:refs/tags/v3.*'
+          bun scripts/legacy-cleanup-inventory.ts --check
+
 
       - name: Test shutdown failure propagation
         if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
