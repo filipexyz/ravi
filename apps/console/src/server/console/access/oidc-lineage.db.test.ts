@@ -11,6 +11,7 @@ import {
   LINEAGE_CONFIRMATION_SECONDS,
   LINEAGE_RENEWAL_TAKEOVER_GRACE_SECONDS,
   OidcLineageRefusedError,
+  setLineageTimingForTests,
   setOidcRefresherForTests,
   type OidcRefreshOutcome,
 } from "@/lib/auth/oidc-lineage";
@@ -186,7 +187,7 @@ describeDb("OIDC login lineage: every credential of a sign-in ends within 300 s 
     ]));
   });
 
-  afterEach(() => { setOidcRefresherForTests(undefined); refreshCalls = []; });
+  afterEach(() => { setOidcRefresherForTests(undefined); setLineageTimingForTests(undefined); refreshCalls = []; });
 
   afterAll(async () => {
     globalThis.fetch = realFetch;
@@ -558,7 +559,8 @@ describeDb("OIDC login lineage: every credential of a sign-in ends within 300 s 
     await db.update(schema.oidcLoginLineages).set({ renewalClaimId: null, renewalClaimedUntil: null })
       .where(eq(schema.oidcLoginLineages.id, lineageId));
     await setDeadline(lineageId, 30);
-    await confirmLoginLineage(lineageId, config(), new Date(), { budgetMs: 1500 });
+    // 4.5 s less the 3 s kept for the response leaves 1.5 s, under the 2 s an IdP renewal is started with.
+    await confirmLoginLineage(lineageId, config(), new Date(), { budgetMs: 4500 });
     expect(refreshCalls).toEqual([]);
     expect((await lineageRow(lineageId)).renewalClaimId).toBeNull();
   }, 30_000);
@@ -585,8 +587,11 @@ describeDb("OIDC login lineage: every credential of a sign-in ends within 300 s 
       .set({ renewalClaimId: randomUUID(), renewalClaimedUntil: new Date(Date.now() - 5_000) })
       .where(eq(schema.oidcLoginLineages.id, lineageId));
     useRefresher(() => ({ kind: "confirmed", refreshToken: `${IDP_REFRESH}-taken`, subject: member.subject }));
+    const startedAt = Date.now();
     await confirmLoginLineage(lineageId, config(), new Date(), { budgetMs: 6000 });
     expect(refreshCalls).toEqual([]);
+    // It waited for the holder through the grace (until its budget), not just declined to take the claim.
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(2500);
 
     await db.update(schema.oidcLoginLineages)
       .set({ renewalClaimedUntil: new Date(Date.now() - (LINEAGE_RENEWAL_TAKEOVER_GRACE_SECONDS + 1) * 1000) })
@@ -687,5 +692,49 @@ describeDb("OIDC login lineage: every credential of a sign-in ends within 300 s 
     expect(stored).toEqual({ refreshTokenHash: hashToken(credentials.refreshToken), status: "active" });
     const renewed = await refreshCliAuth({ body: { refreshToken: credentials.refreshToken }, requestId: "req-lineage-slow-db-again" });
     expect("accessToken" in renewed).toBe(true);
+  }, 30_000);
+
+  test("P26: without a budget, the IdP call is cut at the end of the claim; the token is never presented past it", async () => {
+    setLineageTimingForTests({ claimSeconds: 4 });
+    const lineageId = await lineageOf(await signIn(member));
+    await setDeadline(lineageId, 30);
+    let aborted = false;
+    useRefresher((_token, signal) => new Promise<OidcRefreshOutcome>((resolve) => {
+      signal.addEventListener("abort", () => { aborted = true; resolve({ kind: "unreachable" }); });
+    }));
+    const startedAt = Date.now();
+    await confirmLoginLineage(lineageId, config());
+    expect(aborted).toBe(true);
+    expect(Date.now() - startedAt).toBeLessThan(8000);
+  }, 30_000);
+
+  test("P27: a confirmation whose new deadline passed while it ran decides nothing, and the rotated token is still stored", async () => {
+    setLineageTimingForTests({ confirmationSeconds: 1 });
+    const lineageId = await lineageOf(await signIn(member));
+    const before = await lineageRow(lineageId);
+    useRefresher(async () => {
+      await Bun.sleep(1500);
+      return { kind: "confirmed", refreshToken: `${IDP_REFRESH}-late`, subject: member.subject };
+    });
+    await expect(confirmLoginLineage(lineageId, config())).rejects.toBeInstanceOf(OidcLineageRefusedError);
+    const after = await lineageRow(lineageId);
+    expect(after.version).toBe(before.version + 1);
+    expect(after.refreshTokenSealed).not.toBe(before.refreshTokenSealed);
+    expect(after.revokedAt).toBeNull();
+  }, 30_000);
+
+  test("P28: a Page Chat operation is refused when the Pages session's own expiry passes while its lineage is confirmed", async () => {
+    const { lineageId, host, code } = await pagesClaimFor(member, "chat-expiry");
+    const issued = await consumePagesClaimCode({ code, host, requestId: "req-lineage-chat-expiry" });
+    if (!issued) throw new Error("the claim code issued no session");
+    await setDeadline(lineageId, 30);
+    await db.update(schema.pagesSessions).set({ expiresAt: new Date(Date.now() + 500) })
+      .where(eq(schema.pagesSessions.id, issued.sessionId));
+    useRefresher(async () => {
+      await Bun.sleep(1000);
+      return { kind: "confirmed", refreshToken: `${IDP_REFRESH}-chat`, subject: member.subject };
+    });
+    expect(await defaultSessionActive(issued.sessionId)).toBe(false);
+    expect((await lineageRow(lineageId)).verifiedUntil.getTime()).toBeGreaterThan(Date.now());
   }, 30_000);
 });

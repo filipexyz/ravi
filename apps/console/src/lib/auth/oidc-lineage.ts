@@ -29,6 +29,18 @@ const LINEAGE_RENEWAL_MIN_IDP_MS = 2000;
 const LINEAGE_BUDGET_RESERVE_MS = 3000;
 const LINEAGE_RENEWAL_POLL_MS = 100;
 
+/** The windows above, shortened only by tests that exercise them on a real clock. */
+const defaultTiming = {
+  confirmationSeconds: LINEAGE_CONFIRMATION_SECONDS,
+  claimSeconds: LINEAGE_RENEWAL_CLAIM_SECONDS,
+  graceSeconds: LINEAGE_RENEWAL_TAKEOVER_GRACE_SECONDS,
+};
+let timing = defaultTiming;
+/** Test seam only. */
+export function setLineageTimingForTests(overrides: Partial<typeof defaultTiming> | undefined) {
+  timing = { ...defaultTiming, ...overrides };
+}
+
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type DbOrTx = typeof db | Tx;
 
@@ -78,7 +90,7 @@ export function openLineageRefreshToken(sealed: string, lineageId: string, confi
 }
 
 export function lineageDeadline(confirmedAt: Date) {
-  return new Date(confirmedAt.getTime() + LINEAGE_CONFIRMATION_SECONDS * 1000);
+  return new Date(confirmedAt.getTime() + timing.confirmationSeconds * 1000);
 }
 
 export async function createLoginLineage(tx: Tx, input: {
@@ -149,11 +161,11 @@ export async function confirmLoginLineage(lineageId: string, config: OidcConfig,
   const claimRequested = performance.now();
   const [claimed] = await within(db.update(schema.oidcLoginLineages).set({
     renewalClaimId: claimId,
-    renewalClaimedUntil: sql`now() + make_interval(secs => ${LINEAGE_RENEWAL_CLAIM_SECONDS})`,
+    renewalClaimedUntil: sql`now() + make_interval(secs => ${timing.claimSeconds})`,
   }).where(and(eq(schema.oidcLoginLineages.id, lineageId), eq(schema.oidcLoginLineages.version, row.version),
     isNull(schema.oidcLoginLineages.revokedAt),
     or(isNull(schema.oidcLoginLineages.renewalClaimedUntil),
-      lt(schema.oidcLoginLineages.renewalClaimedUntil, sql`now() - make_interval(secs => ${LINEAGE_RENEWAL_TAKEOVER_GRACE_SECONDS})`))))
+      lt(schema.oidcLoginLineages.renewalClaimedUntil, sql`now() - make_interval(secs => ${timing.graceSeconds})`))))
     .returning({ id: schema.oidcLoginLineages.id }));
   if (!claimed) return awaitOtherRenewal(lineageId, row.version, budgetEnd);
   const mine = and(eq(schema.oidcLoginLineages.id, lineageId), eq(schema.oidcLoginLineages.version, row.version),
@@ -177,7 +189,7 @@ export async function confirmLoginLineage(lineageId: string, config: OidcConfig,
     return within(storedDeadline(lineageId));
   }
   // Every IdP call of this renewal ends by the earlier of the claim end and the caller's budget.
-  const idpEnd = Math.min(claimRequested + LINEAGE_RENEWAL_CLAIM_SECONDS * 1000, budgetEnd);
+  const idpEnd = Math.min(claimRequested + timing.claimSeconds * 1000, budgetEnd);
   const refresh = await refresher(config);
   const idpMs = idpEnd - performance.now();
   if (idpMs < LINEAGE_RENEWAL_MIN_IDP_MS) {
@@ -244,7 +256,7 @@ async function boundedRefresh(refresh: OidcRefresher, refreshToken: string, ms: 
 /** Waits, without holding a lock, for the renewal another caller claimed, then answers from what it stored. */
 async function awaitOtherRenewal(lineageId: string, version: number, budgetEnd: number): Promise<Date> {
   const giveUpAt = Math.min(
-    performance.now() + (LINEAGE_RENEWAL_CLAIM_SECONDS + LINEAGE_RENEWAL_TAKEOVER_GRACE_SECONDS + 1) * 1000, budgetEnd);
+    performance.now() + (timing.claimSeconds + timing.graceSeconds + 1) * 1000, budgetEnd);
   const decide = (current: Awaited<ReturnType<typeof readLineageRow>>) => {
     if (current.revokedAt) throw new OidcLineageRefusedError("revoked");
     if (current.verifiedUntil.getTime() > Date.now()) return current.verifiedUntil;
@@ -254,7 +266,7 @@ async function awaitOtherRenewal(lineageId: string, version: number, budgetEnd: 
     // Each read and each sleep ends by the budget; past it the last read decides, with no new query.
     const current = await withinBudget(readLineageRow(db, lineageId), budgetEnd);
     const renewing = !current.revokedAt && current.version === version && current.renewalClaimedUntil
-      && current.renewalClaimedUntil.getTime() + LINEAGE_RENEWAL_TAKEOVER_GRACE_SECONDS * 1000 > Date.now();
+      && current.renewalClaimedUntil.getTime() + timing.graceSeconds * 1000 > Date.now();
     const left = giveUpAt - performance.now();
     if (!renewing || left <= 0) return decide(current);
     await new Promise((resolve) => setTimeout(resolve, Math.min(LINEAGE_RENEWAL_POLL_MS, left)));

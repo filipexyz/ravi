@@ -75,10 +75,11 @@
       background (the helper, not `roomAccess` itself);
     - P18: a caller with a budget waits for a busy claim only until the budget (less 3 s kept
       for its response), then answers the stored deadline, or expired after it; a budget
-      too short for a renewal claims nothing;
+      leaving less than 2 s for the IdP claims nothing;
     - P19: a sealed refresh token that no longer opens (auth secret changed) revokes the
       lineage and reads as signed out, with no IdP call.
-    - P20: a claim that ended less than 15 s ago is not taken; after that it is;
+    - P20: a claim that ended less than 15 s ago is not taken and its holder is waited for
+      through the grace; after that it is taken;
     - P21: a slow IdP is aborted at the caller's budget: nothing is extended, the claim ends
       (not released) and the answer comes before the budget;
     - P22: a browser session without a lineage reads as signed out;
@@ -88,6 +89,14 @@
       time, no IdP call);
     - P25: a CLI refresh whose rotation cannot commit before its deadline answers 503 and
       the refresh token stays valid (rotation rolled back).
+    - P26: without a budget, the IdP call is cut at the end of the claim (shortened claim);
+    - P27: a confirmation whose new deadline passed while it ran decides nothing, and the
+      rotated token is still stored;
+    - P28: a Page Chat operation is refused when the Pages session's own expiry passes
+      while its lineage is confirmed.
+  - `src/lib/auth/oidc.test.ts`: a token request through the real openid-client is
+    aborted by the renewal's signal (through `customFetch`), well before its own 10 s
+    timeout.
   - `src/lib/auth/oidc.test.ts`: the manifest gains a person once, never by email, and
     never rewrites an existing subject's email or role, and a subject with whitespace at
     either end is refused instead of trimmed.
