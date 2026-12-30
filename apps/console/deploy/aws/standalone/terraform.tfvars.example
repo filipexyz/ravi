@@ -1,7 +1,7 @@
 # Copy to terraform.tfvars (ignored by git) only when a default does not fit.
 
 # aws_profile  = "ravi-standalone"
-# aws_region   = "sa-east-1"
+# aws_region   = "us-east-2"
 
 # The machine you run terraform from is allowed automatically (detect_operator_ip).
 # Add more addresses here, for example an office or a teammate:
