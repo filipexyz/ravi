@@ -9,6 +9,7 @@ import { getOidcConfig, oidcProvider } from "@/lib/auth/oidc-config";
 import {
   confirmLoginLineage,
   LINEAGE_CONFIRMATION_SECONDS,
+  LINEAGE_RENEWAL_TAKEOVER_GRACE_SECONDS,
   OidcLineageRefusedError,
   setOidcRefresherForTests,
   type OidcRefreshOutcome,
@@ -82,8 +83,8 @@ const identityOf = (who: Who): OidcVerifiedIdentity => ({
 });
 
 let refreshCalls: string[] = [];
-function useRefresher(outcome: (token: string) => OidcRefreshOutcome | Promise<OidcRefreshOutcome>) {
-  setOidcRefresherForTests(async (token) => { refreshCalls.push(token); return outcome(token); });
+function useRefresher(outcome: (token: string, signal: AbortSignal) => OidcRefreshOutcome | Promise<OidcRefreshOutcome>) {
+  setOidcRefresherForTests(async (token, signal) => { refreshCalls.push(token); return outcome(token, signal); });
 }
 
 async function signIn(who: Who, refreshToken: string | null = IDP_REFRESH, confirmedAt = new Date()) {
@@ -532,7 +533,7 @@ describeDb("OIDC login lineage: every credential of a sign-in ends within 300 s 
     expect(refreshCalls.length).toBe(1);
   });
 
-  test("P18: a caller with a budget (the CLI, below its 30 s client deadline) stops waiting at the budget: the stored deadline while it holds, expired after", async () => {
+  test("P18: a caller with a budget (the CLI, below its 30 s client deadline) waits for a stalled renewer only until the budget: the stored deadline while it holds, expired after", async () => {
     const lineageId = await lineageOf(await signIn(member));
     await setDeadline(lineageId, 30);
     // Another renewer holds the claim and stalls (crashed or slow IdP).
@@ -541,16 +542,19 @@ describeDb("OIDC login lineage: every credential of a sign-in ends within 300 s 
       .where(eq(schema.oidcLoginLineages.id, lineageId));
     useRefresher(() => ({ kind: "unreachable" }));
     let startedAt = Date.now();
-    const held = await confirmLoginLineage(lineageId, config(), new Date(), { budgetMs: 1500 });
-    expect(Date.now() - startedAt).toBeLessThan(4000);
+    const held = await confirmLoginLineage(lineageId, config(), new Date(), { budgetMs: 6000 });
+    // It waited (the claim was busy) and stopped at the budget less what it keeps for the response.
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(2500);
+    expect(Date.now() - startedAt).toBeLessThan(6000);
     expect(held.getTime()).toBe((await lineageRow(lineageId)).verifiedUntil.getTime());
+    expect(refreshCalls).toEqual([]);
 
     await setDeadline(lineageId, -1);
     startedAt = Date.now();
-    await expect(confirmLoginLineage(lineageId, config(), new Date(), { budgetMs: 1500 })).rejects.toBeInstanceOf(OidcLineageRefusedError);
-    expect(Date.now() - startedAt).toBeLessThan(4000);
+    await expect(confirmLoginLineage(lineageId, config(), new Date(), { budgetMs: 6000 })).rejects.toBeInstanceOf(OidcLineageRefusedError);
+    expect(Date.now() - startedAt).toBeLessThan(6000);
 
-    // A budget too short for a whole IdP renewal claims nothing and never presents the token.
+    // A budget too short for a renewal claims nothing and never presents the token.
     await db.update(schema.oidcLoginLineages).set({ renewalClaimId: null, renewalClaimedUntil: null })
       .where(eq(schema.oidcLoginLineages.id, lineageId));
     await setDeadline(lineageId, 30);
@@ -571,6 +575,42 @@ describeDb("OIDC login lineage: every credential of a sign-in ends within 300 s 
     const row = await lineageRow(lineageId);
     expect(row.revokedAt).not.toBeNull();
     expect(row.revokedReason).toBe("sealed_token_unreadable");
+    expect(row.renewalClaimId).toBeNull();
+  });
+
+  test("P20: a claim that ended less than the takeover grace ago is not taken (its holder may still be writing); after the grace it is", async () => {
+    const lineageId = await lineageOf(await signIn(member));
+    await setDeadline(lineageId, 30);
+    await db.update(schema.oidcLoginLineages)
+      .set({ renewalClaimId: randomUUID(), renewalClaimedUntil: new Date(Date.now() - 5_000) })
+      .where(eq(schema.oidcLoginLineages.id, lineageId));
+    useRefresher(() => ({ kind: "confirmed", refreshToken: `${IDP_REFRESH}-taken`, subject: member.subject }));
+    await confirmLoginLineage(lineageId, config(), new Date(), { budgetMs: 6000 });
+    expect(refreshCalls).toEqual([]);
+
+    await db.update(schema.oidcLoginLineages)
+      .set({ renewalClaimedUntil: new Date(Date.now() - (LINEAGE_RENEWAL_TAKEOVER_GRACE_SECONDS + 1) * 1000) })
+      .where(eq(schema.oidcLoginLineages.id, lineageId));
+    await confirmLoginLineage(lineageId, config());
+    expect(refreshCalls.length).toBe(1);
+  });
+
+  test("P21: a slow IdP is cut at the caller's budget: the call is aborted, nothing is extended, the claim is released and the answer comes in time", async () => {
+    const lineageId = await lineageOf(await signIn(member));
+    await setDeadline(lineageId, 30);
+    const before = (await lineageRow(lineageId)).verifiedUntil.getTime();
+    let aborted = false;
+    useRefresher((_token, signal) => new Promise<OidcRefreshOutcome>((resolve) => {
+      signal.addEventListener("abort", () => { aborted = true; resolve({ kind: "unreachable" }); });
+    }));
+    const startedAt = Date.now();
+    const deadline = await confirmLoginLineage(lineageId, config(), new Date(), { budgetMs: 8000 });
+    expect(Date.now() - startedAt).toBeLessThan(8000);
+    expect(aborted).toBe(true);
+    expect(refreshCalls.length).toBe(1);
+    expect(deadline.getTime()).toBe(before);
+    const row = await lineageRow(lineageId);
+    expect(row.verifiedUntil.getTime()).toBe(before);
     expect(row.renewalClaimId).toBeNull();
   });
 });

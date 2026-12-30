@@ -388,6 +388,13 @@ export async function askRavi(turnId: string, toolCallId: string, deps: TurnDeps
     await completeCall(context, toolCallId, { error: "ask_ravi_unavailable" }, deps);
     return { ok: false };
   }
+  // The request goes to the installation in the person's name: their Pages session (and its sign-in lineage) is read
+  // again first, as before every operation.
+  const expired = await sessionExpired(context, deps);
+  if (expired) {
+    await completeCall(context, toolCallId, expired, deps);
+    return { ok: false };
+  }
   const message = [
     `Pergunta de ${context.speaker.displayName} no chat da página https://${context.site.defaultHostname}${context.room.path}:`,
     "",
@@ -639,9 +646,8 @@ async function executeOperation(
   options: { confirmed: boolean; seed: string },
   deps: TurnDeps,
 ): Promise<unknown> {
-  if (context.actor.pagesSessionId && !(await (deps.sessionActive ?? defaultSessionActive)(context.actor.pagesSessionId))) {
-    return { error: "session_expired", note: "The person's Pages session ended; ask them to reload the page." };
-  }
+  const expired = await sessionExpired(context, deps);
+  if (expired) return expired;
   try {
     const result = await (deps.runOperation ?? runOperation)({
       id: operationId,
@@ -871,6 +877,14 @@ async function defaultLoadWidgets(site: OperationSite) {
   }));
 }
 
+/** Before an operation or a request made in the person's name: null while their Pages session holds, else the error. */
+async function sessionExpired(context: TurnContext, deps: TurnDeps) {
+  if (!context.actor.pagesSessionId || (await (deps.sessionActive ?? defaultSessionActive)(context.actor.pagesSessionId))) {
+    return null;
+  }
+  return { error: "session_expired", note: "The person's Pages session ended; ask them to reload the page." };
+}
+
 /** The speaker's Pages session, read again before each operation: active, unexpired, and its OIDC lineage still counts. */
 export async function defaultSessionActive(pagesSessionId: string) {
   const [row] = await db
@@ -883,7 +897,8 @@ export async function defaultSessionActive(pagesSessionId: string) {
   if (!row || row.status !== "active" || row.expiresAt.getTime() <= Date.now()) return false;
   const cutoff = await pagesSessionLineageCutoff({ lineageId: row.lineageId,
     issuedFromClaimCodeId: row.issuedFromClaimCodeId, metadataJson: (row.metadataJson ?? {}) as Record<string, unknown> });
-  return cutoff !== null && cutoff > Date.now();
+  // Both deadlines hold at the end of the read: the session's own expiry may pass while the lineage is confirmed.
+  return cutoff !== null && Math.min(cutoff, row.expiresAt.getTime()) > Date.now();
 }
 
 const defaultAskRavi: AskRaviDeps = {

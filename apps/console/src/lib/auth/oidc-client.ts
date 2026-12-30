@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import * as oidc from "openid-client";
 import { z } from "zod";
 import { getOidcConfig, OIDC_HTTP_TIMEOUT_SECONDS, type OidcConfig } from "./oidc-config";
@@ -12,11 +13,22 @@ export type OidcVerifiedIdentity = { issuer: string; subject: string; email: str
 
 let cached: { key: string; client: Promise<oidc.Configuration> } | undefined;
 
+/** The deadline of the IdP renewal running in this async context: every HTTP call it makes (discovery, token request,
+ * key set) is aborted with it, on top of each call's own timeout. */
+const idpCallDeadline = new AsyncLocalStorage<AbortSignal>();
+const boundedFetch: oidc.CustomFetch = (url, options) => {
+  const deadline = idpCallDeadline.getStore();
+  const signal = deadline && options.signal ? AbortSignal.any([options.signal, deadline]) : deadline ?? options.signal;
+  return fetch(url, { ...options, signal } as RequestInit);
+};
+
 export function oidcClient(config = getOidcConfig()) {
   const cacheKey = JSON.stringify([config.issuer, config.clientId, config.clientSecret]);
   if (cached?.key === cacheKey) return cached.client;
   const client = oidc.discovery(new URL(config.issuer), config.clientId, config.clientSecret,
-    oidc.ClientSecretPost(config.clientSecret), { timeout: OIDC_HTTP_TIMEOUT_SECONDS, execute: [oidc.enableNonRepudiationChecks] });
+    oidc.ClientSecretPost(config.clientSecret), {
+      timeout: OIDC_HTTP_TIMEOUT_SECONDS, execute: [oidc.enableNonRepudiationChecks], [oidc.customFetch]: boundedFetch,
+    }).then((configuration) => { configuration[oidc.customFetch] = boundedFetch; return configuration; });
   cached = { key: cacheKey, client };
   client.catch(() => { if (cached?.client === client) cached = undefined; });
   return client;
@@ -61,9 +73,11 @@ export async function completeOidcLogin(url: URL, transaction: OidcTransaction, 
 const DEFINITIVE_REFRESH_ERRORS = new Set(["invalid_grant", "invalid_client", "unauthorized_client", "access_denied"]);
 
 /** One IdP confirmation of a login lineage. Never throws; never logs the token. */
-export async function refreshOidcTokens(refreshToken: string, config: OidcConfig): Promise<OidcRefreshOutcome> {
+export async function refreshOidcTokens(refreshToken: string, config: OidcConfig, signal?: AbortSignal):
+  Promise<OidcRefreshOutcome> {
   try {
-    const tokens = await oidc.refreshTokenGrant(await oidcClient(config), refreshToken);
+    const grant = async () => oidc.refreshTokenGrant(await oidcClient(config), refreshToken);
+    const tokens = signal ? await idpCallDeadline.run(signal, grant) : await grant();
     const rotated = typeof tokens.refresh_token === "string" && tokens.refresh_token ? tokens.refresh_token : refreshToken;
     const claims = tokens.claims();
     return { kind: "confirmed", refreshToken: rotated, ...(claims?.sub ? { subject: String(claims.sub) } : {}) };
