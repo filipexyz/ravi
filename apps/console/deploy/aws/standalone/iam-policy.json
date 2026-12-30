@@ -33,10 +33,7 @@
     {
       "Sid": "ReadTheAttributesOfTheModulesMachineOnly",
       "Effect": "Allow",
-      "Action": [
-        "ec2:DescribeInstanceAttribute",
-        "ec2:GetInstanceUefiData"
-      ],
+      "Action": "ec2:DescribeInstanceAttribute",
       "Resource": "arn:aws:ec2:us-east-2:*:instance/*",
       "Condition": {
         "StringEquals": {
@@ -227,10 +224,7 @@
     {
       "Sid": "TheUntaggedEdgesOfThoseCalls",
       "Effect": "Allow",
-      "Action": [
-        "ec2:AssociateAddress",
-        "ec2:DisassociateAddress"
-      ],
+      "Action": "ec2:DisassociateAddress",
       "Resource": "arn:aws:ec2:us-east-2:*:network-interface/*",
       "Condition": {
         "StringEquals": {

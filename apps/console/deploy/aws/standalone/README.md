@@ -101,11 +101,12 @@ really calls, not from memory:
 - **Reading is open in the region, except what shows the content of a machine. Creating is narrow. Changing or removing is
   fenced by a tag.**
   - A leaked key can read what EC2 says about the region. It cannot read what a machine that is not the module's
-    holds: `DescribeInstanceAttribute` (user data) and `GetInstanceUefiData` are allowed only on instances that carry the
-    tag. The provider also asks `GetInstanceUefiData` about the image it picks (the `aws_ami` data source passes the image
-    id as the instance id) and ignores any error, so under this policy that call fails and the apply goes on. When the
-    module looks the image up (`ami_id` unset: with an explicit `ami_id` there is no lookup and no call), expect it refused
-    in CloudTrail on each plan or apply (inference, not run against IAM), and no failure.
+    holds: `DescribeInstanceAttribute` (user data) is allowed only on instances that carry the tag, and
+    `GetInstanceUefiData` is not allowed at all. The provider asks `GetInstanceUefiData` only when it looks the image up
+    (`ami_id = null`), about the image (the `aws_ami` data source passes the image id as the instance id), and ignores any
+    error (terraform-provider-aws v6.74.0, `ec2_ami_data_source.go:350-356`); nothing in the module reads the answer. So that
+    call is refused on purpose: expect it in CloudTrail on each plan or apply with `ami_id = null`, and no failure. The check
+    refuses a policy that allows it.
   - It can launch an instance only of the module's type (`t3.large`) and only when the request carries
     `Project = ravi-standalone`; the disk of that launch only `gp3`, at most 60 GiB (the module's `root_volume_gb`),
     with no more IOPS and throughput than gp3 gives for free (3000 and 125; the cap is `...IfExists`, because the module
@@ -127,8 +128,11 @@ really calls, not from memory:
   resource into the fence. For a rule, the value EC2 sends is the name of the call that makes it, as for the other
   resources, and that has not run against IAM: if an apply is refused on `ec2:CreateTags` for a `security-group-rule`,
   read the decoded message for the value that EC2 sent.
-- **What cannot carry a tag has statements of its own, one action at a time**: the association of an Elastic IP on the
-  network interface of the machine (EC2 creates it, and nothing in the module tags it, so the fence cannot count on it), the
+- **What cannot carry a tag has statements of its own, one action at a time**: taking the module's Elastic IP off a network
+  interface (the address is fenced, so only the module's address can leave an interface; EC2 creates the interface of the
+  machine and nothing in the module tags it). Associating is not one of them: the module associates by instance, so
+  `AssociateAddress` is allowed only on the tagged address and the tagged instance, and the module's address cannot be put
+  on a network interface of somebody else. Also: the
   authorizing of a rule on the rule itself (it has no tag yet), `CreateSecurityGroup` on the VPC it is made in (the default
   VPC of the account is not the module's), and what a launch is given that is not the module's (the key pair, the subnet and
   the network interface). Any other write on those resources has to be fenced like the rest: the check refuses it.
@@ -139,10 +143,10 @@ really calls, not from memory:
   `available`, in the group that reaches a production database, would put a machine of the key in that group. If the
   account is shared, the fix to try at the first apply is to allow `network-interface/*` in the launch only when
   `ec2:NetworkInterfaceID` is null, that is, for the interface that the launch makes itself (not proven: it depends on EC2
-  leaving the key out for a new interface). The Elastic IP of the module can also be moved to the network interface of
-  another machine, because the association evaluates that interface and nothing fences it (to be seen at the first apply:
-  if IAM does not evaluate the interface when the request names an instance, `AssociateAddress` leaves that statement). An
-  account dedicated to the proof makes all of this moot.
+  leaving the key out for a new interface). An account dedicated to the proof makes this moot. `AssociateAddress` has no
+  grant on `network-interface`: the AWS reference lists that resource for the call, and the module names an instance, so
+  IAM should not evaluate an interface there (not yet run against IAM: if the first apply is refused on
+  `ec2:AssociateAddress` for a `network-interface`, read the decoded message before widening anything).
 - **The policy names the module's region, instance type, disk and image** (`us-east-2`, `t3.large`, `gp3`, 60 GiB,
   `ami-0be55ff1a61ce4469`). If you change `aws_region`, `instance_type`, `root_volume_gb` or `ami_id` (an image id is per
   region: another region needs its own), change them in the policy too (every `us-east-2`, `ec2:InstanceType`,

@@ -11,7 +11,7 @@
 #     evaluate for the module (a create on a launch template or a pool of addresses has no guard of its own);
 #   - ec2:CreateTags only during the calls that create;
 #   - everything else changes or removes something that exists, and has to be fenced by the Project tag on that thing,
-#     except the four pairs of action and resource type that the tag cannot reach (EDGES).
+#     except the three pairs of action and resource type that the tag cannot reach (EDGES).
 # A new action in the list that is none of the first three is treated as a write that needs the fence, whatever its name
 # starts with: the check does not guess from a verb, and a resource without a fence is excused by the action it is used
 # with, not by its type. A resource has to name its type exactly (no wildcard before the slash).
@@ -38,15 +38,18 @@ pass() { printf 'ok: %s\n' "$*"; }
 
 # EC2 asks for ec2:CreateTags to tag a resource while it creates it. That is no API call of its own in the provider's log.
 ALSO_ALLOWED=" CreateTags "
+# What the provider calls and lets fail: the policy must NOT allow them. GetInstanceUefiData is asked by the aws_ami data source
+# (only with ami_id = null) with the image id as the instance id, and the error is ignored (terraform-provider-aws v6.74.0,
+# internal/service/ec2/ec2_ami_data_source.go:350-356). Nothing in the module reads the answer, so the grant would only let a
+# leaked key read the UEFI variables of the machines that carry the tag.
+REFUSED_ON_PURPOSE=" GetInstanceUefiData "
 # What the operator calls with the module's key and Terraform never does: pausing the machine (README, "Cost and cleanup").
 # They are writes on a machine that exists, so the fence of the Project tag applies to them like to the rest.
 OPERATOR_CALLS="StartInstances StopInstances"
 # What only reads. Any other action in the list is a write and needs the fence.
 READS='^(Describe|Get|List)'
 # Reads that show what a machine holds (its user data, UEFI variables, console output or password): fenced by the Project tag
-# like a write. GetInstanceUefiData is one of them though the provider asks it about an image, not a machine (the aws_ami data
-# source passes the image id as the instance id) and ignores any error: no tag on an instance can match an image id, so the fence
-# makes that call fail, which changes nothing in the apply, and keeps the key off the UEFI variables of every other machine.
+# like a write.
 SENSITIVE_READS='["DescribeInstanceAttribute","GetInstanceUefiData","GetPasswordData","GetConsoleOutput","GetConsoleScreenshot","GetLaunchTemplateData","DescribeLaunchTemplateVersions"]'
 # What creates, with the resource types it creates (the Project tag has to be asked for on each of them). Exact names, not
 # a prefix: CreateRoute and CreateNetworkInterfacePermission start with Create and change what exists.
@@ -59,12 +62,14 @@ TAGGING_CALLS=" RunInstances AllocateAddress CreateSecurityGroup ImportKeyPair A
 # if any of them is not allowed, and nothing else in CI would notice a statement that was dropped: the mock does not evaluate IAM.
 # (DescribeInstanceAttribute is here though it reads: its statement is on instances with the tag, so one that names another
 # type, or none, would refuse the refresh of the machine.)
-NEEDS='{"DescribeInstanceAttribute":["instance"],"RunInstances":["image","instance","key-pair","network-interface","security-group","subnet","volume"],"StartInstances":["instance"],"StopInstances":["instance"],"AllocateAddress":["elastic-ip"],"CreateSecurityGroup":["security-group","vpc"],"ImportKeyPair":["key-pair"],"AssociateAddress":["elastic-ip","instance","network-interface"],"DisassociateAddress":["elastic-ip","network-interface"],"AuthorizeSecurityGroupIngress":["security-group","security-group-rule"],"AuthorizeSecurityGroupEgress":["security-group","security-group-rule"],"RevokeSecurityGroupIngress":["security-group"],"RevokeSecurityGroupEgress":["security-group"],"DeleteSecurityGroup":["security-group"],"DeleteKeyPair":["key-pair"],"ReleaseAddress":["elastic-ip"],"TerminateInstances":["instance"]}'
-# The only four places where a write may be without the fence, because no tag can be there: the network interface that EC2
-# makes for the machine (an address is moved to it), and a rule while it is being authorized (it has no tag yet; EC2 only
+NEEDS='{"DescribeInstanceAttribute":["instance"],"RunInstances":["image","instance","key-pair","network-interface","security-group","subnet","volume"],"StartInstances":["instance"],"StopInstances":["instance"],"AllocateAddress":["elastic-ip"],"CreateSecurityGroup":["security-group","vpc"],"ImportKeyPair":["key-pair"],"AssociateAddress":["elastic-ip","instance"],"DisassociateAddress":["elastic-ip","network-interface"],"AuthorizeSecurityGroupIngress":["security-group","security-group-rule"],"AuthorizeSecurityGroupEgress":["security-group","security-group-rule"],"RevokeSecurityGroupIngress":["security-group"],"RevokeSecurityGroupEgress":["security-group"],"DeleteSecurityGroup":["security-group"],"DeleteKeyPair":["key-pair"],"ReleaseAddress":["elastic-ip"],"TerminateInstances":["instance"]}'
+# The only three places where a write may be without the fence, because no tag can be there: the network interface that an
+# address of the module is taken off (the address itself is fenced, so only the module's address can leave it; associating is
+# NOT an edge: the module associates by instance, and an untagged interface there would let the module's address be put on an
+# interface of another team), and a rule while it is being authorized (it has no tag yet; EC2 only
 # reads the tags of the request). Per action: any other write on those resources, or these actions on other unfenced
 # resources, has to be fenced like the rest.
-EDGES='{"AssociateAddress":["network-interface"],"DisassociateAddress":["network-interface"],"AuthorizeSecurityGroupIngress":["security-group-rule"],"AuthorizeSecurityGroupEgress":["security-group-rule"]}'
+EDGES='{"DisassociateAddress":["network-interface"],"AuthorizeSecurityGroupIngress":["security-group-rule"],"AuthorizeSecurityGroupEgress":["security-group-rule"]}'
 
 jq_defs='
   def arr: if type == "array" then . else [.] end;
@@ -134,6 +139,10 @@ check() {
     esac
   done <<<"$allowed"
   while IFS= read -r name; do
+    if [[ "$REFUSED_ON_PURPOSE" == *" $name "* ]]; then
+      ! grep -qxF "ec2:$name" <<<"$allowed" || fail "iam-policy.json allows ec2:$name, which the provider calls and lets fail: it is refused on purpose"
+      continue
+    fi
     grep -qxF "ec2:$name" <<<"$allowed" || fail "iam-policy.json does not allow ec2:$name, which the provider calls"
   done <<<"$calls"
   while IFS= read -r a; do
@@ -342,12 +351,12 @@ self_test() {
   done
   for write in UnassignPrivateIpAddresses DeleteNetworkInterface ResetNetworkInterfaceAttribute ModifyNetworkInterfaceAttribute; do
     breaks "ec2:$write on the interface of an address, where only the association of the address is excused" 'without being fenced by the Project tag' \
-      "$edge_interface.Action += [\"ec2:$write\"]" "$write"
+      "$edge_interface.Action |= (arr + [\"ec2:$write\"])" "$write"
   done
   breaks "ec2:ModifySecurityGroupRules on a rule, where only the authorizing is excused" 'without being fenced by the Project tag' \
     ".Statement += [$opened + {Sid: \"R\", Action: \"ec2:ModifySecurityGroupRules\", Resource: \"arn:aws:ec2:us-east-2:*:security-group-rule/*\"}]" ModifySecurityGroupRules
   breaks "an authorizing on the interface of an address" 'without being fenced by the Project tag' \
-    "$edge_interface.Action += [\"ec2:AuthorizeSecurityGroupIngress\"]"
+    "$edge_interface.Action |= (arr + [\"ec2:AuthorizeSecurityGroupIngress\"])"
   breaks "an association of an address on a rule" 'without being fenced by the Project tag' \
     "$edge_rule.Action += [\"ec2:AssociateAddress\"]"
   # N23: the excuse of an edge is the one resource type of each action (EDGES), and nothing wider: not every resource, and not
@@ -433,8 +442,16 @@ self_test() {
   breaks "the attributes of the machine, read with no fence" 'shows what a machine holds' \
     '(.Statement[] | select((.Action | arr | index("ec2:DescribeInstanceAttribute")) and (.Resource != "*"))) |= del(.Condition.StringEquals["aws:ResourceTag/Project"])'
   breaks "the password of any machine, read" 'shows what a machine holds' '.Statement[0].Action |= (arr + ["ec2:GetPasswordData"])' GetPasswordData
-  # N20: the UEFI variables of a machine, which the provider asks about an image and ignores the answer to, are fenced like the rest
-  breaks "the UEFI variables of any machine, read" 'shows what a machine holds' '.Statement[0].Action |= (arr + ["ec2:GetInstanceUefiData"])'
+  # N20 and B2: the UEFI variables of any machine, which the provider asks about an image and ignores the answer to, are not allowed at all
+  breaks "the UEFI variables of any machine, read" 'shows what a machine holds|refused on purpose' '.Statement[0].Action |= (arr + ["ec2:GetInstanceUefiData"])'
+  breaks "the UEFI variables of the module's machine, read" 'allows ec2:GetInstanceUefiData, which the provider calls and lets fail' \
+    '(.Statement[] | select(.Sid == "ReadTheAttributesOfTheModulesMachineOnly")).Action |= (arr + ["ec2:GetInstanceUefiData"])'
+  breaks "the address of the module put on the interface of another team" 'without being fenced by the Project tag' \
+    "$edge_interface.Action |= (arr + [\"ec2:AssociateAddress\"])"
+  breaks "the address of the module put on any interface, in a statement of its own" 'without being fenced by the Project tag' \
+    ".Statement += [$opened + {Sid: \"AnyInterface\", Action: \"ec2:AssociateAddress\", Resource: \"arn:aws:ec2:us-east-2:*:network-interface/*\"}]"
+  breaks "the machine of an association, with no fence" 'does not allow ec2:AssociateAddress on instance|without being fenced' \
+    '(.Statement[] | select(.Sid == "ActOnGroupsAndAddressesOnlyWhenTheyCarryTheProjectTag")).Resource |= (arr | map(select(test("instance/") | not)))'
 
   # N12: ec2:CreateTags only during the calls that create
   breaks "ec2:CreateTags for any resource" 'ec2:CreateTags without ec2:CreateAction' "del($tagging.Condition.StringEquals[\"ec2:CreateAction\"])"
@@ -458,7 +475,7 @@ self_test() {
     '(.Statement[] | select(.Sid == "ReadTheAttributesOfTheModulesMachineOnly")).Resource = "arn:aws:ec2:us-east-2:*:volume/*"'
   breaks "the VPC that the security group is made in, which no statement allows any more" 'does not allow ec2:CreateSecurityGroup on vpc' \
     '.Statement |= map(select(.Sid != "CreateTheGroupInsideTheVpc"))'
-  breaks "the network interface of an address, which no statement allows any more" 'does not allow ec2:AssociateAddress on network-interface' \
+  breaks "the network interface of an address, which no statement allows any more" 'does not allow ec2:DisassociateAddress on network-interface' \
     '.Statement |= map(select(.Sid != "TheUntaggedEdgesOfThoseCalls"))'
   breaks "the rule while it is authorized, which no statement allows any more" 'does not allow ec2:AuthorizeSecurityGroupIngress on security-group-rule' \
     '.Statement |= map(select(.Sid != "TheRulesWhileTheyAreAuthorized"))'
