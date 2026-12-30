@@ -9,7 +9,7 @@
  * A call is queued only while the installation is polling (the link is fresh), only for the control id it polls with, and
  * it is delivered once. A new control id, or a call nobody picked up in time, expires the old calls instead of running them.
  */
-import { and, asc, eq, lt, sql } from "drizzle-orm";
+import { and, asc, eq, lt, ne, or } from "drizzle-orm";
 import { db, schema } from "@/server/db";
 
 export const LINK_FRESH_MS = 60_000;
@@ -95,7 +95,7 @@ export async function takeNextGatewayCall(input: {
         and(
           eq(calls.localInstallationId, input.localInstallationId),
           eq(calls.status, "queued"),
-          sql`(${calls.controlId} <> ${input.controlId} OR ${calls.createdAt} < ${new Date(now.getTime() - CALL_MAX_AGE_MS)})`,
+          or(ne(calls.controlId, input.controlId), lt(calls.createdAt, new Date(now.getTime() - CALL_MAX_AGE_MS))),
         ),
       );
     const [next] = await tx
