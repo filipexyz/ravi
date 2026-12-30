@@ -366,3 +366,15 @@ In the isolated supervisor fixture, change only the last runner sample. Exercise
 ## Runner delete confirmed by a failing read (B30)
 
 Stop-first path: let the read that confirms the runner's delete throw once, or let PM2 report a failure after removing it: intake comes back under the predecessor. Keep the reads failing: nothing is started and the `update-refused` intent is kept. Coordinated path: the successor already runs, so the intent is kept and intake is not restarted (`update.test.ts` › the four `… (B30)` cases, `stop-first:` and `coordinated:`).
+
+- `bun test src/cli/commands/update-refusal-message.test.ts` MUST prove the notice
+  of an already active GitHub release: a channel selection says no newer release
+  is imported, with the import step and the checks ("update notice: channel
+  selection already active says no newer release is imported, with the
+  verified import step"); `--version` equal to the active one, with a newer head
+  imported, names that head and never says nothing newer is imported ("update
+  notice: --version equal to the active one while a newer release is imported
+  names that release and never says nothing newer is imported"); with the head
+  equal to the active one it says no newer release is imported; and nothing is
+  said after a switch ("update notice: silent when the selected release is not
+  the active one").

@@ -1,7 +1,7 @@
 import { migratedPredecessor, pending, recoverable, requireIdle } from "../../distribution/journal.js";
 import { recoveryId, recoveryPlan } from "../../distribution/recovery.js";
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
-import { channelName, check, REPOSITORY } from "../../distribution/artifact.js";
+import { channelName, check, type Pin, type Policy, REPOSITORY } from "../../distribution/artifact.js";
 import { choose, currentId, releaseId, ReleaseStore } from "../../distribution/releases.js";
 import { legacyHopRollbackRefusal, UPDATE_INTERRUPTED } from "../../distribution/legacy-transaction.js";
 import { getRuntimeBootObservation } from "../../runtime-process-identity.js";
@@ -1042,16 +1042,31 @@ async function reparentUpdate(deps: UpdateExecutionDeps): Promise<never> {
 }
 
 /**
- * Said when the pinned release is the one already active: the catalog the operator imported has nothing newer.
- * Without it the command prints two lines and looks like it did nothing; this names the state and the next step.
- * It reads only local state and prints a public URL: nothing is fetched and no trust is added.
+ * What `ravi update` says when the selected release is already the active one. Local state only: it reads the
+ * imported catalog and prints a public URL, nothing is fetched and no trust is added.
+ * - A channel selection (no --version) selects the channel head, so "active" means no newer release is imported.
+ * - An explicit --version says nothing about newer imports: the head may be a different, already imported release.
  */
-export function noNewerReleaseNotice(channel: string, version: string): string[] {
+export function activeReleaseNotice(
+  policy: Policy,
+  requestedVersion: string | undefined,
+  selected: Pin,
+  activeSha: string | undefined,
+): string[] {
+  if (activeSha !== selected.sha256) return [];
+  const flag = selected.channel === "next" ? "next" : "stable";
+  const head = policy.heads[selected.channel];
+  if (requestedVersion && head && head !== selected.version) {
+    return [
+      `Version ${selected.version} is already active.`,
+      `The ${selected.channel} channel head is ${head}, which is already imported. Activate it with: ravi update --${flag}`,
+    ];
+  }
   return [
-    `Nenhuma versão mais nova importada; a ativa é ${version} (canal ${channel}).`,
-    `Para atualizar, baixe os arquivos da release nova em https://github.com/${REPOSITORY}/releases, confira-os e importe:`,
-    "  bun --no-install --no-env-file --config=/dev/null ravi-stage-from-dir.js <diretório> --version <versão>",
-    `Depois rode de novo: ravi update --${channel === "next" ? "next" : "stable"}`,
+    `No newer release is imported; the active release is ${selected.version} (channel ${selected.channel}).`,
+    `To update, download the new release files from https://github.com/${REPOSITORY}/releases and check them first (the attestation and sha256 checks in docs/start/install.mdx, "Install the CLI"), then import:`,
+    "  bun --no-install --no-env-file --config=/dev/null ravi-stage-from-dir.js <directory> --version <version>",
+    `Then run again: ravi update --${flag}`,
   ];
 }
 
@@ -1129,8 +1144,7 @@ async function updateGitHub(
     if (runnerWarning) warnings.push(runnerWarning);
   }
   for (const message of warnings) reporter.warn(message);
-  if (active?.sha256 === pin.sha256)
-    for (const line of noNewerReleaseNotice(pin.channel, pin.version)) reporter.log(line);
+  for (const line of activeReleaseNotice(store.policy, options.version, pin, active?.sha256)) reporter.log(line);
   reporter.ok(`Active release: ${pin.channel} · Ravi ${pin.version}`);
   return {
     success: true,
