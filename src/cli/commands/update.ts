@@ -1067,12 +1067,25 @@ async function refreshSignedCatalog(
     return { fetched: true, warning: null };
   } catch (cause) {
     if (!(cause instanceof CatalogFetchError)) throw cause;
-    return { fetched: false, warning: `${cause.message} Sigo com o catálogo já importado.` };
+    const next =
+      cause.kind === "durability"
+        ? "Sigo com o catálogo novo, que está no disco."
+        : "Sigo com o catálogo já importado.";
+    return { fetched: cause.kind === "durability", warning: `${cause.message} ${next}` };
   }
 }
 
-/** Said when the release chosen is the one already active, so the command never looks like it silently did nothing. */
-export function noNewerReleaseNotice(channel: string, version: string, fetched: boolean): string[] {
+/**
+ * Said when the release chosen is the one already active, so the command never looks like it silently did nothing.
+ * With `--version` the selection did not look at the channel head, so it only says the requested version is active.
+ */
+export function noNewerReleaseNotice(
+  channel: string,
+  version: string,
+  fetched: boolean,
+  requestedVersion = false,
+): string[] {
+  if (requestedVersion) return [`A versão pedida (${version}) já é a ativa no canal ${channel}. Nada a fazer.`];
   if (fetched) return [`Já está na versão mais nova do canal ${channel} (${version}). Nada a fazer.`];
   return [
     `Nenhuma versão mais nova no catálogo já importado; a ativa é ${version} (canal ${channel}).`,
@@ -1165,7 +1178,8 @@ async function updateGitHub(
   }
   for (const message of warnings) if (message !== refreshed.warning) reporter.warn(message);
   if (active?.sha256 === pin.sha256)
-    for (const line of noNewerReleaseNotice(pin.channel, pin.version, refreshed.fetched)) reporter.log(line);
+    for (const line of noNewerReleaseNotice(pin.channel, pin.version, refreshed.fetched, Boolean(options.version)))
+      reporter.log(line);
   reporter.ok(`Active release: ${pin.channel} · Ravi ${pin.version}`);
   return {
     success: true,

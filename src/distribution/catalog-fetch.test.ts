@@ -12,6 +12,7 @@ import { REPOSITORY, trustFileNames, type Platform } from "./artifact.js";
 import {
   CatalogFetchError,
   catalogName,
+  classifyInstallFailure,
   fetchSignedCatalog,
   LISTING_LIMIT,
   newestCatalogTag,
@@ -292,5 +293,45 @@ describe("what ravi update says when nothing is newer", () => {
     expect(lines).toContain("Nenhuma versão mais nova no catálogo já importado; a ativa é 3.261222.4 (canal next).");
     expect(lines).toContain("ravi-stage-from-dir.js");
     expect(lines).toContain("ravi update --next");
+  });
+});
+
+describe("a failure after the catalog was replaced is not reported as a refusal", () => {
+  it("home already holds the catalog being installed: durability, the new catalog is in effect", () => {
+    const next = catalog(key.privateKey, 2);
+    write(names.catalog, next);
+    const error = classifyInstallFailure(new Error("EIO: fsync failed"), next, platform, home);
+    expect(error.kind).toBe("durability");
+    expect(error.message).toContain("foi gravado");
+    expect(error.message).not.toContain("Nada foi alterado");
+  });
+
+  it("home still holds the old catalog: verification, nothing changed", () => {
+    const before = installed();
+    const error = classifyInstallFailure(
+      new Error("catalog signature invalid"),
+      catalog(key.privateKey, 2),
+      platform,
+      home,
+    );
+    expect(error.kind).toBe("verification");
+    expect(error.message).toContain("Nada foi alterado");
+    expect(installed()).toBe(before);
+  });
+
+  it("home catalog unreadable after the failure: counted as a refusal, never as written", () => {
+    rmSync(join(home, names.catalog));
+    expect(classifyInstallFailure(new Error("x"), catalog(key.privateKey, 2), platform, home).kind).toBe(
+      "verification",
+    );
+  });
+});
+
+describe("ravi update --version names the requested version, not the channel head", () => {
+  it("says the requested version is already active, with or without the fetch", () => {
+    for (const fetched of [true, false])
+      expect(noNewerReleaseNotice("next", "3.261222.4", fetched, true)).toEqual([
+        "A versão pedida (3.261222.4) já é a ativa no canal next. Nada a fazer.",
+      ]);
   });
 });

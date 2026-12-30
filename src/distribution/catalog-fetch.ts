@@ -13,8 +13,10 @@ import {
   hostPlatform,
   installCatalog,
   LIMITS,
+  readOperatorFile,
   REPOSITORY,
   releaseRoute,
+  trustFileNames,
   type Channel,
   type Envelope,
   type Platform,
@@ -36,22 +38,49 @@ const LISTING_TIMEOUT_MS = 30_000;
 const TAG = /^v3\.\d{6}\.[1-9]\d{0,7}$/;
 
 /**
- * Why the fetch failed. `network`: the catalog could not be obtained (offline, GitHub down, rate limit, no release
- * with a catalog); nothing changed and the catalog already imported still applies. `verification`: a catalog was
- * obtained and refused (signature, key, generation, expiry, size); nothing changed and the update stops.
+ * Why the fetch did not install a catalog cleanly. `network`: the catalog could not be obtained (offline, GitHub
+ * down, rate limit, no release with a catalog); nothing changed. `verification`: a catalog was obtained and refused
+ * (signature, key, generation, expiry, size); nothing changed. `durability`: the new catalog was already written in
+ * place of the old one and only the confirmation that followed failed; the home holds the new catalog. In every case
+ * the update goes on with whatever catalog is in the home.
  */
+export type CatalogFetchFailure = "network" | "verification" | "durability";
 export class CatalogFetchError extends Error {
   constructor(
-    readonly kind: "network" | "verification",
+    readonly kind: CatalogFetchFailure,
     readonly reason: string,
   ) {
     super(
       kind === "network"
         ? `Não consegui buscar o catálogo assinado no GitHub (${reason}). Nada foi alterado.`
-        : `O catálogo baixado do GitHub foi recusado (${reason}). Nada foi alterado.`,
+        : kind === "verification"
+          ? `O catálogo baixado do GitHub foi recusado (${reason}). Nada foi alterado.`
+          : `O catálogo baixado do GitHub foi gravado, mas a confirmação em disco falhou (${reason}).`,
     );
     this.name = "CatalogFetchError";
   }
+}
+
+/**
+ * Classifies a failure of installCatalog by what is in the home afterwards: if the installed catalog is now the one
+ * that was being installed, the replacement already happened and only what followed failed (`durability`);
+ * otherwise it was a refusal and the installed catalog is untouched (`verification`).
+ */
+export function classifyInstallFailure(
+  cause: unknown,
+  envelope: Envelope,
+  platform: Platform,
+  home?: string,
+): CatalogFetchError {
+  let installed: Envelope | null = null;
+  try {
+    installed = readOperatorFile(trustFileNames(platform).catalog, home);
+  } catch {
+    // no-cause: an unreadable catalog after the failure cannot prove the replacement happened, so it counts as a refusal.
+    installed = null;
+  }
+  const committed = typeof envelope?.payload === "string" && installed?.payload === envelope.payload;
+  return new CatalogFetchError(committed ? "durability" : "verification", reasonOf(cause));
 }
 
 const reasonOf = (cause: unknown) =>
@@ -168,7 +197,7 @@ export async function fetchSignedCatalog(
     const installed = installCatalog(envelope, platform, options.now ?? Date.now(), options.home);
     return { tag, epoch: installed.catalog.epoch, changed: installed.changed, head: installed.catalog.heads[channel] };
   } catch (cause) {
-    throw new CatalogFetchError("verification", reasonOf(cause));
+    throw classifyInstallFailure(cause, envelope, platform, options.home);
   }
 }
 

@@ -133,6 +133,11 @@ before. Named tests are in `src/distribution/catalog-fetch.test.ts`.
   GitHub, a bad signature, an older generation. ("network down", "listing
   rate-limited", "catalog asset larger than the policy limit", "release listing
   larger than its limit", "a redirect of the catalog to a host outside GitHub".)
+- A failure after the new catalog was already written in place of the old one
+  (only the disk confirmation failed) is not reported as a refusal: it says the
+  catalog was written and the update goes on with it. ("home already holds the
+  catalog being installed", "home still holds the old catalog", "home catalog
+  unreadable after the failure".)
 - `--version <v>` reads the catalog of tag `v<v>` and no listing. ("--version
   reads that tag's catalog directly".)
 - A failed fetch does not stop the update: it is said as a warning (in the
@@ -142,8 +147,10 @@ before. Named tests are in `src/distribution/catalog-fetch.test.ts`.
   catalog apart from a missing network.
 - When the chosen release is already active, the command says so: after a
   successful fetch, that it is the newest of the channel; otherwise, that the
-  imported catalog has nothing newer, with the manual import step. ("what ravi
-  update says when nothing is newer".)
+  imported catalog has nothing newer, with the manual import step. With
+  `--version`, it says only that the requested version is already active.
+  ("what ravi update says when nothing is newer", "ravi update --version names
+  the requested version".)
 - The first hop from an npm install (`ravi-bootstrap.js`) does not fetch.
 
 ## Forward update checkpoint
