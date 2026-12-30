@@ -11,6 +11,7 @@ import {
   CRON_OWNER_EXPLICIT_MIGRATION_KEY,
   dbListContexts,
   dbRenewActiveContext,
+  dbRenewConsoleControlContext,
   dbRevokeContextCascade,
   dbUpdateContextMetadata,
   CONTEXT_PARENT_ID_EXPR,
@@ -90,6 +91,23 @@ describe("context metadata and transactional revocation persistence", () => {
   afterEach(async () => {
     await cleanupIsolatedRaviState(stateDir);
     stateDir = null;
+  });
+
+  it("renews a live Console control context by compare-and-set, never another kind, a stale expiry or a revoked one", () => {
+    const now = 5_000;
+    const control = createContext("console-control", { kind: "console-control", expiresAt: 9_000 });
+    const other = createContext("not-control", { expiresAt: 9_000 });
+    const renewed = dbRenewConsoleControlContext(control.contextId, 9_000, 60_000, now)!;
+    expect(renewed.expiresAt).toBe(now + 60_000);
+    // The expiry it was read at moved: a second renewal with the old value does nothing.
+    expect(dbRenewConsoleControlContext(control.contextId, 9_000, 60_000, now)).toBeNull();
+    expect(dbRenewConsoleControlContext(other.contextId, 9_000, 60_000, now)).toBeNull();
+    expect(dbGetContext(other.contextId)?.expiresAt).toBe(9_000);
+    dbRevokeContextCascade(control.contextId, { revokedAt: now });
+    expect(dbRenewConsoleControlContext(control.contextId, now + 60_000, 60_000, now + 1)).toBeNull();
+    // An expired one is never revived.
+    const lapsed = createContext("lapsed-control", { kind: "console-control", expiresAt: 4_000 });
+    expect(dbRenewConsoleControlContext(lapsed.contextId, 4_000, 60_000, now)).toBeNull();
   });
 
   it("lists active contexts at exact expiry and revocation boundaries without changing their records", () => {
