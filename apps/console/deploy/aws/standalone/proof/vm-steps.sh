@@ -25,6 +25,12 @@ quiet() { "$@" >>"$PRIVATE/$STEP.log" 2>&1; }
 
 export PATH="$HOME/.ravi/distribution/current/bin:$HOME/.bun/bin:$HOME/ravi-proof/node/bin:/usr/local/bin:/usr/bin:/bin"
 
+INSTALL_ROOT="${AWS_PROOF_INSTALL_ROOT:-/opt/ravi-standalone}"
+installed_revision() {
+  local read='import json,sys; print(json.load(open(sys.argv[1])).get("sourceRevision", ""))'
+  sudo -n python3 -I -c "$read" "$INSTALL_ROOT/installation.json" 2>>"$PRIVATE/$STEP.log" || true # guard:root-reader
+}
+
 public_ip() {
   local token
   token="$(curl -fsS -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token)"
@@ -34,6 +40,16 @@ public_ip() {
 case "$STEP" in
   ready)
     if quiet cloud-init status --wait; then result machine.ready pass ok; else result machine.ready fail cloud_init; exit 1; fi
+    ;;
+
+  received)
+    # The hashes of what arrived; aws-proof compares them with what it sent.
+    src="$(sha256sum "$HOME/console-src.tar.gz" 2>>"$PRIVATE/$STEP.log" | cut -d' ' -f1 || true)"
+    bundle="$(sha256sum "$HOME/bundle.tar.gz" 2>>"$PRIVATE/$STEP.log" | cut -d' ' -f1 || true)"
+    release="$( (cd "$HOME/ravi-release" && sha256sum -- * | LC_ALL=C sort) 2>>"$PRIVATE/$STEP.log" | sha256sum | cut -d' ' -f1 || true)"
+    for pair in "console_src $src" "bundle $bundle" "release $release"; do
+      if [[ "${pair#* }" =~ ^[0-9a-f]{64}$ ]]; then result "artifacts.${pair%% *}" pass "${pair#* }"; else result "artifacts.${pair%% *}" fail unreadable; exit 1; fi
+    done
     ;;
 
   docker)
@@ -81,34 +97,50 @@ case "$STEP" in
   install)
     rm -rf "$HOME/ravi-standalone" && mkdir -p "$HOME/ravi-standalone"
     quiet tar -xzf "$HOME/bundle.tar.gz" -C "$HOME/ravi-standalone" || { result install.exit fail bundle_unpack; exit 1; }
-    # The installer prints the temporary password: its output stays in the private log on this machine.
-    if quiet sudo "$HOME/ravi-standalone/deploy/standalone/install.sh" --image-tar "$HOME/console.tar.gz" --owner-email owner@example.test; then
+    # The installer prints the temporary password once: the line is dropped before anything is written.
+    if sudo "$HOME/ravi-standalone/deploy/standalone/install.sh" --image-tar "$HOME/console.tar.gz" --owner-email owner@example.test 2>&1 \
+      | sed -E 's/^( *Password ).*/\1(removed by aws-proof)/' >>"$PRIVATE/$STEP.log"; then
       result install.exit pass zero
     else
       result install.exit fail nonzero; exit 1
     fi
-    # The commit the installer recorded: aws-proof compares it with the commit it was asked to prove.
-    revision="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("sourceRevision", ""))' /opt/ravi-standalone/installation.json 2>>"$PRIVATE/$STEP.log" || true)"
+    # The commit the installer recorded. Its directory is root's (0700): read the one field as root, check its shape.
+    revision="$(installed_revision)"
     if [[ "$revision" =~ ^[0-9a-f]{40}$ ]]; then result console.revision pass "$revision"; else result console.revision fail unreadable; exit 1; fi
+    # The image the running Console container was started from: aws-proof compares it with the image built here.
+    running="$(sudo docker ps --filter label=com.docker.compose.project=ravi-standalone --filter label=com.docker.compose.service=console \
+      --format '{{.ID}}' 2>>"$PRIVATE/$STEP.log" | head -n 1 || true)"
+    image=""
+    if [ -n "$running" ]; then image="$(sudo docker inspect --format '{{.Image}}' "$running" 2>>"$PRIVATE/$STEP.log" | tr ':' '-' || true)"; fi
+    if [[ "$image" =~ ^sha256-[0-9a-f]{64}$ ]]; then result console.running_image pass "$image"; else result console.running_image fail not_running; exit 1; fi
     if quiet ravi daemon status; then result daemon.status pass ready; else result daemon.status fail not_ready; exit 1; fi
+    ;;
+
+  revision)
+    # The same reading install uses, alone: the test of the reader runs it against a root-owned fixture.
+    revision="$(installed_revision)"
+    if [[ "$revision" =~ ^[0-9a-f]{40}$ ]]; then result console.revision pass "$revision"; else result console.revision fail unreadable; exit 1; fi
     ;;
 
   curls)
     ip="$(public_ip)"
     probe() { curl -sk -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 20 "$1" 2>>"$PRIVATE/$STEP.log" || true; }
-    check() { # name, url, expected code, expected redirect prefix (empty for none)
+    check() { # name, url, expected code, expected redirect (exact; one ending in "?" is followed by a query)
       local got code target
       got="$(probe "$2")"; code="${got%% *}"; target="${got#* }"
+      [[ "$code" =~ ^[0-9]{3}$ ]] || code=000
       [ "$code" = "$3" ] || { result "$1" fail "code_$code"; return 1; }
-      if [ -n "$4" ]; then
-        case "$target" in "$4"*) ;; *) result "$1" fail redirect_target; return 1 ;; esac
-      fi
+      case "$4" in
+        "") ;;
+        *\?) if ! { [[ "$target" == "$4"?* ]] && [[ "${target#"$4"}" != */* ]]; }; then result "$1" fail redirect_target; return 1; fi ;;
+        *) [ "$target" = "$4" ] || { result "$1" fail redirect_target; return 1; } ;;
+      esac
       result "$1" pass "code_$3"
     }
     rc=0
     check console.root "https://$ip/" 307 "https://$ip/login?returnTo=%2F" || rc=1
     check console.login "https://$ip/login" 307 "https://$ip/sign-in" || rc=1
-    check console.signin "https://$ip/sign-in" 307 "https://$ip:8443/realms/ravi/protocol/openid-connect/auth" || rc=1
+    check console.signin "https://$ip/sign-in" 307 "https://$ip:8443/realms/ravi/protocol/openid-connect/auth?" || rc=1
     check idp.openid "https://$ip:8443/realms/ravi/.well-known/openid-configuration" 200 "" || rc=1
     check idp.admin "https://$ip:8443/admin/" 404 "" || rc=1
     issuer="$(curl -sk --max-time 20 "https://$ip:8443/realms/ravi/.well-known/openid-configuration" 2>>"$PRIVATE/$STEP.log" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("issuer",""))' 2>>"$PRIVATE/$STEP.log" || true)"

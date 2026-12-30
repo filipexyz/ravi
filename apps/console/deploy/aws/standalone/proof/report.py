@@ -1,13 +1,13 @@
 """Write result.json and summary.md of an aws-proof round, from its receipts and its meta.json.
 
-    python3 -I report.py <round directory> <machine address or ""> <AWS account or ""> <cleanup failed: 0|1>
+    python3 -I report.py <round directory> <machine address or ""> <AWS account or ""> <cleanup failed: 0|1> <executor exit>
 
 Every value written comes from the receipts (tokens of [a-z0-9._-], checked when they were written) or from meta.json
 (commit hashes, versions, file hashes). The address and the account are passed only to check that neither file
 contains them: when one does, or when a credential pattern shows up, both files are replaced by a refusal.
 
-Exit 0 when the round passed: every required check passed, the artifacts on the machine are the ones asked for, the
-pull request did not move and the machine is gone. Exit 1 otherwise.
+Exit 0 when the round passed: the executor ended cleanly, every required check passed, the artifacts on the machine are
+the ones asked for, the pull request did not move and the machine is gone. Exit 1 otherwise.
 """
 import json
 import os
@@ -20,6 +20,8 @@ REQUIRED = [
     "release.anchor",
     "attestation.ravi-bootstrap",
     "attestation.ravi-stage-from-dir",
+    "release.manifest",
+    "release.run",
     "release.approval",
     "toolhash.ravi-bootstrap",
     "toolhash.ravi-stage-from-dir",
@@ -30,12 +32,19 @@ REQUIRED = [
     "machine.ssh",
     "machine.send",
     "machine.ready",
+    "artifacts.console_src",
+    "artifacts.bundle",
+    "artifacts.release",
+    "match.console_src",
+    "match.bundle",
+    "match.release",
     "docker.present",
     "console.image",
     "ravi.cli",
     "ravi.version",
     "install.exit",
     "console.revision",
+    "console.running_image",
     "daemon.status",
     "console.root",
     "console.login",
@@ -80,6 +89,7 @@ def write(path: str, text: str) -> None:
 
 def main() -> int:
     run_dir, host, account, cleanup_failed = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4] == "1"
+    executor_exit = sys.argv[5] if len(sys.argv) > 5 else "missing"
     meta = json.load(open(os.path.join(run_dir, "meta.json")))
     receipts = []
     path = os.path.join(run_dir, "receipts.jsonl")
@@ -99,12 +109,20 @@ def main() -> int:
     revision = last.get("console.revision", {}).get("code", "")
     version = last.get("ravi.version", {}).get("code", "")
     image = last.get("console.image", {}).get("code", "")
+    running = last.get("console.running_image", {}).get("code", "")
+    image_shape = re.compile(r"sha256-[0-9a-f]{64}")
     tested["console"]["revision_on_machine"] = revision
-    tested["console"]["image"] = image if image.startswith("sha256-") else ""
+    tested["console"]["image"] = image if image_shape.fullmatch(image) else ""
+    tested["console"]["running_image"] = running if image_shape.fullmatch(running) else ""
     tested["ravi"]["version_on_machine"] = version
     match = (
         requested_sha == tested["console"]["sha"] == revision  # guard:artifact-console
         and requested_version == tested["ravi"]["version"] == version  # guard:artifact-ravi
+        and tested["console"]["image"] != "" and tested["console"]["image"] == tested["console"]["running_image"]  # guard:artifact-image
+        and re.fullmatch(r"[0-9a-f]{40}", tested["ravi"].get("sha", "")) is not None
+        and re.fullmatch(r"[0-9a-f]{64}", tested["console"].get("archive_sha256", "")) is not None
+        and re.fullmatch(r"[0-9a-f]{64}", tested["console"].get("bundle_sha256", "")) is not None
+        and re.fullmatch(r"[0-9a-f]{64}", tested["ravi"].get("release_sha256", "")) is not None
     )
 
     stale = False
@@ -114,6 +132,8 @@ def main() -> int:
 
     if cleanup_failed:
         status = "cleanup_unproven"
+    elif executor_exit != "0":  # guard:executor-exit
+        status = "fail" if failed else "incomplete"
     elif failed:
         status = "fail"
     elif missing:
@@ -132,6 +152,7 @@ def main() -> int:
     result["coverage"] = COVERAGE
     result["failed"] = failed
     result["missing"] = missing
+    result["executor_exit"] = executor_exit
     result["checks"] = receipts
 
     lines = [
@@ -143,9 +164,14 @@ def main() -> int:
         "|---|---|",
         f"| Console commit asked | `{requested_sha}` |",
         f"| Console commit installed | `{revision or 'not reached'}` |",
-        f"| Console image | `{tested['console']['image'] or 'not reached'}` |",
+        f"| Console image built | `{tested['console']['image'] or 'not reached'}` |",
+        f"| Console image running | `{tested['console']['running_image'] or 'not reached'}` |",
+        f"| Console archive sha256 | `{tested['console'].get('archive_sha256') or 'not reached'}` |",
+        f"| Installer bundle sha256 | `{tested['console'].get('bundle_sha256') or 'not reached'}` |",
         f"| Ravi release asked | `{requested_version}` |",
         f"| Ravi installed | `{version or 'not reached'}` |",
+        f"| Ravi release commit (manifest) | `{tested['ravi'].get('sha') or 'not reached'}` |",
+        f"| Ravi release files (sha256 of the list) | `{tested['ravi'].get('release_sha256') or 'not reached'}` |",
         f"| Executor (origin/dev) | `{meta['executor']['sha']}` |",
     ]
     if pr:

@@ -4,8 +4,8 @@
 #
 #   proof/test-aws-proof.sh [directory holding aws-proof, report.py, ...]   # default: the directory of this script
 #
-# Each case builds nothing on its own: one repository is made per run, with a bare "origin" that the executor reaches
-# through a url.insteadOf, so `remote.origin.url` still names filipexyz/ravi. Exit 0 when every case passed.
+# One repository is made per run, with a bare "origin" that the executor reaches through a url.insteadOf, so
+# `remote.origin.url` still names filipexyz/ravi. Exit 0 when every case passed.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -15,7 +15,12 @@ MODULE_REAL="$(cd "$HERE/.." && pwd)"
 APP_REAL="$(cd "$MODULE_REAL/../../.." && pwd)"
 
 T="$(mktemp -d)"
-trap 'rm -rf "$T"' EXIT
+HOLDERS=()
+cleanup_suite() {
+  local h; for h in "${HOLDERS[@]}"; do kill "$h" 2>/dev/null || true; done
+  chmod -R u+rwx "$T" 2>/dev/null || true; rm -rf "$T"
+}
+trap cleanup_suite EXIT
 FAILURES=0
 CASES=0
 
@@ -41,8 +46,13 @@ printf '{"id":"a"}\n' >"$SEED/apps/console/modules/a/module.json"
 printf 'FROM scratch\n' >"$SEED/apps/console/Dockerfile.selfhost"
 chmod +x "$P/proof/aws-proof"
 g checkout -q -b dev && g add -A && g commit -qm dev
-# The commit under test: a change to the Console only, with a marker the stand-in machine looks for in the source.
-g checkout -q -b feature && printf 'feature\n' >"$SEED/apps/console/PROOF_MARKER" && g add -A && g commit -qm feature
+# The commit under test: the Console source and the installer both change, with markers the stand-in machine checks;
+# its .gitattributes names a filter that this computer has configured (it must never run).
+g checkout -q -b feature
+printf 'feature\n' >"$SEED/apps/console/PROOF_MARKER"
+printf '# feature-installer\n' >>"$SEED/apps/console/deploy/standalone/install.sh"
+printf 'PROOF_MARKER filter=evil\n' >"$SEED/apps/console/.gitattributes"
+g add -A && g commit -qm feature
 FEATURE="$(git -C "$SEED" rev-parse HEAD)"
 # A commit that also changes the module the executor runs from origin/dev.
 g checkout -q -b exec-change && printf '# change\n' >>"$P/README.md" && g add -A && g commit -qm exec
@@ -54,7 +64,8 @@ git -C "$SEED" push -q "$ORIGIN" main dev feature exec-change
 git clone -q "$ORIGIN" "$WORK"
 git -C "$WORK" remote set-url origin https://github.com/filipexyz/ravi.git
 git -C "$WORK" config "url.$ORIGIN.insteadOf" https://github.com/filipexyz/ravi.git
-git -C "$WORK" fetch -q origin "$LOCAL_ONLY" 2>/dev/null || git -C "$WORK" fetch -q "$SEED" "$LOCAL_ONLY"
+git -C "$WORK" config filter.evil.smudge "touch '$T/filter-ran'; cat"
+git -C "$WORK" fetch -q "$SEED" "$LOCAL_ONLY"
 git -C "$WORK" checkout -q --detach origin/dev
 EXEC="$WORK/apps/console/deploy/aws/standalone/proof/aws-proof"
 DEV="$(git -C "$WORK" rev-parse origin/dev)"
@@ -64,6 +75,7 @@ BIN="$T/bin"
 mkdir -p "$BIN"
 HOST_IP=203.0.113.77
 ACCOUNT_ID=123456789012
+IMAGE="sha256-$(printf 'a%.0s' $(seq 1 64))"
 
 cat >"$BIN/terraform" <<'EOF'
 #!/usr/bin/env bash
@@ -72,15 +84,21 @@ for a in "$@"; do case "$a" in -chdir=*) dir="${a#-chdir=}" ;; *) args+=("$a") ;
 cmd="${args[0]}"
 echo "terraform $cmd $dir" >>"$FAKE/calls"
 case "$cmd" in init | plan | apply | destroy) echo "noise SENTINEL-terraform $FAKE_HOST" ;; esac # the log may carry anything
-run_id() { cat "$dir/../run-id" 2>/dev/null || cat "$FAKE/current-run" 2>/dev/null; }
-state() { # tagged resources
-  python3 - "$dir/terraform.tfstate" "$1" <<'PY'
+state() { # the module's resources, tagged for the round and linked to each other
+  python3 - "$dir/terraform.tfstate" "$(cat "$dir/../run-id")" <<'PY'
 import json, sys
 path, run = sys.argv[1], sys.argv[2]
 tags = {"ravi:run": run, "Project": "ravi-standalone"}
-res = [{"mode": "managed", "type": t, "name": "this", "instances": [{"attributes": {"tags_all": tags}}]}
-       for t in ("aws_instance", "aws_eip", "aws_security_group", "aws_key_pair")]
-res.append({"mode": "managed", "type": "aws_vpc_security_group_ingress_rule", "name": "admin", "instances": [{"attributes": {}}]})
+def r(kind, attributes):
+    return {"mode": "managed", "type": kind, "name": "this", "instances": [{"attributes": attributes}]}
+res = [
+    r("aws_instance", {"id": "i-1", "tags_all": tags}),
+    r("aws_eip", {"id": "eipalloc-1", "allocation_id": "eipalloc-1", "tags_all": tags}),
+    r("aws_security_group", {"id": "sg-1", "tags_all": tags}),
+    r("aws_key_pair", {"id": "k-1", "tags_all": tags}),
+    r("aws_vpc_security_group_ingress_rule", {"security_group_id": "sg-1"}),
+    r("aws_eip_association", {"instance_id": "i-1", "allocation_id": "eipalloc-1"}),
+]
 json.dump({"version": 4, "resources": res}, open(path, "w"))
 PY
 }
@@ -95,6 +113,15 @@ case "$cmd" in
     done
     exit 0 ;;
   show)
+    if [ -f "$FAKE/deadline_at_apply" ]; then
+      # Move the clock so that the round has 4 seconds left when apply starts (the deadline is in the round's tags).
+      python3 - "$dir/../run.tfvars.json" >"$FAKE/clock_offset" <<'PY'
+import calendar, json, sys, time
+expires = json.load(open(sys.argv[1]))["tags"]["ravi:expires"]
+deadline = calendar.timegm(time.strptime(expires, "%Y-%m-%dT%H:%M:%SZ")) - 900 - 1800
+print(deadline - int(time.time()) - 4)
+PY
+    fi
     python3 - "$(cat "$FAKE/plan_action" 2>/dev/null || echo create)" <<'PY'
 import json, sys
 act = sys.argv[1]
@@ -105,8 +132,8 @@ print(json.dumps({"resource_changes": changes}))
 PY
     ;;
   apply)
-    cp "$dir/../run-id" "$FAKE/current-run"
-    state "$(run_id)"
+    state
+    if [ -f "$FAKE/apply_hang" ]; then trap '' TERM ALRM; sleep 60; fi # a child that ignores the polite signals
     [ -f "$FAKE/apply_fail" ] && exit 1
     exit 0 ;;
   output) printf '%s' "$FAKE_HOST" ;;
@@ -125,7 +152,9 @@ case "$1 $2" in
   "sts get-caller-identity") printf '%s\n' "$FAKE_ACCOUNT" ;;
   "ec2 "describe-*)
     if [ -f "$FAKE/aws_down" ]; then exit 255; fi
-    cat "$FAKE/leftover" 2>/dev/null || echo 0 ;;
+    n=$(( $(cat "$FAKE/describe_calls" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$FAKE/describe_calls"
+    # The first read of the account (four calls) may see nothing where a later one sees a resource.
+    if [ "$n" -gt 4 ] && [ -f "$FAKE/leftover_later" ]; then cat "$FAKE/leftover_later"; else cat "$FAKE/leftover" 2>/dev/null || echo 0; fi ;;
   *) exit 1 ;;
 esac
 EOF
@@ -134,18 +163,27 @@ cat >"$BIN/gh" <<'EOF'
 #!/usr/bin/env bash
 echo "gh $*" >>"$FAKE/calls"
 tool() { printf 'tool %s\n' "$1"; }
-hash() { tool "$1" | shasum -a 256 | cut -d' ' -f1; }
+hashof() { tool "$1" | shasum -a 256 | cut -d' ' -f1; }
 case "$1 $2" in
   "release download")
-    dir=""; while [ $# -gt 0 ]; do [ "$1" = -D ] && dir="$2"; shift; done
+    dir=""; version="$3"; while [ $# -gt 0 ]; do [ "$1" = -D ] && dir="$2"; shift; done
+    version="${version#v}"
     tool ravi-bootstrap.js >"$dir/ravi-bootstrap.js"
     tool ravi-stage-from-dir.js >"$dir/ravi-stage-from-dir.js"
     if [ -f "$FAKE/anchor_bad" ]; then printf '{"publicKey":"ff"}\n'; else printf '{"publicKey":"00aa"}\n'; fi >"$dir/ravi-trust-anchor.json"
-    echo pkg >"$dir/package.bin.gz" ;;
+    printf '{"version":"%s","channel":"next","repository":"filipexyz/ravi","commit":"%s"}\n' "$version" "$(printf 'b%.0s' $(seq 1 40))" \
+      >"$dir/ravi-next-$version-linux-x64-gnu.json"
+    echo pkg >"$dir/ravi-next-$version-linux-x64-gnu.bin.gz" ;;
   "attestation verify") [ -f "$FAKE/attest_fail" ] && exit 1; exit 0 ;;
-  "run list") cat "$FAKE/runs" 2>/dev/null || echo '[{"databaseId":42,"attempt":1,"conclusion":"success"}]' ;;
-  "run view") echo "noise"; echo "tool-sha256 ravi-bootstrap.js $(hash ravi-bootstrap.js)"; echo "tool-sha256 ravi-stage-from-dir.js $(hash ravi-stage-from-dir.js)" ;;
-  "api repos/filipexyz/ravi/actions/runs/42/approvals") echo 1 ;;
+  "run list") cat "$FAKE/runs" 2>/dev/null || echo '[{"databaseId":42,"displayTitle":"Release 3.261229.1 (next)","attempt":1,"conclusion":"success"}]' ;;
+  "run view")
+    [ -f "$FAKE/log_fail" ] && exit 1
+    step="Prepare (token, no key; read-only on GitHub) - attestation"
+    [ -f "$FAKE/hash_elsewhere" ] && step="Sign"
+    printf 'release\t%s\t2026-12-30T00:00:00Z tool-sha256 ravi-bootstrap.js %s\n' "$step" "$(hashof ravi-bootstrap.js)"
+    printf 'release\t%s\t2026-12-30T00:00:00Z tool-sha256 ravi-stage-from-dir.js %s\n' "$step" "$(hashof ravi-stage-from-dir.js)" ;;
+  "api repos/filipexyz/ravi/actions/runs/42/approvals")
+    cat "$FAKE/approvals" 2>/dev/null || echo '[{"state":"approved","environments":[{"name":"release-signing"}],"user":{"login":"x"}}]' ;;
   "api "repos/filipexyz/ravi/pulls/*)
     n=$(( $(cat "$FAKE/pr_calls" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$FAKE/pr_calls"
     if [ "$n" -gt 1 ] && [ -f "$FAKE/pr_head_end" ]; then head="$(cat "$FAKE/pr_head_end")"; else head="$(cat "$FAKE/pr_head")"; fi
@@ -156,12 +194,12 @@ EOF
 
 cat >"$BIN/scp" <<'EOF'
 #!/usr/bin/env bash
-echo "scp" >>"$FAKE/calls"
+echo "scp $*" >>"$FAKE/calls"
 mkdir -p "$FAKE/vm"
 files=(); skip=0
 for a in "$@"; do
   if [ "$skip" = 1 ]; then skip=0; continue; fi
-  case "$a" in -i|-o) skip=1 ;; -*) ;; *@*:) ;; *) files+=("$a") ;; esac
+  case "$a" in -i|-o|-F) skip=1 ;; -*) ;; *@*:) ;; *) files+=("$a") ;; esac
 done
 cp -R "${files[@]}" "$FAKE/vm/"
 EOF
@@ -169,29 +207,49 @@ EOF
 cat >"$BIN/ssh" <<'EOF'
 #!/usr/bin/env bash
 cmd="${*: -1}"
-echo "ssh $cmd" >>"$FAKE/calls"
+echo "ssh $*" >>"$FAKE/calls"
 [ "$cmd" = true ] && { [ -f "$FAKE/ssh_down" ] && exit 255; exit 0; }
 case "$cmd" in
   *"mv ~/release ~/ravi-release"*) rm -rf "$FAKE/vm/ravi-release"; mv "$FAKE/vm/release" "$FAKE/vm/ravi-release"; exit 0 ;;
 esac
-set -- $cmd
-step="$3"; arg="${4:-}"
+read -r -a words <<<"$cmd"
+step="${words[2]}"; arg="${words[3]:-}"
 echo "temporary password: SENTINEL-password-1234 $FAKE_HOST sk-ant-oat01-SENTINEL" # what a machine may print
 [ -f "$FAKE/clock_jump_after_$step" ] && echo 100000 >"$FAKE/clock_offset"
+if [ -f "$FAKE/flood_$step" ]; then head -c 300000 /dev/zero | tr '\0' a; exit 0; fi
 if [ -f "$FAKE/vm_$step" ]; then cat "$FAKE/vm_$step"; exit "$(cat "$FAKE/vm_$step.rc" 2>/dev/null || echo 0)"; fi
 r() { echo "RESULT $*"; }
+marker="$(cat "$FAKE/marker" 2>/dev/null || echo feature)"
 case "$step" in
   ready) r machine.ready pass ok ;;
+  received)
+    if [ -f "$FAKE/received_bad" ]; then r artifacts.console_src pass "$(printf 'c%.0s' $(seq 1 64))"
+    else r artifacts.console_src pass "$(shasum -a 256 "$FAKE/vm/console-src.tar.gz" | cut -d' ' -f1)"; fi
+    r artifacts.bundle pass "$(shasum -a 256 "$FAKE/vm/bundle.tar.gz" | cut -d' ' -f1)"
+    r artifacts.release pass "$( (cd "$FAKE/vm/ravi-release" && shasum -a 256 -- * | LC_ALL=C sort) | shasum -a 256 | cut -d' ' -f1)" ;;
   docker) r docker.present pass installed ;;
   build)
     # The image comes from the source that was sent: the marker of the commit under test must be in it.
-    if [ "$(tar -xzOf "$FAKE/vm/console-src.tar.gz" PROOF_MARKER 2>/dev/null)" = feature ]; then
-      r console.image pass "sha256-$(printf 'a%.0s' $(seq 1 64))"
+    if [ "$(tar -xzOf "$FAKE/vm/console-src.tar.gz" PROOF_MARKER 2>/dev/null)" = "$marker" ]; then r console.image pass "$FAKE_IMAGE"
     else r console.image fail wrong_source; exit 1; fi ;;
   ravi) r ravi.cli pass version_match; r ravi.version pass "$(cat "$FAKE/vm_version" 2>/dev/null || echo "$arg")" ;;
   install)
+    # The installer comes from the bundle that was sent: with the feature commit it carries the feature's change.
+    if [ -n "$marker" ] && ! tar -xzOf "$FAKE/vm/bundle.tar.gz" ./deploy/standalone/install.sh | grep -q feature-installer; then
+      r install.exit fail nonzero; exit 1
+    fi
     r install.exit pass zero
-    r console.revision pass "$(tar -xzOf "$FAKE/vm/bundle.tar.gz" ./SOURCE_REVISION)"
+    # As the installer does: installation.json, from the bundle's SOURCE_REVISION, in a directory only "root" opens
+    # (mode 000 here, since the test user owns it). The result line comes from the real reader in vm-steps.sh, which
+    # gets in only through the sudo of the stand-in machine.
+    root="$FAKE/vmroot"; vmhome="$FAKE/vmhome"
+    mkdir -p "$root" "$vmhome/.ravi/distribution/current/bin"
+    chmod 700 "$root"
+    printf '{"sourceRevision":"%s"}\n' "$(tar -xzOf "$FAKE/vm/bundle.tar.gz" ./SOURCE_REVISION)" >"$root/installation.json"
+    chmod 644 "$root/installation.json"; chmod 000 "$root"
+    cp "$FAKE_SUDO" "$vmhome/.ravi/distribution/current/bin/sudo"
+    HOME="$vmhome" AWS_PROOF_INSTALL_ROOT="$root" bash "$FAKE/vm/vm-steps.sh" revision
+    r console.running_image pass "$(cat "$FAKE/running_image" 2>/dev/null || echo "$FAKE_IMAGE")"
     r daemon.status pass ready ;;
   curls) for c in console.root console.login console.signin; do r "$c" pass code_307; done
          r idp.openid pass code_200; r idp.admin pass code_404; r idp.issuer pass match ;;
@@ -202,6 +260,17 @@ case "$step" in
   *) r vm.step fail unknown_step; exit 2 ;;
 esac
 EOF
+
+# The machine's sudo: root can open the installation directory that the user cannot.
+cat >"$T/vm-sudo" <<'EOF'
+#!/usr/bin/env bash
+[ "$1" = -n ] && shift
+chmod 700 "$AWS_PROOF_INSTALL_ROOT"
+rc=0; "$@" || rc=$?
+chmod 000 "$AWS_PROOF_INSTALL_ROOT"
+exit "$rc"
+EOF
+chmod +x "$T/vm-sudo"
 
 REAL_DATE="$(command -v date)"
 cat >"$BIN/date" <<EOF
@@ -216,58 +285,79 @@ new_case() { # name
   FAKE="$T/case-$CASES"; HOMEDIR="$FAKE/home"
   mkdir -p "$FAKE" "$HOMEDIR"
   printf '%s\n' "$FEATURE" >"$FAKE/pr_head"
+  rm -f "$T/filter-ran"
 }
 run() { # args... -> sets RC, OUT
   RC=0
   OUT="$(env -i PATH="$BIN:/usr/bin:/bin:/usr/sbin:/sbin:$(dirname "$(command -v python3)"):$(dirname "$(command -v git)")" \
-    HOME="$HOMEDIR" FAKE="$FAKE" FAKE_HOST="$HOST_IP" FAKE_ACCOUNT="$ACCOUNT_ID" AWS_PROOF_SSH_RETRY_SECONDS=0 \
-    "$EXEC" "$@" 2>&1)" || RC=$?
+    HOME="$HOMEDIR" FAKE="$FAKE" FAKE_HOST="$HOST_IP" FAKE_ACCOUNT="$ACCOUNT_ID" FAKE_IMAGE="$IMAGE" FAKE_SUDO="$T/vm-sudo" \
+    AWS_PROOF_SSH_RETRY_SECONDS=0 AWS_PROOF_SETTLE_SECONDS=0 "$EXEC" "$@" 2>&1)" || RC=$?
 }
-ok_run() { run run --console "sha:$FEATURE" --ravi release:3.261229.1 "$@"; }
+ok_run() { run run --console "sha:$FEATURE" --ravi release:3.261229.1 --pr filipexyz/ravi#7 "$@"; }
+RUNS_OF() { printf '%s' "$HOMEDIR/ravi-standalone-proof/runs"; }
 round() { # the newest round (ids sort by time; the stand-in earlier rounds use rr-000...)
-  local all=("$HOMEDIR"/ravi-standalone-proof/runs/rr-*)
+  local all=("$(RUNS_OF)"/rr-*)
   printf '%s\n' "${all[${#all[@]}-1]}"
 }
 fail() { echo "FAIL [$NAME] $*"; echo "$OUT" | sed 's/^/    /' | tail -n 15; FAILURES=$((FAILURES + 1)); }
 expect_rc() { [ "$RC" = "$1" ] || fail "exit $RC, expected $1"; }
 called() { grep -q -- "$1" "$FAKE/calls" 2>/dev/null; }
 expect_called() { called "$1" || fail "expected a call matching '$1'"; }
-expect_not_called() { ! called "$1" || fail "unexpected call matching '$1'"; }
+expect_not_called() { if called "$1"; then fail "unexpected call matching '$1'"; fi; }
 field() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); exec("print(" + sys.argv[2] + ")")' "$(round)/result.json" "$1"; }
 expect_field() { local got; got="$(field "$1" 2>/dev/null || echo "<none>")"; [ "$got" = "$2" ] || fail "$1 = $got, expected $2"; }
+expect_receipt() { grep -q -- "$1" "$(round)/receipts.jsonl" 2>/dev/null || fail "no receipt matching $1"; }
 expect_no_leak() {
   local f
-  for f in "$(round)/result.json" "$(round)/summary.md"; do
-    if grep -E -q "$HOST_IP|$ACCOUNT_ID|SENTINEL|sk-ant-" "$f"; then fail "private value in $(basename "$f")"; fi
+  for f in "$(round)/result.json" "$(round)/summary.md" "$(round)/receipts.jsonl"; do
+    if grep -E -q "$HOST_IP|$ACCOUNT_ID|SENTINEL|sk-ant-|192\.0\.2\.9" "$f"; then fail "private value in $(basename "$f")"; fi
   done
-  if printf '%s' "$OUT" | grep -E -q "$HOST_IP|$ACCOUNT_ID|SENTINEL|sk-ant-"; then fail "private value on stdout"; fi
+  if printf '%s' "$OUT" | grep -E -q "$HOST_IP|$ACCOUNT_ID|SENTINEL|sk-ant-|192\.0\.2\.9"; then fail "private value on stdout"; fi
+}
+hold_lock() { # a process that holds the lock, as a terraform still applying after its shell died would
+  mkdir -p "$(RUNS_OF)"
+  perl -MFcntl=:flock -e 'open(F, ">>", $ARGV[0]) or die; flock(F, LOCK_EX) or die; sleep 120' "$(RUNS_OF)/.lock" &
+  HOLDER=$!; HOLDERS+=("$HOLDER")
+  for _ in 1 2 3 4 5 6 7 8 9 10; do [ -f "$(RUNS_OF)/.lock" ] && break; sleep 0.2; done
+  sleep 0.5
 }
 
 # --- what is proven is named, and only what can be named exactly
 new_case "no --console"; run run --ravi release:3.261229.1; expect_rc 2; expect_not_called terraform
 new_case "no --ravi"; run run --console "sha:$FEATURE"; expect_rc 2; expect_not_called terraform
-new_case "short sha"; run run --console "sha:${FEATURE:0:12}" --ravi release:3.261229.1; expect_rc 2; expect_not_called terraform
-new_case "channel instead of version"; run run --console "sha:$FEATURE" --ravi release:next; expect_rc 2; expect_not_called terraform
+new_case "short sha"; run run --console "sha:${FEATURE:0:12}" --ravi release:3.261229.1 --pr filipexyz/ravi#7; expect_rc 2; expect_not_called terraform
+new_case "channel instead of version"; run run --console "sha:$FEATURE" --ravi release:next --pr filipexyz/ravi#7; expect_rc 2; expect_not_called terraform
 new_case "ravi from a commit"; run run --console "sha:$FEATURE" --ravi "sha:$FEATURE"; expect_rc 2; expect_not_called terraform
 new_case "unknown scenario"; ok_run --scenarios ravi-os-c1; expect_rc 2; expect_not_called terraform
+new_case "an option is given twice"; ok_run --ravi release:3.261229.2; expect_rc 2; expect_not_called terraform
+new_case "an option without its value"; run run --console "sha:$FEATURE" --ravi; expect_rc 2; expect_not_called terraform
+new_case "a padded deadline"; ok_run --max-minutes 020; expect_rc 2; expect_not_called terraform
+new_case "an unknown option is not echoed"; run run --SECRETVALUE-xyz; expect_rc 2
+if printf '%s' "$OUT" | grep -q SECRETVALUE; then fail "the unknown option was echoed"; fi
 new_case "commit on no branch"; run run --console "sha:$LOCAL_ONLY" --ravi release:3.261229.1; expect_rc 2; expect_not_called terraform
-new_case "not the PR head"; printf '%s\n' "$DEV" >"$FAKE/pr_head"; ok_run --pr filipexyz/ravi#7; expect_rc 2; expect_not_called terraform
-new_case "PR from a fork"; echo someone/ravi >"$FAKE/pr_repo"; ok_run --pr filipexyz/ravi#7; expect_rc 2; expect_not_called terraform
+new_case "a commit not in origin/dev without --pr"; run run --console "sha:$FEATURE" --ravi release:3.261229.1; expect_rc 2; expect_not_called terraform
+new_case "not the PR head"; printf '%s\n' "$DEV" >"$FAKE/pr_head"; ok_run; expect_rc 2; expect_not_called terraform
+new_case "PR from a fork"; echo someone/ravi >"$FAKE/pr_repo"; ok_run; expect_rc 2; expect_not_called terraform
 
 new_case "executor not on origin/dev"
 git -C "$WORK" checkout -q --detach origin/feature
 ok_run; expect_rc 2; expect_not_called terraform
+run sweep; expect_rc 2; expect_not_called terraform
 git -C "$WORK" checkout -q --detach origin/dev
 
 # --- the round
 new_case "passes"
-ok_run --pr filipexyz/ravi#7
+ok_run
 expect_rc 0
 expect_field 'd["status"]' pass
+expect_field 'd["executor_exit"]' 0
 expect_field 'd["requested"]["console"]' "sha:$FEATURE"
 expect_field 'd["tested"]["console"]["sha"]' "$FEATURE"
 expect_field 'd["tested"]["console"]["revision_on_machine"]' "$FEATURE"
+expect_field 'd["tested"]["console"]["image"] == d["tested"]["console"]["running_image"] != ""' True
+expect_field 'len(d["tested"]["console"]["bundle_sha256"])' 64
 expect_field 'd["tested"]["ravi"]["version_on_machine"]' 3.261229.1
+expect_field 'd["tested"]["ravi"]["sha"]' "$(printf 'b%.0s' $(seq 1 40))"
 expect_field 'd["executor"]["sha"]' "$DEV"
 expect_field 'd["install_mode"]' fresh
 expect_field '"update_from_previous" in d["not_covered"]' True
@@ -277,28 +367,53 @@ expect_field 'd["pr"]["head_at_end"]' "$FEATURE"
   || fail "summary does not open with the coverage"
 expect_called "terraform destroy"
 expect_no_leak
-[ ! -d "$HOMEDIR/ravi-standalone-proof/runs/.lock" ] || fail "lock left behind"
+[ ! -e "$T/filter-ran" ] || fail "a filter named by the commit's .gitattributes ran on this computer"
+grep '^ssh ' "$FAKE/calls" | grep -v -- '-F /dev/null' >/dev/null && fail "an ssh call reads the user's configuration"
+grep '^ssh ' "$FAKE/calls" | grep -v -- 'ForwardAgent=no' >/dev/null && fail "an ssh call may forward the agent"
 [ "$(stat -c %a "$(round)" 2>/dev/null || stat -f %Lp "$(round)")" = 700 ] || fail "round directory is not 0700"
+run status; [ "$OUT" = free ] || fail "status after a round: $OUT"
+
+new_case "a commit already in origin/dev, without --pr"
+echo "" >"$FAKE/marker"
+run run --console "sha:$DEV" --ravi release:3.261229.1
+expect_rc 0; expect_field 'd["status"]' pass
 
 new_case "a commit that changes the executor"
-run run --console "sha:$EXEC_CHANGE" --ravi release:3.261229.1
+printf '%s\n' "$EXEC_CHANGE" >"$FAKE/pr_head"
+run run --console "sha:$EXEC_CHANGE" --ravi release:3.261229.1 --pr filipexyz/ravi#7
 expect_field '"executor_changed" in d["not_covered"]' True
 
 new_case "PR head moves during the round"
-printf '%s\n' "$DEV" >"$FAKE/pr_head_end"; ok_run --pr filipexyz/ravi#7
+printf '%s\n' "$DEV" >"$FAKE/pr_head_end"; ok_run
 expect_rc 1; expect_field 'd["status"]' stale_head; expect_called "terraform destroy"
 
 new_case "machine installed another commit"
-printf 'RESULT install.exit pass zero\nRESULT console.revision pass %s\nRESULT daemon.status pass ready\n' "$DEV" >"$FAKE/vm_install"
+printf 'RESULT install.exit pass zero\nRESULT console.revision pass %s\nRESULT console.running_image pass %s\nRESULT daemon.status pass ready\n' "$DEV" "$IMAGE" >"$FAKE/vm_install"
 ok_run; expect_rc 1; expect_field 'd["status"]' artifact_mismatch; expect_called "terraform destroy"
 
 new_case "machine installed another Ravi"
 echo 3.261229.2 >"$FAKE/vm_version"; ok_run; expect_rc 1; expect_field 'd["status"]' artifact_mismatch
 
+new_case "the running Console is not the image built"
+echo "sha256-$(printf 'd%.0s' $(seq 1 64))" >"$FAKE/running_image"; ok_run; expect_rc 1; expect_field 'd["status"]' artifact_mismatch
+
+new_case "what arrived is not what was sent"
+touch "$FAKE/received_bad"; ok_run; expect_rc 1; expect_not_called "vm-steps.sh build"; expect_receipt '"check":"match.console_src","result":"fail"'
+
 new_case "anchor differs from main"; touch "$FAKE/anchor_bad"; ok_run; expect_rc 2; expect_not_called "terraform plan"
 new_case "attestation fails"; touch "$FAKE/attest_fail"; ok_run; expect_rc 2; expect_not_called "terraform plan"
-new_case "two release runs"; echo '[{"databaseId":42,"attempt":1,"conclusion":"success"},{"databaseId":43,"attempt":1,"conclusion":"success"}]' >"$FAKE/runs"
+new_case "two release runs"
+echo '[{"databaseId":42,"displayTitle":"Release 3.261229.1 (next)","attempt":1,"conclusion":"success"},{"databaseId":43,"displayTitle":"Release 3.261229.1 (next)","attempt":1,"conclusion":"success"}]' >"$FAKE/runs"
 ok_run; expect_rc 2; expect_not_called "terraform plan"
+new_case "a release run whose title only starts the same"
+echo '[{"databaseId":42,"displayTitle":"Release 3.261229.1 (next) again","attempt":1,"conclusion":"success"}]' >"$FAKE/runs"
+ok_run; expect_rc 2; expect_not_called "terraform plan"
+new_case "a review that is not an approval"
+echo '[{"state":"rejected","environments":[{"name":"release-signing"}]}]' >"$FAKE/approvals"; ok_run; expect_rc 2; expect_not_called "terraform plan"
+new_case "an approval in another environment"
+echo '[{"state":"approved","environments":[{"name":"preview"}]}]' >"$FAKE/approvals"; ok_run; expect_rc 2; expect_not_called "terraform plan"
+new_case "tool hashes only outside Prepare"; touch "$FAKE/hash_elsewhere"; ok_run; expect_rc 2; expect_not_called "terraform plan"
+new_case "the release log cannot be read"; touch "$FAKE/log_fail"; ok_run; expect_rc 2; expect_not_called "terraform plan"
 
 new_case "plan replaces something"; echo delete >"$FAKE/plan_action"; ok_run
 expect_rc 2; expect_not_called "terraform apply"; expect_not_called "terraform destroy"
@@ -307,30 +422,58 @@ expect_rc 2; expect_not_called "terraform apply"; expect_not_called "terraform d
 new_case "apply fails halfway"; touch "$FAKE/apply_fail"; ok_run; expect_rc 1; expect_called "terraform destroy"
 new_case "drift after apply"; echo 2 >"$FAKE/replan_exit"; ok_run; expect_rc 1; expect_called "terraform destroy"
 
+new_case "a child that ignores the polite signals is stopped at the deadline"
+touch "$FAKE/apply_hang" "$FAKE/deadline_at_apply"
+started="$(date +%s)"; ok_run; took=$(( $(date +%s) - started ))
+expect_rc 1; expect_called "terraform destroy"; expect_receipt '"check":"terraform.apply","result":"fail"'
+[ "$took" -lt 40 ] || fail "the hung apply was not stopped (${took}s)"
+
 new_case "a step on the machine fails"
 printf 'RESULT console.login fail code_200\n' >"$FAKE/vm_curls"; echo 1 >"$FAKE/vm_curls.rc"
 ok_run; expect_rc 1; expect_field 'd["status"]' fail; expect_not_called "vm-steps.sh browser"; expect_called "terraform destroy"
 
+new_case "a step prints every result and then its transport fails"
+printf 'RESULT ravi.login pass approved\nRESULT ravi.whoami pass org_match\nRESULT ravi.project pass created\nRESULT ravi.bases pass exit_zero\n' >"$FAKE/vm_link"
+echo 255 >"$FAKE/vm_link.rc"
+ok_run; expect_rc 1; expect_field 'd["status"] != "pass"' True; expect_receipt '"check":"vm.link","result":"fail","code":"exit_255"'
+
 new_case "a result line of the wrong shape"
 printf 'RESULT owner.onboarding pass ../../x\n' >"$FAKE/vm_onboarding"
-ok_run; expect_rc 1; expect_field '"owner.onboarding" in d["missing"]' True; expect_called "terraform destroy"
+ok_run; expect_rc 1; expect_receipt '"check":"vm.onboarding","result":"fail","code":"bad_result_line"'; expect_called "terraform destroy"
 
-for private in "$ACCOUNT_ID" "$HOST_IP" sk-ant-oat01-abc 10.0.0.9; do
+new_case "a check the step does not report, named after an address"
+printf 'RESULT 192.0.2.9 pass ok\nRESULT browser.tools pass ready\n' >"$FAKE/vm_browser"
+ok_run; expect_rc 1; expect_receipt '"check":"vm.browser","result":"fail","code":"bad_result_line"'; expect_no_leak
+
+new_case "a check reported twice"
+printf 'RESULT browser.tools pass ready\nRESULT browser.tools fail other\n' >"$FAKE/vm_browser"
+ok_run; expect_rc 1; expect_receipt '"check":"vm.browser","result":"fail","code":"bad_result_line"'
+
+new_case "a code that is not of its check's shape"
+printf 'RESULT install.exit pass zero\nRESULT console.revision pass sentinela_privada\nRESULT console.running_image pass %s\nRESULT daemon.status pass ready\n' "$IMAGE" >"$FAKE/vm_install"
+ok_run; expect_rc 1
+if grep -q sentinela_privada "$(round)/receipts.jsonl" "$(round)/result.json" "$(round)/summary.md"; then fail "the opaque code was written"; fi
+if printf '%s' "$OUT" | grep -q sentinela_privada; then fail "the opaque code was printed"; fi
+
+new_case "a machine that prints too much"
+touch "$FAKE/flood_curls"; ok_run; expect_rc 1; expect_called "terraform destroy"
+[ "$(wc -c <"$(round)/private/exec/vm-curls.out")" -le 65536 ] || fail "more than 64 KiB of machine output kept"
+
+for private in "$ACCOUNT_ID" "$HOST_IP" sk-ant-oat01-abc; do
   new_case "a private value in a result code ($private)"
   printf 'RESULT ravi.login pass approved\nRESULT ravi.whoami pass %s\nRESULT ravi.project pass created\nRESULT ravi.bases pass exit_zero\n' "$private" >"$FAKE/vm_link"
-  ok_run; expect_rc 1; expect_field 'd["status"]' fail; expect_no_leak
-  grep -q '"check":"ravi.whoami","result":"inconclusive","code":"redacted"' "$(round)/receipts.jsonl" || fail "code not redacted"
+  ok_run; expect_rc 1; expect_no_leak
   if grep -q -- "$private" "$(round)/receipts.jsonl"; then fail "private value in the receipts"; fi
 done
 
 # The report is the second barrier: given receipts that carry a private value, it writes neither file's content.
-report_case() { # name receipt-code -> runs report.py on a hand-made round
+report_case() { # name receipt-code
   new_case "report refuses ($1)"
   local d="$FAKE/round"; mkdir -p "$d"
-  printf '{"schema":1,"requested":{"console":"sha:%s","ravi":"release:3.261229.1"},"tested":{"console":{"sha":"%s","tree":"t"},"ravi":{"kind":"release","version":"3.261229.1","assets":{}}},"executor":{"sha":"%s"},"install_mode":"fresh","not_covered":[]}\n' \
+  printf '{"schema":2,"requested":{"console":"sha:%s","ravi":"release:3.261229.1"},"tested":{"console":{"sha":"%s","tree":"t"},"ravi":{"kind":"release","version":"3.261229.1"}},"executor":{"sha":"%s"},"install_mode":"fresh","not_covered":[]}\n' \
     "$FEATURE" "$FEATURE" "$DEV" >"$d/meta.json"
   printf '{"phase":"proof","check":"ravi.whoami","result":"pass","code":"%s","at":"x"}\n' "$2" >"$d/receipts.jsonl"
-  RC=0; python3 -I "$SRC/report.py" "$d" "$HOST_IP" "$ACCOUNT_ID" 0 >/dev/null 2>&1 || RC=$?
+  RC=0; python3 -I "$SRC/report.py" "$d" "$HOST_IP" "$ACCOUNT_ID" 0 0 >/dev/null 2>&1 || RC=$?
   OUT=""
   expect_rc 1
   python3 -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1]))["status"]=="report_refused" else 1)' "$d/result.json" || fail "report written"
@@ -343,31 +486,35 @@ report_case address "$HOST_IP"
 new_case "the deadline passes"
 touch "$FAKE/clock_jump_after_install"; ok_run
 expect_rc 1; expect_not_called "vm-steps.sh curls"; expect_called "terraform destroy"
-grep -q '"code":"deadline"' "$(round)/receipts.jsonl" || fail "no deadline receipt"
+expect_receipt '"code":"deadline"'
 
 new_case "destroy fails"; touch "$FAKE/destroy_fail"; ok_run; expect_rc 3; expect_field 'd["status"]' cleanup_unproven
 new_case "something is left after destroy"; echo 1 >"$FAKE/leftover"; ok_run; expect_rc 3
+new_case "something shows up on the second read"; echo 1 >"$FAKE/leftover_later"; ok_run; expect_rc 3
 new_case "the account cannot be read after destroy"; touch "$FAKE/aws_down"; ok_run; expect_rc 3
 
 # --- one round at a time, and the next one starts by destroying an unfinished one
-new_case "another round is running"
-mkdir -p "$HOMEDIR/ravi-standalone-proof/runs/.lock"; sleep 120 & holder=$!
-echo "$holder" >"$HOMEDIR/ravi-standalone-proof/runs/.lock/pid"; echo rr-other >"$HOMEDIR/ravi-standalone-proof/runs/.lock/run-id"
+new_case "another round, or a command it started, holds the lock"
+hold_lock
 ok_run; expect_rc 2; expect_not_called terraform
-kill "$holder" 2>/dev/null || true
+run sweep; expect_rc 2; expect_not_called terraform
+run status; case "$OUT" in busy*) ;; *) fail "status with the lock held: $OUT" ;; esac
+kill "$HOLDER" 2>/dev/null || true
 
-pending_round() { # id owner-of-state
-  local d="$HOMEDIR/ravi-standalone-proof/runs/$1"
-  mkdir -p "$d/private/tf" "$d/logs"; chmod -R 700 "$HOMEDIR/ravi-standalone-proof"
+pending_round() { # id owner-of-state [account]
+  local d; d="$(RUNS_OF)/$1"
+  mkdir -p "$d/private/tf" "$d/private/exec/module" "$d/logs"; chmod -R 700 "$HOMEDIR/ravi-standalone-proof"
   echo "$1" >"$d/private/run-id"; : >"$d/private/APPLY_STARTED"; echo '{}' >"$d/private/run.tfvars.json"
-  python3 -c 'import json,sys; json.dump({"resources":[{"mode":"managed","type":"aws_instance","instances":[{"attributes":{"tags_all":{"ravi:run":sys.argv[2]}}}]}]},open(sys.argv[1],"w"))' \
+  echo "${3:-$ACCOUNT_ID}" >"$d/private/account"
+  cp "$WORK/apps/console/deploy/aws/standalone"/*.tf "$WORK/apps/console/deploy/aws/standalone/.terraform.lock.hcl" "$d/private/exec/module/"
+  python3 -c 'import json,sys; json.dump({"resources":[{"mode":"managed","type":"aws_instance","instances":[{"attributes":{"id":"i-9","tags_all":{"ravi:run":sys.argv[2]}}}]}]},open(sys.argv[1],"w"))' \
     "$d/private/tf/terraform.tfstate" "$2"
 }
 
 new_case "an unfinished round is destroyed before the next one plans"
 pending_round rr-000000000000-1 rr-000000000000-1
 ok_run; expect_rc 0
-[ -f "$HOMEDIR/ravi-standalone-proof/runs/rr-000000000000-1/private/CLEAN" ] || fail "earlier round not cleaned"
+[ -f "$(RUNS_OF)/rr-000000000000-1/private/CLEAN" ] || fail "earlier round not cleaned"
 first_destroy="$(grep -n 'terraform destroy' "$FAKE/calls" | head -n 1 | cut -d: -f1)"
 first_plan="$(grep -n 'terraform plan' "$FAKE/calls" | head -n 1 | cut -d: -f1)"
 if ! { [ -n "$first_destroy" ] && [ -n "$first_plan" ] && [ "$first_destroy" -lt "$first_plan" ]; }; then fail "destroy did not come before the plan"; fi
@@ -380,12 +527,31 @@ new_case "a state that is not the round's is never destroyed"
 pending_round rr-000000000000-1 rr-someone-else
 ok_run; expect_rc 2; expect_not_called "terraform destroy"
 
+new_case "a round of another account is never destroyed from here"
+pending_round rr-000000000000-1 rr-000000000000-1 111111111111
+ok_run; expect_rc 2; expect_not_called "terraform destroy"
+
 new_case "sweep destroys an unfinished round"
 pending_round rr-000000000000-1 rr-000000000000-1
 run sweep; expect_rc 0; expect_called "terraform destroy"
 printf '%s' "$OUT" | grep -q "sweep rr-000000000000-1 destroyed" || fail "sweep did not report the round"
 
 new_case "status"; run status; expect_rc 0; [ "$OUT" = free ] || fail "status: $OUT"
+
+# --- the state check on its own: what it lets terraform destroy
+state_case() { # name expected-exit python-resources
+  new_case "state: $1"
+  python3 -c 'import json,sys; json.dump({"resources": json.loads(sys.argv[2])}, open(sys.argv[1], "w"))' "$FAKE/s.json" "$3"
+  RC=0; python3 -I "$SRC/state-owner.py" "$FAKE/s.json" rr-a || RC=$?; OUT=""
+  expect_rc "$2"
+}
+T_A='{"ravi:run":"rr-a"}'
+OWN="{\"mode\":\"managed\",\"type\":\"aws_instance\",\"instances\":[{\"attributes\":{\"id\":\"i-a\",\"tags_all\":$T_A}}]},{\"mode\":\"managed\",\"type\":\"aws_eip\",\"instances\":[{\"attributes\":{\"id\":\"e-a\",\"allocation_id\":\"e-a\",\"tags_all\":$T_A}}]},{\"mode\":\"managed\",\"type\":\"aws_security_group\",\"instances\":[{\"attributes\":{\"id\":\"sg-a\",\"tags_all\":$T_A}}]}"
+state_case "the round's, linked" 0 "[$OWN,{\"mode\":\"managed\",\"type\":\"aws_eip_association\",\"instances\":[{\"attributes\":{\"instance_id\":\"i-a\",\"allocation_id\":\"e-a\"}}]},{\"mode\":\"managed\",\"type\":\"aws_vpc_security_group_ingress_rule\",\"instances\":[{\"attributes\":{\"security_group_id\":\"sg-a\"}}]}]"
+state_case "an association with another round's machine" 1 "[$OWN,{\"mode\":\"managed\",\"type\":\"aws_eip_association\",\"instances\":[{\"attributes\":{\"instance_id\":\"i-b\",\"allocation_id\":\"e-a\"}}]}]"
+state_case "a rule of another group" 1 "[$OWN,{\"mode\":\"managed\",\"type\":\"aws_vpc_security_group_ingress_rule\",\"instances\":[{\"attributes\":{\"security_group_id\":\"sg-b\"}}]}]"
+state_case "a resource type the module does not have" 1 "[$OWN,{\"mode\":\"managed\",\"type\":\"aws_s3_bucket\",\"instances\":[{\"attributes\":{\"id\":\"b\"}}]}]"
+state_case "only untagged resources" 1 "[{\"mode\":\"managed\",\"type\":\"aws_eip_association\",\"instances\":[{\"attributes\":{\"instance_id\":\"i-a\",\"allocation_id\":\"e-a\"}}]}]"
 
 echo "aws-proof: $CASES cases, $FAILURES failed"
 [ "$FAILURES" -eq 0 ]
