@@ -79,8 +79,9 @@ iso() { date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "@$1" +%Y-
 # A code that carries the machine's address, the account, an IPv4 address or a credential prefix is never written or
 # printed: the check becomes inconclusive with the code "redacted".
 private_code() {
-  { [ -n "${HOST:-}" ] && [[ "$1" == *"$HOST"* ]]; } || { [ -n "${ACCOUNT:-}" ] && [[ "$1" == *"$ACCOUNT"* ]]; } \
-    || [[ "$1" =~ (^|[^0-9.])[0-9]{1,3}(\.[0-9]{1,3}){3}([^0-9.]|$) ]] || [[ "$1" =~ sk-ant-|gh[pousr]_|xox[abpr]-|akia ]]
+  if [ -n "${HOST:-}" ] && [[ "$1" == *"$HOST"* ]]; then return 0; fi
+  if [ -n "${ACCOUNT:-}" ] && [[ "$1" == *"$ACCOUNT"* ]]; then return 0; fi
+  [[ "$1" =~ (^|[^0-9.])[0-9]{1,3}(\.[0-9]{1,3}){3}([^0-9.]|$) ]] || [[ "$1" =~ sk-ant-|gh[pousr]_|xox[abpr]-|akia ]]
 }
 
 receipt() { # phase check result code
@@ -132,7 +133,9 @@ vm() { # phase step [argument]
       seen=1
     fi
   done <"$out"
-  [ "$seen" -eq 1 ] || receipt "$phase" "vm.$step" fail "$( [ "$rc" -eq 142 ] && echo deadline || echo no_result )"
+  if [ "$seen" -eq 0 ]; then
+    if [ "$rc" -eq 142 ]; then receipt "$phase" "vm.$step" fail deadline; else receipt "$phase" "vm.$step" fail no_result; fi
+  fi
   return "$rc"
 }
 
@@ -467,8 +470,8 @@ json.dump({"aws_profile":profile,"aws_region":region,"name":name,"instance_type"
     || { receipt machine machine.send fail rename_failed; exit 1; }
   receipt machine machine.send pass sent
 
-  vm proof ready && vm proof docker && vm proof build && vm proof ravi "$RAVI_VERSION" && vm proof install \
-    && vm proof curls && vm proof browser && vm proof onboarding && vm proof link || exit 1
+  if ! { vm proof ready && vm proof docker && vm proof build && vm proof ravi "$RAVI_VERSION" && vm proof install \
+    && vm proof curls && vm proof browser && vm proof onboarding && vm proof link; }; then exit 1; fi
 }
 
 cmd_status() {

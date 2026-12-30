@@ -57,7 +57,9 @@ run_one() {
   if bash "$HERE/test-aws-proof.sh" "$dir" >"$dir/out.log" 2>&1; then
     echo "SURVIVED $name"; tail -n 3 "$dir/out.log"; rm -rf "$dir"; return 1
   fi
-  echo "killed $name: $(grep -m 1 '^FAIL' "$dir/out.log" || echo 'suite failed')"
+  # Killed means a case failed: a suite that stops without a FAIL line is a broken harness, not a killed mutant.
+  if ! grep -q '^FAIL' "$dir/out.log"; then echo "BROKEN $name: the suite stopped without a failing case"; tail -n 5 "$dir/out.log"; rm -rf "$dir"; return 1; fi
+  echo "killed $name: $(grep -m 1 '^FAIL' "$dir/out.log")"
   rm -rf "$dir"
 }
 

@@ -123,7 +123,9 @@ cat >"$BIN/aws" <<'EOF'
 echo "aws $*" >>"$FAKE/calls"
 case "$1 $2" in
   "sts get-caller-identity") printf '%s\n' "$FAKE_ACCOUNT" ;;
-  "ec2 "describe-*) [ -f "$FAKE/aws_down" ] && exit 255; cat "$FAKE/leftover" 2>/dev/null || echo 0 ;;
+  "ec2 "describe-*)
+    if [ -f "$FAKE/aws_down" ]; then exit 255; fi
+    cat "$FAKE/leftover" 2>/dev/null || echo 0 ;;
   *) exit 1 ;;
 esac
 EOF
@@ -368,7 +370,7 @@ ok_run; expect_rc 0
 [ -f "$HOMEDIR/ravi-standalone-proof/runs/rr-000000000000-1/private/CLEAN" ] || fail "earlier round not cleaned"
 first_destroy="$(grep -n 'terraform destroy' "$FAKE/calls" | head -n 1 | cut -d: -f1)"
 first_plan="$(grep -n 'terraform plan' "$FAKE/calls" | head -n 1 | cut -d: -f1)"
-[ -n "$first_destroy" ] && [ -n "$first_plan" ] && [ "$first_destroy" -lt "$first_plan" ] || fail "destroy did not come before the plan"
+if ! { [ -n "$first_destroy" ] && [ -n "$first_plan" ] && [ "$first_destroy" -lt "$first_plan" ]; }; then fail "destroy did not come before the plan"; fi
 
 new_case "an unfinished round that cannot be destroyed blocks the next one"
 pending_round rr-000000000000-1 rr-000000000000-1; touch "$FAKE/destroy_fail"
