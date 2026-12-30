@@ -7,6 +7,7 @@ import {
   hostPlatform,
   operatorPolicy,
   type Pin,
+  type Platform,
   type Policy,
   REPOSITORY,
   type Channel,
@@ -1102,20 +1103,49 @@ async function refreshSignedCatalog(
  * Activation later re-reads the catalog in full, expiry included. A catalog installed here stays installed even if
  * the update is refused afterwards; it can only be replaced by a newer generation.
  */
-async function refreshAsActiveRelease(
+export async function refreshAsActiveRelease(
   options: RaviUpdateOptions,
   reporter: UpdateReporter,
   stateDir: string,
   callerId: string | null,
+  deps: {
+    current?: () => string | null;
+    verify?: (callerId: string) => void;
+    acquire?: () => { release(): void };
+    refresh?: () => Promise<{ fetched: boolean; warning: string | null }>;
+  } = {},
 ): Promise<{ fetched: boolean; warning: string | null }> {
-  check(callerId && currentId(stateDir) === callerId, "use the active release or the authenticated bootstrap");
-  const known = new ReleaseStore(stateDir, undefined, () => operatorPolicy(hostPlatform(), 0));
-  verifiedCli(known, callerId, process.argv[1], getRuntimeBootObservation());
+  const current = deps.current ?? (() => currentId(stateDir));
+  check(callerId && current() === callerId, "use the active release or the authenticated bootstrap");
+  const verify =
+    deps.verify ??
+    ((id: string) =>
+      verifiedCli(
+        new ReleaseStore(stateDir, undefined, () => activeIdentityPolicy()),
+        id,
+        process.argv[1],
+        getRuntimeBootObservation(),
+      ));
+  verify(callerId);
   return refreshWhileStillActive(callerId, {
-    acquire: () => acquireUpdateSupervisorLock(stateDir),
-    current: () => currentId(stateDir),
-    refresh: () => refreshSignedCatalog(options, reporter, stateDir),
+    acquire: deps.acquire ?? (() => acquireUpdateSupervisorLock(stateDir)),
+    current,
+    refresh: deps.refresh ?? (() => refreshSignedCatalog(options, reporter, stateDir)),
   });
+}
+
+/**
+ * The policy the identity check of the running CLI reads: the installed catalog, signature, generation and manifest
+ * checked, its expiry not judged (clock 0). It confirms a release this install already activated and authorizes
+ * nothing new, so an expired catalog does not stop its own renewal.
+ */
+export function activeIdentityPolicy(platform: Platform = hostPlatform(), home?: string): Policy {
+  return operatorPolicy(platform, 0, home);
+}
+
+/** The first hop from npm (bootstrap) imports its catalog by hand: only a normal update fetches it. */
+export function refreshesCatalog(argv: readonly string[]): boolean {
+  return argv[2] !== BOOTSTRAP;
 }
 
 /**
@@ -1193,10 +1223,9 @@ async function updateGitHub(
   callerId: string | null,
 ): Promise<RaviUpdateResult> {
   // The first hop from npm (bootstrap) imports its catalog by hand: out of this path.
-  const refreshed =
-    process.argv[2] === BOOTSTRAP
-      ? { fetched: false, warning: null }
-      : await refreshAsActiveRelease(options, reporter, stateDir, callerId);
+  const refreshed = refreshesCatalog(process.argv)
+    ? await refreshAsActiveRelease(options, reporter, stateDir, callerId)
+    : { fetched: false, warning: null };
   if (refreshed.warning) reporter.warn(refreshed.warning);
   const store = new ReleaseStore(stateDir);
   const active = store.current();

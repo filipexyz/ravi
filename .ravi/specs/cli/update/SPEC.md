@@ -125,7 +125,10 @@ before. Named tests are in `src/distribution/catalog-fetch.test.ts`.
   `update.lock`. The active release is read again once `update.lock` is held,
   before any request: an update that activated another release in between makes
   this one refuse with nothing fetched or written ("a CLI that stopped being the
-  active release never fetches the catalog"). The identity check needs an
+  active release never fetches the catalog"; the order identity, check, lock,
+  fetch and the expiry-blind identity policy: "how ravi update wires the fetch";
+  the first hop never fetches: "the first hop from npm (bootstrap) never
+  fetches"). The identity check needs an
   installed catalog: with none, the update is refused before any request and
   the first catalog comes from `ravi-stage-from-dir.js`. The identity check reads the installed catalog without judging
   its expiry (it confirms a release this install already activated and

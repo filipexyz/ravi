@@ -221,9 +221,14 @@ export function readOperatorFile(name: string, home = operatorHome()) {
 
 // `now` is the clock the expiry is judged against. Only the identity check of the running CLI, before a newer catalog
 // is fetched, passes 0: it confirms a release this install already activated and authorizes nothing new.
-export function operatorPolicy(platform = hostPlatform(), now = Date.now()): Policy {
+export function operatorPolicy(platform = hostPlatform(), now = Date.now(), home?: string): Policy {
   const names = trustFileNames(platform);
-  return authenticateCatalog(readOperatorFile(names.anchor), readOperatorFile(names.catalog), platform, now);
+  return authenticateCatalog(
+    readOperatorFile(names.anchor, home),
+    readOperatorFile(names.catalog, home),
+    platform,
+    now,
+  );
 }
 
 /**

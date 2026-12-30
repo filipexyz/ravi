@@ -12,6 +12,7 @@ import { acquireKernelLock } from "../cloud-auth/store-lock.js";
 import {
   CatalogWrittenError,
   LIMITS,
+  operatorPolicy,
   readOperatorFile,
   REPOSITORY,
   trustFileNames,
@@ -27,7 +28,15 @@ import {
   newestCatalogTag,
   RELEASES_API,
 } from "./catalog-fetch.js";
-import { activeReleaseNotice, describeRequested, refreshWhileStillActive } from "../cli/commands/update.js";
+import {
+  activeIdentityPolicy,
+  activeReleaseNotice,
+  describeRequested,
+  refreshAsActiveRelease,
+  refreshesCatalog,
+  refreshWhileStillActive,
+} from "../cli/commands/update.js";
+import { BOOTSTRAP } from "./lifecycle.js";
 import type { Pin, Policy } from "./artifact.js";
 
 const platform: Platform = "linux-x64-gnu";
@@ -602,5 +611,107 @@ describe("a CLI that stopped being the active release never fetches the catalog"
     });
     expect(result.epoch).toBe(2);
     expect(gh.asked.length).toBeGreaterThan(0);
+  });
+});
+
+describe("how ravi update wires the fetch: only the active release, verified, under update.lock", () => {
+  const reporter = { log: () => {}, warn: () => {} } as never;
+  const options = { next: true } as never;
+  const wiring = (active: string | null) => {
+    const calls: string[] = [];
+    const gh = fakeGitHub({
+      [RELEASES_API]: json([listed("v" + version(2))]),
+      ...redirectToAsset("v" + version(2), catalog(key.privateKey, 2)),
+    });
+    return {
+      calls,
+      gh,
+      deps: {
+        current: () => active,
+        verify: (id: string) => {
+          calls.push(`verify:${id}`);
+        },
+        acquire: () => {
+          calls.push("acquire");
+          return { release: () => calls.push("release") };
+        },
+        refresh: async () => {
+          calls.push("refresh");
+          await run(gh.get);
+          return { fetched: true, warning: null };
+        },
+      },
+    };
+  };
+
+  it("a CLI that is not the active release is refused before the identity check, the lock and any request", async () => {
+    const before = installed();
+    const w = wiring("B");
+    const error = await refreshAsActiveRelease(options, reporter, home, "A", w.deps).catch((e) => e);
+    expect(String(error.message)).toContain("use the active release or the authenticated bootstrap");
+    expect(w.calls).toEqual([]);
+    expect(w.gh.asked).toEqual([]);
+    expect(installed()).toBe(before);
+  });
+
+  it("no caller identity: refused before any request", async () => {
+    const w = wiring(null);
+    const error = await refreshAsActiveRelease(options, reporter, home, null, w.deps).catch((e) => e);
+    expect(String(error.message)).toContain("use the active release or the authenticated bootstrap");
+    expect(w.calls).toEqual([]);
+    expect(w.gh.asked).toEqual([]);
+  });
+
+  it("identity check refused: neither the lock nor any request", async () => {
+    const w = wiring("A");
+    const error = await refreshAsActiveRelease(options, reporter, home, "A", {
+      ...w.deps,
+      verify: () => {
+        throw new Error("GitHub distribution refused: running CLI is not the verified release");
+      },
+    }).catch((e) => e);
+    expect(String(error.message)).toContain("running CLI is not the verified release");
+    expect(w.calls).toEqual([]);
+    expect(w.gh.asked).toEqual([]);
+  });
+
+  it("update.lock held by another update: refused before any request", async () => {
+    const w = wiring("A");
+    const error = await refreshAsActiveRelease(options, reporter, home, "A", {
+      ...w.deps,
+      acquire: () => {
+        throw new Error("another ravi update is in progress");
+      },
+    }).catch((e) => e);
+    expect(String(error.message)).toContain("another ravi update is in progress");
+    expect(w.calls).toEqual(["verify:A"]);
+    expect(w.gh.asked).toEqual([]);
+  });
+
+  it("the active, verified release fetches under the lock and releases it", async () => {
+    const w = wiring("A");
+    expect(await refreshAsActiveRelease(options, reporter, home, "A", w.deps)).toEqual({
+      fetched: true,
+      warning: null,
+    });
+    expect(w.calls).toEqual(["verify:A", "acquire", "refresh", "release"]);
+    expect(w.gh.asked.length).toBeGreaterThan(0);
+  });
+
+  it("the identity check ignores the expiry of the installed catalog; activation does not", () => {
+    // The catalog installed in beforeEach expires at 10_000 ms, long gone.
+    expect(activeIdentityPolicy(platform, home).heads.next).toBe(version(1));
+    expect(() => operatorPolicy(platform, Date.now(), home)).toThrow(/catalog expired/);
+  });
+
+  it("the first hop from npm (bootstrap) never fetches; a normal update does", () => {
+    expect(refreshesCatalog(["bun", "ravi", BOOTSTRAP, "a".repeat(64)])).toBe(false);
+    expect(refreshesCatalog(["bun", "ravi", "update", "--next"])).toBe(true);
+  });
+
+  it("the offline importer writes the catalog only through the locked writer", () => {
+    const script = readFileSync(join(import.meta.dir, "../../scripts/release/stage-from-dir.ts"), "utf8");
+    expect(script).toContain("installCatalogExclusive(");
+    expect(script).not.toMatch(/\binstallCatalog\(/);
   });
 });
