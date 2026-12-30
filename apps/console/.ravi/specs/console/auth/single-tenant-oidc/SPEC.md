@@ -130,7 +130,21 @@ the renewal may have happened. If the rotation committed, the refresh token the
 CLI keeps is the previous one: a retry within 2 minutes gets 409 `AUTH_PENDING`,
 a later one is treated as reuse and revokes the session (401 `AUTH_EXPIRED`); in
 both cases the person runs `ravi login` again. The deadline covers a person's
-session; an installation credential's refresh keeps its own path and has none.
+session in every auth mode (WorkOS and anonymous included: there is no lineage
+there, so it bounds the lookups, the WorkOS token check of an exchange, and the
+transaction, which on refresh locks the installation row before the session);
+an installation credential's refresh keeps its own path and has none.
+
+Other limits of the renewal, accepted as they are:
+
+- after a renewal that presented the token and got no answer, no one presents it
+  again for the 15-second takeover grace, even if the IdP is back: a use in that
+  time answers from the stored state (signed out or CLI 503 once V has passed),
+  and the next use after the grace renews;
+- a renewal claim whose own UPDATE is still waiting when the caller's budget
+  ends is left to finish; if it then writes the claim, no one ends it, and other
+  callers wait for it as for a stalled renewer (30 seconds, then the 15-second
+  grace).
 
 In OIDC mode every person's credential carries a lineage. A CLI device
 approval, a CLI session, a Pages claim code or a person's Pages session without

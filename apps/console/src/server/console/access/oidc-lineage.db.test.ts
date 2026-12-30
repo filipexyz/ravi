@@ -574,6 +574,12 @@ describeDb("OIDC login lineage: every credential of a sign-in ends within 300 s 
     await confirmLoginLineage(lineageId, config(), new Date(), { budgetMs: 4500 });
     expect(refreshCalls).toEqual([]);
     expect((await lineageRow(lineageId)).renewalClaimId).toBeNull();
+    // 5.5 s leaves 2.5 s: it claims, but after the 1 s kept for cleanup the IdP would get 1.5 s, so it releases the claim
+    // without presenting the token.
+    await confirmLoginLineage(lineageId, config(), new Date(), { budgetMs: 5500 });
+    expect(refreshCalls).toEqual([]);
+    const released = await lineageRow(lineageId);
+    expect({ claim: released.renewalClaimId, until: released.renewalClaimedUntil }).toEqual({ claim: null, until: null });
   }, 30_000);
 
   test("P19: a sealed refresh token that no longer opens (the auth secret changed) ends the sign-in as a refusal, not a server error", async () => {
@@ -641,7 +647,7 @@ describeDb("OIDC login lineage: every credential of a sign-in ends within 300 s 
   });
 
   /** Holds a row lock on `table` row `id` in another transaction until the returned release is called. */
-  async function holdRowLock(table: "oidc_login_lineages" | "cli_sessions", id: string) {
+  async function holdRowLock(table: "oidc_login_lineages" | "cli_sessions" | "cli_device_authorizations", id: string) {
     let release!: () => void;
     const held = new Promise<void>((resolve) => { release = resolve; });
     let locked!: () => void;
@@ -869,5 +875,26 @@ describeDb("OIDC login lineage: every credential of a sign-in ends within 300 s 
       await release();
     }
     expect(code).toBe("AUTH_EXPIRED");
+  }, 30_000);
+
+  test("P34: a CLI exchange whose approval cannot be consumed before the deadline answers 503 in time; the approval still exchanges", async () => {
+    const lineageId = await lineageOf(await signIn(member));
+    const deviceCode = await deviceLogin(member, lineageId);
+    const [row] = await db.select({ id: schema.cliDeviceAuthorizations.id }).from(schema.cliDeviceAuthorizations)
+      .where(eq(schema.cliDeviceAuthorizations.deviceCodeHash, hashToken(`cli-device:${deviceCode}`)));
+    const release = await holdRowLock("cli_device_authorizations", row!.id);
+    const startedAt = Date.now();
+    let code: string | null;
+    try {
+      code = await refusal(exchange(deviceCode, 4000));
+      expect(Date.now() - startedAt).toBeLessThan(4500);
+    } finally {
+      await release();
+    }
+    expect(code).toBe("SERVER_UNAVAILABLE");
+    const [approval] = await db.select({ status: schema.cliDeviceAuthorizations.status }).from(schema.cliDeviceAuthorizations)
+      .where(eq(schema.cliDeviceAuthorizations.id, row!.id));
+    expect(approval?.status).toBe("approved");
+    expect((await exchange(deviceCode)).refreshToken).toBeTruthy();
   }, 30_000);
 });

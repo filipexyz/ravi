@@ -75,7 +75,9 @@
       background (the helper, not `roomAccess` itself);
     - P18: a caller with a budget waits for a busy claim only until the budget (less 3 s kept
       for its response), then answers the stored deadline, or expired after it; a budget
-      leaving less than 2 s for the IdP claims nothing;
+      leaving less than 2 s after that reserve claims nothing; one leaving 2 to 3 s claims,
+      finds less than 2 s for the IdP after the 1 s kept for cleanup, and releases the
+      claim without presenting the token;
     - P19: a sealed refresh token that no longer opens (auth secret changed) revokes the
       lineage and reads as signed out, with no IdP call.
     - P20: a claim that ended less than 15 s ago is not taken and its holder is waited for
@@ -105,7 +107,9 @@
       nothing (hash, lineage version and V unchanged); with an answer, it rotates and the
       access token ends by the new V;
     - P33: a refused CLI refresh (unknown token) answers 401 by the deadline while its
-      audit write is held.
+      audit write is held;
+    - P34: a CLI exchange whose approval cannot be consumed before the deadline (its row
+      held) answers 503 in time; the approval is still approved and exchanges afterwards.
   - `src/lib/auth/oidc.test.ts`: a token request through the real openid-client is
     aborted by the renewal's signal (through `customFetch`), well before its own 10 s
     timeout.
