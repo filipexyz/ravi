@@ -92,11 +92,10 @@ export interface CliCommandAuthorizationInput extends CliCommandAccessInput {
  * with the key directly on the gateway, or a command re-dispatched under its context, gets the same refusal. A command
  * this layer cannot name is refused (fail closed).
  */
-function consoleControlCommandDenial(input: CliCommandAuthorizationInput): CliCommandAccessResult | null {
+function consoleControlCommandDenial(input: CliCommandAccessInput): CliCommandAccessResult | null {
   if (getContext()?.context?.kind !== CONSOLE_CONTROL_KIND) return null;
-  const refused = input.canonicalName
-    ? consoleControlRefusal({ fullName: input.canonicalName, scope: input.scope, cliOnly: false, access: input.access })
-    : "unclassified";
+  const name = input.canonicalName ?? `${input.group.replaceAll("_", ".")}.${input.command}`;
+  const refused = consoleControlRefusal({ fullName: name, scope: "open", cliOnly: false, access: input.access });
   if (!refused) return null;
   return {
     allowed: false,
@@ -121,8 +120,6 @@ export function redactCommandAccessInput(
 }
 
 export function enforceCliCommandAuthorization(input: CliCommandAuthorizationInput): CliCommandAccessResult {
-  const consoleControlDenial = consoleControlCommandDenial(input);
-  if (consoleControlDenial) return consoleControlDenial;
   const accessResult = enforceCliCommandAccess(input);
   if (!accessResult.allowed || input.scope !== "superadmin") return accessResult;
 
@@ -139,6 +136,9 @@ export function enforceCliCommandAuthorization(input: CliCommandAuthorizationInp
 }
 
 export function enforceCliCommandAccess(input: CliCommandAccessInput): CliCommandAccessResult {
+  // Every access check, the nested ones a handler makes for another command included, holds the control key to its list.
+  const consoleControlDenial = consoleControlCommandDenial(input);
+  if (consoleControlDenial) return consoleControlDenial;
   // A channel command's authority is its contact, even if the daemon loop that
   // runs it happened to sit inside a Console invocation.
   const invocation = input.source === "channel-command" ? undefined : currentConsoleInvocation();

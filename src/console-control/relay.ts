@@ -153,7 +153,8 @@ export class ConsoleGatewayRelay {
       this.log("console.relay.dropped", { callId: call.id, reason: "control-changed" });
       return "cut";
     }
-    const answer = refuseRelayCall(call, this.lookup) ?? staleRelayCall(call, before) ?? (await this.run(call, before));
+    const answer =
+      refuseRelayCall(call, this.lookup) ?? staleRelayCall(call, before) ?? (await this.run(call, before, signal));
     this.log("console.relay.call", {
       callId: call.id,
       member: call.member ?? null,
@@ -171,12 +172,13 @@ export class ConsoleGatewayRelay {
     return "answered";
   }
 
-  private async run(call: RelayCall, control: ConsoleControlState): Promise<RelayAnswer> {
+  private async run(call: RelayCall, control: ConsoleControlState, signal?: AbortSignal): Promise<RelayAnswer> {
     // Only the credential travels with the call: no caller cwd, no forwarded headers from the Console.
     const request = new Request(`http://ravi.internal${call.path}`, {
       method: call.method,
       headers: { authorization: `Bearer ${control.contextKey}`, "content-type": "application/json" },
       body: call.body ?? "{}",
+      signal,
     });
     try {
       const response = await this.dispatch(request);

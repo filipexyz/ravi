@@ -31,6 +31,7 @@ import {
 import { canWithCapabilityContext } from "../permissions/provider-runtime.js";
 import { getContext } from "./context.js";
 import { CliExpectedError } from "./expected-error.js";
+import { CONSOLE_CONTROL_KIND } from "../console-control/kind.js";
 
 export const CALLER_CWD_HEADER = "x-ravi-cwd";
 export const MAX_CALLER_CWD_LENGTH = 4096;
@@ -92,6 +93,16 @@ export function assertCallerFileAccess(path: string, mode: CallerPathMode): void
   const ctx = getContext();
   const context = ctx?.context;
   if (!context) return;
+  // The Console has no files on this host: under the Console control credential no host path is read or written,
+  // so no allowed command can carry a local file (the control key's own file included) back to the Console.
+  if (context.kind === CONSOLE_CONTROL_KIND) {
+    throw new CliExpectedError(
+      `Permission denied: Console control does not ${mode} files on this host (${path})`,
+      "PERMISSION_DENIED",
+      1,
+      "Run the command at the host terminal",
+    );
+  }
   const can = (permission: string, objectType: string, objectId: string) =>
     canWithCapabilityContext(context, permission, objectType, objectId);
   const tool = mode === "write" ? "Write" : "Read";

@@ -450,3 +450,60 @@ test("the credential lives hours, is renewed while live, and lapses when not ren
   expect(after.expiresAt).toBe(renewed.expiresAt);
   expect(dbGetContext(issued.contextId)?.revokedAt).toBeDefined();
 });
+
+test("the control key never reads or writes a host file, its own file included", async () => {
+  const { runWithContext } = await import("../cli/context.js");
+  const { resolveCallerPath } = await import("../cli/caller-cwd.js");
+  const { dbGetContext } = await import("../router/router-db.js");
+  const issued = issue();
+  const record = dbGetContext(issued.contextId)!;
+  for (const mode of ["read", "write"] as const) {
+    const outcome = runWithContext({ agentId: record.agentId, context: record, transport: "gateway" } as never, () => {
+      try {
+        resolveCallerPath(consoleControlPath(), mode);
+        return "allowed";
+      } catch (error) {
+        return (error as { code?: string }).code ?? "error";
+      }
+    });
+    expect([mode, outcome]).toEqual([mode, "PERMISSION_DENIED"]);
+  }
+});
+
+test("a nested access check under the control key is held to the list: --propagate cannot write agent defaults", async () => {
+  const issued = issue();
+  const direct = async (path: string, body: unknown) =>
+    handleGatewayRequest(
+      new Request(`http://ravi.internal${path}`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${issued.contextKey}`, "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+      gateway,
+    );
+  const { getOrCreateSession } = await import("../router/sessions.js");
+  getOrCreateSession("agent:main:console-control-probe", "main", "/tmp", { name: "console-control-probe" });
+  const propagated = await direct("/api/v1/sessions/set-model", {
+    nameOrKey: "console-control-probe",
+    model: "gpt-6.3-astra",
+    propagate: true,
+  });
+  expect(propagated?.status).not.toBe(200);
+  expect(await propagated?.text()).toContain("--propagate");
+  // Positive control: the same command without --propagate changes only the session.
+  const plain = await direct("/api/v1/sessions/set-effort", { nameOrKey: "console-control-probe", level: "low" });
+  expect([plain?.status, await plain?.text()]).toEqual([200, expect.any(String)]);
+});
+
+test("on and off take one lock per installation: a change in progress refuses another, a stale lock is taken over", async () => {
+  const { utimesSync, writeFileSync } = await import("node:fs");
+  issue();
+  const lock = `${consoleControlPath()}.lock`;
+  writeFileSync(lock, "");
+  expect(() => revokeConsoleControl()).toThrow("Another Console control change is running");
+  expect(dbListContexts({ kind: CONSOLE_CONTROL_KIND, includeInactive: false }).length).toBe(1);
+  const old = new Date(Date.now() - 60_000);
+  utimesSync(lock, old, old);
+  expect(revokeConsoleControl().length).toBe(1);
+  expect(dbListContexts({ kind: CONSOLE_CONTROL_KIND, includeInactive: false })).toEqual([]);
+}, 15_000);

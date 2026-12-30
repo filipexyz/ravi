@@ -7,7 +7,17 @@
  * outbound relay (`relay.ts`) attaches it, to calls that arrive through the connection the installation itself opened.
  * Revoking the context turns control off: the gateway answers the next call with 401 and the relay stops.
  */
-import { chmodSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  closeSync,
+  existsSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { dbCreateAgent, dbGetAgent, dbListContexts, dbRenewConsoleControlContext } from "../router/router-db.js";
@@ -130,12 +140,53 @@ export function describeConsoleControl(
 }
 
 /** Issue the control credential. Any previous one is revoked first, so there is one per installation. */
+const LOCK_WAIT_MS = 5_000;
+const LOCK_STALE_MS = 30_000;
+
+/**
+ * One `on` or `off` at a time per installation: overlapping runs would revoke each other's fresh root and leave the
+ * file naming a revoked one. A lock older than 30 s is a crashed run's and is taken over.
+ */
+function withControlLock<T>(env: NodeJS.ProcessEnv, run: () => T): T {
+  const lock = `${consoleControlPath(env)}.lock`;
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  let fd: number | null = null;
+  while (fd === null) {
+    try {
+      fd = openSync(lock, "wx", 0o600);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      let age = 0;
+      try {
+        age = Date.now() - statSync(lock).mtimeMs;
+      } catch {
+        // no-cause: The holder released the lock between the attempts; the next attempt takes it.
+        continue;
+      }
+      if (age > LOCK_STALE_MS) rmSync(lock, { force: true });
+      else if (Date.now() > deadline)
+        throw new Error("Another Console control change is running; try again", { cause: error });
+      else Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    }
+  }
+  try {
+    return run();
+  } finally {
+    closeSync(fd);
+    rmSync(lock, { force: true });
+  }
+}
+
 export function issueConsoleControl(
   issuedBy: string,
   binding: ConsoleControlBinding,
   env: NodeJS.ProcessEnv = process.env,
 ): ConsoleControlState {
-  revokeConsoleControl(env);
+  return withControlLock(env, () => issueUnlocked(issuedBy, binding, env));
+}
+
+function issueUnlocked(issuedBy: string, binding: ConsoleControlBinding, env: NodeJS.ProcessEnv): ConsoleControlState {
+  revokeUnlocked(env);
   if (!dbGetAgent(CONSOLE_CONTROL_AGENT_ID)) {
     dbCreateAgent({ id: CONSOLE_CONTROL_AGENT_ID, cwd: getRaviStateDir(env) });
   }
@@ -160,8 +211,8 @@ export function issueConsoleControl(
   writeFileSync(temp, `${JSON.stringify(state)}\n`, { mode: 0o600 });
   chmodSync(temp, 0o600);
   renameSync(temp, path);
-  // Another `on` that ran at the same time may have issued its own root before this file landed: only this one stays.
-  revokeConsoleControl(env, record.contextId);
+  // A root left by a crashed run, or created outside this lock: only this one stays.
+  revokeUnlocked(env, record.contextId);
   return {
     contextId: state.contextId,
     contextKey: state.contextKey,
@@ -178,7 +229,11 @@ export function issueConsoleControl(
  * unreadable file, or a broken login, never leaves a root alive. `keep` spares the one just issued. Returns the revoked
  * context ids.
  */
-export function revokeConsoleControl(env: NodeJS.ProcessEnv = process.env, keep?: string): string[] {
+export function revokeConsoleControl(env: NodeJS.ProcessEnv = process.env): string[] {
+  return withControlLock(env, () => revokeUnlocked(env));
+}
+
+function revokeUnlocked(env: NodeJS.ProcessEnv, keep?: string): string[] {
   const revoked: string[] = [];
   for (const context of dbListContexts({ kind: CONSOLE_CONTROL_KIND, includeInactive: false })) {
     if (context.contextId === keep) continue;
