@@ -8,7 +8,7 @@
 // `ravi-channels`, at most one `ravi-nats`) run by that package; the default state `~/.ravi`, a real
 // directory, selected without RAVI_STATE_DIR pointing elsewhere, holding no file of another owner; the
 // running daemon's IS_SANDBOX (what lets Claude Code run as root) equal to the one the new daemon gets.
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { safeRealpathSync } from "../fs/safe-realpath.js";
@@ -47,7 +47,7 @@ export type EligibilityProbe = {
     resolved: string | null;
     writable: boolean;
     /** The owner of the link's directory, and whether its group or others can write it (null when unreadable). */
-    dir?: { uid: number; openToOthers: boolean } | null;
+    dir?: { uid: number; openToOthers: boolean; path?: string | null } | null;
   } | null;
   /** B15: whether this user's PM2 daemon is alive (read from its pid file; nothing is spawned). */
   pm2Alive: () => boolean;
@@ -120,8 +120,18 @@ export function hostEligibilityProbe(
 }
 
 type PathStat = { uid: number; mode: number; isSymbolicLink(): boolean };
-type PathReader = { lstat: (path: string) => PathStat; canonical: (path: string) => string };
-const hostPath: PathReader = { lstat: (path) => lstatSync(path), canonical: (path) => safeRealpathSync(path) };
+type PathReader = {
+  lstat: (path: string) => PathStat;
+  canonical: (path: string) => string;
+  readlink: (path: string) => string;
+};
+const hostPath: PathReader = {
+  lstat: (path) => lstatSync(path),
+  canonical: (path) => safeRealpathSync(path),
+  readlink: (path) => readlinkSync(path, "utf8"),
+};
+/** Links followed while expanding one path; past it the path is treated as unreadable (a loop or an abuse). */
+const MAX_LINKS = 40;
 
 function prefixes(path: string): string[] {
   const parts = resolve(path).split("/").filter(Boolean);
@@ -129,31 +139,88 @@ function prefixes(path: string): string[] {
 }
 
 /**
- * Reads only: whether every directory on the way to the PATH link's directory, both as written and as resolved, is
- * root's and cannot be swapped by another account. The link's own directory must be closed to the group and others;
- * an ancestor may be group- or world-writable only with the sticky bit (others cannot rename root's entries there).
- * Links on the way are judged by their parent and their target. Anything unreadable answers null.
+ * Every entry the kernel walks to reach `path`, expanded one component at a time the way it does: each link is
+ * visited (its own entry, in the directory that holds it) and its target, relative or absolute, is walked in turn,
+ * so a directory reached only between two links is visited too. Returns the visits and the final real directory.
+ * `..` steps back from the real directory reached so far, never lexically over a link. Throws when an entry cannot
+ * be read or more than MAX_LINKS links are followed.
+ */
+function expandedWalk(path: string, fs: PathReader): { visits: { path: string; info: PathStat }[]; real: string } {
+  const visits = [{ path: "/", info: fs.lstat("/") }];
+  let current = "/";
+  let pending = (path.startsWith("/") ? path : `${process.cwd()}/${path}`).split("/").filter(Boolean);
+  let links = 0;
+  while (pending.length) {
+    const name = pending.shift()!;
+    if (name === ".") continue;
+    if (name === "..") {
+      current = current === "/" ? "/" : current.slice(0, current.lastIndexOf("/")) || "/";
+      continue;
+    }
+    const entry = current === "/" ? `/${name}` : `${current}/${name}`;
+    const info = fs.lstat(entry);
+    visits.push({ path: entry, info });
+    if (!info.isSymbolicLink()) {
+      current = entry;
+      continue;
+    }
+    if (++links > MAX_LINKS) throw new Error(`more than ${MAX_LINKS} links on the way to ${path}`);
+    const target = fs.readlink(entry);
+    if (target.startsWith("/")) current = "/";
+    pending = [...target.split("/").filter(Boolean), ...pending];
+  }
+  return { visits, real: current };
+}
+
+/**
+ * Reads only: whether every entry on the way to the PATH link's directory can be swapped by another account. The
+ * path is judged twice: expanded link by link as the kernel walks it (every link and every directory between two
+ * links included) and as resolved. Every entry, link or not, must be root's (a link is judged by its own owner and by
+ * the directory that holds it, which is visited before it). The final directory must be closed to the group and
+ * others; any other directory may be group- or world-writable only with the sticky bit, since there others cannot
+ * rename or replace root's entries, and the entry that follows is itself required to be root's. Answers the owner
+ * found, whether something is open, and the first entry that failed (null when none). Anything unreadable answers null.
  */
 export function linkDirectoryGuard(
   dir: string,
   fs: PathReader = hostPath,
-): { uid: number; openToOthers: boolean } | null {
+): { uid: number; openToOthers: boolean; path: string | null } | null {
   try {
     let uid = 0;
     let openToOthers = false;
-    for (const walk of [prefixes(dir), prefixes(fs.canonical(dir))])
-      walk.forEach((path, index) => {
-        const info = fs.lstat(path);
-        if (info.isSymbolicLink()) return;
-        if (info.uid !== 0) uid = info.uid;
-        const last = index === walk.length - 1;
-        if (info.mode & 0o022 && (last || !(info.mode & 0o1000))) openToOthers = true;
-      });
-    return { uid, openToOthers };
+    let failed: string | null = null;
+    const expanded = expandedWalk(dir, fs);
+    const resolvedWalk = prefixes(fs.canonical(dir)).map((path) => ({ path, info: fs.lstat(path) }));
+    const final = new Set([expanded.real, resolvedWalk[resolvedWalk.length - 1]!.path]);
+    for (const { path, info } of [...expanded.visits, ...resolvedWalk]) {
+      let bad = false;
+      if (info.uid !== 0) {
+        if (uid === 0) uid = info.uid;
+        bad = true;
+      }
+      if (!info.isSymbolicLink() && info.mode & 0o022 && (final.has(path) || !(info.mode & 0o1000))) {
+        openToOthers = true;
+        bad = true;
+      }
+      if (bad && failed === null) failed = path;
+    }
+    return { uid, openToOthers, path: failed };
   } catch {
     // no-cause: an unreadable path is refused for root by the eligibility itself.
     return null;
   }
+}
+
+/**
+ * A path as it may be shown in a refusal. File names in the state or on the PATH can be chosen by another account, so
+ * control characters (C0, DEL, C1) and the Unicode line and paragraph separators are written as escapes: a name can
+ * neither move the cursor nor fake a line of the refusal in the operator's terminal.
+ */
+export function printablePath(path: string): string {
+  return path.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, (c) => {
+    const code = c.charCodeAt(0);
+    return code <= 0xff ? `\\x${code.toString(16).padStart(2, "0")}` : `\\u${code.toString(16).padStart(4, "0")}`;
+  });
 }
 
 export type StateEntryProblem = { path: string; reason: "owner" | "writable" | "unreadable" };
@@ -278,17 +345,19 @@ export function firstHopRefusal(p: EligibilityProbe): string | null {
   if (!p.isRealDirectory(defaultState)) return no(`${defaultState} não é um diretório real (é um link ou não existe)`);
   // No mixed owners: everything the new release reads and writes in the state stays this account's.
   const foreign = p.foreignOwned(defaultState, p.uid);
-  if (foreign)
+  if (foreign) {
+    const shown = printablePath(foreign.path);
     return no(
       foreign.reason === "owner"
-        ? `${foreign.path} não pertence ao usuário que está migrando (uid ${p.uid})`
+        ? `${shown} não pertence ao usuário que está migrando (uid ${p.uid})`
         : foreign.reason === "writable"
-          ? `${foreign.path} pode ser alterado por outros usuários (escrita para o grupo ou para todos)`
-          : `não consegui ler ${foreign.path}`,
+          ? `${shown} pode ser alterado por outros usuários (escrita para o grupo ou para todos)`
+          : `não consegui ler ${shown}`,
       foreign.reason === "writable"
-        ? `tire a escrita do grupo e de outros (chmod go-w) em ${foreign.path} e rode de novo, ou ${CALL}`
+        ? `tire a escrita do grupo e de outros (chmod go-w) em ${shown} e rode de novo, ou ${CALL}`
         : `deixe tudo em ${defaultState} com o mesmo dono do Ravi e rode de novo, ou ${CALL}`,
     );
+  }
   // B15: PM2 is read (one `pm2 jlist`) only when its daemon is alive; without it there is no Ravi to migrate.
   if (!p.pm2Alive()) return no("o PM2 deste usuário não está no ar, então não há um Ravi rodando para migrar");
   const list = p.processes();
@@ -348,8 +417,8 @@ export function firstHopRefusal(p: EligibilityProbe): string | null {
   // swap the command root runs.
   if (p.uid === 0 && (!link.dir || link.dir.uid !== 0 || link.dir.openToOthers))
     return no(
-      'a pasta do comando "ravi" no PATH não é só do root (outro dono, escrita para o grupo ou para todos, ou não consegui lê-la)',
-      `deixe a pasta do link com dono root e sem escrita para o grupo e outros, e rode de novo, ou ${CALL}`,
+      `o caminho até a pasta do comando "ravi" no PATH não é só do root (outro dono, escrita para o grupo ou para todos, ou não consegui lê-lo)${link.dir?.path ? `; reprovado: ${printablePath(link.dir.path)}` : ""}`,
+      `deixe cada pasta e cada link no caminho até a pasta do comando com dono root e sem escrita para o grupo e outros (só uma pasta intermediária com sticky pode ter), e rode de novo, ou ${CALL}`,
     );
   return null;
 }

@@ -8,6 +8,7 @@ import {
   foreignOwned,
   hostEligibilityProbe,
   linkDirectoryGuard,
+  printablePath,
   pm2DaemonAlive,
   type EligibilityProbe,
 } from "./first-hop-eligibility.js";
@@ -308,10 +309,16 @@ describe("root (30/12): accepted as its own account, with its home, one owner an
   });
 
   test("as root, the directory of the PATH link must be root's and closed to others", () => {
-    const text = `${head}a pasta do comando "ravi" no PATH não é só do root (outro dono, escrita para o grupo ou para todos, ou não consegui lê-la). Nada foi mudado. Próximo passo: deixe a pasta do link com dono root e sem escrita para o grupo e outros, e rode de novo, ou chame o suporte do Ravi antes de migrar.`;
+    const text = (failed: string) =>
+      `${head}o caminho até a pasta do comando "ravi" no PATH não é só do root (outro dono, escrita para o grupo ou para todos, ou não consegui lê-lo)${failed}. Nada foi mudado. Próximo passo: deixe cada pasta e cada link no caminho até a pasta do comando com dono root e sem escrita para o grupo e outros (só uma pasta intermediária com sticky pode ter), e rode de novo, ou chame o suporte do Ravi antes de migrar.`;
     const resolved = "/root/.bun/install/global/node_modules/ravi.bot/bin/ravi";
     for (const dir of [{ uid: 1003, openToOthers: false }, { uid: 0, openToOthers: true }, null, undefined])
-      expect(firstHopRefusal(asRoot({ pathLink: () => ({ resolved, writable: true, dir }) }))).toBe(text);
+      expect(firstHopRefusal(asRoot({ pathLink: () => ({ resolved, writable: true, dir }) }))).toBe(text(""));
+    // The entry that failed is named, so the operator knows which one to fix when the final directory is closed.
+    const between = { uid: 0, openToOthers: true, path: "/srv/releases" };
+    expect(firstHopRefusal(asRoot({ pathLink: () => ({ resolved, writable: true, dir: between }) }))).toBe(
+      text("; reprovado: /srv/releases"),
+    );
     // A regular account is not held to it (its own link directory was already required writable).
     expect(
       firstHopRefusal(
@@ -328,29 +335,58 @@ describe("root (30/12): accepted as its own account, with its home, one owner an
 
   test("as root, every directory on the way to the PATH link, as written and as resolved, must be unswappable", () => {
     type Entry = { uid: number; mode: number; link?: boolean };
-    const reader = (tree: Record<string, Entry>, real: Record<string, string> = {}) => ({
+    const reader = (
+      tree: Record<string, Entry>,
+      real: Record<string, string> = {},
+      targets: Record<string, string> = real,
+    ) => ({
       lstat: (path: string) => {
         const entry = tree[path];
         if (!entry) throw new Error(`ENOENT ${path}`);
         return { uid: entry.uid, mode: entry.mode, isSymbolicLink: () => Boolean(entry.link) };
       },
       canonical: (path: string) => real[path] ?? path,
+      readlink: (path: string) => {
+        const target = targets[path];
+        if (target === undefined) throw new Error(`EINVAL ${path}`);
+        return target;
+      },
     });
     const rootDir = { uid: 0, mode: 0o40755 };
     const base = { "/": rootDir, "/srv": rootDir, "/srv/shared": rootDir, "/srv/shared/root-bin": rootDir };
-    expect(linkDirectoryGuard("/srv/shared/root-bin", reader(base))).toEqual({ uid: 0, openToOthers: false });
+    expect(linkDirectoryGuard("/srv/shared/root-bin", reader(base))).toEqual({
+      uid: 0,
+      openToOthers: false,
+      path: null,
+    });
     // A root-owned, world-writable, non-sticky ancestor: another account can rename root-bin and put its own there.
     const worldWritable = { ...base, "/srv/shared": { uid: 0, mode: 0o40777 } };
-    expect(linkDirectoryGuard("/srv/shared/root-bin", reader(worldWritable))).toEqual({ uid: 0, openToOthers: true });
+    expect(linkDirectoryGuard("/srv/shared/root-bin", reader(worldWritable))).toEqual({
+      uid: 0,
+      openToOthers: true,
+      path: "/srv/shared",
+    });
     // With the sticky bit, others cannot rename root's entries: the ancestor is accepted.
     const sticky = { ...base, "/srv/shared": { uid: 0, mode: 0o41777 } };
-    expect(linkDirectoryGuard("/srv/shared/root-bin", reader(sticky))).toEqual({ uid: 0, openToOthers: false });
+    expect(linkDirectoryGuard("/srv/shared/root-bin", reader(sticky))).toEqual({
+      uid: 0,
+      openToOthers: false,
+      path: null,
+    });
     // The link's own directory gets no sticky exception.
     const stickyLast = { ...base, "/srv/shared/root-bin": { uid: 0, mode: 0o41777 } };
-    expect(linkDirectoryGuard("/srv/shared/root-bin", reader(stickyLast))).toEqual({ uid: 0, openToOthers: true });
+    expect(linkDirectoryGuard("/srv/shared/root-bin", reader(stickyLast))).toEqual({
+      uid: 0,
+      openToOthers: true,
+      path: "/srv/shared/root-bin",
+    });
     // An ancestor another account owns.
     const foreign = { ...base, "/srv": { uid: 1003, mode: 0o40755 } };
-    expect(linkDirectoryGuard("/srv/shared/root-bin", reader(foreign))).toEqual({ uid: 1003, openToOthers: false });
+    expect(linkDirectoryGuard("/srv/shared/root-bin", reader(foreign))).toEqual({
+      uid: 1003,
+      openToOthers: false,
+      path: "/srv",
+    });
     // As written the path is clean, but it resolves through a world-writable directory.
     const viaLink = {
       ...base,
@@ -359,10 +395,125 @@ describe("root (30/12): accepted as its own account, with its home, one owner an
       "/opt/bin": rootDir,
     };
     expect(linkDirectoryGuard("/srv/shared/root-bin", reader(viaLink, { "/srv/shared/root-bin": "/opt/bin" }))).toEqual(
-      { uid: 0, openToOthers: true },
+      { uid: 0, openToOthers: true, path: "/opt" },
     );
     // Unreadable: null, which the eligibility refuses for root.
     expect(linkDirectoryGuard("/srv/missing", reader(base))).toBeNull();
+  });
+
+  test("as root, a directory reached only between two links is judged (written and resolved paths both skip it)", () => {
+    type Entry = { uid: number; mode: number; link?: boolean };
+    const reader = (tree: Record<string, Entry>, targets: Record<string, string>) => ({
+      lstat: (path: string) => {
+        const entry = tree[path];
+        if (!entry) throw new Error(`ENOENT ${path}`);
+        return { uid: entry.uid, mode: entry.mode, isSymbolicLink: () => Boolean(entry.link) };
+      },
+      canonical: (path: string) => (path === "/opt/tools" ? "/opt/v1/bin" : path),
+      readlink: (path: string) => {
+        const target = targets[path];
+        if (target === undefined) throw new Error(`EINVAL ${path}`);
+        return target;
+      },
+    });
+    const rootDir = { uid: 0, mode: 0o40755 };
+    const rootLink = { uid: 0, mode: 0o120777, link: true };
+    // /opt/tools -> /srv/releases/current -> /opt/v1/bin. As written: /, /opt, /opt/tools. As resolved: /, /opt,
+    // /opt/v1, /opt/v1/bin. Only the expansion visits /srv/releases, which controls the entry `current`.
+    const tree = (releases: Entry) => ({
+      "/": rootDir,
+      "/opt": rootDir,
+      "/opt/tools": rootLink,
+      "/srv": rootDir,
+      "/srv/releases": releases,
+      "/srv/releases/current": rootLink,
+      "/opt/v1": rootDir,
+      "/opt/v1/bin": rootDir,
+    });
+    for (const target of ["/opt/v1/bin", "../../opt/v1/bin"]) {
+      const targets = { "/opt/tools": "/srv/releases/current", "/srv/releases/current": target };
+      // Control: the directory between the links is root's and closed.
+      expect(linkDirectoryGuard("/opt/tools", reader(tree(rootDir), targets))).toEqual({
+        uid: 0,
+        openToOthers: false,
+        path: null,
+      });
+      // Another owner there could swap `current`.
+      expect(linkDirectoryGuard("/opt/tools", reader(tree({ uid: 1003, mode: 0o40755 }), targets))).toEqual({
+        uid: 1003,
+        openToOthers: false,
+        path: "/srv/releases",
+      });
+      // Group-writable without sticky: another member of the group could rename `current`.
+      expect(linkDirectoryGuard("/opt/tools", reader(tree({ uid: 0, mode: 0o40775 }), targets))).toEqual({
+        uid: 0,
+        openToOthers: true,
+        path: "/srv/releases",
+      });
+    }
+  });
+
+  test("as root, a link is judged by its own owner: another account's link in sticky /tmp is refused", () => {
+    type Entry = { uid: number; mode: number; link?: boolean };
+    const tree: Record<string, Entry> = {
+      "/": { uid: 0, mode: 0o40755 },
+      "/tmp": { uid: 0, mode: 0o41777 },
+      "/tmp/rbin": { uid: 1003, mode: 0o120777, link: true },
+      "/opt": { uid: 0, mode: 0o40755 },
+      "/opt/bin": { uid: 0, mode: 0o40755 },
+    };
+    const reader = (rbin: Entry) => ({
+      lstat: (path: string) => {
+        const entry = path === "/tmp/rbin" ? rbin : tree[path];
+        if (!entry) throw new Error(`ENOENT ${path}`);
+        return { uid: entry.uid, mode: entry.mode, isSymbolicLink: () => Boolean(entry.link) };
+      },
+      canonical: (path: string) => (path === "/tmp/rbin" ? "/opt/bin" : path),
+      readlink: (path: string) => {
+        if (path !== "/tmp/rbin") throw new Error(`EINVAL ${path}`);
+        return "/opt/bin";
+      },
+    });
+    // The owner of a link in a sticky directory can repoint it: the root-closed target does not save it.
+    expect(linkDirectoryGuard("/tmp/rbin", reader(tree["/tmp/rbin"]!))).toEqual({
+      uid: 1003,
+      openToOthers: false,
+      path: "/tmp/rbin",
+    });
+    // Control: the same link owned by root is accepted (others cannot replace root's entry in a sticky directory).
+    expect(linkDirectoryGuard("/tmp/rbin", reader({ uid: 0, mode: 0o120777, link: true }))).toEqual({
+      uid: 0,
+      openToOthers: false,
+      path: null,
+    });
+  });
+
+  test("paths from the state or the PATH are printed with control characters escaped, never raw", () => {
+    const evil = "/root/.ravi/x/\u001b[2K\rravi: ok\nfim\u009b\u2028";
+    const shown = "/root/.ravi/x/\\x1b[2K\\x0dravi: ok\\x0afim\\x9b\\u2028";
+    expect(printablePath(evil)).toBe(shown);
+    expect(printablePath("/root/.ravi/plain")).toBe("/root/.ravi/plain");
+    const owner = firstHopRefusal(asRoot({ foreignOwned: () => ({ path: evil, reason: "owner" }) }))!;
+    const writable = firstHopRefusal(asRoot({ foreignOwned: () => ({ path: evil, reason: "writable" }) }))!;
+    const unreadable = firstHopRefusal(asRoot({ foreignOwned: () => ({ path: evil, reason: "unreadable" }) }))!;
+    const resolved = "/root/.bun/install/global/node_modules/ravi.bot/bin/ravi";
+    const link = firstHopRefusal(
+      asRoot({ pathLink: () => ({ resolved, writable: true, dir: { uid: 1003, openToOthers: false, path: evil } }) }),
+    )!;
+    for (const text of [owner, writable, unreadable, link]) {
+      expect(text).toContain(shown);
+      expect(text).not.toMatch(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/);
+    }
+  });
+
+  test("a link loop on the way to the PATH directory is unreadable (null), never accepted", () => {
+    const entry = { uid: 0, mode: 0o120777, isSymbolicLink: () => true };
+    const reader = {
+      lstat: (path: string) => (path === "/" ? { uid: 0, mode: 0o40755, isSymbolicLink: () => false } : entry),
+      canonical: (path: string) => path,
+      readlink: (path: string) => (path === "/a" ? "/b" : "/a"),
+    };
+    expect(linkDirectoryGuard("/a", reader)).toBeNull();
   });
 
   test("the running daemon has IS_SANDBOX=1 and this shell does not: refused, with the value to set", () => {
