@@ -31,6 +31,7 @@ import {
   ConsoleGatewayRelay,
   RELAY_CALL_MAX_AGE_MS,
   refuseRelayCall,
+  staleRelayCall,
   type ConsoleRelayLink,
   type RelayAnswer,
   type RelayCall,
@@ -496,18 +497,36 @@ test("a nested access check under the control key is held to the list: --propaga
   expect((await direct("/api/v1/sessions/list", {}))?.status).toBe(200);
 });
 
-test("on and off take one lock per installation: a change in progress refuses another, a stale lock is taken over", async () => {
-  const { utimesSync, writeFileSync } = await import("node:fs");
+test("on and off take one kernel lock per installation: a change in progress refuses another, a crashed run's file does not", async () => {
+  const { writeFileSync } = await import("node:fs");
+  const { acquireKernelLock } = await import("../cloud-auth/store-lock.js");
   issue();
   const lock = `${consoleControlPath()}.lock`;
+  const held = acquireKernelLock(lock, 0)!;
+  try {
+    expect(() => revokeConsoleControl()).toThrow("Another Console control change is running");
+    expect(dbListContexts({ kind: CONSOLE_CONTROL_KIND, includeInactive: false }).length).toBe(1);
+  } finally {
+    held.release();
+  }
+  // A crashed run leaves the file but no kernel lock: nothing to take over, the next change just runs.
   writeFileSync(lock, "");
-  expect(() => revokeConsoleControl()).toThrow("Another Console control change is running");
-  expect(dbListContexts({ kind: CONSOLE_CONTROL_KIND, includeInactive: false }).length).toBe(1);
-  const old = new Date(Date.now() - 60_000);
-  utimesSync(lock, old, old);
   expect(revokeConsoleControl().length).toBe(1);
   expect(dbListContexts({ kind: CONSOLE_CONTROL_KIND, includeInactive: false })).toEqual([]);
 }, 15_000);
+
+test("an agent the owner made with the technical agent's id is neither taken over nor deleted", async () => {
+  const { dbCreateAgent, dbDeleteAgent, dbGetAgent } = await import("../router/router-db.js");
+  dbCreateAgent({ id: "console-control", cwd: "/tmp/owner-agent" });
+  try {
+    expect(() => issue()).toThrow("was not created by Console control");
+    expect(dbListContexts({ kind: CONSOLE_CONTROL_KIND, includeInactive: false })).toEqual([]);
+    revokeConsoleControl();
+    expect(dbGetAgent("console-control")?.cwd).toBe("/tmp/owner-agent");
+  } finally {
+    dbDeleteAgent("console-control");
+  }
+});
 
 test("the technical agent has no tools, lives outside the state directory, and is deleted on off", async () => {
   const { dbGetAgent } = await import("../router/router-db.js");
@@ -572,6 +591,17 @@ test("a call from the future, a non-finite time, or an answer too large is not r
     [410, "CALL_EXPIRED"],
     [502, "ANSWER_TOO_LARGE"],
   ]);
+});
+
+test("a call up to 30 s ahead (clock skew) is admitted, one later is refused", () => {
+  const control = issue();
+  const now = 1_800_000_000_000;
+  const at = (createdAt: number) =>
+    staleRelayCall(call("/api/v1/sessions/list", { createdAt })(control.contextId), control, now);
+  expect(at(now + 30_000)).toBeNull();
+  expect(at(now + 30_001)?.status).toBe(410);
+  expect(at(now - RELAY_CALL_MAX_AGE_MS)).toBeNull();
+  expect(at(now - RELAY_CALL_MAX_AGE_MS - 1)?.status).toBe(410);
 });
 
 test("a failure reading the login or the state while waiting cuts the wait; nothing is dispatched", async () => {

@@ -12,6 +12,7 @@ import { resolveRuntimeContext } from "../../../runtime/context-registry.js";
 import { API_PREFIX } from "../route-table.js";
 import { createSseResponse, DEFAULT_KEEPALIVE_MS, DEFAULT_MAX_QUEUE } from "./sse.js";
 import { defaultStreamChannels } from "./channels.js";
+import { CONSOLE_CONTROL_KIND } from "../../../console-control/kind.js";
 import type {
   StreamAuditEvent,
   StreamChannel,
@@ -55,6 +56,11 @@ export async function handleStreamingRequest(
       : unauthorized(options.authFailureMessage(resolved.reason));
   }
   const contextRecord = resolved.contextRecord;
+  // The control key runs only the Console's short list of reads; no stream is on it, so the relay and a direct holder of
+  // the key get the same answer.
+  if (contextRecord.kind === CONSOLE_CONTROL_KIND) {
+    return permissionDenied("Permission denied: streams are not available through Console control");
+  }
 
   if (!matched) {
     return notFound(url.pathname);

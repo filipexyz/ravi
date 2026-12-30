@@ -7,17 +7,7 @@
  * outbound relay (`relay.ts`) attaches it, to calls that arrive through the connection the installation itself opened.
  * Revoking the context turns control off: the gateway answers the next call with 401 and the relay stops.
  */
-import {
-  chmodSync,
-  closeSync,
-  existsSync,
-  openSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import {
@@ -35,6 +25,7 @@ import { buildAgentRuntimePermissionsDefaults } from "../permissions/agent-defau
 import { CONSOLE_CONTROL_KIND } from "./kind.js";
 import type { CloudCredentials } from "../cloud-auth/types.js";
 import { readCloudCredentials } from "../cloud-auth/storage.js";
+import { acquireKernelLock } from "../cloud-auth/store-lock.js";
 
 export { CONSOLE_CONTROL_KIND };
 /**
@@ -150,40 +141,27 @@ export function describeConsoleControl(
 
 /** Issue the control credential. Any previous one is revoked first, so there is one per installation. */
 const LOCK_WAIT_MS = 5_000;
-const LOCK_STALE_MS = 30_000;
 
 /**
  * One `on` or `off` at a time per installation: overlapping runs would revoke each other's fresh root and leave the
- * file naming a revoked one. A lock older than 30 s is a crashed run's and is taken over.
+ * file naming a revoked one. The lock is the kernel's (`flock`): it is released when the holder's descriptor closes, a
+ * crashed run included, so there is no stale lock to take over and no look-then-act between two waiters.
  */
 function withControlLock<T>(env: NodeJS.ProcessEnv, run: () => T): T {
-  const lock = `${consoleControlPath(env)}.lock`;
-  const deadline = Date.now() + LOCK_WAIT_MS;
-  let fd: number | null = null;
-  while (fd === null) {
-    try {
-      fd = openSync(lock, "wx", 0o600);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      let age = 0;
-      try {
-        age = Date.now() - statSync(lock).mtimeMs;
-      } catch {
-        // no-cause: The holder released the lock between the attempts; the next attempt takes it.
-        continue;
-      }
-      if (age > LOCK_STALE_MS) rmSync(lock, { force: true });
-      else if (Date.now() > deadline)
-        throw new Error("Another Console control change is running; try again", { cause: error });
-      else Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
-    }
-  }
+  const lock = acquireKernelLock(`${consoleControlPath(env)}.lock`, LOCK_WAIT_MS);
+  if (!lock) throw new Error("Another Console control change is running; try again");
   try {
     return run();
   } finally {
-    closeSync(fd);
-    rmSync(lock, { force: true });
+    lock.release();
   }
+}
+
+/** Marks the technical agent this feature created, so `off` never deletes an agent the owner made with the same id. */
+const TECHNICAL_AGENT_MARK = "consoleControlTechnicalAgent";
+
+function ownsTechnicalAgent(): boolean {
+  return dbGetAgent(CONSOLE_CONTROL_AGENT_ID)?.defaults?.[TECHNICAL_AGENT_MARK] === true;
 }
 
 export function issueConsoleControl(
@@ -195,15 +173,21 @@ export function issueConsoleControl(
 }
 
 function issueUnlocked(issuedBy: string, binding: ConsoleControlBinding, env: NodeJS.ProcessEnv): ConsoleControlState {
-  revokeUnlocked(env);
-  if (!dbGetAgent(CONSOLE_CONTROL_AGENT_ID)) {
-    // A technical identity only: no tools (`explicit-only` with nothing granted) and a working directory outside the
-    // state directory, so nothing can ever run a turn of it with the floor every new agent gets.
-    dbCreateAgent({ id: CONSOLE_CONTROL_AGENT_ID, cwd: join(tmpdir(), "ravi-console-control") });
-    dbUpdateAgent(CONSOLE_CONTROL_AGENT_ID, {
-      defaults: buildAgentRuntimePermissionsDefaults(null, { profile: "explicit-only" }),
-    });
+  if (dbGetAgent(CONSOLE_CONTROL_AGENT_ID) && !ownsTechnicalAgent()) {
+    throw new Error(
+      `An agent named ${CONSOLE_CONTROL_AGENT_ID} already exists and was not created by Console control; rename or remove it, then turn control on`,
+    );
   }
+  revokeUnlocked(env);
+  // A technical identity only: no tools (`explicit-only` with nothing granted) and a working directory outside the
+  // state directory, so nothing can ever run a turn of it with the floor every new agent gets.
+  dbCreateAgent({ id: CONSOLE_CONTROL_AGENT_ID, cwd: join(tmpdir(), "ravi-console-control") });
+  dbUpdateAgent(CONSOLE_CONTROL_AGENT_ID, {
+    defaults: {
+      ...buildAgentRuntimePermissionsDefaults(null, { profile: "explicit-only" }),
+      [TECHNICAL_AGENT_MARK]: true,
+    },
+  });
   const record = createRuntimeContext({
     kind: CONSOLE_CONTROL_KIND,
     agentId: CONSOLE_CONTROL_AGENT_ID,
@@ -267,8 +251,8 @@ function revokeUnlocked(env: NodeJS.ProcessEnv, keep?: string): string[] {
   }
   if (!keep) {
     rmSync(consoleControlPath(env), { force: true });
-    // The technical agent exists only while control is on.
-    if (dbGetAgent(CONSOLE_CONTROL_AGENT_ID)) dbDeleteAgent(CONSOLE_CONTROL_AGENT_ID);
+    // The technical agent exists only while control is on; an agent the owner made with the same id is not ours.
+    if (ownsTechnicalAgent()) dbDeleteAgent(CONSOLE_CONTROL_AGENT_ID);
   }
   return revoked;
 }

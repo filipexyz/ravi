@@ -36,19 +36,26 @@ afterEach(() => {
 });
 
 /**
- * Every table except the context registry (a resolved key touches `last_used_at` by design) and the migration markers
- * of `router_meta`. A table created empty by a lazy schema initializer is not a change; any row is.
+ * Every table except the migration markers of `router_meta`. In the context registry only `last_used_at` is left out:
+ * authenticating a key touches it by design; creating, revoking or changing a context still counts. A table created
+ * empty by a lazy schema initializer is not a change; any row is.
  */
 function databaseSnapshot(): Map<string, string> {
   const db = getDb();
   const tables = db
     .query<{ name: string }, []>(
-      "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT IN ('contexts', 'router_meta') ORDER BY name",
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name <> 'router_meta' ORDER BY name",
     )
     .all();
   const snapshot = new Map<string, string>();
   for (const { name } of tables) {
-    snapshot.set(name, JSON.stringify(db.query(`SELECT * FROM "${name.replaceAll('"', '""')}"`).all()));
+    const rows = db.query(`SELECT * FROM "${name.replaceAll('"', '""')}"`).all() as Record<string, unknown>[];
+    snapshot.set(
+      name,
+      JSON.stringify(
+        name === "contexts" ? rows.map(({ last_used_at: _touchedByAuthentication, ...row }) => row) : rows,
+      ),
+    );
   }
   return snapshot;
 }

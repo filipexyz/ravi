@@ -13,8 +13,11 @@
 - A body with `cwd` and a binary answer MUST NOT be relayed (`relay.test.ts`).
 - The control identity MUST be a remote caller (`callerIsAgentOrRemote`) and never own an operator cron (`relay.test.ts`).
 - A nested access check under the control key (no canonical name: group and command) MUST be held to the list (`relay.test.ts`, "a nested access check").
-- A call from the future, a non-finite `createdAt` and an answer over 8 MiB MUST NOT be relayed (`relay.test.ts`).
+- A call more than 30 s ahead of the local clock (the allowed clock skew), a non-finite `createdAt` and an answer over 8 MiB MUST NOT be relayed; a call up to 30 s ahead MUST be admitted (`relay.test.ts`).
 - A failure reading the login or the state while the relay waits MUST cut the wait, and an empty round MUST NOT be followed by another poll sooner than 1 s (`relay.test.ts`).
+- The control key MUST NOT open a gateway stream (`src/sdk/gateway/streaming/handler.test.ts`).
+- `on` MUST refuse when an agent with the technical agent's id exists that Console control did not create, and `off` MUST NOT delete it (`relay.test.ts`).
+- `on` and `off` MUST be serialized by a kernel lock: a held lock refuses the second change, a crashed run's lock file does not (`relay.test.ts`).
 - `bun test src/console-control/` MUST pass.
-- Every listed read MUST change no database row and no state file, MUST NOT return the control key or a seeded secret, and MUST publish only its own audit event, through the real gateway under the control key; a write, an extra event or a seeded secret added to a listed read MUST fail that test (`src/console-control/effects.test.ts`).
+- Every listed read MUST change no database row and no state file (the only write allowed is `contexts.last_used_at`, set when the key is authenticated; creating, revoking or changing a context counts), MUST NOT return the control key or a seeded secret, and MUST publish only its own audit event, through the real gateway under the control key; a write, an extra event or a seeded secret added to a listed read MUST fail that test (`src/console-control/effects.test.ts`).
 - The audit event of a control-key command MUST carry `console-control` provenance and MUST NOT fire a trigger (`effects.test.ts`).

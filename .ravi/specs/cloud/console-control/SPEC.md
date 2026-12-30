@@ -60,7 +60,8 @@ wakes an agent indirectly, runs as the Console member with that member's power, 
    header. While control is off, the relay does not contact the Console. `off`, a new `on` or another login while it waits
    cuts the wait; a call that arrives then is dropped: not dispatched, not answered.
 7. The relay admits a call only when it is a POST on a gateway command path, at most 64 KiB, without a `cwd` protocol
-   field, sent for the current control id, at most 120 s old, and the command is on the short list in `eligibility.ts`.
+   field, sent for the current control id, at most 120 s old and at most 30 s ahead of the local clock (allowed clock
+   skew), and the command is on the short list in `eligibility.ts`.
    Everything else is answered with a refusal and never dispatched. Only JSON or text answers go back.
 8. The list is short and written by hand: `agents`, `chats`, `decisions`, `routes`, `sessions` and `tasks` `list`. Every
    other command is refused, including any command added later; nothing becomes eligible by default. A listed command
