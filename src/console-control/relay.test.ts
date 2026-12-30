@@ -279,7 +279,7 @@ test("what grants authority or runs arbitrary commands on the host is refused be
     link.answers.filter((a) => JSON.parse(a.answer.body).error?.code !== "CONSOLE_CONTROL_REFUSED").map((a) => a.id),
   ).toEqual([]);
   // Positive control: the same relay dispatches what the allowlist admits.
-  for (const allowed of ["/api/v1/sessions/list", "/api/v1/daemon/status", "/api/v1/contacts/list"])
+  for (const allowed of ["/api/v1/sessions/list", "/api/v1/agents/list"])
     expect([allowed, refuseRelayCall(call(allowed)("x"), lookup)]).toEqual([allowed, null]);
 });
 
@@ -509,3 +509,14 @@ test("on and off take one lock per installation: a change in progress refuses an
   expect(revokeConsoleControl().length).toBe(1);
   expect(dbListContexts({ kind: CONSOLE_CONTROL_KIND, includeInactive: false })).toEqual([]);
 }, 15_000);
+
+test("the technical agent has no tools, lives outside the state directory, and is deleted on off", async () => {
+  const { dbGetAgent } = await import("../router/router-db.js");
+  const { getRaviStateDir } = await import("../utils/paths.js");
+  issue();
+  const agent = dbGetAgent("console-control")!;
+  expect(agent.defaults?.runtimePermissions).toEqual({ profile: "explicit-only", capabilities: [] });
+  expect(agent.cwd.startsWith(getRaviStateDir())).toBe(false);
+  revokeConsoleControl();
+  expect(dbGetAgent("console-control")).toBeNull();
+});

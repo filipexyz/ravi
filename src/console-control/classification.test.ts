@@ -25,6 +25,7 @@ test("every gateway command is classified for Console control, and only gateway 
           "generic-dispatch",
           "agent-turn",
           "write",
+          "not-demonstrated",
           "not-available",
         ].includes(value.slice("refuse:".length)),
     ),
@@ -84,6 +85,16 @@ test("nothing that grants authority, returns keys, runs another command or runs 
     "tasks.deps.rm",
     "work-objects.action",
     "agents.set",
+    // Reads that return a bearer secret or a link that admits its holder (security review of 412fa23).
+    "whatsapp.group.invite",
+    "whatsapp.group.info",
+    "agents.debug",
+    "agenda.show",
+    "meetings.read",
+    "calendars.events.read",
+    "pages.published",
+    // A read that marks items seen writes.
+    "inbox.read",
     "triggers.test",
     "daemon.restart",
     "pages.share",
@@ -102,6 +113,19 @@ test("this slice is read-only: no allowed command writes", () => {
     .filter((cmd) => consoleControlRefusal(cmd) === null && cmd.access?.kind !== "read")
     .map((cmd) => cmd.fullName);
   expect(writes).toEqual([]);
-  // And reads stay available.
-  expect(commands.some((cmd) => cmd.fullName === "sessions.list" && consoleControlRefusal(cmd) === null)).toBe(true);
+  // The allowed set is exactly the reads proved by the effect test (relay.test.ts).
+  expect(
+    commands
+      .filter((cmd) => consoleControlRefusal(cmd) === null)
+      .map((cmd) => cmd.fullName)
+      .sort(),
+  ).toEqual([
+    "agents.list",
+    "chats.list",
+    "cron.list",
+    "decisions.list",
+    "sessions.list",
+    "tasks.list",
+    "triggers.list",
+  ]);
 });

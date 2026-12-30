@@ -20,7 +20,15 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { dbCreateAgent, dbGetAgent, dbListContexts, dbRenewConsoleControlContext } from "../router/router-db.js";
+import {
+  dbCreateAgent,
+  dbDeleteAgent,
+  dbUpdateAgent,
+  dbGetAgent,
+  dbListContexts,
+  dbRenewConsoleControlContext,
+} from "../router/router-db.js";
+import { tmpdir } from "node:os";
 import { createRuntimeContext, resolveRuntimeContextById, revokeRuntimeContext } from "../runtime/context-registry.js";
 import { getRaviStateDir } from "../utils/paths.js";
 import { CONSOLE_CONTROL_KIND } from "./kind.js";
@@ -188,7 +196,12 @@ export function issueConsoleControl(
 function issueUnlocked(issuedBy: string, binding: ConsoleControlBinding, env: NodeJS.ProcessEnv): ConsoleControlState {
   revokeUnlocked(env);
   if (!dbGetAgent(CONSOLE_CONTROL_AGENT_ID)) {
-    dbCreateAgent({ id: CONSOLE_CONTROL_AGENT_ID, cwd: getRaviStateDir(env) });
+    // A technical identity only: no tools (`explicit-only` with nothing granted) and a working directory outside the
+    // state directory, so nothing can ever run a turn of it with the floor every new agent gets.
+    dbCreateAgent({ id: CONSOLE_CONTROL_AGENT_ID, cwd: join(tmpdir(), "ravi-console-control") });
+    dbUpdateAgent(CONSOLE_CONTROL_AGENT_ID, {
+      defaults: { runtimePermissions: { profile: "explicit-only", capabilities: [] } },
+    });
   }
   const record = createRuntimeContext({
     kind: CONSOLE_CONTROL_KIND,
@@ -240,7 +253,11 @@ function revokeUnlocked(env: NodeJS.ProcessEnv, keep?: string): string[] {
     revokeRuntimeContext(context.contextId, { cascade: true, reason: "console-control-off" });
     revoked.push(context.contextId);
   }
-  if (!keep) rmSync(consoleControlPath(env), { force: true });
+  if (!keep) {
+    rmSync(consoleControlPath(env), { force: true });
+    // The technical agent exists only while control is on.
+    if (dbGetAgent(CONSOLE_CONTROL_AGENT_ID)) dbDeleteAgent(CONSOLE_CONTROL_AGENT_ID);
+  }
   return revoked;
 }
 
@@ -257,10 +274,18 @@ export function liveConsoleControl(
   if (!control) return null;
   const current = login();
   if (current && sameBinding(control.binding, loginBinding(current))) return renewConsoleControl(control);
-  // Only the generation observed here: an `on` that landed meanwhile for the new login is not touched.
-  revokeRuntimeContext(control.contextId, { cascade: true, reason: "console-control-login-changed" });
-  if (readFile(consoleControlPath(env))?.contextId === control.contextId)
-    rmSync(consoleControlPath(env), { force: true });
+  // Only the generation observed here, under the same lock as `on` and `off`: an `on` that landed meanwhile for the new
+  // login is not touched, and the file it published is not removed.
+  try {
+    withControlLock(env, () => {
+      revokeRuntimeContext(control.contextId, { cascade: true, reason: "console-control-login-changed" });
+      if (readFile(consoleControlPath(env))?.contextId === control.contextId)
+        rmSync(consoleControlPath(env), { force: true });
+    });
+  } catch (error) {
+    // no-cause: Another `on` or `off` holds the lock; the next round reads the state it left and acts on it.
+    void error;
+  }
   return null;
 }
 

@@ -3,7 +3,9 @@
  * command of the registry (`classification.json`). A command missing from it is refused at runtime and fails the test
  * that enumerates the registry, so a new command is never eligible until someone classifies it.
  *
- * This first slice is read-only: every command that writes is refused (`write`); writing comes back in its own slice, where
+ * This first slice is read-only and narrow: only reads proved to change nothing, touch no file and return no secret are
+ * allowed (a handful of `list` commands, each covered by an effect test through the real gateway). Every other read is
+ * `not-demonstrated` until it has that proof; every write is refused (`write`). Writing comes back in its own slice, where
  * every effect the Console starts runs as the Console member, with that member's power, never the owner's.
  *
  * Refused by design (the reason is recorded per command):
@@ -29,6 +31,7 @@ export type ConsoleControlRefusal =
   | "generic-dispatch"
   | "agent-turn"
   | "write"
+  | "not-demonstrated"
   | "not-available"
   | "unclassified";
 
@@ -46,7 +49,8 @@ export function consoleControlRefusal(
   if (cmd.cliOnly || cmd.scope === "superadmin" || !cmd.access) return "not-available";
   const entry = TABLE[cmd.fullName];
   if (entry === undefined) return "unclassified";
-  if (entry === "allow") return null;
+  // Allowed only as a read, whatever the table says: a command that becomes a write is refused until reclassified.
+  if (entry === "allow") return cmd.access.kind === "read" ? null : "write";
   const reason = entry.slice("refuse:".length) as ConsoleControlRefusal;
   return reason || "not-available";
 }

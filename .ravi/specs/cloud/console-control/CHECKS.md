@@ -13,3 +13,5 @@
 - A body with `cwd` and a binary answer MUST NOT be relayed (`relay.test.ts`).
 - The control identity MUST be a remote caller (`callerIsAgentOrRemote`) and never own an operator cron (`relay.test.ts`).
 - `bun test src/console-control/` MUST pass.
+- Every allowed read MUST change no database row and no state file through the real gateway under the control key, and a write hidden in an allowed read MUST fail that test (`src/console-control/effects.test.ts`).
+- The audit event of a control-key command MUST carry `console-control` provenance and MUST NOT fire a trigger (`effects.test.ts`).
