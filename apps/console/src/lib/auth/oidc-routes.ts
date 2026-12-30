@@ -42,8 +42,8 @@ export async function oidcCallback(request: NextRequest) {
     // Configured origin is authoritative behind the private reverse proxy. Never
     // derive an OIDC redirect URI from an untrusted Host/forwarded header.
     const callback = new URL(`/callback${request.nextUrl.search}`, config.origin);
-    const { identity, refreshToken } = await completeOidcLogin(callback, transaction, config);
-    const session = await createOidcBrowserSession(identity, config, { refreshToken });
+    const { identity, refreshToken, confirmedAt } = await completeOidcLogin(callback, transaction, config);
+    const session = await createOidcBrowserSession(identity, config, { refreshToken, confirmedAt });
     await revokeOidcBrowserSession(request.cookies.get(OIDC_SESSION_COOKIE)?.value);
     const response = clearTransaction(NextResponse.redirect(new URL(transaction.returnTo, config.origin)));
     response.cookies.set(OIDC_SESSION_COOKIE, session.token, { ...oidcCookieOptions, expires: session.expiresAt });

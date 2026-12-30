@@ -54,6 +54,16 @@
       refresh token; P9b: a refusal during a renewal revokes the lineage for both callers
       and the IdP is asked once;
     - P10: the refresh token appears in no audit event, no read result, and is stored sealed.
+    - P11: V of a sign-in is the IdP confirmation plus 300 s, not the session write; a
+      confirmation already past 300 s creates no session and no lineage;
+    - P12: V of a renewal counts from when the IdP request was sent, and while the IdP is
+      asked the lineage row is claimed and not locked (`for update nowait` succeeds);
+    - P13: a Page Chat turn (`defaultSessionActive`) and the Salas cutoff
+      (`pagesSessionLineageCutoff`) read the lineage of the Pages session: the cutoff is V
+      and a revoked lineage refuses both;
+    - P14: in OIDC mode a person's credential without a lineage is refused and issues
+      nothing: a CLI device approval, a CLI session (access and refresh), a Pages claim
+      code and a Pages session (route and Page Chat).
   - `src/lib/auth/oidc.test.ts`: the manifest gains a person once, never by email, and
     never rewrites an existing subject's email or role, and a subject with whitespace at
     either end is refused instead of trimmed.

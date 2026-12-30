@@ -1,4 +1,4 @@
-import { getOidcConfig } from "@/lib/auth/oidc-config";
+import { getOidcConfig, oidcModeEnabled } from "@/lib/auth/oidc-config";
 import { confirmLoginLineage, OidcLineageRefusedError, readUsableLineageDeadline } from "@/lib/auth/oidc-lineage";
 import { and, eq, or, sql } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
@@ -118,6 +118,7 @@ export async function exchangeCliAuth(input: {
 
   const scopes = [...resolved.scopes];
   // A CLI session approved from an OIDC sign-in inherits that sign-in's lineage and never outlives its deadline.
+  await refuseCliWithoutLineage(resolved.lineageId, input.requestId, "cli.auth.exchange.denied");
   const lineageDeadline = resolved.lineageId ? await confirmCliLineage(resolved.lineageId, input.requestId, "cli.auth.exchange.denied") : null;
   const now = new Date();
   const sessionId = randomUUID();
@@ -279,6 +280,8 @@ export async function refreshCliAuth(input: {
   }
 
   await assertActiveAndAudit(records, input.requestId, "cli.auth.refresh.denied", now);
+  await refuseCliWithoutLineage(row.cliSession.lineageId, input.requestId, "cli.auth.refresh.denied", row.user.id,
+    row.cliSession.id);
   const lineageDeadline = row.cliSession.lineageId
     ? await confirmCliLineage(row.cliSession.lineageId, input.requestId, "cli.auth.refresh.denied", row.user.id, row.cliSession.id)
     : null;
@@ -457,6 +460,8 @@ export async function authenticateCliRequest(
   const records = await recordsFromJoined(row);
   await assertActiveAndAudit(records, requestId, "cli.auth.access.denied");
   // Per request the lineage is read, never refreshed at the IdP: the access token already ends at its deadline.
+  await refuseCliWithoutLineage(row.cliSession.lineageId, requestId, "cli.auth.access.denied", claims.userId,
+    claims.sessionId);
   if (row.cliSession.lineageId) {
     try { await readUsableLineageDeadline(row.cliSession.lineageId); } catch (error) {
       if (!(error instanceof OidcLineageRefusedError)) throw error;
@@ -932,6 +937,18 @@ const CLI_LINEAGE_UNCONFIRMED_MESSAGE =
   "The Console could not confirm this sign-in with the identity provider right now. Retry shortly; nothing was revoked.";
 const CLI_LINEAGE_REFUSED_MESSAGE =
   "The Console sign-in behind this Ravi login was revoked or could not be confirmed with the identity provider. Run `ravi login` again.";
+
+/**
+ * In OIDC mode every person's CLI login comes from an OIDC sign-in and carries its lineage. One without a lineage (an
+ * approval or a session made before the lineage existed) is refused, so no CLI login escapes the deadline.
+ */
+async function refuseCliWithoutLineage(lineageId: string | null | undefined, requestId: string, action: string,
+  actorId?: string, targetId?: string) {
+  if (lineageId || !oidcModeEnabled()) return;
+  await auditCliDenial({ action, requestId, reason: "lineage_missing", ...(actorId ? { actorId } : {}),
+    ...(targetId ? { targetId } : {}) });
+  throw cliApiError(401, "AUTH_EXPIRED", CLI_LINEAGE_REFUSED_MESSAGE);
+}
 
 /** Confirms the login lineage of a CLI credential before issuing one, mapping a refusal to the CLI error contract. */
 async function confirmCliLineage(lineageId: string, requestId: string, action: string, actorId?: string, targetId?: string) {

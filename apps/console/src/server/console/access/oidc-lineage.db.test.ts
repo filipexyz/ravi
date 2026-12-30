@@ -16,6 +16,7 @@ import {
 import {
   createOidcBrowserSession,
   OidcAccessDeniedError,
+  OidcConfirmationStaleError,
   OidcRefreshUnavailableError,
   readOidcBrowserSession,
 } from "@/lib/auth/oidc-store";
@@ -27,7 +28,14 @@ import { hashToken, verifyCliAccessToken } from "@/server/cli/tokens";
 import { lockOrganizationMembers } from "@/server/console/authorization/roles";
 import { withRoleIds } from "@/server/console/authorization/test-helpers";
 import { removeConsoleOrganizationMember, revokeMemberSignInSessions } from "@/server/console/members";
-import { consumePagesClaimCode, createPagesClaimCode, pagesPrivateAuthRepositoryForDb, verifyPagesSessionForSite } from "@/server/console/pages/auth";
+import {
+  consumePagesClaimCode,
+  createPagesClaimCode,
+  pagesPrivateAuthRepositoryForDb,
+  pagesSessionLineageCutoff,
+  verifyPagesSessionForSite,
+} from "@/server/console/pages/auth";
+import { defaultSessionActive } from "@/server/console/pages/chat-rooms/agent/turn";
 import { getConsoleWorkspace } from "@/server/console/workspace";
 import { db, schema } from "@/server/db";
 
@@ -78,8 +86,8 @@ function useRefresher(outcome: (token: string) => OidcRefreshOutcome | Promise<O
   setOidcRefresherForTests(async (token) => { refreshCalls.push(token); return outcome(token); });
 }
 
-async function signIn(who: Who, refreshToken: string | null = IDP_REFRESH) {
-  return (await createOidcBrowserSession(identityOf(who), config(), { refreshToken })).token;
+async function signIn(who: Who, refreshToken: string | null = IDP_REFRESH, confirmedAt = new Date()) {
+  return (await createOidcBrowserSession(identityOf(who), config(), { refreshToken, confirmedAt })).token;
 }
 
 async function lineageOf(token: string) {
@@ -95,6 +103,26 @@ async function lineageRow(id: string) {
 async function setDeadline(id: string, secondsFromNow: number) {
   await db.update(schema.oidcLoginLineages).set({ verifiedUntil: new Date(Date.now() + secondsFromNow * 1000) })
     .where(eq(schema.oidcLoginLineages.id, id));
+}
+
+/** A Pages site, and a claim code of `who`'s sign-in for it, as the Console issues them. */
+async function pagesClaimFor(who: Who, label: string) {
+  const token = await signIn(who);
+  const lineageId = await lineageOf(token);
+  const auth = await authOf(token);
+  const workspace = await getConsoleWorkspace(auth);
+  const project = await db.insert(schema.projects).values({ organizationId, slug: `lineage-${label}-${suffix}`, name: `Lineage ${label}` })
+    .returning({ id: schema.projects.id });
+  const host = `lineage-${label}-${suffix}.pages.example.test`;
+  await db.insert(schema.pageSites).values({ organizationId, projectId: project[0]!.id, slug: `lineage-${label}-${suffix}`, defaultHostname: host });
+  const claim = await createPagesClaimCode({ auth, canReadProject: async () => true, requestId: `req-lineage-${label}`,
+    returnTo: `https://${host}/private`, workspace });
+  const code = new URL(claim.claimUrl).searchParams.values().next().value!;
+  return { lineageId, host, claim, code };
+}
+async function storedPagesSession(id: string) {
+  const [row] = await db.select().from(schema.pagesSessions).where(eq(schema.pagesSessions.id, id));
+  return row!;
 }
 
 async function authOf(token: string): Promise<ConsoleAuthState> {
@@ -379,5 +407,82 @@ describeDb("OIDC login lineage: every credential of a sign-in ends within 300 s 
     const leaks = await db.execute(sql`select count(*)::int as n from audit_events
       where organization_id = ${organizationId} and metadata_json::text like ${`%${IDP_REFRESH}%`}`);
     expect(Number((leaks as unknown as { rows?: Array<{ n: number }> }).rows?.[0]?.n ?? (leaks as unknown as Array<{ n: number }>)[0]?.n)).toBe(0);
+  });
+
+  test("P11: a sign-in's deadline counts from the IdP confirmation, not from the session write; a confirmation already past 300 s creates nothing", async () => {
+    const confirmedAt = new Date(Date.now() - 200_000);
+    const lineageId = await lineageOf(await signIn(member, IDP_REFRESH, confirmedAt));
+    expect((await lineageRow(lineageId)).verifiedUntil.getTime()).toBe(confirmedAt.getTime() + LINEAGE_CONFIRMATION_SECONDS * 1000);
+
+    const before = await db.select({ id: schema.oidcLoginLineages.id }).from(schema.oidcLoginLineages)
+      .where(eq(schema.oidcLoginLineages.userId, member.id));
+    await expect(signIn(member, IDP_REFRESH, new Date(Date.now() - (LINEAGE_CONFIRMATION_SECONDS + 1) * 1000)))
+      .rejects.toBeInstanceOf(OidcConfirmationStaleError);
+    const after = await db.select({ id: schema.oidcLoginLineages.id }).from(schema.oidcLoginLineages)
+      .where(eq(schema.oidcLoginLineages.userId, member.id));
+    expect(after.length).toBe(before.length);
+  });
+
+  test("P12: a renewal's deadline counts from when the IdP request was sent, and the IdP is asked with no row lock held", async () => {
+    const lineageId = await lineageOf(await signIn(member));
+    await setDeadline(lineageId, 30);
+    let lockFreeDuringCall = false;
+    let claimedDuringCall = false;
+    let sentBy = 0;
+    useRefresher(async () => {
+      sentBy = Date.now();
+      const locked = await db.transaction(async (tx) => {
+        try {
+          await tx.execute(sql`select 1 from oidc_login_lineages where id = ${lineageId} for update nowait`);
+          return false;
+        } catch { return true; }
+      });
+      lockFreeDuringCall = !locked;
+      claimedDuringCall = (await lineageRow(lineageId)).renewalClaimedUntil !== null;
+      await Bun.sleep(1500);
+      return { kind: "confirmed", refreshToken: `${IDP_REFRESH}-slow`, subject: member.subject };
+    });
+    const deadline = await confirmLoginLineage(lineageId, config());
+    expect(lockFreeDuringCall).toBe(true);
+    expect(claimedDuringCall).toBe(true);
+    expect(deadline.getTime()).toBeLessThanOrEqual(sentBy + LINEAGE_CONFIRMATION_SECONDS * 1000);
+    expect((await lineageRow(lineageId)).renewalClaimedUntil).toBeNull();
+  });
+
+  test("P13: a Page Chat turn and a Salas check read the lineage of the speaker's Pages session; the decision ends at its deadline and a revoked lineage refuses", async () => {
+    const { lineageId, host, code } = await pagesClaimFor(member, "chat");
+    const issued = await consumePagesClaimCode({ code, host, requestId: "req-lineage-chat-consume" });
+    if (!issued) throw new Error("the claim code issued no session");
+    const session = await storedPagesSession(issued.sessionId);
+    expect(await defaultSessionActive(issued.sessionId)).toBe(true);
+    expect(await pagesSessionLineageCutoff({ ...session, metadataJson: session.metadataJson as Record<string, unknown> }))
+      .toBe((await lineageRow(lineageId)).verifiedUntil.getTime());
+
+    await db.update(schema.oidcLoginLineages).set({ revokedAt: new Date() }).where(eq(schema.oidcLoginLineages.id, lineageId));
+    expect(await defaultSessionActive(issued.sessionId)).toBe(false);
+    expect(await pagesSessionLineageCutoff({ ...session, metadataJson: session.metadataJson as Record<string, unknown> })).toBeNull();
+  });
+
+  test("P14: in OIDC mode a person's credential without a lineage issues nothing and is refused: CLI approval, CLI session, Pages claim code, Pages session", async () => {
+    expect(await refusal(exchange(await deviceLogin(member, null)))).toBe("AUTH_EXPIRED");
+
+    const lineageId = await lineageOf(await signIn(member));
+    const credentials = await exchange(await deviceLogin(member, lineageId));
+    const { sessionId } = await verifyCliAccessToken(credentials.accessToken, CLI_SECRET);
+    await db.update(schema.cliSessions).set({ lineageId: null }).where(eq(schema.cliSessions.id, sessionId));
+    expect(await cliAccess(credentials.accessToken)).toBe("AUTH_EXPIRED");
+    expect(await refusal(refreshCliAuth({ body: { refreshToken: credentials.refreshToken }, requestId: "req-lineage-none-refresh" }))).toBe("AUTH_EXPIRED");
+
+    const pending = await pagesClaimFor(member, "none-code");
+    await db.update(schema.pagesClaimCodes).set({ lineageId: null }).where(eq(schema.pagesClaimCodes.id, pending.claim.claimCodeId));
+    expect(await consumePagesClaimCode({ code: pending.code, host: pending.host, requestId: "req-lineage-none-consume" })).toBeNull();
+
+    const open = await pagesClaimFor(member, "none-session");
+    const issued = await consumePagesClaimCode({ code: open.code, host: open.host, requestId: "req-lineage-none-open" });
+    if (!issued) throw new Error("the claim code issued no session");
+    const site = (await pagesPrivateAuthRepositoryForDb().findSiteByHost(open.host))!;
+    await db.update(schema.pagesSessions).set({ lineageId: null }).where(eq(schema.pagesSessions.id, issued.sessionId));
+    expect(await verifyPagesSessionForSite({ host: open.host, requestId: "req-lineage-none-use", sessionToken: issued.sessionToken, site })).toBeNull();
+    expect(await defaultSessionActive(issued.sessionId)).toBe(false);
   });
 });

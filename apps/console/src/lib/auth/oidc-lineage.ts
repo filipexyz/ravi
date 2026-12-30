@@ -1,7 +1,7 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull, lt, or } from "drizzle-orm";
 import { db, schema } from "@/server/db";
-import type { OidcConfig } from "./oidc-config";
+import { OIDC_HTTP_TIMEOUT_SECONDS, type OidcConfig } from "./oidc-config";
 
 /**
  * Login lineage (`console/auth/single-tenant-oidc`, SPEC "Login lineage"). One row per interactive OIDC sign-in.
@@ -16,6 +16,10 @@ export const LINEAGE_CONFIRMATION_SECONDS = 300;
  * lands inside the window instead of on its edge.
  */
 export const LINEAGE_REFRESH_WINDOW_SECONDS = 90;
+/** How long a renewal claim stands: longer than any IdP call may take (`OIDC_HTTP_TIMEOUT_SECONDS`), so two processes
+ * never present the same refresh token. A claim left by a crashed renewer lapses after this. */
+export const LINEAGE_RENEWAL_CLAIM_SECONDS = OIDC_HTTP_TIMEOUT_SECONDS + 5;
+const LINEAGE_RENEWAL_POLL_MS = 100;
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type DbOrTx = typeof db | Tx;
@@ -70,10 +74,11 @@ export function lineageDeadline(confirmedAt: Date) {
 }
 
 export async function createLoginLineage(tx: Tx, input: {
-  organizationId: string; userId: string; authIdentityId: string; refreshToken: string; now: Date; config: OidcConfig;
+  organizationId: string; userId: string; authIdentityId: string; refreshToken: string; confirmedAt: Date; now: Date;
+  config: OidcConfig;
 }) {
   const id = randomUUID();
-  const verifiedUntil = lineageDeadline(input.now);
+  const verifiedUntil = lineageDeadline(input.confirmedAt);
   await tx.insert(schema.oidcLoginLineages).values({
     id, organizationId: input.organizationId, userId: input.userId, authIdentityId: input.authIdentityId,
     refreshTokenSealed: sealLineageRefreshToken(input.refreshToken, id, input.config), verifiedUntil,
@@ -108,47 +113,73 @@ export async function readUsableLineageDeadline(lineageId: string, now = new Dat
 /**
  * Returns the deadline a credential of this lineage may be accepted or renewed until, after confirming with the IdP
  * when the deadline is within the refresh window (or already past: a later successful confirmation legitimately moves
- * it). One renewer per lineage across processes: the row is locked `FOR UPDATE` for the IdP call, and a waiter rereads
- * the winner's deadline instead of presenting the refresh token again. Throws `OidcLineageRefusedError` when the
- * lineage is revoked, refused by the IdP, or not confirmed in time.
+ * it). One renewer per lineage across processes: the renewer claims the row (`renewal_claimed_until`) and asks the IdP
+ * with no row lock and no database connection held; any other caller waits for that renewal by rereading the row and
+ * never presents the refresh token again. A new deadline counts from the instant the IdP request was sent. Throws
+ * `OidcLineageRefusedError` when the lineage is revoked, refused by the IdP, or not confirmed in time.
  */
 export async function confirmLoginLineage(lineageId: string, config: OidcConfig, now = new Date()): Promise<Date> {
-  const fast = await readLineageRow(db, lineageId);
-  if (fast.revokedAt) throw new OidcLineageRefusedError("revoked");
-  if (fast.verifiedUntil.getTime() - now.getTime() >= LINEAGE_REFRESH_WINDOW_SECONDS * 1000) return fast.verifiedUntil;
+  const row = await readLineageRow(db, lineageId);
+  if (row.revokedAt) throw new OidcLineageRefusedError("revoked");
+  const checkedAt = Math.max(now.getTime(), Date.now());
+  if (row.verifiedUntil.getTime() - checkedAt >= LINEAGE_REFRESH_WINDOW_SECONDS * 1000) return row.verifiedUntil;
+
+  const claimedUntil = new Date(Date.now() + LINEAGE_RENEWAL_CLAIM_SECONDS * 1000);
+  const [claimed] = await db.update(schema.oidcLoginLineages).set({ renewalClaimedUntil: claimedUntil })
+    .where(and(eq(schema.oidcLoginLineages.id, lineageId), eq(schema.oidcLoginLineages.version, row.version),
+      isNull(schema.oidcLoginLineages.revokedAt),
+      or(isNull(schema.oidcLoginLineages.renewalClaimedUntil), lt(schema.oidcLoginLineages.renewalClaimedUntil, new Date()))))
+    .returning({ id: schema.oidcLoginLineages.id });
+  if (!claimed) return awaitOtherRenewal(lineageId, row.version, claimedUntil);
 
   const refresh = await refresher(config);
-  // The transaction never throws a refusal: a revocation written here must commit (a thrown error would roll it back
-  // and the next caller would present the refused token to the IdP again). The refusal is raised after the commit.
-  const outcome = await db.transaction(async (tx): Promise<Date | OidcLineageRefusedError["reason"]> => {
-    await tx.execute(sql`select 1 from ${schema.oidcLoginLineages} where ${schema.oidcLoginLineages.id} = ${lineageId} for update`);
-    const row = await readLineageRow(tx, lineageId);
-    if (row.revokedAt) return "revoked";
-    const checkedAt = new Date(Math.max(now.getTime(), Date.now()));
-    if (row.verifiedUntil.getTime() - checkedAt.getTime() >= LINEAGE_REFRESH_WINDOW_SECONDS * 1000) return row.verifiedUntil;
+  const sentAt = new Date();
+  const result = await refresh(openLineageRefreshToken(row.refreshTokenSealed, lineageId, config));
+  const at = new Date();
+  const mine = and(eq(schema.oidcLoginLineages.id, lineageId), eq(schema.oidcLoginLineages.version, row.version),
+    isNull(schema.oidcLoginLineages.revokedAt));
+  if (result.kind === "confirmed" && (!result.subject || result.subject === row.subject)) {
+    const verifiedUntil = lineageDeadline(sentAt);
+    const [updated] = await db.update(schema.oidcLoginLineages).set({
+      refreshTokenSealed: sealLineageRefreshToken(result.refreshToken, lineageId, config),
+      verifiedUntil, version: row.version + 1, renewalClaimedUntil: null, updatedAt: at,
+    }).where(mine).returning({ id: schema.oidcLoginLineages.id });
+    if (updated) return verifiedUntil;
+    return storedDeadline(lineageId);
+  }
+  if (result.kind === "refused" || result.kind === "confirmed") {
+    // One statement, committed before the caller sees the refusal: the refused token is never presented again.
+    await db.update(schema.oidcLoginLineages).set({ revokedAt: at, updatedAt: at, renewalClaimedUntil: null,
+      revokedReason: result.kind === "refused" ? `idp_refused:${result.reason}` : "idp_subject_mismatch" })
+      .where(and(eq(schema.oidcLoginLineages.id, lineageId), isNull(schema.oidcLoginLineages.revokedAt)));
+    throw new OidcLineageRefusedError("revoked");
+  }
+  // Unreachable IdP: nothing is extended. Still inside the old deadline, it holds; past it, refuse.
+  await db.update(schema.oidcLoginLineages).set({ renewalClaimedUntil: null }).where(mine);
+  if (row.verifiedUntil.getTime() > at.getTime()) return row.verifiedUntil;
+  throw new OidcLineageRefusedError("expired");
+}
 
-    const result = await refresh(openLineageRefreshToken(row.refreshTokenSealed, lineageId, config));
-    const at = new Date();
-    if (result.kind === "confirmed" && (!result.subject || result.subject === row.subject)) {
-      const verifiedUntil = lineageDeadline(at);
-      const [updated] = await tx.update(schema.oidcLoginLineages).set({
-        refreshTokenSealed: sealLineageRefreshToken(result.refreshToken, lineageId, config),
-        verifiedUntil, version: row.version + 1, updatedAt: at,
-      }).where(and(eq(schema.oidcLoginLineages.id, lineageId), eq(schema.oidcLoginLineages.version, row.version),
-        isNull(schema.oidcLoginLineages.revokedAt))).returning({ id: schema.oidcLoginLineages.id });
-      return updated ? verifiedUntil : "revoked";
+/** Waits, without holding a lock, for the renewal another caller claimed, then answers from what it stored. */
+async function awaitOtherRenewal(lineageId: string, version: number, until: Date): Promise<Date> {
+  for (;;) {
+    const current = await readLineageRow(db, lineageId);
+    if (current.revokedAt) throw new OidcLineageRefusedError("revoked");
+    const renewing = current.version === version && current.renewalClaimedUntil
+      && current.renewalClaimedUntil.getTime() > Date.now();
+    if (!renewing || Date.now() >= until.getTime()) {
+      if (current.verifiedUntil.getTime() > Date.now()) return current.verifiedUntil;
+      throw new OidcLineageRefusedError("expired");
     }
-    if (result.kind === "refused" || result.kind === "confirmed") {
-      await tx.update(schema.oidcLoginLineages).set({ revokedAt: at, updatedAt: at,
-        revokedReason: result.kind === "refused" ? `idp_refused:${result.reason}` : "idp_subject_mismatch" })
-        .where(and(eq(schema.oidcLoginLineages.id, lineageId), isNull(schema.oidcLoginLineages.revokedAt)));
-      return "revoked";
-    }
-    // Unreachable IdP: nothing is extended. Still inside the old deadline, it holds; past it, refuse.
-    return row.verifiedUntil.getTime() > at.getTime() ? row.verifiedUntil : "expired";
-  });
-  if (outcome instanceof Date) return outcome;
-  throw new OidcLineageRefusedError(outcome);
+    await new Promise((resolve) => setTimeout(resolve, LINEAGE_RENEWAL_POLL_MS));
+  }
+}
+
+async function storedDeadline(lineageId: string): Promise<Date> {
+  const current = await readLineageRow(db, lineageId);
+  if (current.revokedAt) throw new OidcLineageRefusedError("revoked");
+  if (current.verifiedUntil.getTime() > Date.now()) return current.verifiedUntil;
+  throw new OidcLineageRefusedError("expired");
 }
 
 async function readLineageRow(executor: DbOrTx, lineageId: string) {

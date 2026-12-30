@@ -151,7 +151,7 @@ describeDb("the open distribution never mints a platform operator at sign-in", (
     expect(identity).toEqual({ issuer, subject, email, name: "OIDC operator claims", emailVerified: true });
 
     // The sign-in took effect: a browser session that reads back as this person, with its audit event.
-    const session = await createOidcBrowserSession(identity, config, { refreshToken: "synthetic-idp-refresh" });
+    const session = await createOidcBrowserSession(identity, config, { refreshToken: "synthetic-idp-refresh", confirmedAt: new Date() });
     const read = await readOidcBrowserSession(session.token, config);
     expect(read).toMatchObject({ issuer, subject, userId, email, emailVerified: true });
     const sessionEvents = await db.select({ action: schema.auditEvents.action }).from(schema.auditEvents)

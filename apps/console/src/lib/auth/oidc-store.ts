@@ -2,7 +2,7 @@ import { and, eq, gt, isNull } from "drizzle-orm";
 import { loadRole, lockOrganizationMembers } from "@/server/console/authorization/roles";
 import { db, schema } from "@/server/db";
 import { getOidcConfig, oidcProvider, type OidcConfig } from "./oidc-config";
-import { confirmLoginLineage, createLoginLineage, OidcLineageRefusedError } from "./oidc-lineage";
+import { confirmLoginLineage, createLoginLineage, lineageDeadline, OidcLineageRefusedError } from "./oidc-lineage";
 import { hashBrowserSessionToken, newBrowserSessionToken } from "./oidc-transaction";
 import type { OidcVerifiedIdentity } from "./oidc-client";
 
@@ -14,6 +14,12 @@ export class OidcAccessDeniedError extends Error {
 export class OidcRefreshUnavailableError extends Error {
   readonly code = "idp_refresh_unavailable";
   constructor() { super("The identity provider did not return a refresh token; ask the operator to let this client receive refresh tokens."); }
+}
+
+/** The IdP confirmation of this sign-in is already older than the lineage allows (a long wait for the database). */
+export class OidcConfirmationStaleError extends Error {
+  readonly code = "idp_confirmation_stale";
+  constructor() { super("The identity provider confirmed this sign-in too long ago; sign in again."); }
 }
 
 type Executor = Pick<typeof db, "select">;
@@ -51,7 +57,7 @@ export async function resolveOidcRuntimeIdentity(input: { issuer: string; subjec
 }
 
 export async function createOidcBrowserSession(identity: OidcVerifiedIdentity, config: OidcConfig,
-  idp: { refreshToken: string | null }) {
+  idp: { refreshToken: string | null; confirmedAt: Date }) {
   if (identity.emailVerified !== true) throw new OidcAccessDeniedError();
   if (!idp.refreshToken) throw new OidcRefreshUnavailableError();
   const refreshToken = idp.refreshToken;
@@ -63,9 +69,11 @@ export async function createOidcBrowserSession(identity: OidcVerifiedIdentity, c
     await lockOrganizationMembers(tx, config.organizationId);
     const row = await resolveOidcWorkspace(identity, config, tx);
     if (!row) throw new OidcAccessDeniedError();
+    // The deadline counts from the IdP confirmation (`completeOidcLogin`), never from this write after the lock wait.
     const now = new Date();
+    if (lineageDeadline(idp.confirmedAt).getTime() <= now.getTime()) throw new OidcConfirmationStaleError();
     const lineage = await createLoginLineage(tx, { organizationId: row.organization.id, userId: row.user.id,
-      authIdentityId: row.identity.id, refreshToken, now, config });
+      authIdentityId: row.identity.id, refreshToken, confirmedAt: idp.confirmedAt, now, config });
     await tx.insert(schema.consoleBrowserSessions).values({
       tokenHash: hashBrowserSessionToken(token)!, userId: row.user.id, lineageId: lineage.id,
       authIdentityId: row.identity.id, organizationId: row.organization.id, expiresAt,

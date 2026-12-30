@@ -57,6 +57,10 @@ the IdP end-session endpoint. Failure of discovery MUST NOT prevent local logout
 The signed-out screen MUST NOT immediately restart login. Back-channel IdP logout
 is not implemented.
 
+Browser subresource/iframe/fetch requests carrying Fetch Metadata MUST NOT start
+or end an interactive session; only document navigation is accepted. This prevents
+an absent static resource redirect from silently restarting sign-in after logout.
+
 ## Login lineage
 
 Sign-in requests `openid profile email` and needs the IdP to return a refresh
@@ -74,14 +78,30 @@ that code becomes, carry the lineage. After a sign-in's lineage is revoked
 (member removal, re-admission, or an IdP refresh refused with `invalid_grant`,
 `invalid_client`, `unauthorized_client` or `access_denied`), none of those
 credentials is renewed or accepted after V, where V is the last successful IdP
-confirmation plus 300 seconds. This is a ceiling, not "on the next request":
+confirmation plus 300 seconds. A confirmation counts from the instant its IdP
+request was sent (the code exchange at sign-in, the refresh afterwards), never
+from a later database write; a sign-in whose V has already passed when its
+session would be written gets no session. This is a ceiling, not "on the next
+request":
 
 - the browser session, the CLI session and the Pages session read the lineage
-  on every use, and a revoked or past-V lineage is refused;
+  on every use, and a revoked or past-V lineage is refused. A Pages session is
+  read on every use the Console decides: a private route, each Salas room
+  check (the decision it returns also ends at V), and each operation of a Page
+  Chat turn;
 - the CLI access token is a JWT checked against the CLI session on each request;
   its `exp` is never later than V, and the request also reads the lineage;
 - a use or renewal within 90 seconds of V refreshes at the IdP first, one
   renewer per lineage; a later successful confirmation legitimately moves V.
+  The renewer claims the lineage and calls the IdP with no row lock and no
+  database connection held, and the call times out after 10 seconds (treated
+  as unreachable); other callers wait for that renewal and never present the
+  refresh token again.
+
+In OIDC mode every person's credential carries a lineage. A CLI device
+approval, a CLI session, a Pages claim code or a person's Pages session without
+one (made before login lineages existed) is refused and issues nothing; the
+person signs in again. A browser session without a lineage is refused too.
 
 An unreachable IdP extends nothing: the lineage holds until its current V and
 is refused after it, without being revoked. A CLI renewal refused for that
@@ -94,17 +114,12 @@ Not part of this contract:
 
 - credentials not issued from an OIDC sign-in (installation credentials, daemon
   and operator tokens) and MCP OAuth tokens;
-- CLI and Pages sessions issued before login lineages existed (no lineage); a
-  browser session without a lineage is refused instead;
 - signed storage URLs already handed out: a Pages file read URL lives until its
   own expiry, at most 300 seconds after it was issued; a Pages upload policy
   900 seconds by default; an MCP upload link at most 60 minutes. These may outlive V
   by up to their own lifetime;
 - a consumer that keeps authorization from the Console without contacting it;
 - the IdP ending a session on its own (back-channel logout, CAEP or SCIM).
-Browser subresource/iframe/fetch requests carrying Fetch Metadata MUST NOT start
-or end an interactive session; only document navigation is accepted. This prevents
-an absent static resource redirect from silently restarting sign-in after logout.
 
 OIDC sign-up and provider org switching MUST NOT create another organization.
 No production behavior, client IdP certification or remote test result is implied

@@ -25,6 +25,7 @@ import {
 import { parsePageChatSiteSettings, type PageChatSiteSettings } from "@/server/console/pages/chat/site-settings";
 import { KNOWLEDGE_SEARCH_ACTION_ID } from "@/server/console/pages/connectors/catalog";
 import { loadUsesSnapshotFromDb } from "@/server/console/pages/connectors/host";
+import { pagesSessionLineageCutoff } from "@/server/console/pages/auth";
 import { listCatalogWidgets } from "@/server/console/widgets/widget-catalog";
 import { db, schema } from "@/server/db";
 import type { JsonRecord } from "@/server/db/schema";
@@ -870,13 +871,19 @@ async function defaultLoadWidgets(site: OperationSite) {
   }));
 }
 
-async function defaultSessionActive(pagesSessionId: string) {
+/** The speaker's Pages session, read again before each operation: active, unexpired, and its OIDC lineage still counts. */
+export async function defaultSessionActive(pagesSessionId: string) {
   const [row] = await db
-    .select({ status: schema.pagesSessions.status, expiresAt: schema.pagesSessions.expiresAt })
+    .select({ status: schema.pagesSessions.status, expiresAt: schema.pagesSessions.expiresAt,
+      lineageId: schema.pagesSessions.lineageId, issuedFromClaimCodeId: schema.pagesSessions.issuedFromClaimCodeId,
+      metadataJson: schema.pagesSessions.metadataJson })
     .from(schema.pagesSessions)
     .where(eq(schema.pagesSessions.id, pagesSessionId))
     .limit(1);
-  return Boolean(row && row.status === "active" && row.expiresAt.getTime() > Date.now());
+  if (!row || row.status !== "active" || row.expiresAt.getTime() <= Date.now()) return false;
+  const cutoff = await pagesSessionLineageCutoff({ lineageId: row.lineageId,
+    issuedFromClaimCodeId: row.issuedFromClaimCodeId, metadataJson: (row.metadataJson ?? {}) as Record<string, unknown> });
+  return cutoff !== null && cutoff > Date.now();
 }
 
 const defaultAskRavi: AskRaviDeps = {

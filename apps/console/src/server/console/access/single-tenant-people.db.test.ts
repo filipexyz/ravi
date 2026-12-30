@@ -79,7 +79,7 @@ async function errorCode(promise: Promise<unknown>) {
 }
 
 async function ownerWorkspace() {
-  const session = await createOidcBrowserSession(identityOf(owner), config(), { refreshToken: "synthetic-idp-refresh" });
+  const session = await createOidcBrowserSession(identityOf(owner), config(), { refreshToken: "synthetic-idp-refresh", confirmedAt: new Date() });
   const read = await readOidcBrowserSession(session.token, config());
   if (!read) throw new Error("the owner session does not read back");
   const auth: ConsoleAuthState = { mode: "oidc", oidc: read, viewer: { name: read.name, email: read.email, mark: "O" } };
@@ -209,7 +209,7 @@ describeDb("single-tenant OIDC: the operator adds people; invite links and addin
       actor: accessActorFromWorkspace(workspace), body: { email: removed.email, role: "viewer" }, origin, requestId: "req-oidc-reinvite",
     }))).toBe("invites_managed_by_operator");
     expect((await membershipOf(removed.id))?.status).toBe("removed");
-    await expect(createOidcBrowserSession(identityOf(removed), config(), { refreshToken: "synthetic-idp-refresh" })).rejects.toBeInstanceOf(OidcAccessDeniedError);
+    await expect(createOidcBrowserSession(identityOf(removed), config(), { refreshToken: "synthetic-idp-refresh", confirmedAt: new Date() })).rejects.toBeInstanceOf(OidcAccessDeniedError);
 
     expect(await errorCode(upsertConsoleOrganizationMember({
       body: { email: newcomer.email, role: "viewer" }, requestId: "req-oidc-add", workspace,
@@ -220,11 +220,11 @@ describeDb("single-tenant OIDC: the operator adds people; invite links and addin
   });
 
   test("the operator command lets a new person sign in by their subject, changes nothing on a re-run, and never links by email or brings back a removed member", async () => {
-    await expect(createOidcBrowserSession(identityOf(newcomer), config(), { refreshToken: "synthetic-idp-refresh" })).rejects.toBeInstanceOf(OidcAccessDeniedError);
+    await expect(createOidcBrowserSession(identityOf(newcomer), config(), { refreshToken: "synthetic-idp-refresh", confirmedAt: new Date() })).rejects.toBeInstanceOf(OidcAccessDeniedError);
 
     const first = await addMember(["--subject", newcomer.subject, "--email", newcomer.email, "--name", newcomer.name]);
     expect(first).toMatchObject({ code: 0 });
-    const session = await createOidcBrowserSession(identityOf(newcomer), config(), { refreshToken: "synthetic-idp-refresh" });
+    const session = await createOidcBrowserSession(identityOf(newcomer), config(), { refreshToken: "synthetic-idp-refresh", confirmedAt: new Date() });
     const read = await readOidcBrowserSession(session.token, config());
     expect(read).toMatchObject({ subject: newcomer.subject, email: newcomer.email });
     const added = await membershipOf(read!.userId);
@@ -242,14 +242,14 @@ describeDb("single-tenant OIDC: the operator adds people; invite links and addin
     expect((await addMember(["--subject", `kc-other-${suffix}`, "--email", newcomer.email, "--name", newcomer.name])).code).not.toBe(0);
     expect((await addMember(["--subject", newcomer.subject, "--email", newcomer.email, "--name", newcomer.name, "--role", "admin"])).code).not.toBe(0);
     expect(await readFile(manifestPath, "utf8")).toBe(manifest);
-    await expect(createOidcBrowserSession(identityOf(newcomer, { subject: `kc-other-${suffix}` }), config(), { refreshToken: "synthetic-idp-refresh" }))
+    await expect(createOidcBrowserSession(identityOf(newcomer, { subject: `kc-other-${suffix}` }), config(), { refreshToken: "synthetic-idp-refresh", confirmedAt: new Date() }))
       .rejects.toBeInstanceOf(OidcAccessDeniedError);
     expect(await membershipOf(read!.userId)).toEqual(added);
 
     // A member removed in the Console stays removed.
     expect((await addMember(["--subject", removed.subject, "--email", removed.email, "--name", removed.name])).code).not.toBe(0);
     expect((await membershipOf(removed.id))?.status).toBe("removed");
-    await expect(createOidcBrowserSession(identityOf(removed), config(), { refreshToken: "synthetic-idp-refresh" })).rejects.toBeInstanceOf(OidcAccessDeniedError);
+    await expect(createOidcBrowserSession(identityOf(removed), config(), { refreshToken: "synthetic-idp-refresh", confirmedAt: new Date() })).rejects.toBeInstanceOf(OidcAccessDeniedError);
   });
 
   test("in OIDC mode, sharing a page with a new email is refused and creates no user, and an existing user still gets the share", async () => {

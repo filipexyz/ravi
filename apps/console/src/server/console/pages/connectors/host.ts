@@ -27,6 +27,7 @@ import {
   findPagesSessionByToken,
   isOwnMemberPagesSession,
   pagesPrivateAuthRepositoryForDb,
+  pagesSessionLineageCutoff,
   pagesSessionActorKind,
   resolvePagesGuestViewer,
   verifyPagesSessionForSite,
@@ -1298,7 +1299,11 @@ function roomAccess(deps: PagesConnectorHostDeps, initial: PagesConnectorSite,
         current.id !== scope.pagesSessionId || current.userId !== scope.userId ||
         current.siteId !== site.id || current.organizationId !== site.organizationId ||
         current.projectId !== site.projectId || current.issuedForHost !== signedIn.issuedForHost) return null;
-    return { ...scope, releaseId, requestedByUserId: owner, expiresAt: Math.min(until, current.expiresAt.getTime()) };
+    // The stored session counts only while its OIDC sign-in lineage does, and no decision lasts past that deadline.
+    const lineageCutoff = await pagesSessionLineageCutoff(current);
+    if (lineageCutoff === null) return null;
+    return { ...scope, releaseId, requestedByUserId: owner,
+      expiresAt: Math.min(until, current.expiresAt.getTime(), lineageCutoff) };
   };
   // A remote room host replays this exact check through the Console (`checkRoomFromRef`), never the database.
   // The reference is sealed: the host cannot read the session or token hash inside it.

@@ -1,6 +1,6 @@
 import * as oidc from "openid-client";
 import { z } from "zod";
-import { getOidcConfig, type OidcConfig } from "./oidc-config";
+import { getOidcConfig, OIDC_HTTP_TIMEOUT_SECONDS, type OidcConfig } from "./oidc-config";
 import type { OidcTransaction } from "./oidc-transaction";
 import type { OidcRefreshOutcome } from "./oidc-lineage";
 
@@ -16,7 +16,7 @@ export function oidcClient(config = getOidcConfig()) {
   const cacheKey = JSON.stringify([config.issuer, config.clientId, config.clientSecret]);
   if (cached?.key === cacheKey) return cached.client;
   const client = oidc.discovery(new URL(config.issuer), config.clientId, config.clientSecret,
-    oidc.ClientSecretPost(config.clientSecret), { timeout: 10, execute: [oidc.enableNonRepudiationChecks] });
+    oidc.ClientSecretPost(config.clientSecret), { timeout: OIDC_HTTP_TIMEOUT_SECONDS, execute: [oidc.enableNonRepudiationChecks] });
   cached = { key: cacheKey, client };
   client.catch(() => { if (cached?.client === client) cached = undefined; });
   return client;
@@ -44,6 +44,9 @@ export async function beginOidcLogin(returnTo: string, config = getOidcConfig())
 
 export async function completeOidcLogin(url: URL, transaction: OidcTransaction, config: OidcConfig) {
   if (url.origin !== config.origin || url.pathname !== "/callback") throw new Error("OIDC callback origin rejected.");
+  // The IdP confirms the sign-in while this request is in flight; its start is the latest instant known to precede that
+  // confirmation, so the lineage deadline counts from here and never from a later database write.
+  const confirmedAt = new Date();
   const tokens = await oidc.authorizationCodeGrant(await oidcClient(config), url, {
     expectedState: transaction.state, expectedNonce: transaction.nonce,
     pkceCodeVerifier: transaction.verifier, idTokenExpected: true,
@@ -51,7 +54,7 @@ export async function completeOidcLogin(url: URL, transaction: OidcTransaction, 
   // openid-client validates issuer, audience, expiry, nonce, state, PKCE and signature.
   // Only the refresh token is kept, sealed on the server in the login lineage; no token is sent to UI components or logs.
   const refreshToken = typeof tokens.refresh_token === "string" && tokens.refresh_token ? tokens.refresh_token : null;
-  return { identity: verifiedOidcIdentity(tokens.claims(), config.issuer), refreshToken };
+  return { identity: verifiedOidcIdentity(tokens.claims(), config.issuer), refreshToken, confirmedAt };
 }
 
 /** Errors the IdP returns for a refresh token it will never accept again. Anything else is treated as unreachable. */

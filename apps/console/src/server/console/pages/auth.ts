@@ -575,8 +575,9 @@ export async function consumePagesClaimCode({
     requestId,
   });
   if (!claimCode) return null;
-  // The code inherits the sign-in's lineage: a revoked or unconfirmed one issues no Pages session.
-  if (claimCode.lineageId && !(await pagesLineageUsable(claimCode.lineageId))) {
+  // The code inherits the sign-in's lineage: a revoked or unconfirmed one issues no Pages session, and in OIDC mode a code
+  // with no lineage (issued before the lineage existed) issues none either.
+  if ((await pagesLineageCutoff({ lineageId: claimCode.lineageId, personBound: true })) === null) {
     await repository.insertAudit({
       actorId: claimCode.userId, actorType: "user", action: "pages.claim_code.denied",
       metadataJson: { host: normalizedHost, reason: "lineage_refused", requestId },
@@ -833,7 +834,7 @@ async function activePagesSessionForSite({
     return null;
   }
 
-  if (session.lineageId && !(await pagesLineageUsable(session.lineageId))) {
+  if ((await pagesSessionLineageCutoff(session)) === null) {
     if (quiet) return null;
     await auditPagesSessionAccess(repository, session, {
       action: "pages.private_route.denied",
@@ -848,17 +849,29 @@ async function activePagesSessionForSite({
   return { normalizedHost, now, session };
 }
 
-/** A Pages credential of an OIDC sign-in is accepted only while its login lineage is (`oidc-lineage.ts`). */
-async function pagesLineageUsable(lineageId: string) {
-  const { getOidcConfig } = await import("@/lib/auth/oidc-config");
+/**
+ * A Pages credential of an OIDC sign-in is accepted only while its login lineage is (`oidc-lineage.ts`). In OIDC mode a
+ * person's credential without a lineage is refused: no session predating the lineage keeps working. Returns the last
+ * instant (epoch ms) the credential may be accepted at, `Infinity` when no lineage applies (a capture session, or a mode
+ * without OIDC), or null when it is refused.
+ */
+async function pagesLineageCutoff(input: { lineageId?: string | null; personBound: boolean }): Promise<number | null> {
+  const { getOidcConfig, oidcModeEnabled } = await import("@/lib/auth/oidc-config");
+  if (!input.lineageId) return input.personBound && oidcModeEnabled() ? null : Number.POSITIVE_INFINITY;
   const { confirmLoginLineage, OidcLineageRefusedError } = await import("@/lib/auth/oidc-lineage");
   try {
-    await confirmLoginLineage(lineageId, getOidcConfig());
-    return true;
+    return (await confirmLoginLineage(input.lineageId, getOidcConfig())).getTime();
   } catch (error) {
-    if (error instanceof OidcLineageRefusedError) return false;
+    if (error instanceof OidcLineageRefusedError) return null;
     throw error;
   }
+}
+
+/** `pagesLineageCutoff` for a stored Pages session: every use of it (route, Salas, Page Chat turn) asks this. */
+export function pagesSessionLineageCutoff(
+  session: Pick<PagesSessionRecord, "lineageId" | "issuedFromClaimCodeId" | "metadataJson">,
+) {
+  return pagesLineageCutoff({ lineageId: session.lineageId, personBound: pagesSessionActorKind(session) === "human_viewer" });
 }
 
 export async function findPagesSessionByToken({
