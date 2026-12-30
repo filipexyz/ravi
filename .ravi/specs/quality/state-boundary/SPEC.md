@@ -128,11 +128,11 @@ applies_to:
   in all, and at least 15 s to boot), or they delete a successor that is only
   waiting on a slow `pm2 jlist`. Once that successor is supervised (online,
   alive and past the schema barrier), its wait for `ready` uses the boot bound
-  instead (`MANAGED_RUNTIME_BOOT_TIMEOUT_MS`, 150 s): the process is watched, so
+  instead (`MANAGED_RUNTIME_BOOT_TIMEOUT_MS`, 240 s): the process is watched, so
   its death or a restart ends the wait at once, and only a boot still running
   gets the longer bound (a loaded host took about 114 s on 30/12/2026). The
-  update's automatic rollback waits the same boot bound for the restored
-  release's daemon and 60 s for the runner; when the daemon misses its bound
+  update's automatic rollback waits `ROLLBACK_BOOT_TIMEOUT_MS` (150 s) for the
+  restored release's daemon and 60 s for the runner; when the daemon misses its bound
   and the runner was online before the update, the rollback MUST still start the
   runner before it reports the failure, so a daemon that becomes ready later is
   not left with no intake. While those waits run, the supervisor MUST say every
@@ -141,6 +141,12 @@ applies_to:
   lines to the terminal as they are written. The CLI's wait for the update
   supervisor (`MANAGED_RUNTIME_REBIND_TIMEOUT_MS`, 15 min) MUST stay at or above
   the phases that have a limit plus a share for the reinstall, which has none.
+  With the bounds above the limited phases take 680 s (cutover: 2 × 45 s +
+  240 s + 10 s + 30 s window; rollback: 30 s + 30 s + 150 s + 60 s + 30 s;
+  10 s margin), which leaves 220 s for the reinstall and the restore. The
+  restore measured on 30/12/2026 took about 7 minutes: in that case the CLI
+  stops waiting before the rollback ends, and the supervisor records its result
+  for `ravi update` to report.
 - A channels runner refused by the guard under PM2 MUST pause (30 s, like the
   daemon's entry) before exiting, so PM2 does not restart it in a loop that
   loads the host and slows `pm2 jlist` further. The refusal MAY come before

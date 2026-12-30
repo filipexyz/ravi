@@ -135,10 +135,15 @@ export const MANAGED_RUNTIME_READY_TIMEOUT_MS = PM2_REGISTRY_QUERY_BOUND_MS + 25
  * and watched, so a crash or a restart ends the wait at once, and only a boot
  * that is still running is given more time. On a loaded host the boot took
  * about 114 s (30/12/2026, load 89); a 45 s window rolled a healthy update back.
- * 150 s keeps that boot with margin and still fits the update's fixed 15 minute
- * wait, where it is spent twice (the target, then the rollback's daemon).
  */
-export const MANAGED_RUNTIME_BOOT_TIMEOUT_MS = 150_000;
+export const MANAGED_RUNTIME_BOOT_TIMEOUT_MS = 240_000;
+
+/**
+ * The same wait for the daemon an automatic rollback brings back. Shorter than
+ * the cutover's: both are spent inside the update's fixed 15 minute wait, after
+ * the restore of the state (about 7 minutes on 30/12/2026).
+ */
+export const ROLLBACK_BOOT_TIMEOUT_MS = 150_000;
 
 export interface Pm2JlistResult {
   stdout: string;

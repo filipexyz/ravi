@@ -26,6 +26,7 @@ import {
   openStateDatabase,
   MANAGED_RUNTIME_BOOT_TIMEOUT_MS,
   MANAGED_RUNTIME_READY_TIMEOUT_MS,
+  ROLLBACK_BOOT_TIMEOUT_MS,
   PM2_JLIST_ATTEMPT_TIMEOUTS_MS,
   PM2_PARENT_CHECK_TIMEOUT_MS,
   PM2_REGISTRY_QUERY_BOUND_MS,
@@ -646,11 +647,13 @@ it("the update supervisor's budget covers every bounded phase and leaves the rei
   // for the target, the stability window and the margin the supervisor keeps before the CLI stops waiting.
   const firstAttempt =
     2 * MANAGED_RUNTIME_READY_TIMEOUT_MS + MANAGED_RUNTIME_BOOT_TIMEOUT_MS + 10_000 + DEFAULT_STABILITY_WINDOW_MS;
-  // The rollback's own fixed waits (`update-rollback.ts`): 30 s exit, 30 s lock, the boot bound for the daemon,
+  // The rollback's own fixed waits (`update-rollback.ts`): 30 s exit, 30 s lock, its boot bound for the daemon,
   // 60 s runner, 30 s window.
-  const rollbackWaits = 30_000 + 30_000 + MANAGED_RUNTIME_BOOT_TIMEOUT_MS + 60_000 + 30_000;
-  // What the reinstall (no timeout of its own) and the PM2/snapshot commands are guaranteed at least.
-  const reinstallShare = 300_000;
+  const rollbackWaits = 30_000 + 30_000 + ROLLBACK_BOOT_TIMEOUT_MS + 60_000 + 30_000;
+  // What the reinstall and the restore (no timeout of their own) and the PM2/snapshot commands are guaranteed at
+  // least: what is left of the 15 minutes. It is less than the restore measured on 30/12/2026 (about 7 minutes): a
+  // longer one outlives the CLI's wait, and the supervisor records its result for `ravi update` to report.
+  const reinstallShare = 220_000;
   expect(MANAGED_RUNTIME_REBIND_TIMEOUT_MS).toBeGreaterThanOrEqual(
     firstAttempt + rollbackWaits + SUPERVISOR_EXIT_MARGIN_MS + reinstallShare,
   );

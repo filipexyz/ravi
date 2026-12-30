@@ -24,7 +24,7 @@ import { agreedStores } from "./distribution/stores.js";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { MANAGED_RUNTIME_BOOT_TIMEOUT_MS } from "./db/state-boundary.js";
+import { ROLLBACK_BOOT_TIMEOUT_MS } from "./db/state-boundary.js";
 import type { ManagedDaemonProcess } from "./cli/daemon-restart-supervision.js";
 import { readDaemonSchemaPhase } from "./db/daemon-schema-owner.js";
 import {
@@ -811,7 +811,7 @@ export type UpdateRollbackDependencies = {
   startTimeoutMs?: number;
   /**
    * How long the previous release's daemon may take to reach `ready` after `ravi daemon start`. Defaults to
-   * `startTimeoutMs` when given, else `MANAGED_RUNTIME_BOOT_TIMEOUT_MS`: the restored state boots as slowly as the
+   * `startTimeoutMs` when given, else `ROLLBACK_BOOT_TIMEOUT_MS`: the restored state boots as slowly as the
    * update's own target on a loaded host, and a fixed 60 s declared a healthy return failed.
    */
   bootTimeoutMs?: number;
@@ -1422,7 +1422,7 @@ export async function rollBackUpdate(deps: UpdateRollbackDependencies): Promise<
       return !phaseRecorded || phase(managed) === "ready";
     };
     const startTimeoutMs = deps.startTimeoutMs ?? 60_000;
-    const bootTimeoutMs = deps.bootTimeoutMs ?? deps.startTimeoutMs ?? MANAGED_RUNTIME_BOOT_TIMEOUT_MS;
+    const bootTimeoutMs = deps.bootTimeoutMs ?? deps.startTimeoutMs ?? ROLLBACK_BOOT_TIMEOUT_MS;
     log(`starting the daemon with Ravi ${plan.previousRelease}`);
     if (store) {
       const clean = launchEnv(target, stateDir, deps.bunPath, env);
