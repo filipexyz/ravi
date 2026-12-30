@@ -11,9 +11,9 @@ import { semver } from "bun";
 import {
   channelName,
   hostPlatform,
+  CatalogWrittenError,
   installCatalog,
   LIMITS,
-  readOperatorFile,
   REPOSITORY,
   releaseRoute,
   trustFileNames,
@@ -23,6 +23,8 @@ import {
 } from "./artifact.js";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { acquireKernelLock, type KernelLock } from "../cloud-auth/store-lock.js";
+import { resolveAccountHome } from "../utils/account-home.js";
 import { currentId, distributionRoot, receive } from "./releases.js";
 
 type Get = (url: string, options: RequestInit) => Promise<Response>;
@@ -62,25 +64,47 @@ export class CatalogFetchError extends Error {
 }
 
 /**
- * Classifies a failure of installCatalog by what is in the home afterwards: if the installed catalog is now the one
- * that was being installed, the replacement already happened and only what followed failed (`durability`);
- * otherwise it was a refusal and the installed catalog is untouched (`verification`).
+ * Classifies a failure of installCatalog by its type, never by the bytes on disk: only CatalogWrittenError, thrown
+ * after the rename, means the new catalog is in place (`durability`). Every other throw happens before the
+ * replacement and is a refusal (`verification`), even when the downloaded payload equals the installed one.
  */
-export function classifyInstallFailure(
-  cause: unknown,
+export function classifyInstallFailure(cause: unknown): CatalogFetchError {
+  return new CatalogFetchError(cause instanceof CatalogWrittenError ? "durability" : "verification", reasonOf(cause));
+}
+
+/** Time a writer waits for another one to finish replacing the catalog of the same account and platform. */
+export const CATALOG_LOCK_TIMEOUT_MS = 10_000;
+
+/**
+ * installCatalog under a kernel lock per account and platform (a file next to the catalog), so the read of the
+ * installed generation, the comparison and the replacement are one step: two writers (two updates, or an update and
+ * the offline importer) can never make the installed generation go back. Both the download and ravi-stage-from-dir
+ * use this. A writer that cannot get the lock in time is refused before reading anything.
+ */
+export function installCatalogExclusive(
   envelope: Envelope,
   platform: Platform,
-  home?: string,
-): CatalogFetchError {
-  let installed: Envelope | null = null;
+  now: number,
+  home: string | undefined,
+  options: { lockTimeoutMs?: number; syncDirectory?: (dir: string) => void } = {},
+) {
+  const accountHome = home ?? resolveAccountHome();
+  if (!accountHome) throw new Error("GitHub distribution refused: cannot establish account home");
+  let lock: KernelLock | null;
   try {
-    installed = readOperatorFile(trustFileNames(platform).catalog, home);
-  } catch {
-    // no-cause: an unreadable catalog after the failure cannot prove the replacement happened, so it counts as a refusal.
-    installed = null;
+    lock = acquireKernelLock(
+      join(accountHome, `${trustFileNames(platform).catalog}.lock`),
+      options.lockTimeoutMs ?? CATALOG_LOCK_TIMEOUT_MS,
+    );
+  } catch (cause) {
+    throw new Error("GitHub distribution refused: catalog lock unavailable", { cause });
   }
-  const committed = typeof envelope?.payload === "string" && installed?.payload === envelope.payload;
-  return new CatalogFetchError(committed ? "durability" : "verification", reasonOf(cause));
+  if (!lock) throw new Error("GitHub distribution refused: another process is replacing the catalog");
+  try {
+    return installCatalog(envelope, platform, now, accountHome, { syncDirectory: options.syncDirectory });
+  } finally {
+    lock.release();
+  }
 }
 
 const reasonOf = (cause: unknown) =>
@@ -146,8 +170,9 @@ async function readListing(get: Get): Promise<unknown> {
   }
   try {
     return JSON.parse(Buffer.concat(parts).toString("utf8"));
-  } catch (cause) {
-    throw new CatalogFetchError("network", `lista de releases ilegível: ${reasonOf(cause)}`);
+  } catch {
+    // no-cause: the parser's message can quote the remote body; only the fact reaches the operator's terminal.
+    throw new CatalogFetchError("network", "lista de releases ilegível");
   }
 }
 
@@ -156,11 +181,20 @@ export type CatalogFetchResult = { tag: string; epoch: number; changed: boolean;
 /**
  * Downloads the signed catalog of `channel` and installs it in the account home through installCatalog.
  * With `version`, the catalog comes from that release's tag and no listing is read.
- * Throws CatalogFetchError; on any throw the installed catalog is unchanged.
+ * Throws CatalogFetchError. On `network` and `verification` the installed catalog is unchanged; on `durability` the
+ * new catalog is in place and only the sync of the directory failed.
  */
 export async function fetchSignedCatalog(
   channel: Channel,
-  options: { version?: string; get?: Get; platform?: Platform; now?: number; home?: string } = {},
+  options: {
+    version?: string;
+    get?: Get;
+    platform?: Platform;
+    now?: number;
+    home?: string;
+    lockTimeoutMs?: number;
+    syncDirectory?: (dir: string) => void;
+  } = {},
 ): Promise<CatalogFetchResult> {
   if (!channelName(channel)) throw new CatalogFetchError("verification", "canal inválido");
   const get = options.get ?? (fetch as Get);
@@ -190,14 +224,18 @@ export async function fetchSignedCatalog(
   let envelope: Envelope;
   try {
     envelope = JSON.parse(Buffer.concat(parts).toString("utf8"));
-  } catch (cause) {
-    throw new CatalogFetchError("verification", `catálogo de ${tag} ilegível: ${reasonOf(cause)}`);
+  } catch {
+    // no-cause: the parser's message can quote the remote body; only the fact reaches the operator's terminal.
+    throw new CatalogFetchError("verification", `catálogo de ${tag} ilegível`);
   }
   try {
-    const installed = installCatalog(envelope, platform, options.now ?? Date.now(), options.home);
+    const installed = installCatalogExclusive(envelope, platform, options.now ?? Date.now(), options.home, {
+      lockTimeoutMs: options.lockTimeoutMs,
+      syncDirectory: options.syncDirectory,
+    });
     return { tag, epoch: installed.catalog.epoch, changed: installed.changed, head: installed.catalog.heads[channel] };
   } catch (cause) {
-    throw classifyInstallFailure(cause, envelope, platform, options.home);
+    throw classifyInstallFailure(cause);
   }
 }
 

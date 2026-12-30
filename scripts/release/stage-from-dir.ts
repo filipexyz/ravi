@@ -16,7 +16,8 @@
 import { existsSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { readFileSync } from "node:fs";
-import { check, hostPlatform, installCatalog, REPOSITORY, stem, type Pin } from "../../src/distribution/artifact.js";
+import { check, hostPlatform, REPOSITORY, stem, type Pin } from "../../src/distribution/artifact.js";
+import { installCatalogExclusive } from "../../src/distribution/catalog-fetch.js";
 import { choose, ReleaseStore } from "../../src/distribution/releases.js";
 import { getRaviStateDir } from "../../src/utils/paths.js";
 
@@ -33,7 +34,10 @@ check(dir && existsSync(dir) && (vi < 0 || (version && args.length === 3)) && (v
 const platform = hostPlatform();
 const catalogs = ["next", "latest"].map(c => join(resolve(dir), `ravi-${c}-catalog-${platform}.json`)).filter(f => existsSync(f));
 check(catalogs.length <= 1, "more than one catalog in the release directory");
-const installed = catalogs.length ? installCatalog(JSON.parse(readFileSync(catalogs[0], "utf8")), platform) : null;
+// Same writer as ravi update: the generation is compared and replaced under the per-account catalog lock.
+const installed = catalogs.length
+  ? installCatalogExclusive(JSON.parse(readFileSync(catalogs[0], "utf8")), platform, Date.now(), undefined)
+  : null;
 
 const stateDir = resolve(getRaviStateDir());
 const store = new ReleaseStore(stateDir);

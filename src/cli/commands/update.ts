@@ -1,7 +1,14 @@
 import { migratedPredecessor, pending, recoverable, requireIdle } from "../../distribution/journal.js";
 import { recoveryId, recoveryPlan } from "../../distribution/recovery.js";
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
-import { channelName, check, REPOSITORY, type Channel } from "../../distribution/artifact.js";
+import {
+  channelName,
+  check,
+  hostPlatform,
+  operatorPolicy,
+  REPOSITORY,
+  type Channel,
+} from "../../distribution/artifact.js";
 import { choose, currentId, releaseId, ReleaseStore } from "../../distribution/releases.js";
 import { activeReleaseChannel, CatalogFetchError, fetchSignedCatalog } from "../../distribution/catalog-fetch.js";
 import { legacyHopRollbackRefusal, UPDATE_INTERRUPTED } from "../../distribution/legacy-transaction.js";
@@ -272,7 +279,13 @@ function updateConfigPath(stateDir: string = getRaviStateDir()): string {
 }
 
 function readUpdateConfig(stateDir: string = getRaviStateDir()): RaviUpdateConfig {
-  if (currentId(stateDir)) return { updateChannel: new ReleaseStore(stateDir).current()!.channel };
+  // The channel comes from the active release's own manifest, not from the catalog: an expired catalog must not stop
+  // the update that would renew it. The update itself re-reads the catalog in full before activating anything.
+  if (currentId(stateDir)) {
+    const channel = activeReleaseChannel(stateDir);
+    if (!channel) throw new UpdateFailure("Could not read the channel of the active release.", "UPDATE_FAILED", 1);
+    return { updateChannel: channel };
+  }
   try {
     const config = JSON.parse(readFileSync(updateConfigPath(stateDir), "utf8")) as RaviUpdateConfig;
     check(config.updateChannel === undefined || channelName(config.updateChannel), "invalid saved channel");
@@ -833,8 +846,11 @@ export function daemonUpdateArgs(options: RaviUpdateOptions): string[] {
 }
 
 /** `stateDir` is the directory the run will use: the saved channel is read from there, not from the caller's cwd. */
-function describeRequested(options: RaviUpdateOptions, stateDir?: string): string {
+export function describeRequested(options: RaviUpdateOptions, stateDir?: string): string {
   if (options.version) return normalizeExactVersion(options.version);
+  // An explicit selector needs no saved setting: nothing is read before the worker runs.
+  if (options.next) return "next";
+  if (options.stable) return "latest";
   return resolveUpdateChannel(options, readUpdateConfig(stateDir));
 }
 
@@ -1086,7 +1102,10 @@ export function noNewerReleaseNotice(
   requestedVersion = false,
 ): string[] {
   if (requestedVersion) return [`A versão pedida (${version}) já é a ativa no canal ${channel}. Nada a fazer.`];
-  if (fetched) return [`Já está na versão mais nova do canal ${channel} (${version}). Nada a fazer.`];
+  if (fetched)
+    return [
+      `Já está na versão que o catálogo assinado do canal ${channel} aponta como a mais nova (${version}). Nada a fazer.`,
+    ];
   return [
     `Nenhuma versão mais nova no catálogo já importado; a ativa é ${version} (canal ${channel}).`,
     "Sem o catálogo do GitHub, importe a release nova à mão e rode de novo:",
@@ -1094,6 +1113,31 @@ export function noNewerReleaseNotice(
     "  bun --no-install --no-env-file --config=/dev/null ravi-stage-from-dir.js <diretório> --version <versão>",
     `  ravi update --${channel === "next" ? "next" : "stable"}`,
   ];
+}
+
+/**
+ * The catalog is fetched only by the active release, after its own identity check, and under update.lock: a CLI that
+ * is not the active release, or an update while another one holds the lock, is refused before anything is
+ * downloaded or written. The identity check reads the installed catalog without judging its expiry (it confirms a
+ * release this install already activated and authorizes nothing new), so an expired catalog can still be renewed.
+ * Activation later re-reads the catalog in full, expiry included. A catalog installed here stays installed even if
+ * the update is refused afterwards; it can only be replaced by a newer generation.
+ */
+async function refreshAsActiveRelease(
+  options: RaviUpdateOptions,
+  reporter: UpdateReporter,
+  stateDir: string,
+  callerId: string | null,
+): Promise<{ fetched: boolean; warning: string | null }> {
+  check(callerId && currentId(stateDir) === callerId, "use the active release or the authenticated bootstrap");
+  const known = new ReleaseStore(stateDir, undefined, () => operatorPolicy(hostPlatform(), 0));
+  verifiedCli(known, callerId, process.argv[1], getRuntimeBootObservation());
+  const lock = acquireUpdateSupervisorLock(stateDir);
+  try {
+    return await refreshSignedCatalog(options, reporter, stateDir);
+  } finally {
+    lock.release();
+  }
 }
 
 async function updateGitHub(
@@ -1106,7 +1150,7 @@ async function updateGitHub(
   const refreshed =
     process.argv[2] === BOOTSTRAP
       ? { fetched: false, warning: null }
-      : await refreshSignedCatalog(options, reporter, stateDir);
+      : await refreshAsActiveRelease(options, reporter, stateDir, callerId);
   if (refreshed.warning) reporter.warn(refreshed.warning);
   const store = new ReleaseStore(stateDir);
   const active = store.current();

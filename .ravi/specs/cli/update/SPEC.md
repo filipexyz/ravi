@@ -120,6 +120,12 @@ signed catalog of its channel from the public GitHub releases
 (`src/distribution/catalog-fetch.ts`), then chooses and stages the release as
 before. Named tests are in `src/distribution/catalog-fetch.test.ts`.
 
+- Only the active release fetches: the CLI must be the active release and pass
+  its identity check before anything is downloaded, and the fetch runs under
+  `update.lock`. The identity check reads the installed catalog without judging
+  its expiry (it confirms a release this install already activated and
+  authorizes nothing new); activation re-reads the catalog in full, expiry
+  included.
 - The release listing (`api.github.com`) only says which tag holds the newest
   catalog of the channel and platform; it is not trusted. The catalog is read
   from that tag's asset on `github.com` and accepted only by `installCatalog`:
@@ -128,16 +134,33 @@ before. Named tests are in `src/distribution/catalog-fetch.test.ts`.
   catalog. The anchor is never written. ("valid release", "signature swapped",
   "catalog from another key", "generation older than the installed one, or
   below the anchor floor", "expired catalog".)
+- An expired installed catalog does not stop its own renewal: the requested
+  channel comes from the explicit selector or from the active release's own
+  manifest, never from the catalog, also when the update is handed to the
+  detached worker. ("installed catalog expired 91 days ago", "the requested
+  channel is resolved without the catalog".)
+- The read of the installed generation, the comparison and the replacement run
+  under a kernel lock per account and platform, shared with the offline
+  importer, so two writers never make the installed generation go back. A
+  writer that cannot get the lock in time is refused before reading anything.
+  ("while another writer holds the catalog lock", "generation 3 then generation
+  2".)
 - Every refusal leaves the installed catalog byte for byte as it was: a failed
   connection, an HTTP error, an oversized listing or catalog, a redirect off
-  GitHub, a bad signature, an older generation. ("network down", "listing
-  rate-limited", "catalog asset larger than the policy limit", "release listing
-  larger than its limit", "a redirect of the catalog to a host outside GitHub".)
-- A failure after the new catalog was already written in place of the old one
-  (only the disk confirmation failed) is not reported as a refusal: it says the
-  catalog was written and the update goes on with it. ("home already holds the
-  catalog being installed", "home still holds the old catalog", "home catalog
-  unreadable after the failure".)
+  GitHub, a bad signature, an older generation, a busy lock. ("network down",
+  "listing rate-limited", "catalog asset larger than the policy limit",
+  "release listing larger than its limit", "a redirect of the catalog to a host
+  outside GitHub".)
+- Whether the catalog was written is decided by where the failure happened,
+  never by comparing bytes: only a failure after the rename (the directory sync)
+  says the catalog was written, and the update goes on with it. A refusal of a
+  catalog equal to the installed one stays a refusal. ("payload equal to the
+  installed one with a forged signature", "installed catalog itself expired and
+  served again", "directory sync fails after the rename", "classification is by
+  type only".)
+- A catalog installed by the fetch stays installed if the update is refused
+  afterwards (busy lock elsewhere, PM2, an interrupted update); it is only ever
+  replaced by a newer generation.
 - `--version <v>` reads the catalog of tag `v<v>` and no listing. ("--version
   reads that tag's catalog directly".)
 - A failed fetch does not stop the update: it is said as a warning (in the
@@ -146,11 +169,11 @@ before. Named tests are in `src/distribution/catalog-fetch.test.ts`.
   (`ravi-stage-from-dir.js`). Not part of this contract: telling a tampered
   catalog apart from a missing network.
 - When the chosen release is already active, the command says so: after a
-  successful fetch, that it is the newest of the channel; otherwise, that the
-  imported catalog has nothing newer, with the manual import step. With
-  `--version`, it says only that the requested version is already active.
-  ("what ravi update says when nothing is newer", "ravi update --version names
-  the requested version".)
+  successful fetch, that it is the one the signed catalog of the channel names
+  as the newest; otherwise, that the imported catalog has nothing newer, with
+  the manual import step. With `--version`, it says only that the requested
+  version is already active. ("what ravi update says when nothing is newer",
+  "ravi update --version names the requested version".)
 - The first hop from an npm install (`ravi-bootstrap.js`) does not fetch.
 
 ## Forward update checkpoint

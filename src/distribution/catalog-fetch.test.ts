@@ -4,12 +4,14 @@
 // back to prove what changed and what did not.
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { catalogName as signerCatalogName } from "../../release/signer/release-tools.js";
-import { REPOSITORY, trustFileNames, type Platform } from "./artifact.js";
+import { acquireKernelLock } from "../cloud-auth/store-lock.js";
+import { CatalogWrittenError, REPOSITORY, trustFileNames, type Platform } from "./artifact.js";
 import {
+  activeReleaseChannel,
   CatalogFetchError,
   catalogName,
   classifyInstallFailure,
@@ -18,7 +20,7 @@ import {
   newestCatalogTag,
   RELEASES_API,
 } from "./catalog-fetch.js";
-import { noNewerReleaseNotice } from "../cli/commands/update.js";
+import { describeRequested, noNewerReleaseNotice } from "../cli/commands/update.js";
 
 const platform: Platform = "linux-x64-gnu";
 const names = trustFileNames(platform);
@@ -90,8 +92,19 @@ beforeEach(() => {
   write(names.catalog, catalog(key.privateKey, 1));
 });
 afterEach(() => rmSync(home, { recursive: true, force: true }));
-const run = (get: ReturnType<typeof fakeGitHub>["get"], extra: { version?: string; now?: number } = {}) =>
-  fetchSignedCatalog("next", { get, platform, home, now: extra.now ?? 50, version: extra.version });
+const run = (
+  get: ReturnType<typeof fakeGitHub>["get"],
+  extra: { version?: string; now?: number; lockTimeoutMs?: number; syncDirectory?: (dir: string) => void } = {},
+) =>
+  fetchSignedCatalog("next", {
+    get,
+    platform,
+    home,
+    now: extra.now ?? 50,
+    version: extra.version,
+    lockTimeoutMs: extra.lockTimeoutMs,
+    syncDirectory: extra.syncDirectory,
+  });
 
 describe("ravi update fetches the signed catalog of its channel", () => {
   it("uses the same asset name the release signer publishes", () => {
@@ -282,9 +295,9 @@ describe("which release the listing points to (a hint only)", () => {
 });
 
 describe("what ravi update says when nothing is newer", () => {
-  it("after a successful fetch: already on the newest release of the channel", () => {
+  it("after a successful fetch: names the signed catalog as the source, not the release listing", () => {
     expect(noNewerReleaseNotice("next", "3.261230.1", true)).toEqual([
-      "Já está na versão mais nova do canal next (3.261230.1). Nada a fazer.",
+      "Já está na versão que o catálogo assinado do canal next aponta como a mais nova (3.261230.1). Nada a fazer.",
     ]);
   });
 
@@ -296,34 +309,126 @@ describe("what ravi update says when nothing is newer", () => {
   });
 });
 
-describe("a failure after the catalog was replaced is not reported as a refusal", () => {
-  it("home already holds the catalog being installed: durability, the new catalog is in effect", () => {
-    const next = catalog(key.privateKey, 2);
-    write(names.catalog, next);
-    const error = classifyInstallFailure(new Error("EIO: fsync failed"), next, platform, home);
-    expect(error.kind).toBe("durability");
-    expect(error.message).toContain("foi gravado");
-    expect(error.message).not.toContain("Nada foi alterado");
-  });
-
-  it("home still holds the old catalog: verification, nothing changed", () => {
+describe("a refusal is reported as a refusal; only a failure after the replacement is reported as written", () => {
+  it("payload equal to the installed one with a forged signature: verification, never 'written'", async () => {
     const before = installed();
-    const error = classifyInstallFailure(
-      new Error("catalog signature invalid"),
-      catalog(key.privateKey, 2),
-      platform,
-      home,
-    );
+    const same = JSON.parse(before);
+    const forged = { payload: same.payload, signature: catalog(keypair().privateKey, 1).signature };
+    const gh = fakeGitHub({
+      [RELEASES_API]: json([listed("v" + version(1))]),
+      ...redirectToAsset("v" + version(1), forged),
+    });
+    const error = await run(gh.get).catch((e) => e);
+    expect(error).toBeInstanceOf(CatalogFetchError);
     expect(error.kind).toBe("verification");
     expect(error.message).toContain("Nada foi alterado");
     expect(installed()).toBe(before);
   });
 
-  it("home catalog unreadable after the failure: counted as a refusal, never as written", () => {
-    rmSync(join(home, names.catalog));
-    expect(classifyInstallFailure(new Error("x"), catalog(key.privateKey, 2), platform, home).kind).toBe(
+  it("installed catalog itself expired and served again: verification, never 'written'", async () => {
+    write(names.catalog, catalog(key.privateKey, 1, 20));
+    const before = installed();
+    const gh = fakeGitHub({
+      [RELEASES_API]: json([listed("v" + version(1))]),
+      ...redirectToAsset("v" + version(1), JSON.parse(before)),
+    });
+    const error = await run(gh.get, { now: 100 }).catch((e) => e);
+    expect(error.kind).toBe("verification");
+    expect(installed()).toBe(before);
+  });
+
+  it("directory sync fails after the rename: durability, and the home holds the new catalog", async () => {
+    const next = catalog(key.privateKey, 2);
+    const gh = fakeGitHub({
+      [RELEASES_API]: json([listed("v" + version(2))]),
+      ...redirectToAsset("v" + version(2), next),
+    });
+    const error = await run(gh.get, {
+      syncDirectory: () => {
+        throw new Error("EIO: fsync failed");
+      },
+    }).catch((e) => e);
+    expect(error.kind).toBe("durability");
+    expect(error.message).toContain("foi gravado");
+    expect(error.message).not.toContain("Nada foi alterado");
+    expect(JSON.parse(installed())).toEqual(next);
+  });
+
+  it("classification is by type only: CatalogWrittenError is durability, anything else is verification", () => {
+    expect(classifyInstallFailure(new CatalogWrittenError(new Error("EIO"))).kind).toBe("durability");
+    expect(classifyInstallFailure(new Error("GitHub distribution refused: catalog signature invalid")).kind).toBe(
       "verification",
     );
+  });
+});
+
+describe("an expired installed catalog does not stop its own renewal", () => {
+  it("installed catalog expired 91 days ago: a newer valid one is installed in the same run", async () => {
+    const day = 86_400_000;
+    const expiredAt = 1_000 * day;
+    const now = expiredAt + 91 * day;
+    write(names.catalog, catalog(key.privateKey, 1, expiredAt));
+    const next = catalog(key.privateKey, 2, now + 90 * day);
+    const gh = fakeGitHub({
+      [RELEASES_API]: json([listed("v" + version(2))]),
+      ...redirectToAsset("v" + version(2), next),
+    });
+    const result = await run(gh.get, { now });
+    expect(result.changed).toBe(true);
+    expect(result.epoch).toBe(2);
+    expect(JSON.parse(installed())).toEqual(next);
+  });
+
+  it("the requested channel is resolved without the catalog: explicit selector, then the active release manifest", () => {
+    const state = mkdtempSync(join(tmpdir(), "ravi-catalog-state-"));
+    try {
+      expect(describeRequested({ next: true }, state)).toBe("next");
+      expect(describeRequested({ stable: true }, state)).toBe("latest");
+      const id = "a".repeat(64);
+      const release = join(state, "distribution", "releases", id);
+      mkdirSync(join(release, "package"), { recursive: true });
+      writeFileSync(join(release, "manifest.json"), JSON.stringify({ channel: "next" }));
+      symlinkSync(`releases/${id}/package`, join(state, "distribution", "current"));
+      // No anchor and no catalog anywhere: reading the catalog here would throw.
+      expect(activeReleaseChannel(state)).toBe("next");
+      expect(describeRequested({}, state)).toBe("next");
+    } finally {
+      rmSync(state, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("two writers never make the installed generation go back", () => {
+  it("while another writer holds the catalog lock, a fetch is refused before reading or writing", async () => {
+    const before = installed();
+    const held = acquireKernelLock(join(home, `${names.catalog}.lock`), 0);
+    expect(held).not.toBeNull();
+    try {
+      const gh = fakeGitHub({
+        [RELEASES_API]: json([listed("v" + version(2))]),
+        ...redirectToAsset("v" + version(2), catalog(key.privateKey, 2)),
+      });
+      const error = await run(gh.get, { lockTimeoutMs: 50 }).catch((e) => e);
+      expect(error.kind).toBe("verification");
+      expect(error.reason).toContain("another process is replacing the catalog");
+      expect(installed()).toBe(before);
+    } finally {
+      held!.release();
+    }
+  });
+
+  it("generation 3 then generation 2 (the slower writer last): the home keeps generation 3", async () => {
+    const third = catalog(key.privateKey, 3);
+    const second = catalog(key.privateKey, 2);
+    const gh3 = fakeGitHub({
+      [RELEASES_API]: json([listed("v" + version(3))]),
+      ...redirectToAsset("v" + version(3), third),
+    });
+    const gh2 = fakeGitHub(redirectToAsset("v" + version(2), second));
+    expect((await run(gh3.get)).epoch).toBe(3);
+    const error = await run(gh2.get, { version: version(2) }).catch((e) => e);
+    expect(error.kind).toBe("verification");
+    expect(JSON.parse(installed())).toEqual(third);
   });
 });
 
