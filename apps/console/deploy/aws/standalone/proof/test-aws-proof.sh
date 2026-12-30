@@ -151,7 +151,8 @@ PY
     if [ "$n" = 1 ] && [ -f "$FAKE/destroy_disassociate_once" ]; then echo "$refused"; exit 1; fi
     if [ "$n" = 1 ] && [ -f "$FAKE/destroy_other_error" ]; then echo "$refused"; echo 'Error: deleting EC2 Instance (i-1): api error InvalidParameterValue'; exit 1; fi
     if [ "$n" = 1 ] && [ -f "$FAKE/destroy_refused_then_killed" ]; then echo "$refused"; exit 137; fi
-    if [ "$n" = 2 ] && [ -f "$FAKE/destroy_second_fail" ]; then echo 'Error: still there'; exit 1; fi
+    # A second destroy that fails even though the state ends empty: its exit alone must fail the cleanup.
+    if [ "$n" = 2 ] && [ -f "$FAKE/destroy_second_fail" ]; then echo '{"version": 4, "resources": []}' >"$dir/terraform.tfstate"; echo 'Error: still there'; exit 1; fi
     [ -f "$FAKE/destroy_keeps_state" ] && exit 0
     [ -f "$FAKE/destroy_fail" ] && exit 1
     echo '{"version": 4, "resources": []}' >"$dir/terraform.tfstate"
@@ -232,7 +233,11 @@ read -r -a words <<<"$cmd"
 step="${words[2]}"; arg="${words[3]:-}"
 echo "temporary password: SENTINEL-password-1234 $FAKE_HOST sk-ant-oat01-SENTINEL" >&2 # what a machine may print
 [ -f "$FAKE/clock_jump_after_$step" ] && echo 100000 >"$FAKE/clock_offset"
-if [ -f "$FAKE/flood_$step" ]; then head -c 300000 /dev/zero | tr '\0' a; exit 0; fi
+# Valid results, then more than the limit of blank lines: only the size limit stops it.
+if [ -f "$FAKE/flood_$step" ]; then for c in console.root console.login console.signin; do echo "RESULT $c pass code_307"; done
+  echo "RESULT idp.openid pass code_200"; echo "RESULT idp.admin pass code_404"; echo "RESULT idp.issuer pass match"
+  # shellcheck disable=SC2046
+  printf '\n%.0s' $(seq 1 300000); exit 0; fi # written by this shell itself, so the size limit stops it
 if [ -f "$FAKE/vm_$step" ]; then cat "$FAKE/vm_$step"; exit "$(cat "$FAKE/vm_$step.rc" 2>/dev/null || echo 0)"; fi
 r() { echo "RESULT $*"; }
 marker="$(cat "$FAKE/marker" 2>/dev/null || echo feature)"
