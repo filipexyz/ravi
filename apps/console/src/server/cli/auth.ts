@@ -1,3 +1,5 @@
+import { getOidcConfig } from "@/lib/auth/oidc-config";
+import { confirmLoginLineage, OidcLineageRefusedError, readUsableLineageDeadline } from "@/lib/auth/oidc-lineage";
 import { and, eq, or, sql } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -115,6 +117,8 @@ export async function exchangeCliAuth(input: {
   }
 
   const scopes = [...resolved.scopes];
+  // A CLI session approved from an OIDC sign-in inherits that sign-in's lineage and never outlives its deadline.
+  const lineageDeadline = resolved.lineageId ? await confirmCliLineage(resolved.lineageId, input.requestId, "cli.auth.exchange.denied") : null;
   const now = new Date();
   const sessionId = randomUUID();
 
@@ -145,12 +149,14 @@ export async function exchangeCliAuth(input: {
       userId: workspace.user.id,
       scopes,
       now,
+      notAfter: lineageDeadline,
     });
 
     const [session] = await tx
       .insert(schema.cliSessions)
       .values({
         id: sessionId,
+        lineageId: resolved.lineageId,
         localInstallationId: installation.id,
         organizationId: workspace.organization.id,
         userId: workspace.user.id,
@@ -273,6 +279,9 @@ export async function refreshCliAuth(input: {
   }
 
   await assertActiveAndAudit(records, input.requestId, "cli.auth.refresh.denied", now);
+  const lineageDeadline = row.cliSession.lineageId
+    ? await confirmCliLineage(row.cliSession.lineageId, input.requestId, "cli.auth.refresh.denied", row.user.id, row.cliSession.id)
+    : null;
 
   const secret = getCliAccessTokenSecret();
   if (!secret) {
@@ -287,6 +296,7 @@ export async function refreshCliAuth(input: {
     userId: row.user.id,
     scopes: row.cliSession.scopesJson,
     now,
+    notAfter: lineageDeadline,
   });
 
   const [session] = await db
@@ -446,6 +456,15 @@ export async function authenticateCliRequest(
 
   const records = await recordsFromJoined(row);
   await assertActiveAndAudit(records, requestId, "cli.auth.access.denied");
+  // Per request the lineage is read, never refreshed at the IdP: the access token already ends at its deadline.
+  if (row.cliSession.lineageId) {
+    try { await readUsableLineageDeadline(row.cliSession.lineageId); } catch (error) {
+      if (!(error instanceof OidcLineageRefusedError)) throw error;
+      await auditCliDenial({ action: "cli.auth.access.denied", requestId, reason: `lineage_${error.reason}`,
+        actorId: claims.userId, targetId: claims.sessionId });
+      throw cliApiError(401, "AUTH_EXPIRED", CLI_LINEAGE_REFUSED_MESSAGE);
+    }
+  }
 
   if (options.touch === false) {
     return withCliActor({ ...records, accessTokenJti: claims.jti }, request, requestId, options);
@@ -522,6 +541,7 @@ async function resolveExchangeWorkspace(
   requestId: string,
 ): Promise<{
   deviceAuthorizationId: string | null;
+  lineageId: string | null;
   scopes: string[];
   workspace: {
     user: typeof schema.users.$inferSelect;
@@ -536,6 +556,7 @@ async function resolveExchangeWorkspace(
     });
     return {
       deviceAuthorizationId: resolved.authorization.id,
+      lineageId: resolved.authorization.lineageId ?? null,
       scopes: resolved.scopes,
       workspace: {
         user: resolved.user,
@@ -565,6 +586,7 @@ async function resolveExchangeWorkspace(
 
   return {
     deviceAuthorizationId: null,
+    lineageId: null,
     scopes: [...DEFAULT_CLI_SCOPES],
     workspace: await resolveCliExchangeWorkspace({
       identity: workosIdentity.identity,
@@ -904,4 +926,24 @@ function cleanText(value: string | undefined, maxLength: number) {
   if (!value) return null;
   const cleaned = value.replace(/[\u0000-\u001f\u007f]/g, "").trim();
   return cleaned ? cleaned.slice(0, maxLength) : null;
+}
+
+const CLI_LINEAGE_UNCONFIRMED_MESSAGE =
+  "The Console could not confirm this sign-in with the identity provider right now. Retry shortly; nothing was revoked.";
+const CLI_LINEAGE_REFUSED_MESSAGE =
+  "The Console sign-in behind this Ravi login was revoked or could not be confirmed with the identity provider. Run `ravi login` again.";
+
+/** Confirms the login lineage of a CLI credential before issuing one, mapping a refusal to the CLI error contract. */
+async function confirmCliLineage(lineageId: string, requestId: string, action: string, actorId?: string, targetId?: string) {
+  try {
+    return await confirmLoginLineage(lineageId, getOidcConfig());
+  } catch (error) {
+    if (!(error instanceof OidcLineageRefusedError)) throw error;
+    await auditCliDenial({ action, requestId, reason: `lineage_${error.reason}`, ...(actorId ? { actorId } : {}),
+      ...(targetId ? { targetId } : {}) });
+    // Not confirmed in time because the IdP did not answer: the sign-in is not revoked and a later confirmation
+    // recovers it, so the CLI keeps its login and retries instead of asking the person to sign in again.
+    if (error.reason === "expired") throw cliApiError(503, "SERVER_UNAVAILABLE", CLI_LINEAGE_UNCONFIRMED_MESSAGE);
+    throw cliApiError(401, "AUTH_EXPIRED", CLI_LINEAGE_REFUSED_MESSAGE);
+  }
 }

@@ -62,7 +62,7 @@ try {
   assert.deepEqual(await sql`select id, role_id, status from organization_memberships order by user_id`, before);
   const store = await import("../src/lib/auth/oidc-store");
   const identity = { issuer: config.issuer, subject: "test-owner", email: "owner@example.invalid", name: "Owner", emailVerified: true as const };
-  const session = await store.createOidcBrowserSession(identity, config);
+  const session = await store.createOidcBrowserSession(identity, config, { refreshToken: "synthetic-idp-refresh" });
   assert.equal((await store.readOidcBrowserSession(session.token, config))?.userId, manifest.users[0]!.id);
   const [persisted] = await sql`select token_hash from console_browser_sessions`;
   assert.equal(persisted!.token_hash.length, 64);
@@ -71,8 +71,8 @@ try {
   assert.equal(await store.readOidcBrowserSession(session.token, { ...config, organizationId: "00000000-0000-4000-8000-000000000099" }), null);
   assert.equal(await store.readOidcBrowserSession(session.token, { ...config, issuer: "https://other.invalid" }), null);
   assert.equal(await store.resolveOidcRuntimeIdentity({ issuer: config.issuer, subject: "unknown" }), null);
-  await assert.rejects(store.createOidcBrowserSession({ ...identity, subject: "unknown" }, config));
-  await assert.rejects(store.createOidcBrowserSession({ ...identity, emailVerified: false as never }, config));
+  await assert.rejects(store.createOidcBrowserSession({ ...identity, subject: "unknown" }, config, { refreshToken: "synthetic-idp-refresh" }));
+  await assert.rejects(store.createOidcBrowserSession({ ...identity, emailVerified: false as never }, config, { refreshToken: "synthetic-idp-refresh" }));
   assert.equal((await sql`select count(*)::integer as n from users`)[0]!.n, 2);
   assert.equal((await store.resolveOidcRuntimeIdentity({ issuer: config.issuer, subject: "test-viewer" }))?.role, "viewer");
 
@@ -88,7 +88,7 @@ try {
     if (kind === "organization") await sql`update organizations set status='suspended' where id=${config.organizationId}`;
     assert.equal(await store.readOidcBrowserSession(session.token, config), null, `${kind} revocation closes existing session`);
     assert.equal(await store.resolveOidcRuntimeIdentity(identity), null, `${kind} revocation closes runtime bridge`);
-    await assert.rejects(store.createOidcBrowserSession(identity, config));
+    await assert.rejects(store.createOidcBrowserSession(identity, config, { refreshToken: "synthetic-idp-refresh" }));
     assert.notEqual((await bootstrap()).code, 0, `bootstrap cannot reactivate ${kind}`);
     // Only this synthetic test operator restores the fixture, never login code.
     await sql`update organization_memberships set status='active' where user_id=${manifest.users[0]!.id}`;
@@ -107,12 +107,12 @@ try {
   assert.equal(await store.readOidcBrowserSession(session.token, config), null, "logout token replay denied");
   await store.revokeOidcBrowserSession(session.token);
   assert.equal((await sql`select count(*)::integer as n from audit_events where action='auth.session.revoked'`)[0]!.n, 1);
-  const expired = await store.createOidcBrowserSession(identity, config);
+  const expired = await store.createOidcBrowserSession(identity, config, { refreshToken: "synthetic-idp-refresh" });
   await sql`update console_browser_sessions set expires_at=now()-interval '1 minute' where revoked_at is null`;
   assert.equal(await store.readOidcBrowserSession(expired.token, config), null);
 
   // A fresh process resolves the same persisted session without copying memory.
-  const fresh = await store.createOidcBrowserSession(identity, config);
+  const fresh = await store.createOidcBrowserSession(identity, config, { refreshToken: "synthetic-idp-refresh" });
   const freshRead = await run([process.execPath, "-e", "import { readOidcBrowserSession } from './src/lib/auth/oidc-store'; import { dbClient } from './src/server/db'; const session=await readOidcBrowserSession(process.env.RAVI_TEST_SESSION); await dbClient.end(); process.exit(session ? 0 : 1);"],
     { ...process.env, RAVI_TEST_SESSION: fresh.token });
   assert.equal(freshRead.code, 0, "session survives process restart");

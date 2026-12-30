@@ -3,7 +3,7 @@ import { authReturnToFromUrl } from "./return-to";
 import { getOidcConfig } from "./oidc-config";
 import { oidcInteractiveNavigationAllowed } from "./oidc-request-policy";
 import { beginOidcLogin, completeOidcLogin, oidcLogoutUrl } from "./oidc-client";
-import { createOidcBrowserSession, OidcAccessDeniedError, revokeOidcBrowserSession } from "./oidc-store";
+import { createOidcBrowserSession, OidcAccessDeniedError, OidcRefreshUnavailableError, revokeOidcBrowserSession } from "./oidc-store";
 import { OIDC_SESSION_COOKIE, OIDC_TRANSACTION_COOKIE, OIDC_TRANSACTION_SECONDS,
   oidcCookieOptions, openOidcTransaction, sealOidcTransaction } from "./oidc-transaction";
 
@@ -42,14 +42,15 @@ export async function oidcCallback(request: NextRequest) {
     // Configured origin is authoritative behind the private reverse proxy. Never
     // derive an OIDC redirect URI from an untrusted Host/forwarded header.
     const callback = new URL(`/callback${request.nextUrl.search}`, config.origin);
-    const identity = await completeOidcLogin(callback, transaction, config);
-    const session = await createOidcBrowserSession(identity, config);
+    const { identity, refreshToken } = await completeOidcLogin(callback, transaction, config);
+    const session = await createOidcBrowserSession(identity, config, { refreshToken });
     await revokeOidcBrowserSession(request.cookies.get(OIDC_SESSION_COOKIE)?.value);
     const response = clearTransaction(NextResponse.redirect(new URL(transaction.returnTo, config.origin)));
     response.cookies.set(OIDC_SESSION_COOKIE, session.token, { ...oidcCookieOptions, expires: session.expiresAt });
     return response;
   } catch (error) {
-    const notice = error instanceof OidcAccessDeniedError ? "access-denied" : "error";
+    const notice = error instanceof OidcAccessDeniedError ? "access-denied"
+      : error instanceof OidcRefreshUnavailableError ? "idp-refresh-unavailable" : "error";
     return clearTransaction(NextResponse.redirect(`${config.origin}/login?auth=${notice}`));
   }
 }

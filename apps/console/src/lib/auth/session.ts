@@ -20,7 +20,8 @@ export type ConsoleViewer = {
 
 export type ConsoleAuthState = {
   mode: "workos" | "anonymous" | "oidc";
-  oidc?: OidcVerifiedIdentity & { userId: string };
+  /** `lineageId` ties every credential issued from this browser session to its sign-in (`oidc-lineage.ts`). */
+  oidc?: OidcVerifiedIdentity & { userId: string; lineageId?: string; lineageVerifiedUntil?: Date };
   initialAuth?: Omit<UserInfo | NoUserInfo, "accessToken">;
   viewer: ConsoleViewer;
 };

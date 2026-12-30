@@ -2,6 +2,7 @@ import * as oidc from "openid-client";
 import { z } from "zod";
 import { getOidcConfig, type OidcConfig } from "./oidc-config";
 import type { OidcTransaction } from "./oidc-transaction";
+import type { OidcRefreshOutcome } from "./oidc-lineage";
 
 const claimsSchema = z.object({
   iss: z.string(), sub: z.string().min(1), email: z.string().email(),
@@ -34,7 +35,7 @@ export async function beginOidcLogin(returnTo: string, config = getOidcConfig())
     verifier: oidc.randomPKCECodeVerifier(), state: oidc.randomState(), nonce: oidc.randomNonce(), returnTo,
   };
   const url = oidc.buildAuthorizationUrl(client, {
-    redirect_uri: `${config.origin}/callback`, response_type: "code", scope: "openid profile email",
+    redirect_uri: `${config.origin}/callback`, response_type: "code", scope: "openid profile email offline_access",
     code_challenge: await oidc.calculatePKCECodeChallenge(transaction.verifier),
     code_challenge_method: "S256", state: transaction.state, nonce: transaction.nonce,
   });
@@ -48,8 +49,27 @@ export async function completeOidcLogin(url: URL, transaction: OidcTransaction, 
     pkceCodeVerifier: transaction.verifier, idTokenExpected: true,
   });
   // openid-client validates issuer, audience, expiry, nonce, state, PKCE and signature.
-  // No access, refresh or ID token is persisted or sent to UI components.
-  return verifiedOidcIdentity(tokens.claims(), config.issuer);
+  // Only the refresh token is kept, sealed on the server in the login lineage; no token is sent to UI components or logs.
+  const refreshToken = typeof tokens.refresh_token === "string" && tokens.refresh_token ? tokens.refresh_token : null;
+  return { identity: verifiedOidcIdentity(tokens.claims(), config.issuer), refreshToken };
+}
+
+/** Errors the IdP returns for a refresh token it will never accept again. Anything else is treated as unreachable. */
+const DEFINITIVE_REFRESH_ERRORS = new Set(["invalid_grant", "invalid_client", "unauthorized_client", "access_denied"]);
+
+/** One IdP confirmation of a login lineage. Never throws; never logs the token. */
+export async function refreshOidcTokens(refreshToken: string, config: OidcConfig): Promise<OidcRefreshOutcome> {
+  try {
+    const tokens = await oidc.refreshTokenGrant(await oidcClient(config), refreshToken);
+    const rotated = typeof tokens.refresh_token === "string" && tokens.refresh_token ? tokens.refresh_token : refreshToken;
+    const claims = tokens.claims();
+    return { kind: "confirmed", refreshToken: rotated, ...(claims?.sub ? { subject: String(claims.sub) } : {}) };
+  } catch (error) {
+    if (error instanceof oidc.ResponseBodyError && DEFINITIVE_REFRESH_ERRORS.has(error.error)) {
+      return { kind: "refused", reason: error.error };
+    }
+    return { kind: "unreachable" };
+  }
 }
 
 export async function oidcLogoutUrl(config: OidcConfig) {

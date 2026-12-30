@@ -32,6 +32,28 @@
     the bootstrap flag or a database URL. In OIDC mode, invite links, adding a new email
     and sharing a page with a new email are refused and create nothing; outside OIDC mode
     invites and adding by email work as before.
+  - `src/server/console/access/oidc-lineage.db.test.ts` (Login lineage; the IdP token
+    endpoint is a test double, the global `fetch` is refused):
+    - P1: an IdP that returns no refresh token yields no session and no lineage;
+    - P2: near V the browser session asks the IdP; a refusal revokes the lineage and the
+      session reads as signed out;
+    - P3: an unreachable IdP extends nothing; the session holds until V, is refused after
+      it without being revoked, and a later successful confirmation moves V; P3b: a CLI
+      renewal past V with the IdP unreachable answers 503 and keeps the login, and renews
+      once the IdP answers;
+    - P4: a CLI session exchanged from a device approval carries the lineage; once the
+      lineage is revoked by an IdP refusal (no removal), its access token, its refresh and
+      a pending exchange are refused;
+    - P5: the CLI access token `exp` is never later than V, on exchange and on refresh;
+    - P7: a Pages claim code carries the lineage and, once it is revoked, issues no Pages
+      session; P7b: an open Pages session of a revoked lineage is refused on its next use;
+    - P8: removing a member revokes every open lineage of the person (two sign-ins);
+    - B2: a sign-in racing a removal that holds the members lock waits, sees the removal
+      and is refused; no lineage of the person is open after the removal commits;
+    - P9: two renewals of the same lineage at once ask the IdP once and keep the rotated
+      refresh token; P9b: a refusal during a renewal revokes the lineage for both callers
+      and the IdP is asked once;
+    - P10: the refresh token appears in no audit event, no read result, and is stored sealed.
   - `src/lib/auth/oidc.test.ts`: the manifest gains a person once, never by email, and
     never rewrites an existing subject's email or role, and a subject with whitespace at
     either end is refused instead of trimmed.

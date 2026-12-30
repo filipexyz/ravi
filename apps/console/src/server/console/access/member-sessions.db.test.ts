@@ -75,7 +75,7 @@ const identityOf = (who: Who): OidcVerifiedIdentity => ({
 
 /** A sign-in through the Console's OIDC code (needs an active membership). */
 async function signIn(who: Who) {
-  return (await createOidcBrowserSession(identityOf(who), config())).token;
+  return (await createOidcBrowserSession(identityOf(who), config(), { refreshToken: "synthetic-idp-refresh" })).token;
 }
 
 /** A browser session row as it exists in the database, whatever the membership is at that moment. */

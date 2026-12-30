@@ -1,0 +1,383 @@
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
+
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+
+import type { ConsoleAuthState } from "@/lib/auth/session";
+import type { OidcVerifiedIdentity } from "@/lib/auth/oidc-client";
+import { getOidcConfig, oidcProvider } from "@/lib/auth/oidc-config";
+import {
+  confirmLoginLineage,
+  LINEAGE_CONFIRMATION_SECONDS,
+  OidcLineageRefusedError,
+  setOidcRefresherForTests,
+  type OidcRefreshOutcome,
+} from "@/lib/auth/oidc-lineage";
+import {
+  createOidcBrowserSession,
+  OidcAccessDeniedError,
+  OidcRefreshUnavailableError,
+  readOidcBrowserSession,
+} from "@/lib/auth/oidc-store";
+import { hashBrowserSessionToken } from "@/lib/auth/oidc-transaction";
+import { authenticateCliRequest, exchangeCliAuth, refreshCliAuth } from "@/server/cli/auth";
+import { DEFAULT_CLI_SCOPES } from "@/server/cli/config";
+import { CliApiError } from "@/server/cli/errors";
+import { hashToken, verifyCliAccessToken } from "@/server/cli/tokens";
+import { lockOrganizationMembers } from "@/server/console/authorization/roles";
+import { withRoleIds } from "@/server/console/authorization/test-helpers";
+import { removeConsoleOrganizationMember, revokeMemberSignInSessions } from "@/server/console/members";
+import { consumePagesClaimCode, createPagesClaimCode, pagesPrivateAuthRepositoryForDb, verifyPagesSessionForSite } from "@/server/console/pages/auth";
+import { getConsoleWorkspace } from "@/server/console/workspace";
+import { db, schema } from "@/server/db";
+
+// `console/auth/single-tenant-oidc` (SPEC "Login lineage", CHECKS P1–P5, P7–P10, B2): every credential issued from an
+// interactive OIDC sign-in carries the sign-in's lineage and is accepted only while the lineage is not revoked and was
+// confirmed by an IdP refresh within the last 300 s. The IdP token endpoint is replaced by `setOidcRefresherForTests`;
+// the global `fetch` is refused. Runs only with ACCESS_TEST_DATABASE_URL (and DATABASE_URL) pointing at a migrated
+// Console database; creates and deletes its own fixtures. Synthetic data only.
+const url = process.env.ACCESS_TEST_DATABASE_URL;
+const describeDb = url ? describe : describe.skip;
+
+const suffix = randomUUID().slice(0, 8);
+const organizationId = randomUUID();
+const issuer = `https://idp-${suffix}.example.test/realms/ravi`;
+const origin = `https://console-${suffix}.example.test`;
+const CLI_SECRET = `oidc-lineage-cli-secret-${suffix}`.padEnd(48, "x");
+const IDP_REFRESH = `synthetic-idp-refresh-${suffix}`;
+
+const person = (label: string) => ({
+  id: randomUUID(), subject: `kc-${label}-${suffix}`, email: `${label}-${suffix}@example.test`, name: `Lineage ${label}`,
+});
+const owner = person("owner");
+const member = person("member");
+const racer = person("racer");
+const PEOPLE = [owner, member, racer];
+type Who = typeof owner;
+
+const ENV: Record<string, string> = {
+  RAVI_AUTH_MODE: "oidc",
+  RAVI_OIDC_ISSUER: issuer,
+  RAVI_OIDC_CLIENT_ID: "console-oidc-lineage",
+  RAVI_OIDC_CLIENT_SECRET: `client-secret-${randomUUID()}`,
+  RAVI_AUTH_SECRET: `auth-secret-${randomUUID()}-${randomUUID()}`,
+  RAVI_CONSOLE_ORIGIN: origin,
+  RAVI_SINGLE_TENANT_ORGANIZATION_ID: organizationId,
+  RAVI_CLI_ACCESS_TOKEN_SECRET: CLI_SECRET,
+  RAVI_PAGES_AUTH_SESSION_SECRET: `pages-auth-secret-${randomUUID()}-${randomUUID()}`,
+};
+const savedEnv = new Map<string, string | undefined>();
+const realFetch = globalThis.fetch;
+const config = () => getOidcConfig();
+const identityOf = (who: Who): OidcVerifiedIdentity => ({
+  issuer, subject: who.subject, email: who.email, name: who.name, emailVerified: true,
+});
+
+let refreshCalls: string[] = [];
+function useRefresher(outcome: (token: string) => OidcRefreshOutcome | Promise<OidcRefreshOutcome>) {
+  setOidcRefresherForTests(async (token) => { refreshCalls.push(token); return outcome(token); });
+}
+
+async function signIn(who: Who, refreshToken: string | null = IDP_REFRESH) {
+  return (await createOidcBrowserSession(identityOf(who), config(), { refreshToken })).token;
+}
+
+async function lineageOf(token: string) {
+  const [row] = await db.select({ lineageId: schema.consoleBrowserSessions.lineageId }).from(schema.consoleBrowserSessions)
+    .where(eq(schema.consoleBrowserSessions.tokenHash, hashBrowserSessionToken(token)!));
+  return row!.lineageId!;
+}
+async function lineageRow(id: string) {
+  const [row] = await db.select().from(schema.oidcLoginLineages).where(eq(schema.oidcLoginLineages.id, id));
+  return row!;
+}
+/** Moves the lineage deadline, standing in for the passage of time. */
+async function setDeadline(id: string, secondsFromNow: number) {
+  await db.update(schema.oidcLoginLineages).set({ verifiedUntil: new Date(Date.now() + secondsFromNow * 1000) })
+    .where(eq(schema.oidcLoginLineages.id, id));
+}
+
+async function authOf(token: string): Promise<ConsoleAuthState> {
+  const read = await readOidcBrowserSession(token, config());
+  if (!read) throw new Error("the session does not read back");
+  return { mode: "oidc", oidc: read, viewer: { name: read.name, email: read.email, mark: "L" } };
+}
+
+/** An approved CLI device login carrying `lineageId`, as `approveCliDeviceAuthorization` stores it. */
+async function deviceLogin(who: Who, lineageId: string | null) {
+  const deviceCode = `device-${randomUUID()}`;
+  const [membership] = await db.select({ id: schema.organizationMemberships.id }).from(schema.organizationMemberships)
+    .where(and(eq(schema.organizationMemberships.organizationId, organizationId), eq(schema.organizationMemberships.userId, who.id)));
+  await db.insert(schema.cliDeviceAuthorizations).values({
+    deviceCodeHash: hashToken(`cli-device:${deviceCode}`), userCodeHash: hashToken(`cli-user:${randomUUID()}`),
+    status: "approved", userId: who.id, organizationId, membershipId: membership!.id, lineageId,
+    scopesJson: [...DEFAULT_CLI_SCOPES], expiresAt: new Date(Date.now() + 600_000), approvedAt: new Date(),
+  });
+  return deviceCode;
+}
+const exchange = (deviceCode: string) => exchangeCliAuth({
+  body: { deviceCode, installation: { name: `lineage-${suffix}`, hostname: "lab.example.test", platform: "linux" } },
+  requestId: "req-lineage-exchange",
+});
+
+async function refusal(promise: Promise<unknown>) {
+  try { await promise; return null; } catch (error) {
+    if (error instanceof CliApiError) return error.code;
+    throw error;
+  }
+}
+const cliAccess = (accessToken: string) => refusal(authenticateCliRequest(
+  new Request(`${origin}/api/cli/me`, { headers: { authorization: `Bearer ${accessToken}` } }),
+  "req-lineage-access", { actor: "executor", touch: false },
+));
+
+describeDb("OIDC login lineage: every credential of a sign-in ends within 300 s of the last IdP confirmation (db)", () => {
+  beforeAll(async () => {
+    for (const key of Object.keys(process.env)) {
+      if (key.startsWith("WORKOS_") || key === "RAVI_PAGES_LIVE_EVENTS_ORIGIN") {
+        savedEnv.set(key, process.env[key]);
+        delete process.env[key];
+      }
+    }
+    for (const [key, value] of Object.entries(ENV)) {
+      savedEnv.set(key, process.env[key]);
+      process.env[key] = value;
+    }
+    globalThis.fetch = (async () => { throw new Error("the global fetch is not allowed in this suite"); }) as unknown as typeof fetch;
+    await db.insert(schema.organizations).values({ id: organizationId, slug: `lineage-${suffix}`, name: `Lineage ${suffix}` });
+    await db.insert(schema.users).values(PEOPLE.map((who) => ({ id: who.id, primaryEmail: who.email, displayName: who.name })));
+    await db.insert(schema.authIdentities).values(PEOPLE.map((who) => ({
+      provider: oidcProvider(issuer), providerUserId: who.subject, userId: who.id, email: who.email,
+      rawProfileJson: { issuer, subject: who.subject },
+    })));
+    await db.insert(schema.organizationMemberships).values(await withRoleIds([
+      { organizationId, role: "owner", userId: owner.id },
+      { organizationId, role: "developer", userId: member.id },
+      { organizationId, role: "developer", userId: racer.id },
+    ]));
+  });
+
+  afterEach(() => { setOidcRefresherForTests(undefined); refreshCalls = []; });
+
+  afterAll(async () => {
+    globalThis.fetch = realFetch;
+    setOidcRefresherForTests(undefined);
+    try {
+      await db.delete(schema.organizations).where(eq(schema.organizations.id, organizationId));
+      await db.delete(schema.users).where(inArray(schema.users.id, PEOPLE.map((who) => who.id)));
+    } finally {
+      for (const [key, value] of savedEnv) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  test("P1: a sign-in whose IdP returned no refresh token creates no session and no lineage", async () => {
+    const before = await db.select({ id: schema.oidcLoginLineages.id }).from(schema.oidcLoginLineages)
+      .where(eq(schema.oidcLoginLineages.userId, member.id));
+    await expect(signIn(member, null)).rejects.toBeInstanceOf(OidcRefreshUnavailableError);
+    const after = await db.select({ id: schema.oidcLoginLineages.id }).from(schema.oidcLoginLineages)
+      .where(eq(schema.oidcLoginLineages.userId, member.id));
+    expect(after.length).toBe(before.length);
+  });
+
+  test("P2: near the deadline the web session asks the IdP; a refusal revokes the lineage and the session reads as signed out", async () => {
+    const token = await signIn(member);
+    const lineageId = await lineageOf(token);
+    await setDeadline(lineageId, 30);
+    useRefresher(() => ({ kind: "refused", reason: "invalid_grant" }));
+    expect(await readOidcBrowserSession(token, config())).toBeNull();
+    expect(refreshCalls).toEqual([IDP_REFRESH]);
+    expect((await lineageRow(lineageId)).revokedAt).not.toBeNull();
+  });
+
+  test("P3: an unreachable IdP extends nothing; the session holds until the old deadline and is refused after it, unrevoked", async () => {
+    const token = await signIn(member);
+    const lineageId = await lineageOf(token);
+    await setDeadline(lineageId, 30);
+    const before = (await lineageRow(lineageId)).verifiedUntil;
+    useRefresher(() => ({ kind: "unreachable" }));
+    expect((await readOidcBrowserSession(token, config()))?.userId).toBe(member.id);
+    expect((await lineageRow(lineageId)).verifiedUntil.getTime()).toBe(before.getTime());
+    await setDeadline(lineageId, -1);
+    expect(await readOidcBrowserSession(token, config())).toBeNull();
+    const row = await lineageRow(lineageId);
+    expect(row.revokedAt).toBeNull();
+    // A later successful confirmation moves the deadline legitimately.
+    useRefresher(() => ({ kind: "confirmed", refreshToken: `${IDP_REFRESH}-r2`, subject: member.subject }));
+    expect((await readOidcBrowserSession(token, config()))?.userId).toBe(member.id);
+    expect((await lineageRow(lineageId)).verifiedUntil.getTime()).toBeGreaterThan(Date.now() + (LINEAGE_CONFIRMATION_SECONDS - 10) * 1000);
+  });
+
+  test("P4: a CLI session from a device login inherits the lineage; once the lineage is revoked, its access token, refresh and a pending exchange are refused", async () => {
+    const token = await signIn(member);
+    const lineageId = await lineageOf(token);
+    const credentials = await exchange(await deviceLogin(member, lineageId));
+    const [session] = await db.select({ lineageId: schema.cliSessions.lineageId }).from(schema.cliSessions)
+      .where(eq(schema.cliSessions.id, (await verifyCliAccessToken(credentials.accessToken, CLI_SECRET)).sessionId));
+    expect(session?.lineageId).toBe(lineageId);
+    expect(await cliAccess(credentials.accessToken)).toBeNull();
+
+    const pending = await deviceLogin(member, lineageId);
+    // Revoked by the IdP through another credential of the same sign-in, not by a removal.
+    await db.update(schema.oidcLoginLineages).set({ revokedAt: new Date(), revokedReason: "idp_refused:invalid_grant" })
+      .where(eq(schema.oidcLoginLineages.id, lineageId));
+    expect(await cliAccess(credentials.accessToken)).toBe("AUTH_EXPIRED");
+    expect(await refusal(refreshCliAuth({ body: { refreshToken: credentials.refreshToken }, requestId: "req-lineage-refresh" }))).toBe("AUTH_EXPIRED");
+    expect(await refusal(exchange(pending))).toBe("AUTH_EXPIRED");
+  });
+
+  test("P5: the CLI access token never outlives the lineage deadline, on exchange and on refresh", async () => {
+    const token = await signIn(member);
+    const lineageId = await lineageOf(token);
+    await setDeadline(lineageId, 120);
+    const deadline = (await lineageRow(lineageId)).verifiedUntil;
+    const credentials = await exchange(await deviceLogin(member, lineageId));
+    const claims = await verifyCliAccessToken(credentials.accessToken, CLI_SECRET);
+    expect(claims.expiresAt.getTime()).toBeLessThanOrEqual(deadline.getTime());
+
+    await setDeadline(lineageId, 100);
+    const renewedDeadline = (await lineageRow(lineageId)).verifiedUntil;
+    const refreshed = await refreshCliAuth({ body: { refreshToken: credentials.refreshToken }, requestId: "req-lineage-refresh-cap" });
+    if (!("accessToken" in refreshed)) throw new Error("expected a person credential");
+    const refreshedClaims = await verifyCliAccessToken(refreshed.accessToken, CLI_SECRET);
+    expect(refreshedClaims.expiresAt.getTime()).toBeLessThanOrEqual(renewedDeadline.getTime());
+  });
+
+  test("P3b: a CLI renewal past the deadline with the IdP unreachable answers 503 and keeps the login; when the IdP answers again it renews", async () => {
+    const token = await signIn(member);
+    const lineageId = await lineageOf(token);
+    const credentials = await exchange(await deviceLogin(member, lineageId));
+    await setDeadline(lineageId, -1);
+    useRefresher(() => ({ kind: "unreachable" }));
+    expect(await refusal(refreshCliAuth({ body: { refreshToken: credentials.refreshToken }, requestId: "req-lineage-idp-down" }))).toBe("SERVER_UNAVAILABLE");
+    expect((await lineageRow(lineageId)).revokedAt).toBeNull();
+    useRefresher(() => ({ kind: "confirmed", refreshToken: `${IDP_REFRESH}-back`, subject: member.subject }));
+    const renewed = await refreshCliAuth({ body: { refreshToken: credentials.refreshToken }, requestId: "req-lineage-idp-back" });
+    expect("accessToken" in renewed).toBe(true);
+  });
+
+  test("P7: a Pages claim code carries the sign-in's lineage and, once the lineage is revoked, issues no Pages session", async () => {
+    const token = await signIn(member);
+    const lineageId = await lineageOf(token);
+    const auth = await authOf(token);
+    const workspace = await getConsoleWorkspace(auth);
+    const project = await db.insert(schema.projects).values({ organizationId, slug: `lineage-pages-${suffix}`, name: "Lineage Pages" })
+      .returning({ id: schema.projects.id });
+    const projectId = project[0]!.id;
+    const host = `lineage-${suffix}.pages.example.test`;
+    await db.insert(schema.pageSites).values({ organizationId, projectId, slug: `lineage-${suffix}`, defaultHostname: host });
+    const claim = await createPagesClaimCode({ auth, canReadProject: async () => true, requestId: "req-lineage-pages",
+      returnTo: `https://${host}/private`, workspace });
+    const code = new URL(claim.claimUrl).searchParams.values().next().value!;
+    const [stored] = await db.select({ lineageId: schema.pagesClaimCodes.lineageId }).from(schema.pagesClaimCodes)
+      .where(eq(schema.pagesClaimCodes.id, claim.claimCodeId));
+    expect(stored?.lineageId).toBe(lineageId);
+
+    await db.update(schema.oidcLoginLineages).set({ revokedAt: new Date() }).where(eq(schema.oidcLoginLineages.id, lineageId));
+    expect(await consumePagesClaimCode({ code, host, requestId: "req-lineage-pages-consume" })).toBeNull();
+    const sessions = await db.select({ id: schema.pagesSessions.id }).from(schema.pagesSessions)
+      .where(eq(schema.pagesSessions.issuedFromClaimCodeId, claim.claimCodeId));
+    expect(sessions).toEqual([]);
+  });
+
+  test("P7b: an open Pages session of a revoked lineage is refused on its next use", async () => {
+    const token = await signIn(member);
+    const lineageId = await lineageOf(token);
+    const auth = await authOf(token);
+    const workspace = await getConsoleWorkspace(auth);
+    const project = await db.insert(schema.projects).values({ organizationId, slug: `lineage-open-${suffix}`, name: "Lineage open" })
+      .returning({ id: schema.projects.id });
+    const host = `lineage-open-${suffix}.pages.example.test`;
+    await db.insert(schema.pageSites).values({ organizationId, projectId: project[0]!.id, slug: `lineage-open-${suffix}`, defaultHostname: host });
+    const claim = await createPagesClaimCode({ auth, canReadProject: async () => true, requestId: "req-lineage-open",
+      returnTo: `https://${host}/private`, workspace });
+    const code = new URL(claim.claimUrl).searchParams.values().next().value!;
+    const issued = await consumePagesClaimCode({ code, host, requestId: "req-lineage-open-consume" });
+    if (!issued) throw new Error("the claim code issued no session");
+    const site = (await pagesPrivateAuthRepositoryForDb().findSiteByHost(host))!;
+    expect(await verifyPagesSessionForSite({ host, requestId: "req-lineage-open-use", sessionToken: issued.sessionToken, site })).not.toBeNull();
+    await db.update(schema.oidcLoginLineages).set({ revokedAt: new Date() }).where(eq(schema.oidcLoginLineages.id, lineageId));
+    expect(await verifyPagesSessionForSite({ host, requestId: "req-lineage-open-use-2", sessionToken: issued.sessionToken, site })).toBeNull();
+  });
+
+  test("P8: removing a member revokes every lineage of the person, including two open sign-ins", async () => {
+    const first = await lineageOf(await signIn(racer));
+    const second = await lineageOf(await signIn(racer));
+    const ownerAuth = await authOf(await signIn(owner));
+    await removeConsoleOrganizationMember({ body: { userRef: racer.id }, requestId: "req-lineage-remove",
+      workspace: await getConsoleWorkspace(ownerAuth) });
+    expect((await lineageRow(first)).revokedAt).not.toBeNull();
+    expect((await lineageRow(second)).revokedAt).not.toBeNull();
+    const open = await db.select({ id: schema.oidcLoginLineages.id }).from(schema.oidcLoginLineages)
+      .where(and(eq(schema.oidcLoginLineages.userId, racer.id), isNull(schema.oidcLoginLineages.revokedAt)));
+    expect(open).toEqual([]);
+  });
+
+  test("B2: a sign-in racing a member removal either sees the removal or is revoked by it; no lineage stays open after the removal commits", async () => {
+    await db.update(schema.organizationMemberships).set({ status: "active" })
+      .where(and(eq(schema.organizationMemberships.organizationId, organizationId), eq(schema.organizationMemberships.userId, racer.id)));
+    let releaseRemoval!: () => void;
+    const removalHoldsLock = new Promise<void>((resolve) => { releaseRemoval = resolve; });
+    let lockTaken!: () => void;
+    const lockIsTaken = new Promise<void>((resolve) => { lockTaken = resolve; });
+    // The removal, stopped after its writes and before its commit (the order of `removeConsoleOrganizationMember`).
+    const removal = db.transaction(async (tx) => {
+      await lockOrganizationMembers(tx, organizationId);
+      await tx.update(schema.organizationMemberships).set({ status: "removed" })
+        .where(and(eq(schema.organizationMemberships.organizationId, organizationId), eq(schema.organizationMemberships.userId, racer.id)));
+      await revokeMemberSignInSessions(tx, { organizationId, userId: racer.id });
+      lockTaken();
+      await removalHoldsLock;
+    });
+    await lockIsTaken;
+    const login = signIn(racer).then(() => "signed-in", (error) => error);
+    await Bun.sleep(200);
+    releaseRemoval();
+    await removal;
+    expect(await login).toBeInstanceOf(OidcAccessDeniedError);
+    const open = await db.select({ id: schema.oidcLoginLineages.id }).from(schema.oidcLoginLineages)
+      .where(and(eq(schema.oidcLoginLineages.userId, racer.id), isNull(schema.oidcLoginLineages.revokedAt)));
+    expect(open).toEqual([]);
+  });
+
+  test("P9: two renewals of the same lineage at once ask the IdP once; both get the winner's deadline and the rotated token is kept", async () => {
+    const token = await signIn(member);
+    const lineageId = await lineageOf(token);
+    await setDeadline(lineageId, 30);
+    useRefresher(async () => { await Bun.sleep(150); return { kind: "confirmed", refreshToken: `${IDP_REFRESH}-rotated`, subject: member.subject }; });
+    const [a, b] = await Promise.all([confirmLoginLineage(lineageId, config()), confirmLoginLineage(lineageId, config())]);
+    expect(refreshCalls.length).toBe(1);
+    expect(a.getTime()).toBe(b.getTime());
+    await setDeadline(lineageId, 30);
+    useRefresher((presented) => ({ kind: "confirmed", refreshToken: presented, subject: member.subject }));
+    await confirmLoginLineage(lineageId, config());
+    expect(refreshCalls.at(-1)).toBe(`${IDP_REFRESH}-rotated`);
+  });
+
+  test("P9b: an IdP that refuses during a renewal revokes the lineage for both concurrent callers; nothing is extended", async () => {
+    const token = await signIn(member);
+    const lineageId = await lineageOf(token);
+    await setDeadline(lineageId, 30);
+    useRefresher(async () => { await Bun.sleep(100); return { kind: "refused", reason: "invalid_grant" }; });
+    const results = await Promise.allSettled([confirmLoginLineage(lineageId, config()), confirmLoginLineage(lineageId, config())]);
+    for (const result of results) {
+      expect(result.status).toBe("rejected");
+      if (result.status === "rejected") expect(result.reason).toBeInstanceOf(OidcLineageRefusedError);
+    }
+    expect(refreshCalls.length).toBe(1);
+    expect((await lineageRow(lineageId)).revokedAt).not.toBeNull();
+  });
+
+  test("P10: the IdP refresh token appears in no audit event, no session row and no read result; the stored value is sealed", async () => {
+    const token = await signIn(member);
+    const lineageId = await lineageOf(token);
+    const read = await readOidcBrowserSession(token, config());
+    expect(JSON.stringify(read)).not.toContain(IDP_REFRESH);
+    expect((await lineageRow(lineageId)).refreshTokenSealed).not.toContain(IDP_REFRESH);
+    const leaks = await db.execute(sql`select count(*)::int as n from audit_events
+      where organization_id = ${organizationId} and metadata_json::text like ${`%${IDP_REFRESH}%`}`);
+    expect(Number((leaks as unknown as { rows?: Array<{ n: number }> }).rows?.[0]?.n ?? (leaks as unknown as Array<{ n: number }>)[0]?.n)).toBe(0);
+  });
+});

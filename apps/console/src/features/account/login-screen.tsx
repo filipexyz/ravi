@@ -9,7 +9,7 @@ import { OPERATOR_ADDS_PEOPLE_SIGN_IN_TEXT, OPERATOR_ADDS_PEOPLE_SIGN_IN_TITLE }
 import { StandaloneFrame } from "./standalone-frame";
 import { StandaloneCard } from "./state-card";
 
-export type LoginNotice = "error" | "missing-config" | "access-denied" | "signed-out" | null;
+export type LoginNotice = "error" | "missing-config" | "access-denied" | "idp-refresh-unavailable" | "signed-out" | null;
 
 /**
  * The Console's own sign-in screen. With sign-in configured and no local dev
@@ -62,6 +62,12 @@ export function LoginScreen({
               Your account has no active access to this installation. Ask its administrator to check your access, or sign in with another account.
             </Notice>
           )
+        ) : null}
+        {notice === "idp-refresh-unavailable" && !nothingConfigured ? (
+          <Notice className="mt-6 text-left" icon={AlertTriangle} title="Sign-in isn't fully set up" tone="warn">
+            The identity provider did not allow this Console to confirm your sign-in later (offline access). Ask the
+            installation operator to enable offline_access for the Console client, then sign in again.
+          </Notice>
         ) : null}
         {notice === "signed-out" ? <p className="mt-6 text-sm text-ink-2">You have signed out of this Console.</p> : null}
         {notice === "missing-config" && !nothingConfigured ? (

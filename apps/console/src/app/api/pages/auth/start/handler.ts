@@ -26,6 +26,7 @@ type PagesAuthStartDeps = {
     requestId: string;
     returnTo: string;
     userId: string;
+    lineageId?: string | null;
   }) => ReturnType<typeof createPagesGuestClaimCode>;
   getAuthState?: typeof getConsoleAuthState;
   getUser?: typeof getConsoleUserFromAuth;
@@ -40,7 +41,7 @@ export async function handlePagesAuthStartGet(request: NextRequest, deps: PagesA
   const createClaimCode = deps.createClaimCode ?? createPagesClaimCode;
   const createGuestClaimCode =
     deps.createGuestClaimCode ??
-    ((input: { requestId: string; returnTo: string; userId: string }) =>
+    ((input: { requestId: string; returnTo: string; userId: string; lineageId?: string | null }) =>
       createPagesGuestClaimCode({ ...input, canViewPath: (pathInput) => pagesGuestCanViewPath(pathInput) }));
   const getAuthState = deps.getAuthState ?? getConsoleAuthState;
   const getUser = deps.getUser ?? getConsoleUserFromAuth;
@@ -100,7 +101,7 @@ export async function handlePagesAuthStartGet(request: NextRequest, deps: PagesA
       if (auth.mode === "anonymous" || !isMemberAccessDenied(memberError)) throw memberError;
       const user = await getUser(auth);
       try {
-        claim = await createGuestClaimCode({ requestId, returnTo, userId: user.id });
+        claim = await createGuestClaimCode({ requestId, returnTo, userId: user.id, lineageId: auth.oidc?.lineageId ?? null });
       } catch (guestError) {
         if (guestError instanceof ConsoleApiError && guestError.payload.error === "pages_access_denied") throw memberError;
         throw guestError;

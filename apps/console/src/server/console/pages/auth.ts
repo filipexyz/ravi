@@ -51,6 +51,8 @@ export type PagesClaimCodeRecord = {
   returnUrl: string;
   requestedHost: string;
   requestedPath: string;
+  /** Login lineage of the Console sign-in that asked for the code (`oidc-lineage.ts`); null outside OIDC. */
+  lineageId?: string | null;
   status: "active" | "consumed" | "expired" | "revoked";
   expiresAt: Date;
   consumedAt: Date | null;
@@ -70,6 +72,7 @@ export type PagesSessionRecord = {
   status: "active" | "revoked" | "expired";
   issuedForHost: string;
   issuedFromClaimCodeId: string | null;
+  lineageId?: string | null;
   expiresAt: Date;
   revokedAt: Date | null;
   lastUsedAt: Date | null;
@@ -104,6 +107,7 @@ type AuditInput = {
 
 type InsertClaimCodeInput = {
   codeHash: string;
+  lineageId?: string | null;
   expiresAt: Date;
   metadataJson: Record<string, unknown>;
   organizationId: string;
@@ -117,6 +121,7 @@ type InsertClaimCodeInput = {
 
 type InsertSessionInput = {
   expiresAt: Date;
+  lineageId?: string | null;
   issuedForHost: string;
   issuedFromClaimCodeId: string | null;
   metadataJson?: Record<string, unknown>;
@@ -265,6 +270,7 @@ export function pagesPrivateAuthRepositoryForDb(database: DbExecutor = db): Page
           siteId: input.siteId,
           userId: input.userId,
           returnUrl: input.returnUrl,
+          lineageId: input.lineageId ?? null,
           requestedHost: input.requestedHost,
           requestedPath: input.requestedPath,
           status: "active",
@@ -289,6 +295,7 @@ export function pagesPrivateAuthRepositoryForDb(database: DbExecutor = db): Page
           status: "active",
           issuedForHost: input.issuedForHost,
           issuedFromClaimCodeId: input.issuedFromClaimCodeId,
+          lineageId: input.lineageId ?? null,
           expiresAt: input.expiresAt,
           metadataJson: input.metadataJson ?? {},
         })
@@ -416,6 +423,7 @@ export async function createPagesClaimCode({
     actorId: workspace.user.id,
     actorType: actorTypeForWorkspace(workspace),
     memberSignIn: memberSignIn(auth, workspace),
+    lineageId: auth?.oidc?.lineageId ?? null,
     requestId,
   });
 }
@@ -431,12 +439,14 @@ export async function createPagesGuestClaimCode({
   requestId,
   returnTo,
   userId,
+  lineageId = null,
 }: {
   canViewPath: PagesGuestPathAccess;
   repository?: PagesPrivateAuthRepository;
   requestId: string;
   returnTo: string;
   userId: string;
+  lineageId?: string | null;
 }) {
   const target = await resolvePagesReturnTarget(returnTo, repository);
   if (!target) throw new ConsoleApiError(400, { error: "invalid_return_to" });
@@ -461,6 +471,7 @@ export async function createPagesGuestClaimCode({
     memberSignIn: "unknown",
     actorId: userId,
     actorType: "user",
+    lineageId,
     requestId,
   });
 }
@@ -468,7 +479,8 @@ export async function createPagesGuestClaimCode({
 async function issuePagesClaimCode(
   repository: PagesPrivateAuthRepository,
   target: { host: string; site: PagesAuthSite; url: URL },
-  input: { access?: "guest"; memberSignIn: MemberSignIn; actorId: string; actorType: "anonymous" | "user"; requestId: string },
+  input: { access?: "guest"; memberSignIn: MemberSignIn; actorId: string; actorType: "anonymous" | "user";
+    lineageId?: string | null; requestId: string },
 ) {
   const { requestId } = input;
   const code = opaqueToken();
@@ -476,6 +488,7 @@ async function issuePagesClaimCode(
   const expiresAt = new Date(now.getTime() + claimCodeTtlSeconds() * 1000);
   const claimCode = await repository.insertClaimCode({
     codeHash: hashSecret("pages-claim-code", code),
+    lineageId: input.lineageId ?? null,
     expiresAt,
     metadataJson: {
       requestId,
@@ -562,6 +575,16 @@ export async function consumePagesClaimCode({
     requestId,
   });
   if (!claimCode) return null;
+  // The code inherits the sign-in's lineage: a revoked or unconfirmed one issues no Pages session.
+  if (claimCode.lineageId && !(await pagesLineageUsable(claimCode.lineageId))) {
+    await repository.insertAudit({
+      actorId: claimCode.userId, actorType: "user", action: "pages.claim_code.denied",
+      metadataJson: { host: normalizedHost, reason: "lineage_refused", requestId },
+      organizationId: claimCode.organizationId, projectId: claimCode.projectId, requestId,
+      targetId: claimCode.id, targetType: "pages_claim_code",
+    });
+    return null;
+  }
 
   const sessionToken = opaqueToken();
   const expiresAt = new Date(now.getTime() + sessionTtlSeconds() * 1000);
@@ -569,6 +592,7 @@ export async function consumePagesClaimCode({
     expiresAt,
     issuedForHost: normalizedHost,
     issuedFromClaimCodeId: claimCode.id,
+    lineageId: claimCode.lineageId ?? null,
     metadataJson: { memberSignIn: claimMemberSignIn(claimCode) },
     organizationId: claimCode.organizationId,
     projectId: claimCode.projectId,
@@ -809,7 +833,32 @@ async function activePagesSessionForSite({
     return null;
   }
 
+  if (session.lineageId && !(await pagesLineageUsable(session.lineageId))) {
+    if (quiet) return null;
+    await auditPagesSessionAccess(repository, session, {
+      action: "pages.private_route.denied",
+      host: normalizedHost,
+      reason: "lineage_refused",
+      requestId,
+      site,
+    });
+    return null;
+  }
+
   return { normalizedHost, now, session };
+}
+
+/** A Pages credential of an OIDC sign-in is accepted only while its login lineage is (`oidc-lineage.ts`). */
+async function pagesLineageUsable(lineageId: string) {
+  const { getOidcConfig } = await import("@/lib/auth/oidc-config");
+  const { confirmLoginLineage, OidcLineageRefusedError } = await import("@/lib/auth/oidc-lineage");
+  try {
+    await confirmLoginLineage(lineageId, getOidcConfig());
+    return true;
+  } catch (error) {
+    if (error instanceof OidcLineageRefusedError) return false;
+    throw error;
+  }
 }
 
 export async function findPagesSessionByToken({

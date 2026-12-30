@@ -1138,6 +1138,23 @@ export const authIdentities = pgTable(
   ],
 );
 
+export const oidcLoginLineages = pgTable(
+  "oidc_login_lineages",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+    userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    authIdentityId: uuid("auth_identity_id").notNull().references(() => authIdentities.id, { onDelete: "cascade" }),
+    refreshTokenSealed: text("refresh_token_sealed").notNull(),
+    verifiedUntil: timestamp("verified_until", { withTimezone: true }).notNull(),
+    version: integer("version").default(0).notNull(),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    revokedReason: text("revoked_reason"),
+    ...lifecycleColumns(),
+  },
+  (table) => [index("oidc_login_lineages_member_idx").on(table.organizationId, table.userId)],
+);
+
 export const consoleBrowserSessions = pgTable(
   "console_browser_sessions",
   {
@@ -1146,6 +1163,7 @@ export const consoleBrowserSessions = pgTable(
     authIdentityId: uuid("auth_identity_id").notNull().references(() => authIdentities.id, { onDelete: "cascade" }),
     userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
     organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+    lineageId: uuid("lineage_id").references(() => oidcLoginLineages.id, { onDelete: "cascade" }),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     revokedAt: timestamp("revoked_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
@@ -2142,6 +2160,7 @@ export const pagesClaimCodes = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
     returnUrl: text("return_url").notNull(),
+    lineageId: uuid("lineage_id").references(() => oidcLoginLineages.id, { onDelete: "cascade" }),
     requestedHost: text("requested_host").notNull(),
     requestedPath: text("requested_path").notNull(),
     status: pagesClaimCodeStatus("status").default("active").notNull(),
@@ -2188,6 +2207,7 @@ export const pagesSessions = pgTable(
       () => pagesClaimCodes.id,
       { onDelete: "set null" },
     ),
+    lineageId: uuid("lineage_id").references(() => oidcLoginLineages.id, { onDelete: "cascade" }),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     revokedAt: timestamp("revoked_at", { withTimezone: true }),
     lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
@@ -3435,6 +3455,7 @@ export const cliDeviceAuthorizations = pgTable(
       () => organizationMemberships.id,
       { onDelete: "set null" },
     ),
+    lineageId: uuid("lineage_id").references(() => oidcLoginLineages.id, { onDelete: "cascade" }),
     scopesJson: jsonb("scopes_json")
       .$type<string[]>()
       .default(emptyJsonArray)
@@ -3476,6 +3497,7 @@ export const cliSessions = pgTable(
       .references(() => organizations.id, { onDelete: "cascade" }),
     userId: uuid("user_id").references(() => users.id, { onDelete: "cascade" }),
     subjectType: installationSubjectType("subject_type").default("user").notNull(),
+    lineageId: uuid("lineage_id").references(() => oidcLoginLineages.id, { onDelete: "cascade" }),
     refreshTokenHash: text("refresh_token_hash").notNull(),
     previousRefreshTokenHash: text("previous_refresh_token_hash"),
     accessTokenJti: text("access_token_jti").notNull(),

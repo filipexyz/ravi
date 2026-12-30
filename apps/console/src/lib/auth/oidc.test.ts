@@ -150,7 +150,7 @@ describe("real OIDC library protocol checks with isolated signed fixtures", () =
   const callback = () => new URL(`${config.origin}/callback?code=fixture-code&state=${transaction.state}`);
   test("valid exchange verifies signature and binds PKCE verifier", async () => {
     const received = await providerFixture();
-    const identity = await completeOidcLogin(callback(), transaction, config);
+    const { identity } = await completeOidcLogin(callback(), transaction, config);
     expect(identity.subject).toBe("known-subject"); expect(received()).toBe(transaction.verifier);
   });
   test("authorization request always includes S256, state, nonce, canonical callback", async () => {

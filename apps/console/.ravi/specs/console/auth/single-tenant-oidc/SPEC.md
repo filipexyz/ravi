@@ -18,7 +18,9 @@ authoritative. The user, org and membership IDs remain Ravi-owned.
 OIDC MUST use HTTPS discovery of the exact issuer, code + S256 PKCE, state and
 nonce, issuer/audience/expiry/signature validation. Only verified-email identities
 explicitly provisioned by issuer and subject may sign in. Claims MUST NOT grant
-roles or operator privileges. Email matching MUST NOT link identities implicitly.
+roles or operator privileges, or create users or memberships: the IdP only
+authenticates and the role is kept in the Console. Email matching MUST NOT link
+identities implicitly.
 Unknown identities, suspended users/orgs, and revoked memberships MUST fail closed.
 
 Bootstrap is an explicit installation operation, not a login side effect. Its
@@ -53,8 +55,47 @@ the internal transport origin is not an allowed browser origin.
 Logout MUST revoke the local session and clear its cookie before redirecting via
 the IdP end-session endpoint. Failure of discovery MUST NOT prevent local logout.
 The signed-out screen MUST NOT immediately restart login. Back-channel IdP logout
-is not yet implemented; local authorization revocation is immediate and sessions
-have a bounded lifetime.
+is not implemented.
+
+## Login lineage
+
+Sign-in requests the `offline_access` scope. An IdP that returns no refresh
+token gets no session (`idp_refresh_unavailable`). Each interactive sign-in
+creates a login lineage that keeps the IdP refresh token sealed on the server;
+it never reaches the UI, a log, an audit event or a route response.
+
+The browser session, a CLI device approval made from it and the CLI session that
+approval becomes, and a Pages claim code requested from it and the Pages session
+that code becomes, carry the lineage. After a sign-in's lineage is revoked
+(member removal, re-admission, or an IdP refresh refused with `invalid_grant`,
+`invalid_client`, `unauthorized_client` or `access_denied`), none of those
+credentials is renewed or accepted after V, where V is the last successful IdP
+confirmation plus 300 seconds. This is a ceiling, not "on the next request":
+
+- the browser session, the CLI session and the Pages session read the lineage
+  on every use, and a revoked or past-V lineage is refused;
+- the CLI access token is a JWT checked against the CLI session on each request;
+  its `exp` is never later than V, and the request also reads the lineage;
+- a use or renewal within 90 seconds of V refreshes at the IdP first, one
+  renewer per lineage; a later successful confirmation legitimately moves V.
+
+An unreachable IdP extends nothing: the lineage holds until its current V and
+is refused after it, without being revoked. A CLI renewal refused for that
+reason answers 503 `SERVER_UNAVAILABLE` (retry; the login is kept), while a
+revoked lineage answers 401 `AUTH_EXPIRED`. If the IdP rotated the refresh token
+and the answer was lost, the next refresh is refused and the person signs in
+again.
+
+Not part of this contract:
+
+- credentials not issued from an OIDC sign-in (installation credentials, daemon
+  and operator tokens) and MCP OAuth tokens;
+- signed storage URLs already handed out: a Pages file read URL lives until its
+  own expiry, at most 300 seconds after it was issued; a Pages upload policy
+  900 seconds by default; an MCP upload link at most 60 minutes. These may outlive V
+  by up to their own lifetime;
+- a consumer that keeps authorization from the Console without contacting it;
+- the IdP ending a session on its own (back-channel logout, CAEP or SCIM).
 Browser subresource/iframe/fetch requests carrying Fetch Metadata MUST NOT start
 or end an interactive session; only document navigation is accepted. This prevents
 an absent static resource redirect from silently restarting sign-in after logout.
