@@ -4,13 +4,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RuntimeBootReceipt } from "../runtime-process-identity.js";
 import {
+  heldFileMark,
+  isKernelFilesystem,
   legacyOpenStores,
+  linuxDevice,
   legacyStoreBinding,
   lsofOpenFiles,
   parseLsofRecords,
   procEnviron,
+  mountFilesystems,
   procOpenFiles,
-  readSqliteMark,
   type OpenFile,
 } from "./legacy-proof.js";
 import { effectiveStores, storeHash } from "./stores.js";
@@ -288,31 +291,92 @@ describe("B7: databases by content, stores by identity, one process life", () =>
   });
 });
 
-describe("descriptors the kernel refuses to read (tracefs and debugfs)", () => {
+describe("files on kernel filesystems are never read for a header", () => {
+  // Shape of /proc/<pid>/mountinfo on an Ubuntu host with debugfs and tracefs mounted.
+  const MOUNTINFO = [
+    "22 28 0:21 / /sys rw,nosuid,nodev,noexec,relatime shared:7 - sysfs sysfs rw",
+    "23 28 0:22 / /proc rw,nosuid,nodev,noexec,relatime shared:13 - proc proc rw",
+    "28 1 252:1 / / rw,relatime shared:1 - ext4 /dev/vda1 rw",
+    "33 22 0:7 / /sys/kernel/debug rw,nosuid,nodev,noexec,relatime shared:15 - debugfs debugfs rw",
+    "34 22 0:12 / /sys/kernel/tracing rw,nosuid,nodev,noexec,relatime shared:16 - tracefs tracefs rw",
+    "35 33 0:12 / /sys/kernel/debug/tracing rw,nosuid,nodev,noexec,relatime shared:17 - tracefs tracefs rw",
+    "40 29 0:26 / /dev/shm rw,nosuid,nodev shared:4 - tmpfs tmpfs rw",
+    "41 28 259:65538 / /srv rw,relatime - xfs /dev/nvme0n1p2 rw",
+    "malformed line",
+    "",
+  ].join("\n");
+
+  test("maps each mount device to its filesystem type, with large majors and minors", () => {
+    const types = mountFilesystems(MOUNTINFO);
+    expect(types.get(linuxDevice(0, 12))).toBe("tracefs");
+    expect(types.get(linuxDevice(0, 7))).toBe("debugfs");
+    expect(types.get(linuxDevice(0, 22))).toBe("proc");
+    expect(types.get(linuxDevice(252, 1))).toBe("ext4");
+    expect(types.get(linuxDevice(0, 26))).toBe("tmpfs");
+    expect(types.get(linuxDevice(259, 65538))).toBe("xfs");
+    expect(types.size).toBe(8 - 1); // two tracefs mounts share one device
+  });
+
+  test("linuxDevice matches what stat reports (glibc makedev)", () => {
+    expect(linuxDevice(0, 12)).toBe(12);
+    expect(linuxDevice(252, 1)).toBe(252 * 256 + 1);
+    // minor 65538 = 0x10002: low byte 0x02, high part 0x100 shifted 12 more; major 259 shifted 8.
+    expect(linuxDevice(259, 65538)).toBe(0x10010302);
+  });
+
+  test("kernel interfaces are skipped; storage, tmpfs and unknown devices are read", () => {
+    for (const type of ["tracefs", "debugfs", "sysfs", "proc", "securityfs", "cgroup2", "devtmpfs"])
+      expect(isKernelFilesystem(type)).toBe(true);
+    for (const type of ["ext4", "xfs", "btrfs", "zfs", "tmpfs", "overlay", "nfs4", undefined])
+      expect(isKernelFilesystem(type)).toBe(false);
+  });
+
+  test("a held trace marker passes the proof; a stray database next to it still refuses", () => {
+    const { home, state } = fixture("");
+    const stores = effectiveStores(state, { HOME: home });
+    database(stores[0]);
+    const marker: OpenFile = { path: "/sys/kernel/debug/tracing/trace_marker", dev: 12, ino: 7, sqlite: false };
+    expect(legacyOpenStores(stores, [...held(stores[0]), marker], stores[0])).toBe(1);
+    const stray = database(join(home, "outra.db"));
+    expect(() =>
+      legacyOpenStores(stores, [...held(stores[0]), marker, { ...held(stray)[0], sqlite: false }], stores[0]),
+    ).toThrow("holds a database outside its stores");
+  });
+
+  test.skipIf(process.platform !== "linux")(
+    "a held /proc file whose read fails does not make the reading incomplete",
+    () => {
+      const fd = openSync("/proc/self/mem", "r");
+      try {
+        const files = procOpenFiles(process.pid);
+        expect(files).not.toBeNull();
+        expect(files?.some((f) => f.path === "/proc/" + process.pid + "/mem" || f.path.endsWith("/mem"))).toBe(true);
+      } finally {
+        closeSync(fd);
+      }
+    },
+  );
+});
+
+describe("heldFileMark: what is read, and what a failed read means", () => {
   const failing = (code: string) => () => {
     throw Object.assign(new Error(code), { code });
   };
 
-  test("EINVAL is not a database; ENOENT is a closed descriptor; any other error refuses", () => {
-    expect(readSqliteMark(failing("EINVAL"))).toBe(false);
-    expect(readSqliteMark(failing("ENOENT"))).toBe("gone");
-    for (const code of ["EIO", "EACCES", "EPERM", "EISDIR"]) expect(readSqliteMark(failing(code))).toBeNull();
-    expect(readSqliteMark(() => true)).toBe(true);
-    expect(readSqliteMark(() => false)).toBe(false);
+  test("a file on a kernel filesystem is never read, whatever the read would do (EACCES, EINVAL)", () => {
+    for (const code of ["EACCES", "EINVAL", "EIO", "EPERM"]) {
+      expect(heldFileMark(true, "sysfs", failing(code))).toBe(false);
+      expect(heldFileMark(true, "tracefs", failing(code))).toBe(false);
+    }
+    // Not a regular file (socket, pipe, character device): never read either.
+    expect(heldFileMark(false, "ext4", failing("EACCES"))).toBe(false);
   });
 
-  test("a root Bun daemon holding trace_marker passes the proof; a stray database it holds still refuses", () => {
-    const { home, state } = fixture("");
-    const stores = effectiveStores(state, { HOME: home });
-    database(stores[0]);
-    // What procOpenFiles records for fd 5 of a Bun process running as root on a host with tracefs mounted.
-    const marker: OpenFile = { path: "/sys/kernel/debug/tracing/trace_marker", dev: 9_999_001, ino: 7, sqlite: false };
-    expect(legacyOpenStores(stores, [...held(stores[0]), marker], stores[0])).toBe(1);
-    // The same mark does not hide a database by name: a .db outside the stores is still refused.
-    const stray = database(join(home, "outra.db"));
-    const named: OpenFile = { ...held(stray)[0], sqlite: false };
-    expect(() => legacyOpenStores(stores, [...held(stores[0]), marker, named], stores[0])).toThrow(
-      "holds a database outside its stores",
-    );
+  test("a regular file on storage is read; its failure refuses, a closed descriptor is gone", () => {
+    expect(heldFileMark(true, "ext4", () => true)).toBe(true);
+    expect(heldFileMark(true, "tmpfs", () => false)).toBe(false);
+    expect(heldFileMark(true, undefined, () => true)).toBe(true);
+    for (const code of ["EACCES", "EINVAL", "EIO"]) expect(heldFileMark(true, "ext4", failing(code))).toBeNull();
+    expect(heldFileMark(true, "ext4", failing("ENOENT"))).toBe("gone");
   });
 });

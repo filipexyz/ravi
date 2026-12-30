@@ -33,26 +33,6 @@ function sqliteHeader(path: string): boolean {
   }
 }
 
-/**
- * The SQLite mark of one descriptor the legacy process holds. A descriptor closed meanwhile
- * (ENOENT) is "gone". EINVAL means the kernel refuses any read of that file: tracefs and
- * debugfs files such as `trace_marker`, which every Bun process running as root keeps open,
- * answer that way. A file nothing can read is not a database SQLite uses, so it is not
- * recognized by content; its name and inode are still judged like any other descriptor.
- * Any other failure (permission, I/O) is an incomplete reading and refuses (B7).
- */
-export function readSqliteMark(read: () => boolean): boolean | "gone" | null {
-  try {
-    return read();
-  } catch (cause) {
-    const code = (cause as NodeJS.ErrnoException).code;
-    if (code === "ENOENT") return "gone";
-    if (code === "EINVAL") return false;
-    // no-cause: an unreadable descriptor is an incomplete reading; the caller refuses with its own reason.
-    return null;
-  }
-}
-
 export function procStartTime(pid: number): string | null {
   try {
     return procStart(pid) ?? null;
@@ -87,10 +67,87 @@ export function procEnviron(pid: number): NodeJS.ProcessEnv | null {
   }
 }
 
+// Filesystems that are kernel interfaces, never storage. A file on one of them cannot be a
+// database SQLite writes, and reading it can fail or have effects (tracefs `trace_marker`,
+// which every Bun process running as root keeps open, answers any read with EINVAL).
+const KERNEL_FILESYSTEMS = new Set([
+  "proc",
+  "sysfs",
+  "tracefs",
+  "debugfs",
+  "securityfs",
+  "cgroup",
+  "cgroup2",
+  "pstore",
+  "bpf",
+  "configfs",
+  "devpts",
+  "devtmpfs",
+  "mqueue",
+  "fusectl",
+  "efivarfs",
+  "binfmt_misc",
+  "nsfs",
+  "pipefs",
+  "sockfs",
+  "anon_inodefs",
+  "rpc_pipefs",
+]);
+
+/** Linux dev_t of a `major:minor` pair, as stat reports it (glibc makedev). */
+export function linuxDevice(major: number, minor: number): number {
+  return Number(
+    ((BigInt(major) & 0xfffn) << 8n) |
+      ((BigInt(major) & ~0xfffn) << 32n) |
+      (BigInt(minor) & 0xffn) |
+      ((BigInt(minor) & ~0xffn) << 12n),
+  );
+}
+
+/** Device to filesystem type, from a `/proc/<pid>/mountinfo` text. */
+export function mountFilesystems(mountinfo: string): Map<number, string> {
+  const types = new Map<number, string>();
+  for (const line of mountinfo.split("\n")) {
+    const fields = line.split(" ");
+    const separator = fields.indexOf("-");
+    const device = fields[2]?.match(/^(\d+):(\d+)$/);
+    if (!device || separator < 0 || !fields[separator + 1]) continue;
+    types.set(linuxDevice(Number(device[1]), Number(device[2])), fields[separator + 1]);
+  }
+  return types;
+}
+
+/** A held file is read for a SQLite header unless its filesystem is a kernel interface. */
+export function isKernelFilesystem(type: string | undefined): boolean {
+  return type !== undefined && KERNEL_FILESYSTEMS.has(type);
+}
+
+/**
+ * The SQLite mark of one descriptor the legacy process holds. Only a regular file on a storage
+ * filesystem is read: anything else (socket, pipe, device, a file on a kernel filesystem) is
+ * not a database by content, whatever reading it would do. A descriptor closed meanwhile
+ * (ENOENT) is "gone"; any other read failure on storage is an incomplete reading and refuses (B7).
+ */
+export function heldFileMark(
+  regular: boolean,
+  filesystem: string | undefined,
+  readHeader: () => boolean,
+): boolean | "gone" | null {
+  if (!regular || isKernelFilesystem(filesystem)) return false;
+  try {
+    return readHeader();
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code === "ENOENT") return "gone";
+    // no-cause: an unreadable file on storage is an incomplete reading; the caller refuses with its own reason.
+    return null;
+  }
+}
+
 export function procOpenFiles(pid: number): OpenFile[] | null {
   try {
     const before = procStart(pid);
     const dir = `/proc/${pid}/fd`;
+    const filesystems = mountFilesystems(readFileSync(`/proc/${pid}/mountinfo`, "utf8"));
     const files: OpenFile[] = [];
     for (const fd of readdirSync(dir)) {
       let path: string;
@@ -104,13 +161,10 @@ export function procOpenFiles(pid: number): OpenFile[] | null {
         if ((cause as NodeJS.ErrnoException).code === "ENOENT") continue;
         return null;
       }
-      let sqlite = false;
-      if (info.isFile()) {
-        const mark = readSqliteMark(() => sqliteHeader(join(dir, fd)));
-        if (mark === "gone") continue;
-        if (mark === null) return null;
-        sqlite = mark;
-      }
+      const mark = heldFileMark(info.isFile(), filesystems.get(Number(info.dev)), () => sqliteHeader(join(dir, fd)));
+      if (mark === "gone") continue;
+      if (mark === null) return null;
+      const sqlite = mark;
       files.push({ path, dev: Number(info.dev), ino: Number(info.ino), sqlite });
     }
     if (!before || procStart(pid) !== before) return null;
