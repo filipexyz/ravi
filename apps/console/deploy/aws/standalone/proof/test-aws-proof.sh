@@ -185,7 +185,7 @@ case "$step" in
   docker) r docker.present pass installed ;;
   build)
     # The image comes from the source that was sent: the marker of the commit under test must be in it.
-    if [ "$(tar -xzOf "$FAKE/vm/console-src.tar.gz" ./PROOF_MARKER 2>/dev/null)" = feature ]; then
+    if [ "$(tar -xzOf "$FAKE/vm/console-src.tar.gz" PROOF_MARKER 2>/dev/null)" = feature ]; then
       r console.image pass "sha256-$(printf 'a%.0s' $(seq 1 64))"
     else r console.image fail wrong_source; exit 1; fi ;;
   ravi) r ravi.cli pass version_match; r ravi.version pass "$(cat "$FAKE/vm_version" 2>/dev/null || echo "$arg")" ;;
