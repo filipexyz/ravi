@@ -605,8 +605,10 @@ export function pm2JlistOptions(strict: boolean) {
 }
 
 function readPm2Jlist(strict: boolean, timeoutMs?: number): Pm2Process[] {
-  const options = pm2JlistOptions(strict);
-  const raw = execSync("pm2 jlist", timeoutMs === undefined ? options : { ...options, timeout: timeoutMs }).trim();
+  const raw = execSync("pm2 jlist", {
+    ...pm2JlistOptions(strict),
+    ...(timeoutMs === undefined ? {} : { timeout: timeoutMs }),
+  }).trim();
   if (!raw) throw new Error("pm2 jlist printed nothing");
   return parsePm2Processes(raw);
 }
