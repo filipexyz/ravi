@@ -1129,7 +1129,8 @@ async function updateGitHub(
     if (runnerWarning) warnings.push(runnerWarning);
   }
   for (const message of warnings) reporter.warn(message);
-  if (active?.sha256 === pin.sha256) for (const line of noNewerReleaseNotice(pin.channel, pin.version)) reporter.log(line);
+  if (active?.sha256 === pin.sha256)
+    for (const line of noNewerReleaseNotice(pin.channel, pin.version)) reporter.log(line);
   reporter.ok(`Active release: ${pin.channel} · Ravi ${pin.version}`);
   return {
     success: true,
