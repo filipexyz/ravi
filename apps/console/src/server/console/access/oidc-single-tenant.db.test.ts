@@ -6,6 +6,7 @@ import { and, eq, inArray } from "drizzle-orm";
 import type { ConsoleAuthState } from "@/lib/auth/session";
 import type { OidcVerifiedIdentity } from "@/lib/auth/oidc-client";
 import { getOidcConfig, oidcProvider } from "@/lib/auth/oidc-config";
+import { createLoginLineage } from "@/lib/auth/oidc-lineage";
 import { createOidcBrowserSession, OidcAccessDeniedError, readOidcBrowserSession } from "@/lib/auth/oidc-store";
 import { authenticateCliRequest } from "@/server/cli/auth";
 import { DEFAULT_CLI_SCOPES } from "@/server/cli/config";
@@ -85,6 +86,17 @@ async function authFromSession(token: string): Promise<ConsoleAuthState> {
   return { mode: "oidc", oidc: read, viewer: { name: read.name, email: read.email, mark: read.name.slice(0, 1) } };
 }
 
+/** A login lineage of `who`, as an OIDC sign-in creates it: in OIDC mode every CLI credential carries one. */
+async function fixtureLineage(who: { id: string }, organization = organizationId) {
+  const [identity] = await db.select({ id: schema.authIdentities.id }).from(schema.authIdentities)
+    .where(eq(schema.authIdentities.userId, who.id)).limit(1);
+  const lineage = await db.transaction((tx) => createLoginLineage(tx, {
+    organizationId: organization, userId: who.id, authIdentityId: identity!.id, refreshToken: "synthetic-idp-refresh",
+    confirmedAt: new Date(), now: new Date(), config: config(),
+  }));
+  return lineage.id;
+}
+
 async function cliToken(who: typeof owner) {
   const installationId = randomUUID();
   await db.insert(schema.localInstallations).values({ id: installationId, organizationId, userId: who.id, name: `oidc-${suffix}` });
@@ -96,7 +108,7 @@ async function cliToken(who: typeof owner) {
   await db.insert(schema.cliSessions).values({
     id: sessionId, localInstallationId: installationId, organizationId, userId: who.id,
     refreshTokenHash: `oidc-flows-refresh-${randomUUID()}`, accessTokenJti: signed.accessTokenJti, scopesJson: scopes,
-    expiresAt: new Date(Date.now() + 3_600_000),
+    expiresAt: new Date(Date.now() + 3_600_000), lineageId: await fixtureLineage(who),
   });
   return signed.accessToken;
 }

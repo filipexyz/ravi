@@ -6,6 +6,7 @@ import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import type { ConsoleAuthState } from "@/lib/auth/session";
 import type { OidcVerifiedIdentity } from "@/lib/auth/oidc-client";
 import { getOidcConfig, oidcProvider } from "@/lib/auth/oidc-config";
+import { createLoginLineage } from "@/lib/auth/oidc-lineage";
 import { createOidcBrowserSession, readOidcBrowserSession } from "@/lib/auth/oidc-store";
 import { hashBrowserSessionToken, newBrowserSessionToken } from "@/lib/auth/oidc-transaction";
 import { authenticateCliRequest, refreshCliAuth } from "@/server/cli/auth";
@@ -94,6 +95,17 @@ async function browserRevoked(token: string) {
   return row ? row.revokedAt !== null : null;
 }
 
+/** A login lineage of `who`, as an OIDC sign-in creates it: in OIDC mode every CLI credential carries one. */
+async function fixtureLineage(who: { id: string }, organization = organizationId) {
+  const [identity] = await db.select({ id: schema.authIdentities.id }).from(schema.authIdentities)
+    .where(eq(schema.authIdentities.userId, who.id)).limit(1);
+  const lineage = await db.transaction((tx) => createLoginLineage(tx, {
+    organizationId: organization, userId: who.id, authIdentityId: identity!.id, refreshToken: "synthetic-idp-refresh",
+    confirmedAt: new Date(), now: new Date(), config: config(),
+  }));
+  return lineage.id;
+}
+
 async function cliSession(who: Who, organization = organizationId) {
   const installationId = randomUUID();
   await db.insert(schema.localInstallations).values({ id: installationId, organizationId: organization, userId: who.id, name: `sessions-${suffix}` });
@@ -105,7 +117,7 @@ async function cliSession(who: Who, organization = organizationId) {
   await db.insert(schema.cliSessions).values({
     id: sessionId, localInstallationId: installationId, organizationId: organization, userId: who.id,
     refreshTokenHash: credentials.refreshTokenHash, accessTokenJti: credentials.accessTokenJti, scopesJson: scopes,
-    expiresAt: credentials.refreshTokenExpiresAt,
+    expiresAt: credentials.refreshTokenExpiresAt, lineageId: await fixtureLineage(who, organization),
   });
   return { accessToken: credentials.accessToken, refreshToken: credentials.refreshToken };
 }
@@ -118,7 +130,7 @@ async function deviceLogin(who: Who, organization = organizationId) {
   await db.insert(schema.cliDeviceAuthorizations).values({
     deviceCodeHash: hashToken(`cli-device:${deviceCode}`), userCodeHash: hashToken(`cli-user:${randomUUID()}`),
     status: "approved", userId: who.id, organizationId: organization, membershipId: membership!.id,
-    scopesJson: [...DEFAULT_CLI_SCOPES], expiresAt: new Date(Date.now() + 600_000), approvedAt: new Date(),
+    lineageId: await fixtureLineage(who, organization), scopesJson: [...DEFAULT_CLI_SCOPES], expiresAt: new Date(Date.now() + 600_000), approvedAt: new Date(),
   });
   return deviceCode;
 }

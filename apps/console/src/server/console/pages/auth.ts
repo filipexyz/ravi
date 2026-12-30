@@ -856,10 +856,17 @@ async function activePagesSessionForSite({
  * without OIDC), or null when it is refused. `renew: "background"` never waits for the IdP: it reads the stored deadline
  * and, inside the refresh window, starts the renewal without awaiting it (a Salas room check must answer within its lease).
  */
+let lineageCutoffOverride: ((lineageId: string) => Promise<number | null>) | undefined;
+/** Tests without a database stand in for the lineage read of a credential that has one. */
+export function setPagesLineageCutoffForTests(override: ((lineageId: string) => Promise<number | null>) | undefined) {
+  lineageCutoffOverride = override;
+}
+
 async function pagesLineageCutoff(input: { lineageId?: string | null; personBound: boolean; renew?: "await" | "background" }):
   Promise<number | null> {
   const { getOidcConfig, oidcModeEnabled } = await import("@/lib/auth/oidc-config");
   if (!input.lineageId) return input.personBound && oidcModeEnabled() ? null : Number.POSITIVE_INFINITY;
+  if (lineageCutoffOverride) return lineageCutoffOverride(input.lineageId);
   const lineage = await import("@/lib/auth/oidc-lineage");
   try {
     if (input.renew !== "background") return (await lineage.confirmLoginLineage(input.lineageId, getOidcConfig())).getTime();
