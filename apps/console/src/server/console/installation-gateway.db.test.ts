@@ -139,6 +139,10 @@ describeDb("installation gateway relay queue", () => {
       // Read-only: a command that writes, or one the installation refuses, never waits in the queue.
       { method: "POST" as const, path: "/api/v1/sessions/send", body: "{}" },
       { method: "POST" as const, path: "/api/v1/context/credentials/list", body: "{}" },
+      // Reads that carry a bearer secret, write, or are not yet proved by the installation's effect test.
+      { method: "POST" as const, path: "/api/v1/whatsapp/group/invite", body: "{}" },
+      { method: "POST" as const, path: "/api/v1/inbox/read", body: "{}" },
+      { method: "POST" as const, path: "/api/v1/sessions/read", body: "{}" },
     ])
       await expect(
         queueGatewayCall({ organizationId: orgA, localInstallationId: installA, memberUserId: member, call }),
