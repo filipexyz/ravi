@@ -191,7 +191,7 @@ jobs:
       - name: Legacy cleanup inventory matches the tags
         if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
         run: |
-          git fetch --no-tags origin '+refs/tags/v3.*:refs/tags/v3.*'
+          git fetch --tags --force origin
           bun scripts/legacy-cleanup-inventory.ts --check
 
 

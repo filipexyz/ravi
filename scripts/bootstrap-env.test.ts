@@ -25,7 +25,7 @@ import cp from "node:child_process";
 const real = cp.spawnSync;
 cp.spawnSync = function (command, args, ...rest) {
   if (command === "/usr/bin/getent" && Array.isArray(args) && args[0] === "passwd" && args[1] === String(process.getuid()))
-    return { status: 0, stdout: "t:x:" + process.getuid() + ":" + process.getgid() + "::" + process.env.FAKE_ACCOUNT_HOME + ":/bin/sh\n", stderr: "", output: [], pid: 0, signal: null };
+    return { status: 0, stdout: "t:x:" + process.getuid() + ":" + process.getgid() + "::" + process.env.FAKE_ACCOUNT_HOME + ":/bin/sh\\n", stderr: "", output: [], pid: 0, signal: null };
   return real.call(this, command, args, ...rest);
 };
 `;
@@ -62,13 +62,19 @@ Bun.connect = function (...args) { log("bun " + JSON.stringify(args[0]?.port)); 
 const realFetch = globalThis.fetch;
 globalThis.fetch = function (...args) { log("fetch " + String(args[0])); return realFetch.apply(this, args); };
 import cp from "node:child_process";
+// node:child_process runs on Bun.spawn*: a process started through cp is logged once, not again by the Bun wrappers.
+let insideCp = 0;
 for (const name of ["spawn", "spawnSync", "execFile", "execFileSync", "exec", "execSync"]) {
   const real = cp[name];
-  cp[name] = function (...args) { log("spawn " + String(args[0])); return real.apply(this, args); };
+  cp[name] = function (...args) {
+    log("spawn " + String(args[0]));
+    insideCp++;
+    try { return real.apply(this, args); } finally { insideCp--; }
+  };
 }
 const bunSpawn = Bun.spawn, bunSpawnSync = Bun.spawnSync;
-Bun.spawn = function (...args) { log("spawn " + JSON.stringify(args[0])); return bunSpawn.apply(this, args); };
-Bun.spawnSync = function (...args) { log("spawn " + JSON.stringify(args[0])); return bunSpawnSync.apply(this, args); };
+Bun.spawn = function (...args) { if (!insideCp) log("spawn " + JSON.stringify(args[0])); return bunSpawn.apply(this, args); };
+Bun.spawnSync = function (...args) { if (!insideCp) log("spawn " + JSON.stringify(args[0])); return bunSpawnSync.apply(this, args); };
 `;
 
 function home() {
