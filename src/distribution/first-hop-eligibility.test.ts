@@ -109,6 +109,14 @@ describe("first-hop eligibility (narrow, decided 22/12)", () => {
     expect(firstHopRefusal(probe({ readVersion: () => "3.261205.16" }))).toContain('"ravi update"');
   });
 
+  test("3.261213.12 and 3.261213.13 are eligible; 3.261213.11 is refused with the exact text", () => {
+    expect(firstHopRefusal(probe({ readVersion: () => "3.261213.12" }))).toBeNull();
+    expect(firstHopRefusal(probe({ readVersion: () => "3.261213.13" }))).toBeNull();
+    expect(firstHopRefusal(probe({ readVersion: () => "3.261213.11" }))).toBe(
+      'ravi: esta instalação não pode migrar por aqui: a versão instalada (3.261213.11) não está entre as provadas (3.261213.12, 3.261213.13). Nada foi mudado. Próximo passo: atualize antes pelo "ravi update" da instalação atual para 3.261213.13, ou chame o suporte do Ravi antes de migrar.',
+    );
+  });
+
   test("B15: PM2 is read at most once, and never for a form refused before it or when PM2 is not alive", () => {
     const counted = (change: Partial<EligibilityProbe>) => {
       let spawns = 0;

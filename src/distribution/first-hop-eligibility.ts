@@ -13,7 +13,9 @@ import { join, resolve } from "node:path";
 import { safeRealpathSync } from "../fs/safe-realpath.js";
 
 /** Legacy versions whose cleanup rules were read (design/first-migration-legacy.md). */
-export const ELIGIBLE_LEGACY_VERSIONS = Object.freeze(["3.261213.13"]);
+// 3.261213.12 (added 30/12): same snapshot pruning and same schema as 3.261213.13 (design/first-migration-legacy.md,
+// cleanup table). The hop copies only its state; the 3.261213.12 package is never run or reused by the new release.
+export const ELIGIBLE_LEGACY_VERSIONS = Object.freeze(["3.261213.12", "3.261213.13"]);
 
 export type EligibilityProbe = {
   platform: string;
