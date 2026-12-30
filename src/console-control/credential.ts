@@ -31,6 +31,7 @@ import {
 import { tmpdir } from "node:os";
 import { createRuntimeContext, resolveRuntimeContextById, revokeRuntimeContext } from "../runtime/context-registry.js";
 import { getRaviStateDir } from "../utils/paths.js";
+import { buildAgentRuntimePermissionsDefaults } from "../permissions/agent-default-capabilities-provider.js";
 import { CONSOLE_CONTROL_KIND } from "./kind.js";
 import type { CloudCredentials } from "../cloud-auth/types.js";
 import { readCloudCredentials } from "../cloud-auth/storage.js";
@@ -200,7 +201,7 @@ function issueUnlocked(issuedBy: string, binding: ConsoleControlBinding, env: No
     // state directory, so nothing can ever run a turn of it with the floor every new agent gets.
     dbCreateAgent({ id: CONSOLE_CONTROL_AGENT_ID, cwd: join(tmpdir(), "ravi-console-control") });
     dbUpdateAgent(CONSOLE_CONTROL_AGENT_ID, {
-      defaults: { runtimePermissions: { profile: "explicit-only", capabilities: [] } },
+      defaults: buildAgentRuntimePermissionsDefaults(null, { profile: "explicit-only" }),
     });
   }
   const record = createRuntimeContext({

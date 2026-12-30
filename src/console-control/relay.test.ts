@@ -514,7 +514,7 @@ test("the technical agent has no tools, lives outside the state directory, and i
   const { getRaviStateDir } = await import("../utils/paths.js");
   issue();
   const agent = dbGetAgent("console-control")!;
-  expect(agent.defaults?.runtimePermissions).toEqual({ profile: "explicit-only", capabilities: [] });
+  expect(agent.defaults?.runtimePermissions).toEqual({ profile: "explicit-only" });
   expect(agent.cwd.startsWith(getRaviStateDir())).toBe(false);
   revokeConsoleControl();
   expect(dbGetAgent("console-control")).toBeNull();
