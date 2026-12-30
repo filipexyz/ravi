@@ -129,6 +129,7 @@ import type {
   BasesViewsShareReturn,
   BasesViewsShowReturn,
   BasesViewsUpdateReturn,
+  BridgeControlReturn,
   BridgeEnrollReturn,
   BridgeInitReturn,
   BridgeRevokeReturn,
@@ -2684,6 +2685,17 @@ export class RaviClient {
   };
 
   readonly bridge = {
+    /** Operator's switch for total Console control: `on` lets the enrolled Console run any gateway command with this operator's power, `off` stops it at the next request, `status` shows it. Terminal only */
+    control: async (state: string, options?: {
+      enrollment?: string;
+      execute?: boolean;
+    }): Promise<BridgeControlReturn> => {
+      return this.transport.call({
+        groupSegments: ["bridge"],
+        command: "control",
+        body: { state, ...(options ?? {}) },
+      });
+    },
     /** Pin the Console authority for a managed installation from a JSON file. From a turn it asks the installation owner, who approves on their channel; from the operator's terminal it applies */
     enroll: async (file: string, options?: {
       execute?: boolean;

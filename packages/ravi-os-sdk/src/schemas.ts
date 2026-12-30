@@ -30621,6 +30621,127 @@ export const BasesViewsUpdateReturnSchema = {
   "type": "object"
 } as const satisfies SdkJsonSchema;
 
+/** JSON Schema for the input body of `bridge.control`. */
+export const BridgeControlInputSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "enrollment": {
+      "description": "Enrollment to turn on (default: the only active one)",
+      "type": "string"
+    },
+    "execute": {
+      "description": "Turn it on (default shows the plan); `off` applies at once",
+      "type": "boolean"
+    },
+    "state": {
+      "description": "on | off | status",
+      "type": "string"
+    }
+  },
+  "required": [
+    "state"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `bridge.control`. */
+export const BridgeControlReturnSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "enabled": {
+      "type": "boolean"
+    },
+    "enabledAt": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "enabledBy": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "enrollmentId": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "epoch": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "recent": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "type": "number"
+          },
+          "command": {
+            "type": "string"
+          },
+          "result": {
+            "type": "string"
+          },
+          "subject": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "at",
+          "subject",
+          "command",
+          "result"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "success": {
+      "const": true,
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "success",
+    "enabled",
+    "enrollmentId",
+    "epoch",
+    "enabledBy",
+    "enabledAt",
+    "recent"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
 /** JSON Schema for the input body of `bridge.enroll`. */
 export const BridgeEnrollInputSchema = {
   "additionalProperties": false,

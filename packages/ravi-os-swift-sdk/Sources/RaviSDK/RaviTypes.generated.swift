@@ -7427,6 +7427,60 @@ public struct BasesViewsUpdateReturn: Codable, Sendable {
   }
 }
 
+public struct BridgeControlOptions: Codable, Sendable {
+  public var enrollment: String?
+  public var execute: Bool?
+
+  public init(enrollment: String? = nil, execute: Bool? = nil) {
+    self.enrollment = enrollment
+    self.execute = execute
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case enrollment = "enrollment"
+    case execute = "execute"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.enrollment {
+      body["enrollment"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct BridgeControlReturn: Codable, Sendable {
+  public var enabled: Bool
+  public var enabledAt: RaviJSON
+  public var enabledBy: RaviJSON
+  public var enrollmentId: RaviJSON
+  public var epoch: RaviJSON
+  public var recent: [RaviJSON]
+  public var success: Bool
+
+  public init(enabled: Bool, enabledAt: RaviJSON, enabledBy: RaviJSON, enrollmentId: RaviJSON, epoch: RaviJSON, recent: [RaviJSON], success: Bool) {
+    self.enabled = enabled
+    self.enabledAt = enabledAt
+    self.enabledBy = enabledBy
+    self.enrollmentId = enrollmentId
+    self.epoch = epoch
+    self.recent = recent
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case enabled = "enabled"
+    case enabledAt = "enabledAt"
+    case enabledBy = "enabledBy"
+    case enrollmentId = "enrollmentId"
+    case epoch = "epoch"
+    case recent = "recent"
+    case success = "success"
+  }
+}
+
 public struct BridgeEnrollOptions: Codable, Sendable {
   public var execute: Bool?
 

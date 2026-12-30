@@ -1447,6 +1447,13 @@ public struct BridgeNamespace: Sendable {
     self.transport = transport
   }
 
+  public func control(_ state: String, _ options: BridgeControlOptions = .init()) async throws -> BridgeControlReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["state"] = try RaviJSON.fromEncodable(state)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bridge"], command: "control", body: requestBody, as: BridgeControlReturn.self)
+  }
+
   public func enroll(_ file: String, _ options: BridgeEnrollOptions = .init()) async throws -> BridgeEnrollReturn {
     var requestBody: [String: RaviJSON] = [:]
     requestBody["file"] = try RaviJSON.fromEncodable(file)

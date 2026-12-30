@@ -9,7 +9,7 @@ import { consoleRuntimeProof } from "./console-auth.js";
 import { CONSOLE_MAX_BODY, CONSOLE_PROOF_PATH } from "./console-contract.js";
 import { createGatewayHandlerContext, type GatewayHandlerContext } from "./server.js";
 import { handleConsoleRequest } from "./console-handler.js";
-import { buildMetaPayload } from "./route-table.js";
+import { buildMetaPayload, type RegistryMetaPayload } from "./route-table.js";
 
 /** A fixed Unix HTTP socket behind restricted SSH. No command framing, shell or port forwarding. */
 export async function serveConsoleSocket(
@@ -20,11 +20,7 @@ export async function serveConsoleSocket(
 ) {
   const connections = new Map<Socket, string>();
   const registry = buildMetaPayload(gateway.table);
-  const catalog = {
-    ...registry,
-    commands: registry.commands.filter((cmd) => cmd.access?.consoleScope && cmd.scope !== "superadmin"),
-  };
-  catalog.commandCount = catalog.commands.length;
+  const catalogFor = (control: boolean) => consoleCatalog(registry, control);
   const server = createServer(
     { maxHeaderSize: 32_768, requestTimeout: 35_000, headersTimeout: 10_000 },
     async (incoming, outgoing) => {
@@ -36,7 +32,14 @@ export async function serveConsoleSocket(
         const connectionId = connections.get(incoming.socket);
         if (!connectionId) throw new Error();
         if (incoming.method === "GET" && target === CONSOLE_PROOF_PATH) {
-          const proof = await consoleRuntimeProof(identity, connectionId, requestDigest(catalog));
+          const control = operatorControlOn(service);
+          const catalog = catalogFor(control);
+          const proof = await consoleRuntimeProof(
+            identity,
+            connectionId,
+            requestDigest(catalog),
+            control ? "operator" : "off",
+          );
           // Registry is authoritative metadata from this same pinned runtime; no browser catalog is accepted.
           outgoing.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
           outgoing.end(JSON.stringify({ ...proof, registry: catalog, registryDigest: requestDigest(catalog) }));
@@ -100,6 +103,25 @@ export async function serveConsoleSocket(
       await new Promise<void>((resolve) => server.close(() => resolve()));
     },
   };
+}
+/**
+ * The catalog the Console may call: the reviewed commands, plus every other non-bridge command with access
+ * metadata while the operator's local switch is on. Chosen on each proof and signed with its mode.
+ */
+export function consoleCatalog(registry: RegistryMetaPayload, control: boolean): RegistryMetaPayload {
+  const commands = registry.commands.filter(
+    (cmd) =>
+      cmd.scope !== "superadmin" &&
+      Boolean(cmd.access) &&
+      Boolean(cmd.access?.consoleScope || (control && cmd.groupPath.split(".")[0] !== "bridge")),
+  );
+  return { ...registry, commands, commandCount: commands.length };
+}
+function operatorControlOn(service: BridgeService): boolean {
+  return service.store.db
+    .query<{ id: string }, []>("SELECT id FROM enrollments")
+    .all()
+    .some((row) => service.store.operatorControl(row.id) !== null);
 }
 async function readBody(request: IncomingMessage): Promise<string> {
   const chunks: Buffer[] = [];

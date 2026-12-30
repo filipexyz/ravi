@@ -5886,6 +5886,29 @@ export type BasesViewsUpdateReturn = {
   };
 };
 
+/** Input shape for `bridge.control`. */
+export type BridgeControlInput = {
+  enrollment?: string;
+  execute?: boolean;
+  state: string;
+};
+
+/** Return shape for `bridge.control`. */
+export type BridgeControlReturn = {
+  enabled: boolean;
+  enabledAt: number | null;
+  enabledBy: string | null;
+  enrollmentId: string | null;
+  epoch: number | null;
+  recent: Array<{
+    at: number;
+    command: string;
+    result: string;
+    subject: string | null;
+  }>;
+  success: true;
+};
+
 /** Input shape for `bridge.enroll`. */
 export type BridgeEnrollInput = {
   execute?: boolean;

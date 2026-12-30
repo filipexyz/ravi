@@ -56,6 +56,15 @@ export function consoleInvocationLive(value: ConsoleInvocation): boolean {
   );
 }
 
+/**
+ * The Console acts with the local operator's power: a live installation-wide invocation whose enrollment has the
+ * operator's local switch on (`ravi bridge control on`). Read on every check, so turning it off cuts the next one.
+ */
+export function consoleOperatorControl(value: ConsoleInvocation | undefined = currentConsoleInvocation()): boolean {
+  if (!value || value.grant.scope.kind !== "installation" || !consoleInvocationLive(value)) return false;
+  return value.service.store.operatorControl(value.grant.enrollmentId) !== null;
+}
+
 /** The signed decision is final; it never falls back to the local operator/provider chain. */
 export function authorizeConsoleCommand(
   value: ConsoleInvocation,

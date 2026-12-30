@@ -6105,6 +6105,52 @@ class BasesViewsUpdateReturn {
 
 BasesViewsUpdateReturn basesViewsUpdateReturnFromJson(Object? json) => BasesViewsUpdateReturn.fromJsonValue(json);
 
+class BridgeControlOptions {
+  const BridgeControlOptions({this.enrollment, this.execute});
+
+  final String? enrollment;
+  final bool? execute;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (enrollment != null) {
+      into["enrollment"] = RaviJson.from(enrollment);
+    }
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+  }
+}
+
+class BridgeControlReturn {
+  const BridgeControlReturn({required this.enabled, required this.enabledAt, required this.enabledBy, required this.enrollmentId, required this.epoch, required this.recent, required this.success});
+
+  final bool enabled;
+  final RaviJson enabledAt;
+  final RaviJson enabledBy;
+  final RaviJson enrollmentId;
+  final RaviJson epoch;
+  final List<RaviJson> recent;
+  final bool success;
+
+  factory BridgeControlReturn.fromJson(Map<String, Object?> json) {
+    return BridgeControlReturn(
+      enabled: raviJsonAsBool(json["enabled"]),
+      enabledAt: RaviJson.from(json["enabledAt"]),
+      enabledBy: RaviJson.from(json["enabledBy"]),
+      enrollmentId: RaviJson.from(json["enrollmentId"]),
+      epoch: RaviJson.from(json["epoch"]),
+      recent: raviJsonAsList(json["recent"], RaviJson.from),
+      success: raviJsonAsBool(json["success"]),
+    );
+  }
+
+  static BridgeControlReturn fromJsonValue(Object? json) {
+    return BridgeControlReturn.fromJson(raviJsonObject(json, "BridgeControlReturn"));
+  }
+}
+
+BridgeControlReturn bridgeControlReturnFromJson(Object? json) => BridgeControlReturn.fromJsonValue(json);
+
 class BridgeEnrollOptions {
   const BridgeEnrollOptions({this.execute});
 

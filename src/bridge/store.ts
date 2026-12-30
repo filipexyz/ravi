@@ -38,6 +38,12 @@ export interface TurnRow {
   authority: string;
   created_at: number;
 }
+export interface OperatorControl {
+  enrollmentId: string;
+  epoch: number;
+  enabledBy: string;
+  enabledAt: number;
+}
 export class BridgeStore {
   readonly db: Database;
   constructor(path: string) {
@@ -78,7 +84,9 @@ export class BridgeStore {
         capability TEXT NOT NULL, description TEXT NOT NULL, action_digest TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1,
         expires_at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'pending');
       CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY AUTOINCREMENT, created_at INTEGER NOT NULL, enrollment_id TEXT,
-        subject TEXT, request_id TEXT, operation TEXT NOT NULL, target TEXT, result TEXT NOT NULL);`);
+        subject TEXT, request_id TEXT, operation TEXT NOT NULL, target TEXT, result TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS operator_control(enrollment_id TEXT PRIMARY KEY, epoch INTEGER NOT NULL,
+        enabled_by TEXT NOT NULL, enabled_at INTEGER NOT NULL);`);
   }
   atomic<T>(run: () => T): T {
     return this.db.transaction(run).immediate();
@@ -91,6 +99,33 @@ export class BridgeStore {
     this.db
       .query("INSERT INTO enrollments VALUES (?,?) ON CONFLICT(id) DO UPDATE SET document=excluded.document")
       .run(value.id, JSON.stringify(value));
+  }
+  /**
+   * The operator's local switch that lets the Console run any gateway command with the operator's power. It holds
+   * only for the enrollment and epoch it was turned on for: a new epoch or a revoked enrollment turns it off.
+   */
+  operatorControl(enrollmentId: string): OperatorControl | null {
+    const enrollment = this.enrollment(enrollmentId);
+    if (!enrollment?.active) return null;
+    const row = this.db
+      .query<{ epoch: number; enabled_by: string; enabled_at: number }, [string]>(
+        "SELECT epoch,enabled_by,enabled_at FROM operator_control WHERE enrollment_id=?",
+      )
+      .get(enrollmentId);
+    if (!row || row.epoch !== enrollment.epoch) return null;
+    return { enrollmentId, epoch: row.epoch, enabledBy: row.enabled_by, enabledAt: row.enabled_at };
+  }
+  /** One authorization per installation: turning it on for one enrollment drops any other. */
+  setOperatorControl(enrollmentId: string, epoch: number, enabledBy: string): void {
+    this.db.query("DELETE FROM operator_control WHERE enrollment_id<>?").run(enrollmentId);
+    this.db
+      .query(
+        "INSERT INTO operator_control VALUES (?,?,?,?) ON CONFLICT(enrollment_id) DO UPDATE SET epoch=excluded.epoch,enabled_by=excluded.enabled_by,enabled_at=excluded.enabled_at",
+      )
+      .run(enrollmentId, epoch, enabledBy, Date.now());
+  }
+  clearOperatorControl(): number {
+    return this.db.query("DELETE FROM operator_control").run().changes;
   }
   conversation(id: string): ConversationRow | null {
     return this.db.query<ConversationRow, [string]>("SELECT * FROM conversations WHERE id=?").get(id);

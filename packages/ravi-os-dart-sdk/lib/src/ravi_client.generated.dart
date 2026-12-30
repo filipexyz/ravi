@@ -1763,6 +1763,18 @@ class BridgeNamespace {
 
   final RaviTransport _transport;
 
+  Future<BridgeControlReturn> control(String state, [BridgeControlOptions options = const BridgeControlOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["state"] = RaviJson.from(state);
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["bridge"],
+      command: "control",
+      body: requestBody,
+      decode: bridgeControlReturnFromJson,
+    );
+  }
+
   Future<BridgeEnrollReturn> enroll(String file, [BridgeEnrollOptions options = const BridgeEnrollOptions()]) async {
     final requestBody = <String, RaviJson>{};
     requestBody["file"] = RaviJson.from(file);

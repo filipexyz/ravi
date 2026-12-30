@@ -2,7 +2,12 @@ import { BridgeError } from "../../bridge/protocol.js";
 import type { BridgeService } from "../../bridge/service.js";
 import { requestDigest } from "../../bridge/auth.js";
 import { verifyConsoleRequest } from "./console-auth.js";
-import { withConsoleInvocation, consoleSessionTarget, type ConsoleInvocation } from "./console-context.js";
+import {
+  withConsoleInvocation,
+  consoleSessionTarget,
+  consoleOperatorControl,
+  type ConsoleInvocation,
+} from "./console-context.js";
 import { CONSOLE_MAX_BODY, CONSOLE_STREAM_PATH } from "./console-contract.js";
 import { handleGatewayRequest, type GatewayHandlerContext } from "./server.js";
 import { json } from "./errors.js";
@@ -28,16 +33,24 @@ export async function handleConsoleRequest(
       cmd.cliOnly ||
       cmd.scope === "superadmin" ||
       cmd.fullName !== grant.command ||
-      !cmd.access?.consoleScope ||
+      !cmd.access ||
       cmd.access.kind !== grant.access.kind ||
       cmd.access.resource !== grant.access.resource ||
       cmd.access.action !== grant.access.action
     )
       throw new BridgeError("NOT_FOUND_OR_DENIED");
+    // A reviewed command keeps its own scope. Any other command runs only under the operator's local
+    // switch, installation-wide, and never the bridge's own commands: the Console cannot keep or widen
+    // its power (the bridge group is superadmin, refused above, and the switch is terminal-only).
+    const operatorControl = !cmd.access.consoleScope;
+    if (operatorControl) {
+      if (cmd.groupSegments[0] === "bridge" || !consoleOperatorControl(invocation))
+        throw new BridgeError("NOT_FOUND_OR_DENIED");
+    }
     // Project membership is not authority for installation-wide commands. Private sessions
     // resolve their durable owner/project binding in the storage adapter, never by name.
-    if (cmd.access.consoleScope !== grant.scope.kind) throw new BridgeError("RESOURCE_SCOPE_REQUIRED");
-    if (cmd.groupPath !== "sessions.conversations") {
+    else if (cmd.access.consoleScope !== grant.scope.kind) throw new BridgeError("RESOURCE_SCOPE_REQUIRED");
+    if (!operatorControl && cmd.groupPath !== "sessions.conversations") {
       if (grant.scope.kind === "session") {
         const body = JSON.parse(raw);
         const ref = body[cmd.access.resourceId ?? ""];
@@ -58,8 +71,10 @@ export async function handleConsoleRequest(
       signal: request.signal,
     });
     // Audit admission and generic receipts commit together, before any handler effect.
-    const admitAudit = () =>
-      service.store.db
+    const admitAudit = () => {
+      // The switch is read again where the call is admitted: `off` cuts every call not yet admitted.
+      if (operatorControl && !consoleOperatorControl(invocation)) throw new BridgeError("ACCESS_REVOKED");
+      return service.store.db
         .query(
           "INSERT INTO audit(created_at,enrollment_id,subject,request_id,operation,target,result) VALUES (?,?,?,?,?,?,?)",
         )
@@ -74,8 +89,10 @@ export async function handleConsoleRequest(
             state: "admitted",
             origin: grant.origin.kind,
             policyRevision: grant.policyRevision,
+            ...(operatorControl ? { control: "operator", epoch: grant.epoch } : {}),
           }),
         ).lastInsertRowid;
+    };
     const execute = (auditId: number | bigint) =>
       withConsoleInvocation(invocation, async () => {
         dispatched = true;
@@ -87,6 +104,7 @@ export async function handleConsoleRequest(
             status: response.status,
             origin: grant.origin.kind,
             policyRevision: grant.policyRevision,
+            ...(operatorControl ? { control: "operator", epoch: grant.epoch } : {}),
           }),
           auditId,
         );

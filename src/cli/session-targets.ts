@@ -1,12 +1,19 @@
 import * as sessions from "../router/sessions.js";
 import type { SessionEntry } from "../router/types.js";
 import { isBridgeSession, isBridgeSessionRef } from "../bridge/isolation.js";
-import { consoleSessionTarget, currentConsoleInvocation } from "../sdk/gateway/console-context.js";
+import {
+  consoleOperatorControl,
+  consoleSessionTarget,
+  currentConsoleInvocation,
+} from "../sdk/gateway/console-context.js";
+
+/** A Console invocation limited to its own delegated session (every one except the operator's local switch). */
+const delegatedConsole = () => Boolean(currentConsoleInvocation()) && !consoleOperatorControl();
 
 // Generic CLI/SDK session tools are not an alternate authority for private
 // humans. Even local administrator capabilities cannot substitute a delegation.
 function visible(session: SessionEntry | null): SessionEntry | null {
-  if (currentConsoleInvocation()) return session && consoleSessionTarget(session.sessionKey) ? session : null;
+  if (delegatedConsole()) return session && consoleSessionTarget(session.sessionKey) ? session : null;
   return session && !isBridgeSession(session) ? session : null;
 }
 
@@ -24,12 +31,12 @@ export function isBridgeSessionTarget(ref: string): boolean {
  * its own delegated session.
  */
 export function isListableSessionRef(ref: string): boolean {
-  if (currentConsoleInvocation()) return Boolean(consoleSessionTarget(ref));
+  if (delegatedConsole()) return Boolean(consoleSessionTarget(ref));
   return !isBridgeSessionTarget(ref);
 }
 
 export function resolveSession(ref: string): SessionEntry | null {
-  if (currentConsoleInvocation()) {
+  if (delegatedConsole()) {
     const key = consoleSessionTarget(ref);
     return key ? sessions.getSession(key) : null;
   }

@@ -1,5 +1,9 @@
 import { isBridgeSession, isBridgeSessionRef } from "../bridge/isolation.js";
-import { consoleSessionTarget, currentConsoleInvocation } from "../sdk/gateway/console-context.js";
+import {
+  consoleOperatorControl,
+  consoleSessionTarget,
+  currentConsoleInvocation,
+} from "../sdk/gateway/console-context.js";
 /**
  * Scope Isolation Module
  *
@@ -346,7 +350,8 @@ export function isLocalOperatorScope(ctx: Pick<ScopeContext, "agentId" | "contex
  * - Agent is superadmin (has admin relation)
  */
 export function isScopeEnforced(ctx: ScopeContext): boolean {
-  if (currentConsoleInvocation()) return true;
+  // Under the operator's local switch the Console is checked as the local operator; otherwise it is always scoped.
+  if (currentConsoleInvocation() && !consoleOperatorControl()) return true;
   if (isLocalOperatorScope(ctx)) return !localOperatorCan("admin", "system", "*");
   return !scopeCan(ctx, "admin", "system", "*");
 }
@@ -397,7 +402,7 @@ export function scopeHasCapability(
  * 3. Agent has 'access' relation on session:<target> (including wildcards)
  */
 export function canAccessSession(ctx: ScopeContext, targetNameOrKey: string): boolean {
-  if (currentConsoleInvocation()) return Boolean(consoleSessionTarget(targetNameOrKey));
+  if (currentConsoleInvocation() && !consoleOperatorControl()) return Boolean(consoleSessionTarget(targetNameOrKey));
   if (isBridgeSessionRef(targetNameOrKey)) return false;
   if (isLocalOperatorScope(ctx)) return localOperatorCan("access", "session", targetNameOrKey);
 
@@ -430,7 +435,7 @@ export function filterAccessibleSessions(ctx: ScopeContext, sessions: SessionEnt
  * 3. Agent has 'modify' relation on session:<target>
  */
 export function canModifySession(ctx: ScopeContext, targetNameOrKey: string): boolean {
-  if (currentConsoleInvocation()) return Boolean(consoleSessionTarget(targetNameOrKey));
+  if (currentConsoleInvocation() && !consoleOperatorControl()) return Boolean(consoleSessionTarget(targetNameOrKey));
   if (isBridgeSessionRef(targetNameOrKey)) return false;
   if (isLocalOperatorScope(ctx)) return localOperatorCan("modify", "session", targetNameOrKey);
 

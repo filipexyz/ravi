@@ -9,19 +9,25 @@ import { SessionCommands } from "../../cli/commands/sessions.js";
 import { getOrCreateSession, getSession } from "../../router/sessions.js";
 import { resolveSession as genericResolve } from "../../cli/session-targets.js";
 import { SessionConversationCommands } from "../../cli/commands/session-conversations.js";
+import { BridgeCommands } from "../../cli/commands/bridge.js";
 import { buildRegistry } from "../../cli/registry-snapshot.js";
 import { BridgeStore, type Enrollment } from "../../bridge/store.js";
 import { BridgeService } from "../../bridge/service.js";
 import { runtimeIdentity } from "../../bridge/auth.js";
 import { createGatewayHandlerContext, handleGatewayRequest } from "./server.js";
 import { handleConsoleRequest } from "./console-handler.js";
+import { consoleCatalog } from "./console-socket.js";
+import { buildMetaPayload } from "./route-table.js";
+import { withConsoleInvocation, type ConsoleInvocation } from "./console-context.js";
+import { canAccessSession, canModifySession, isScopeEnforced } from "../../permissions/scope.js";
+import { callerIsAgentOrRemote } from "../../permissions/break-glass.js";
 import { consoleRequestDigest } from "./console-auth.js";
 import { CONSOLE_PROTOCOL, CONSOLE_STREAM_PATH } from "./console-contract.js";
 
 let dir: string, service: BridgeService, store: BridgeStore, enrollment: Enrollment;
 let signer: ReturnType<typeof runtimeIdentity>, owner: string, project: string, connection: string, starts: string[];
 const gateway = createGatewayHandlerContext({
-  registry: buildRegistry([SessionConversationCommands, SessionCommands]),
+  registry: buildRegistry([SessionConversationCommands, SessionCommands, BridgeCommands]),
 });
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "console-gateway-test-"));
@@ -388,4 +394,160 @@ test("delegations cannot extend their lifetime or inject local context metadata"
     expect((await call("create", input({ agentId: "main", ...fields }))).status).not.toBe(200);
   }
   expect(store.db.query("SELECT count(*) n FROM conversations").get()).toEqual({ n: 0 });
+});
+
+const installation = { scope: { kind: "installation" } };
+const controlAudits = () =>
+  store.db.query<{ n: number }, []>(`SELECT count(*) n FROM audit WHERE result LIKE '%"control":"operator"%'`).get()!.n;
+
+test("operator control: an unreviewed command is refused until the operator turns the local switch on", async () => {
+  const off = await call("sessions.list", input(), installation);
+  expect(off.status).toBe(403);
+  expect(await off.json()).toMatchObject({ error: { code: "NOT_FOUND_OR_DENIED" } });
+  expect(controlAudits()).toBe(0);
+
+  store.setOperatorControl(enrollment.id, enrollment.epoch, "test-operator");
+  const on = await call("sessions.list", input(), installation);
+  expect({ status: on.status, body: await on.clone().text() }).toMatchObject({ status: 200 });
+  expect(controlAudits()).toBe(1);
+  const row = store.db.query<{ subject: string; operation: string }, []>("SELECT subject,operation FROM audit").get()!;
+  expect(row).toEqual({ subject: owner, operation: "sessions.list" });
+});
+
+test("operator control holds only installation-wide, never for project or session delegations", async () => {
+  store.setOperatorControl(enrollment.id, enrollment.epoch, "test-operator");
+  const id = await create();
+  for (const scope of [{ kind: "project" }, { kind: "session", conversationId: id }]) {
+    const response = await call("sessions.list", input(), { scope });
+    expect(response.status).toBe(403);
+  }
+  expect(controlAudits()).toBe(0);
+});
+
+test("operator control mutates with the operator's power and keeps private bridge sessions out", async () => {
+  store.setOperatorControl(enrollment.id, enrollment.epoch, "test-operator");
+  const id = await create(),
+    c = store.conversation(id)!;
+  getOrCreateSession(c.session_key, "main", dir, { name: c.session_name });
+  const plainKey = `agent:main:operator-control-${randomUUID()}`;
+  getOrCreateSession(plainKey, "main", dir, { name: `plain-${randomUUID().slice(0, 8)}` });
+  const renamed = `renamed-${randomUUID().slice(0, 8)}`;
+  const response = await call("sessions.rename", input({ nameOrKey: plainKey, newName: renamed }), installation);
+  expect({ status: response.status, body: await response.clone().text() }).toMatchObject({ status: 200 });
+  expect(getSession(plainKey)!.name).toBe(renamed);
+  // The operator does not reach another person's private conversation; neither does the Console under control.
+  const foreign = await call("sessions.rename", input({ nameOrKey: c.session_key, newName: "taken" }), installation);
+  expect(foreign.status).not.toBe(200);
+  expect(getSession(c.session_key)!.name).toBe(c.session_name);
+});
+
+test("turning the switch off, a new epoch or a revoke cuts operator control at the next request", async () => {
+  store.setOperatorControl(enrollment.id, enrollment.epoch, "test-operator");
+  expect((await call("sessions.list", input(), installation)).status).toBe(200);
+  store.clearOperatorControl();
+  expect((await call("sessions.list", input(), installation)).status).toBe(403);
+
+  store.setOperatorControl(enrollment.id, enrollment.epoch, "test-operator");
+  enrollment = { ...enrollment, epoch: 2 };
+  store.putEnrollment(enrollment);
+  expect(store.operatorControl(enrollment.id)).toBeNull();
+  expect((await call("sessions.list", input(), { ...installation, epoch: 2 })).status).toBe(403);
+
+  store.setOperatorControl(enrollment.id, enrollment.epoch, "test-operator");
+  store.putEnrollment({ ...enrollment, active: false });
+  expect(store.operatorControl(enrollment.id)).toBeNull();
+});
+
+test("operator control never reaches the bridge's own commands, so the Console cannot keep or widen it", async () => {
+  store.setOperatorControl(enrollment.id, enrollment.epoch, "test-operator");
+  for (const state of ["off", "status"]) {
+    const response = await call("bridge.control", input({ state }), installation);
+    expect(response.status).toBe(403);
+  }
+  expect(store.operatorControl(enrollment.id)).not.toBeNull();
+});
+
+test("under the switch the Console is checked as the operator for scope and sessions, never for break-glass", () => {
+  const digest = "b".repeat(64);
+  store.db.query("INSERT INTO delegation_heads VALUES (?,?,?,?,?)").run(enrollment.id, owner, project, 1, digest);
+  const invocation = (scope: Record<string, unknown>) =>
+    ({
+      grant: {
+        enrollmentId: enrollment.id,
+        epoch: enrollment.epoch,
+        sub: owner,
+        projectId: project,
+        policyRevision: 1,
+        policyDigest: digest,
+        exp: Math.floor(Date.now() / 1000) + 30,
+        scope,
+      },
+      enrollment,
+      service,
+    }) as unknown as ConsoleInvocation;
+  const probe = (scope: Record<string, unknown>) =>
+    withConsoleInvocation(invocation(scope), () => ({
+      enforced: isScopeEnforced({}),
+      access: canAccessSession({}, "any-session"),
+      modify: canModifySession({}, "any-session"),
+      remote: callerIsAgentOrRemote(),
+    }));
+  const restricted = { enforced: true, access: false, modify: false, remote: true };
+  expect(probe({ kind: "installation" })).toEqual(restricted);
+  store.setOperatorControl(enrollment.id, enrollment.epoch, "test-operator");
+  // Break-glass and owner codes stay remote even under the switch: `off` could not take back what they grant.
+  expect(probe({ kind: "installation" })).toEqual({ enforced: false, access: true, modify: true, remote: true });
+  expect(probe({ kind: "project" })).toEqual(restricted);
+  store.clearOperatorControl();
+  expect(probe({ kind: "installation" })).toEqual(restricted);
+});
+
+test("one operator authorization per installation: turning it on for one enrollment drops the other", () => {
+  const other = { ...enrollment, id: randomUUID() };
+  store.putEnrollment(other);
+  store.setOperatorControl(enrollment.id, enrollment.epoch, "test-operator");
+  store.setOperatorControl(other.id, other.epoch, "test-operator");
+  expect(store.operatorControl(enrollment.id)).toBeNull();
+  expect(store.operatorControl(other.id)).not.toBeNull();
+});
+
+test("a stored answer is not replayed once the switch is off", async () => {
+  store.setOperatorControl(enrollment.id, enrollment.epoch, "test-operator");
+  const plainKey = `agent:main:operator-control-${randomUUID()}`;
+  getOrCreateSession(plainKey, "main", dir, { name: `plain-${randomUUID().slice(0, 8)}` });
+  const body = input({ nameOrKey: plainKey, newName: `renamed-${randomUUID().slice(0, 8)}` });
+  expect((await call("sessions.rename", body, installation)).status).toBe(200);
+  store.clearOperatorControl();
+  const again = await call("sessions.rename", body, installation);
+  expect(again.status).toBe(403);
+  const audit = store.db
+    .query<{ result: string }, []>(`SELECT result FROM audit WHERE result LIKE '%"control":"operator"%'`)
+    .all();
+  expect(audit.map((row) => JSON.parse(row.result))).toEqual([
+    expect.objectContaining({ status: 200, control: "operator", epoch: enrollment.epoch }),
+  ]);
+});
+
+test("the signed catalog lists unreviewed commands only while the switch is on, never the bridge's", () => {
+  const registry = buildMetaPayload(gateway.table);
+  const names = (control: boolean) => consoleCatalog(registry, control).commands.map((cmd) => cmd.fullName);
+  expect(names(false)).not.toContain("sessions.list");
+  expect(names(true)).toContain("sessions.list");
+  expect(names(true).some((name) => name.startsWith("bridge."))).toBe(false);
+  expect(names(false).every((name) => names(true).includes(name))).toBe(true);
+});
+
+test("the switch is read again where the call is admitted: off between the check and admission cuts it", async () => {
+  store.setOperatorControl(enrollment.id, enrollment.epoch, "test-operator");
+  const real = store.operatorControl.bind(store);
+  let calls = 0;
+  store.operatorControl = (id: string) => {
+    const value = real(id);
+    if (++calls === 1) store.clearOperatorControl();
+    return value;
+  };
+  const response = await call("sessions.list", input(), installation);
+  expect(response.status).toBe(403);
+  expect(await response.json()).toMatchObject({ error: { code: "ACCESS_REVOKED" }, effectState: "none" });
+  expect(controlAudits()).toBe(0);
 });

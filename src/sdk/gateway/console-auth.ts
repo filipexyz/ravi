@@ -22,15 +22,17 @@ export async function consoleRuntimeProof(
   identity: ReturnType<typeof runtimeIdentity>,
   connectionId: string,
   registryDigest: string,
+  control: "operator" | "off" = "off",
 ) {
-  const proof = await new SignJWT({ protocol: CONSOLE_PROTOCOL, connectionId, registryDigest })
+  // `control` tells the Console, signed by this runtime, whether the operator's local switch is on.
+  const proof = await new SignJWT({ protocol: CONSOLE_PROTOCOL, connectionId, registryDigest, control })
     .setProtectedHeader({ alg: "EdDSA", typ: "JWT" })
     .setIssuer(identity.runtimeId)
     .setAudience(CONSOLE_PROTOCOL)
     .setIssuedAt()
     .setExpirationTime("30s")
     .sign(await importPKCS8(identity.privateKey, "EdDSA"));
-  return { protocol: CONSOLE_PROTOCOL, runtimeId: identity.runtimeId, connectionId, proof };
+  return { protocol: CONSOLE_PROTOCOL, runtimeId: identity.runtimeId, connectionId, control, proof };
 }
 export async function verifyConsoleRequest(
   service: BridgeService,
