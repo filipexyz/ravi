@@ -96,12 +96,13 @@ installer or to the standalone Console can be proven before it is reviewed. It r
 one round at a time.
 
 ```sh
-# From a clean checkout of origin/dev, with terraform, aws, gh, ssh, perl and python3 on the PATH.
-apps/console/deploy/aws/standalone/proof/aws-proof run \
+# From apps/console in a clean checkout of origin/dev, with terraform, aws, gh, ssh, scp, ssh-keygen, git, perl,
+# python3 and shasum on the PATH.
+deploy/aws/standalone/proof/aws-proof run \
   --console sha:<the full 40-character commit> --ravi release:<exact version, for example 3.261229.1> \
   [--pr filipexyz/ravi#<n>] [--max-minutes 60]
-apps/console/deploy/aws/standalone/proof/aws-proof status    # free, or busy <round>
-apps/console/deploy/aws/standalone/proof/aws-proof sweep     # destroy, from their own state, rounds that did not finish
+deploy/aws/standalone/proof/aws-proof status    # free, or busy <round>
+deploy/aws/standalone/proof/aws-proof sweep     # destroy, from their own state, rounds that did not finish
 ```
 
 Both `--console` and `--ravi` are required: there is no default commit and no default release, and a channel name
@@ -150,7 +151,7 @@ anything, or by `sweep`; if that cannot be proven, the next round creates nothin
 | 0 | every check passed, the machine is gone |
 | 1 | a check failed, the round is incomplete, a step ended badly, the machine installed something other than what was asked, or the pull request moved; the machine is gone |
 | 2 | the round did not start and nothing was created in AWS |
-| 3 | the cleanup is not proven: run `aws-proof sweep`, then the commands under "If a round is left behind" |
+| 3 | the cleanup is not proven, of this round or of an earlier one that had to be destroyed first (then this round created nothing): run `aws-proof sweep`, then the commands under "If a round is left behind" |
 
 Everything goes to `~/ravi-standalone-proof/runs/<round>/` (mode 0700). stdout has only `<check> <result> <code>`
 lines and `result <round>`. The logs there are private: they hold the machine's address and the account.
@@ -183,6 +184,10 @@ Limits that stay:
 - **One IAM user for every round and for the manual proof.** The `ravi-standalone` user and its policy do not tell one
   round from another or from a machine made by hand; only the round's state and tag do, on this computer. A role per
   round, conditioned on its tag, is a follow-up.
+- **The first destroy can be refused on `ec2:DisassociateAddress`.** The policy fences changes by the `Project` tag,
+  and that call names no resource the condition could match. When that refusal is the only error, the round runs the
+  destroy once more (the association goes with the terminated instance) and still requires an empty state and nothing
+  left in the account; any other error fails the cleanup. The policy is not widened for it.
 - **The first SSH contact trusts the host key it sees** (a `known_hosts` of the round's own, for an address the round
   has just created).
 - **If this computer is lost,** nothing destroys the machine: see below.

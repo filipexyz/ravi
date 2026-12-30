@@ -57,10 +57,15 @@ FEATURE="$(git -C "$SEED" rev-parse HEAD)"
 # A commit that also changes the module the executor runs from origin/dev.
 g checkout -q -b exec-change && printf '# change\n' >>"$P/README.md" && g add -A && g commit -qm exec
 EXEC_CHANGE="$(git -C "$SEED" rev-parse HEAD)"
+# A commit whose installer directory is a symbolic link to a directory of this computer.
+mkdir -p "$T/victim/e2e" && echo keep >"$T/victim/e2e/keep"
+g checkout -q -b symlink dev && rm -rf "$SEED/apps/console/deploy/standalone" && ln -s "$T/victim" "$SEED/apps/console/deploy/standalone" \
+  && g add -A && g commit -qm symlink
+SYMLINK="$(git -C "$SEED" rev-parse HEAD)"
 # A commit on no branch of origin.
 g checkout -q --detach dev && printf 'local\n' >"$SEED/apps/console/LOCAL" && g add -A && g commit -qm local
 LOCAL_ONLY="$(git -C "$SEED" rev-parse HEAD)"
-git -C "$SEED" push -q "$ORIGIN" main dev feature exec-change
+git -C "$SEED" push -q "$ORIGIN" main dev feature exec-change symlink
 git clone -q "$ORIGIN" "$WORK"
 git -C "$WORK" remote set-url origin https://github.com/filipexyz/ravi.git
 git -C "$WORK" config "url.$ORIGIN.insteadOf" https://github.com/filipexyz/ravi.git
@@ -138,6 +143,11 @@ PY
     exit 0 ;;
   output) printf '%s' "$FAKE_HOST" ;;
   destroy)
+    n=$(( $(cat "$FAKE/destroy_calls" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$FAKE/destroy_calls"
+    refused='Error: disassociating EC2 EIP (eipassoc-1): operation error EC2: DisassociateAddress, https response error StatusCode: 403, api error UnauthorizedOperation: You are not authorized to perform this operation.'
+    if [ "$n" = 1 ] && [ -f "$FAKE/destroy_disassociate_once" ]; then echo "$refused"; exit 1; fi
+    if [ "$n" = 1 ] && [ -f "$FAKE/destroy_other_error" ]; then echo "$refused"; echo 'Error: deleting EC2 Instance (i-1): api error InvalidParameterValue'; exit 1; fi
+    [ -f "$FAKE/destroy_keeps_state" ] && exit 0
     [ -f "$FAKE/destroy_fail" ] && exit 1
     echo '{"version": 4, "resources": []}' >"$dir/terraform.tfstate"
     exit 0 ;;
@@ -416,6 +426,12 @@ echo '[{"state":"approved","environments":[{"name":"preview"}]}]' >"$FAKE/approv
 new_case "tool hashes only outside Prepare"; touch "$FAKE/hash_elsewhere"; ok_run; expect_rc 2; expect_not_called "terraform plan"
 new_case "the release log cannot be read"; touch "$FAKE/log_fail"; ok_run; expect_rc 2; expect_not_called "terraform plan"
 
+new_case "a commit whose installer directory is a link outside the round"
+printf '%s\n' "$SYMLINK" >"$FAKE/pr_head"
+run run --console "sha:$SYMLINK" --ravi release:3.261229.1 --pr filipexyz/ravi#7
+expect_rc 2; expect_not_called terraform
+[ -f "$T/victim/e2e/keep" ] || fail "a file outside the round was removed"
+
 new_case "plan replaces something"; echo delete >"$FAKE/plan_action"; ok_run
 expect_rc 2; expect_not_called "terraform apply"; expect_not_called "terraform destroy"
 [ ! -f "$(round)/private/APPLY_STARTED" ] || fail "apply marked as started"
@@ -514,6 +530,13 @@ expect_rc 1; expect_not_called "vm-steps.sh curls"; expect_called "terraform des
 expect_receipt '"code":"deadline"'
 
 new_case "destroy fails"; touch "$FAKE/destroy_fail"; ok_run; expect_rc 3; expect_field 'd["status"]' cleanup_unproven
+new_case "the first destroy is refused only on DisassociateAddress"
+touch "$FAKE/destroy_disassociate_once"; ok_run; expect_rc 0
+[ "$(grep -c 'terraform destroy' "$FAKE/calls")" = 2 ] || fail "expected exactly two destroys"
+new_case "the first destroy fails on more than DisassociateAddress"
+touch "$FAKE/destroy_other_error"; ok_run; expect_rc 3
+[ "$(grep -c 'terraform destroy' "$FAKE/calls")" = 1 ] || fail "a destroy was repeated after another error"
+new_case "a destroy that says it worked but leaves the state"; touch "$FAKE/destroy_keeps_state"; ok_run; expect_rc 3
 new_case "something is left after destroy"; echo 1 >"$FAKE/leftover"; ok_run; expect_rc 3
 new_case "something shows up on the second read"; echo 1 >"$FAKE/leftover_later"; ok_run; expect_rc 3
 new_case "the account cannot be read after destroy"; touch "$FAKE/aws_down"; ok_run; expect_rc 3
@@ -546,15 +569,15 @@ if ! { [ -n "$first_destroy" ] && [ -n "$first_plan" ] && [ "$first_destroy" -lt
 
 new_case "an unfinished round that cannot be destroyed blocks the next one"
 pending_round rr-000000000000-1 rr-000000000000-1; touch "$FAKE/destroy_fail"
-ok_run; expect_rc 2; expect_not_called "terraform plan"
+ok_run; expect_rc 3; expect_not_called "terraform plan"
 
 new_case "a state that is not the round's is never destroyed"
 pending_round rr-000000000000-1 rr-someone-else
-ok_run; expect_rc 2; expect_not_called "terraform destroy"
+ok_run; expect_rc 3; expect_not_called "terraform destroy"
 
 new_case "a round of another account is never destroyed from here"
 pending_round rr-000000000000-1 rr-000000000000-1 111111111111
-ok_run; expect_rc 2; expect_not_called "terraform destroy"
+ok_run; expect_rc 3; expect_not_called "terraform destroy"
 
 new_case "sweep destroys an unfinished round"
 pending_round rr-000000000000-1 rr-000000000000-1

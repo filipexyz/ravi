@@ -70,8 +70,8 @@ remaining() { echo $((DEADLINE - $(now))); }
 cleanup_left() { echo $((CLEAN_DEADLINE - $(now))); }
 cap() { if [ "$1" -lt "$2" ]; then echo "$1"; else echo "$2"; fi; }
 
-# Run a command with a time limit, in a process group of its own: at the limit (or when this script gets SIGTERM)
-# the group gets SIGTERM, then SIGKILL. stdout and stderr are appended to the files given.
+# Run a command with a time limit, in a process group of its own: at the limit, or when this script gets SIGTERM,
+# SIGINT or SIGHUP, the group gets SIGTERM, then SIGKILL, and is reaped before this returns. stdout and stderr are appended to the files given.
 bounded() { # seconds out err command...
   local secs="$1" out="$2" err="$3"; shift 3
   [ "$secs" -gt 0 ] || return 124 # guard:time-limit
@@ -82,6 +82,8 @@ bounded() { # seconds out err command...
     my $stop = sub { kill "TERM", -$pid; sleep 5; kill "KILL", -$pid; waitpid($pid, 0); exit $_[0] };
     $SIG{ALRM} = sub { $stop->(124) };
     $SIG{TERM} = sub { $stop->(143) };
+    $SIG{INT} = sub { $stop->(130) };
+    $SIG{HUP} = sub { $stop->(129) };
     alarm $secs;
     waitpid($pid, 0); my $s = $?; alarm 0;
     exit($s & 127 ? 128 + ($s & 127) : $s >> 8);
@@ -246,7 +248,7 @@ verify_release() {
     receipt release release.anchor fail differs_from_main; return 1 # guard:anchor
   fi
   for tool in ravi-bootstrap.js ravi-stage-from-dir.js; do
-    if bounded 120 "$log" "$log" gh attestation verify "$dir/$tool" --repo "$GITHUB_REPO" \
+    if bounded "$(cap "$(remaining)" 120)" "$log" "$log" gh attestation verify "$dir/$tool" --repo "$GITHUB_REPO" \
       --signer-workflow "$GITHUB_REPO/.github/workflows/release-signed.yml" --source-ref refs/heads/main --deny-self-hosted-runners; then
       receipt release "attestation.${tool%.js}" pass verified
     else
@@ -262,7 +264,7 @@ print(m["commit"]) if ok else sys.exit(1)' "$dir/ravi-next-$RAVI_VERSION-linux-x
   fi
   receipt release release.manifest pass matches_version
   # The run that published the release: exactly one run with that exact title, one attempt.
-  if ! bounded 120 "$work/runs.json" "$log" gh run list --repo "$GITHUB_REPO" --workflow release-signed.yml --limit 200 \
+  if ! bounded "$(cap "$(remaining)" 120)" "$work/runs.json" "$log" gh run list --repo "$GITHUB_REPO" --workflow release-signed.yml --limit 200 \
     --json databaseId,displayTitle,attempt,conclusion; then
     receipt release release.run fail list_failed; return 1
   fi
@@ -273,7 +275,7 @@ print(r[0]["databaseId"] if len(r)==1 and r[0].get("conclusion")=="success" and 
   [[ "$run_id" =~ ^[0-9]+$ ]] || { receipt release release.run fail ambiguous_or_missing; return 1; }
   receipt release release.run pass one_attempt
   # An approval, in the signing environment, by someone: not a count of review records.
-  if bounded 60 "$work/approvals.json" "$log" gh api "repos/$GITHUB_REPO/actions/runs/$run_id/approvals" \
+  if bounded "$(cap "$(remaining)" 60)" "$work/approvals.json" "$log" gh api "repos/$GITHUB_REPO/actions/runs/$run_id/approvals" \
     && python3 -I -c 'import json,sys
 ok = json.load(open(sys.argv[1]))
 ok = [x for x in ok if x.get("state") == "approved"]  # guard:approval-state
@@ -284,7 +286,7 @@ sys.exit(0 if ok else 1)' "$work/approvals.json" "$RELEASE_ENVIRONMENT" 2>>"$log
     receipt release release.approval fail no_approval; return 1
   fi
   # The tool hashes, read only from the Prepare step of that attempt; a log that cannot be read fails.
-  if ! bounded 300 "$work/run.log" "$log" gh run view "$run_id" --repo "$GITHUB_REPO" --attempt 1 --log; then
+  if ! bounded "$(cap "$(remaining)" 300)" "$work/run.log" "$log" gh run view "$run_id" --repo "$GITHUB_REPO" --attempt 1 --log; then
     receipt release release.log fail unreadable; return 1
   fi
   awk -F'\t' '$2 ~ /^Prepare \(/' "$work/run.log" >"$work/prepare.log"
@@ -304,8 +306,8 @@ archive() { # git archive with every configured filter neutralised: the commit's
   local names=() n opts=()
   while IFS= read -r n; do names+=("$n"); done < <(git -C "$REPO" config --get-regexp '^filter\.' 2>/dev/null \
     | sed -E 's/^filter\.(.*)\.[a-z]+ .*/\1/' | sort -u)
-  for n in "${names[@]}"; do opts+=(-c "filter.$n.smudge=cat" -c "filter.$n.clean=cat" -c "filter.$n.process=" -c "filter.$n.required=false"); done # guard:filters
-  git "${opts[@]}" -C "$REPO" archive "$@"
+  for n in ${names[@]+"${names[@]}"}; do opts+=(-c "filter.$n.smudge=cat" -c "filter.$n.clean=cat" -c "filter.$n.process=" -c "filter.$n.required=false"); done # guard:filters
+  git ${opts[@]+"${opts[@]}"} -C "$REPO" archive "$@"
 }
 
 pack_commit() {
@@ -315,6 +317,9 @@ pack_commit() {
   # The installer bundle, as deploy/standalone/bundle.sh makes it, but for CONSOLE_SHA and without running its code here.
   archive --format=tar "$CONSOLE_SHA:$APP_PREFIX" -- deploy/standalone 'modules/*/module.json' >"$work/bundle.tar" || return 1 # guard:bundle-source
   tar -x -C "$work/bundle" -f "$work/bundle.tar" || return 1
+  # The commit chooses what is in the archive: a symbolic link in it (deploy/standalone pointing elsewhere, say) would
+  # make the removal below, or a later write, reach outside the round. None is allowed.
+  if [ -n "$(find "$work/bundle" -type l -print 2>/dev/null | head -n 1)" ]; then return 1; fi # guard:no-links
   rm -rf "$work/bundle/deploy/standalone/e2e" "$work/bundle.tar" || return 1
   printf '%s\n' "$CONSOLE_SHA" >"$work/bundle/SOURCE_REVISION" || return 1 # guard:bundle-revision
   tar -czf "$work/bundle.tar.gz" -C "$work/bundle" . || return 1
@@ -407,8 +412,22 @@ leftovers() { # run-id log -> a number, or "unknown"
   echo "$total"
 }
 
+# Every error of a destroy attempt is the refusal of ec2:DisassociateAddress (UnauthorizedOperation), and there is one.
+only_disassociate_refused() { # attempt log
+  python3 -I -c 'import re,sys
+errors = [l for l in open(sys.argv[1], errors="replace") if re.search(r"(^|[^A-Za-z])Error:", l)]
+ok = errors and all("DisassociateAddress" in l and "UnauthorizedOperation" in l for l in errors)
+sys.exit(0 if ok else 1)' "$1"
+}
+
+state_empty() { # terraform.tfstate -> 0 when it holds no managed resource instance
+  [ ! -f "$1" ] || python3 -I -c 'import json,sys
+s = json.load(open(sys.argv[1]))
+sys.exit(0 if not any(r.get("mode") == "managed" and r.get("instances") for r in s.get("resources", [])) else 1)' "$1"
+}
+
 destroy_round() { # dir -> 0 when nothing of the round is left (the cleanup budget must be set)
-  local dir="$1" tfdir rc=0 left id module log="$1/logs/destroy.log" account
+  local dir="$1" tfdir rc=0 left id module log="$1/logs/destroy.log" account attempt
   id="$(cat "$dir/private/run-id")"
   [ -f "$dir/private/tf/terraform.tfstate" ] || { [ -f "$dir/private/APPLY_STARTED" ] || return 0; }
   # The account the round ran in: never destroy from its state in another one.
@@ -426,9 +445,20 @@ destroy_round() { # dir -> 0 when nothing of the round is left (the cleanup budg
   fi
   bounded "$(cleanup_left)" "$log" "$log" terraform -chdir="$tfdir" init -input=false || rc=$?
   if [ "$rc" -eq 0 ]; then
-    bounded "$(cleanup_left)" "$log" "$log" terraform -chdir="$tfdir" destroy -auto-approve -input=false -var-file="$dir/private/run.tfvars.json" || rc=$? # guard:destroy
+    attempt="$dir/logs/destroy-1.log"; : >"$attempt"
+    bounded "$(cleanup_left)" "$attempt" "$attempt" terraform -chdir="$tfdir" destroy -auto-approve -input=false -var-file="$dir/private/run.tfvars.json" || rc=$? # guard:destroy
+    # Known: the IAM policy fences changes by the Project tag, and DisassociateAddress names no resource it could
+    # match, so the first destroy can fail on it alone; once the instance is gone the association goes with it.
+    # Only that failure, and nothing else, earns one more destroy.
+    if [ "$rc" -ne 0 ] && only_disassociate_refused "$attempt"; then # guard:retry-only-disassociate
+      rc=0; attempt="$dir/logs/destroy-2.log"; : >"$attempt"
+      bounded "$(cleanup_left)" "$attempt" "$attempt" terraform -chdir="$tfdir" destroy -auto-approve -input=false -var-file="$dir/private/run.tfvars.json" || rc=$? # guard:destroy-again
+    fi
+    cat "$dir/logs/destroy-1.log" "$attempt" >>"$log" 2>/dev/null || true
   fi
   if [ -f "$tfdir/terraform.tfstate" ]; then cp "$tfdir/terraform.tfstate" "$dir/private/tf/terraform.tfstate" || rc=1; fi
+  # After a destroy that says it worked, the state must hold nothing.
+  if [ "$rc" -eq 0 ] && ! state_empty "$tfdir/terraform.tfstate"; then rc=1; fi # guard:state-empty
   rm -rf "$tfdir"
   [ "$rc" -eq 0 ] || return 3
   # Two reads of the account, apart: one empty read can miss a resource the API does not show yet.
@@ -552,7 +582,8 @@ cmd_run() {
   # A round that did not finish before this one (a restart, a kill) is destroyed first; if that cannot be proven,
   # this round creates nothing.
   if ! reconcile; then # guard:resume
-    refuse "an earlier round could not be cleaned up: run aws-proof sweep, then the cleanup commands in the README"
+    say "aws-proof: an earlier round could not be cleaned up: run aws-proof sweep, then the cleanup commands in the README"
+    exit 3
   fi
   printf '%s\n' "$RUN_ID" >"$RUNS/.lock-owner"
   RUN_DIR="$RUNS/$RUN_ID"
@@ -566,7 +597,7 @@ cmd_run() {
   cp "$MODULE/../../standalone/e2e/flows.mjs" "$EXEC_DIR/"
   exec 2>>"$RUN_DIR/logs/executor.err"
   trap finish EXIT
-  trap 'exit 1' INT TERM
+  trap 'exit 1' INT TERM HUP
   write_meta
 
   ACCOUNT="$(CLEAN_DEADLINE=$DEADLINE account_now)"
