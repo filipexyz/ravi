@@ -2,6 +2,7 @@ import { and, eq, ne } from "drizzle-orm";
 import { z } from "zod";
 
 import { revokeRemovedMemberConnectorAccess } from "@/server/connectors/member-removal";
+import { revokeMemberSignInSessions } from "@/server/console/members";
 import { publishUserRevoked } from "@/server/console/pages/live-events";
 import { revokePagesSessionsForUser } from "@/server/console/pages/live-revoke";
 import {
@@ -172,6 +173,12 @@ export async function createAdminOrganization(input: CreateOrganizationInput) {
       })
       .returning();
 
+    // Coming back from removed (or any status that is not active): nothing issued before this moment signs them in.
+    const ownerSignInSessions =
+      membershipBefore && membershipBefore.status !== "active"
+        ? await revokeMemberSignInSessions(tx, { organizationId: organization.id, userId: owner.id, now })
+        : null;
+
     // Making an active member of an existing organization its owner is a role change like any other: their Pages
     // sessions end and the Worker is told. The same role again, a new member and a new organization end nothing.
     if (membershipBefore?.status === "active" && membershipBefore.roleId !== ownerRole.id) {
@@ -200,6 +207,7 @@ export async function createAdminOrganization(input: CreateOrganizationInput) {
       metadataJson: {
         billingAccountId: billing?.id ?? null,
         ownerUserId: owner.id,
+        ...(ownerSignInSessions ? { signInSessions: ownerSignInSessions } : {}),
         reason: body.reason,
         source: input.source ?? "admin_control",
       },
@@ -311,6 +319,12 @@ export async function upsertAdminOrganizationMembership(input: CreateAdminOrgani
       })
       .returning();
 
+    // Coming back from removed (or any status that is not active): nothing issued before this moment signs them in.
+    const signInSessions =
+      before && before.status !== "active"
+        ? await revokeMemberSignInSessions(tx, { organizationId: organization.id, userId: user.id, now })
+        : null;
+
     // A role change can take away what a Pages session (and a live socket on it) was opened for: the person signs in
     // again. The same role again changes nothing for them, so it ends nothing (as the member routes do).
     if (before?.status === "active" && before.roleId !== nextRole.id) {
@@ -331,6 +345,7 @@ export async function upsertAdminOrganizationMembership(input: CreateAdminOrgani
       metadataJson: {
         reason: body.reason,
         role: body.role,
+        ...(signInSessions ? { signInSessions } : {}),
         userCreated: createdUser,
         source: "admin_control",
         userId: user.id,
@@ -396,11 +411,12 @@ export async function removeAdminOrganizationMembership(input: CreateAdminOrgani
       await assertNotLastOwner(tx, organization.id);
     }
 
+    const removedAt = new Date();
     const [membership] = await tx
       .update(schema.organizationMemberships)
       .set({
         status: "removed",
-        updatedAt: new Date(),
+        updatedAt: removedAt,
       })
       .where(eq(schema.organizationMemberships.id, before.id))
       .returning();
@@ -411,6 +427,12 @@ export async function removeAdminOrganizationMembership(input: CreateAdminOrgani
     });
     // Their Pages sessions go with the membership, so a live socket on one is closed too (`pages/live-revoke.ts`).
     const pagesSessions = await revokePagesSessionsForUser(tx, { organizationId: organization.id, userId: user.id });
+    // What signs them in goes too: browser and CLI sessions, and CLI device authorizations not exchanged yet.
+    const signInSessions = await revokeMemberSignInSessions(tx, {
+      organizationId: organization.id,
+      userId: user.id,
+      now: removedAt,
+    });
     removedUserId = user.id;
 
     await tx.insert(schema.auditEvents).values({
@@ -427,6 +449,7 @@ export async function removeAdminOrganizationMembership(input: CreateAdminOrgani
         connectors,
         pagesSessions,
         reason: body.reason,
+        signInSessions,
         source: "admin_control",
         userId: user.id,
       },

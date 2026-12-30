@@ -10,6 +10,10 @@
     "cases": 5,
     "casesWithoutQueries": []
   },
+  "apps/console/src/server/admin/organizations-sign-in-revoke.db.test.ts": {
+    "cases": 5,
+    "casesWithoutQueries": []
+  },
   "apps/console/src/server/admin/pages-unique-conflict.db.test.ts": {
     "cases": 3,
     "casesWithoutQueries": []
@@ -54,8 +58,20 @@
     "cases": 6,
     "casesWithoutQueries": []
   },
+  "apps/console/src/server/console/access/member-sessions.db.test.ts": {
+    "cases": 4,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/access/oidc-single-tenant.db.test.ts": {
+    "cases": 3,
+    "casesWithoutQueries": []
+  },
   "apps/console/src/server/console/access/requests.db.test.ts": {
     "cases": 3,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/access/single-tenant-people.db.test.ts": {
+    "cases": 6,
     "casesWithoutQueries": []
   },
   "apps/console/src/server/console/agent-inbox.db.test.ts": {
