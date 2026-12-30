@@ -660,7 +660,8 @@ describeDb("OIDC login lineage: every credential of a sign-in ends within 300 s 
     useRefresher((_token, signal) => new Promise<OidcRefreshOutcome>((resolve) => {
       signal.addEventListener("abort", () => resolve({ kind: "unreachable" }));
     }));
-    await confirmLoginLineage(lineageId, config(), new Date(), { budgetMs: 6000 });
+    // 8 s less the 3 s kept for the response and the 1 s kept for cleanup leaves 4 s at the IdP.
+    await confirmLoginLineage(lineageId, config(), new Date(), { budgetMs: 8000 });
     expect(refreshCalls.length).toBe(1);
     useRefresher(() => ({ kind: "confirmed", refreshToken: `${IDP_REFRESH}-second`, subject: member.subject }));
     const held = await confirmLoginLineage(lineageId, config(), new Date(), { budgetMs: 6000 });
