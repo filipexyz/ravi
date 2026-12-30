@@ -18,3 +18,7 @@ gateway that already exists, and Ravi without a Console must stay complete.
 - Read-only first: each review round found another write that woke an agent or kept power after `off` (task comments,
   workflow task creation, bases with triggers, messages in routed chats). The fix belongs in the core: every effect the
   Console starts runs as the Console member, with that member's power. Until then the Console only reads.
+- A short list chosen by hand, not a classification of every command: a third review found reads that write (`inbox
+  read`, Prox defaults), read host files (skills, specs, transcripts), return environment values or invite codes, or
+  publish an audit that a trigger can act on. Labels could not prove a read safe; only a test per command can, so the
+  list holds only what is tested.

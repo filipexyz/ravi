@@ -1,9 +1,8 @@
 [
   "/api/v1/agents/list",
   "/api/v1/chats/list",
-  "/api/v1/cron/list",
   "/api/v1/decisions/list",
+  "/api/v1/routes/list",
   "/api/v1/sessions/list",
-  "/api/v1/tasks/list",
-  "/api/v1/triggers/list"
+  "/api/v1/tasks/list"
 ]

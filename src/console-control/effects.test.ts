@@ -1,15 +1,18 @@
 import "reflect-metadata";
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { AgentsCommands } from "../cli/commands/agents.js";
 import { ChatsCommands } from "../cli/commands/chats.js";
-import { CronCommands } from "../cli/commands/cron.js";
 import { DecisionsCommands } from "../cli/commands/decisions.js";
+import { RoutesCommands } from "../cli/commands/instances.js";
 import { SessionCommands } from "../cli/commands/sessions.js";
 import { TaskCommands } from "../cli/commands/tasks.js";
-import { TriggersCommands } from "../cli/commands/triggers.js";
 import { buildRegistry } from "../cli/registry-snapshot.js";
+import * as nats from "../nats.js";
+import { saveSessionAdapter } from "../adapters/adapter-db.js";
+import { SessionAdapterDefinitionSchema } from "../adapters/types.js";
+import { createRuntimeContext } from "../runtime/context-registry.js";
 import { createGatewayHandlerContext, handleGatewayRequest } from "../sdk/gateway/server.js";
 import { getDb } from "../router/router-db.js";
 import { getOrCreateSession } from "../router/sessions.js";
@@ -21,11 +24,10 @@ const gateway = createGatewayHandlerContext({
   registry: buildRegistry([
     AgentsCommands,
     ChatsCommands,
-    CronCommands,
     DecisionsCommands,
+    RoutesCommands,
     SessionCommands,
     TaskCommands,
-    TriggersCommands,
   ]),
 });
 
@@ -79,8 +81,29 @@ function filesSnapshot(): string {
   return rows.sort().join("\n");
 }
 
-test("every allowed read changes nothing through the real gateway under the control key", async () => {
+test("every allowed read changes nothing, returns no seeded secret and publishes only its audit, through the real gateway", async () => {
   getOrCreateSession("agent:main:effects-probe", "main", "/tmp", { name: "effects-probe" });
+  // Secrets seeded where the state keeps them: another context's key, and an adapter's configured environment value.
+  const otherKey = createRuntimeContext({
+    kind: "agent-runtime",
+    agentId: "main",
+    capabilities: [],
+    ttlMs: 60_000,
+  }).contextKey;
+  const adapterSecret = "sentinel-adapter-secret-4c1d";
+  saveSessionAdapter({
+    adapterId: "effects-probe-adapter",
+    definition: SessionAdapterDefinitionSchema.parse({
+      name: "effects-probe-adapter",
+      lifecycle: { start: { command: "bun", args: [], env: { allow: [], set: { PROBE_TOKEN: adapterSecret } } } },
+      bindings: {
+        sessionKey: "agent:main:effects-probe",
+        sessionName: "effects-probe",
+        agentId: "main",
+        context: { cliName: "effects-probe", kind: "cli-runtime", capabilities: [] },
+      },
+    }),
+  });
   const issued = issueConsoleControl(
     "terminal:test",
     loginBinding({
@@ -99,28 +122,45 @@ test("every allowed read changes nothing through the real gateway under the cont
   expect(allowed.map(([, cmd]) => cmd.fullName).sort()).toEqual([
     "agents.list",
     "chats.list",
-    "cron.list",
     "decisions.list",
+    "routes.list",
     "sessions.list",
     "tasks.list",
-    "triggers.list",
   ]);
-  for (const [path, cmd] of allowed) {
-    const beforeDb = databaseSnapshot();
-    const beforeFiles = filesSnapshot();
-    const response = await handleGatewayRequest(
-      new Request(`http://ravi.internal${path}`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${issued.contextKey}`, "content-type": "application/json" },
-        body: "{}",
-      }),
-      gateway,
-    );
-    const body = (await response?.text()) ?? "";
-    expect([cmd.fullName, response?.status]).toEqual([cmd.fullName, 200]);
-    expect([cmd.fullName, body.includes(issued.contextKey)]).toEqual([cmd.fullName, false]);
-    expect([cmd.fullName, changedTables(beforeDb, databaseSnapshot())]).toEqual([cmd.fullName, []]);
-    expect([cmd.fullName, filesSnapshot()]).toEqual([cmd.fullName, beforeFiles]);
+  const published: string[] = [];
+  // Both ways code publishes: the `publish` export and the `nats.emit` object the audit uses.
+  const record = async (topic: string) => {
+    published.push(topic);
+  };
+  const publishSpy = spyOn(nats, "publish").mockImplementation(record);
+  const emitSpy = spyOn(nats.nats, "emit").mockImplementation(record);
+  try {
+    for (const [path, cmd] of allowed) {
+      published.length = 0;
+      const beforeDb = databaseSnapshot();
+      const beforeFiles = filesSnapshot();
+      const response = await handleGatewayRequest(
+        new Request(`http://ravi.internal${path}`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${issued.contextKey}`, "content-type": "application/json" },
+          body: "{}",
+        }),
+        gateway,
+      );
+      const body = (await response?.text()) ?? "";
+      expect([cmd.fullName, response?.status]).toEqual([cmd.fullName, 200]);
+      expect([cmd.fullName, body.includes(issued.contextKey)]).toEqual([cmd.fullName, false]);
+      expect([cmd.fullName, changedTables(beforeDb, databaseSnapshot())]).toEqual([cmd.fullName, []]);
+      expect([cmd.fullName, filesSnapshot()]).toEqual([cmd.fullName, beforeFiles]);
+      for (const secret of [otherKey, adapterSecret])
+        expect([cmd.fullName, body.includes(secret)]).toEqual([cmd.fullName, false]);
+      // The only event is the command's own audit; no trigger reacts to it (next test).
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect([cmd.fullName, published]).toEqual([cmd.fullName, [`ravi._cli.cli.${cmd.fullName}`]]);
+    }
+  } finally {
+    publishSpy.mockRestore();
+    emitSpy.mockRestore();
   }
 });
 
