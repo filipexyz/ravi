@@ -190,11 +190,14 @@ if (import.meta.main) {
     process.exit(1);
   });
   const [selector, ...args] = process.argv.slice(2);
+  // The account's home from the password database, looked up once (the only process before a refusal): the
+  // anchor's home, and what the first hop compares HOME with (Bun's userInfo() can inherit HOME).
+  const accountHome = selector === "--recover" || selector === "--next" || selector === "--stable" ? resolveAccountHome() : null;
   if (selector === "--recover" || selector === "--next" || selector === "--stable") {
     // B2 (3rd security re-read): the trust anchor's fingerprint, before any effect, for the operator to compare
     // with the one noted at key generation. An unreadable anchor (or one without a valid key) refuses --next
     // and --stable here; --recover only warns and goes on (the return to A never uses the anchor, B6).
-    anchorGate(resolveAccountHome(), anchorPolicyFor(selector));
+    anchorGate(accountHome, anchorPolicyFor(selector));
   }
   if (selector === "--recover") {
     const flags = new Set(args.map((a) => (a.startsWith("--accept-discard") ? "--accept-discard" : a)));
@@ -395,6 +398,7 @@ if (import.meta.main) {
           }
           return { resolved: found.resolved, writable };
         },
+        accountHome,
       ),
     );
     if (refusal) {

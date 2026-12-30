@@ -1,7 +1,12 @@
 import { describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   ELIGIBLE_LEGACY_VERSIONS,
   firstHopRefusal,
+  foreignOwned,
+  hostEligibilityProbe,
   pm2DaemonAlive,
   type EligibilityProbe,
 } from "./first-hop-eligibility.js";
@@ -15,6 +20,7 @@ function probe(change: Partial<EligibilityProbe> = {}): EligibilityProbe {
     arch: "x64",
     uid: 1000,
     home,
+    accountHome: home,
     env: {},
     stateDir: `${home}/.ravi`,
     processes: () => [
@@ -33,6 +39,9 @@ function probe(change: Partial<EligibilityProbe> = {}): EligibilityProbe {
     resolveReal: (path) => path,
     pathLink: () => ({ resolved: `${home}/.bun/install/global/node_modules/ravi.bot/bin/ravi`, writable: true }),
     pm2Alive: () => true,
+    foreignOwned: () => null,
+    stateEnvSets: () => false,
+    launchEnv: () => ({}),
     ...change,
   };
 }
@@ -46,7 +55,9 @@ describe("first-hop eligibility (narrow, decided 22/12)", () => {
     const cases: Array<[Partial<EligibilityProbe>, string]> = [
       [{ platform: "darwin", arch: "arm64" }, "só cobre Linux x64"],
       [{ arch: "arm64" }, "só cobre Linux x64"],
-      [{ uid: 0 }, "roda como root"],
+      [{ uid: 0, accountHome: "/root" }, "não é a pasta do usuário que está rodando"],
+      [{ foreignOwned: () => `${home}/.ravi/ravi.db` }, "não pertence ao usuário que está migrando"],
+      [{ launchEnv: () => null }, "não consegui ler o ambiente do processo ravi"],
       [{ env: { RAVI_STATE_DIR: "/srv/other" } }, "não é o padrão"],
       [{ stateDir: "/srv/other" }, "não é o padrão"],
       [{ isRealDirectory: () => false }, "não é um diretório real"],
@@ -131,7 +142,9 @@ describe("first-hop eligibility (narrow, decided 22/12)", () => {
     for (const change of [
       { platform: "darwin" },
       { arch: "arm64" },
-      { uid: 0 },
+      { uid: 0, accountHome: "/root" },
+      { accountHome: "/home/other" },
+      { foreignOwned: () => `${home}/.ravi/ravi.db` },
       { env: { RAVI_STATE_DIR: "/srv/other" } },
       { isRealDirectory: () => false },
       { pm2Alive: () => false },
@@ -219,5 +232,130 @@ describe("first-hop eligibility: the legacy range (inventory read from the tags)
     expect(refusalOf("3.261229.1")).toBe(text("3.261229.1"));
     // inside the range by number, but no tag was read for it
     expect(refusalOf("3.261118.999")).toBe(text("3.261118.999"));
+  });
+});
+
+describe("root (30/12): accepted as its own account, with its home, one owner and the same IS_SANDBOX", () => {
+  const rootBundle = "/root/.bun/install/global/node_modules/ravi.bot/dist/bundle/index.js";
+  const asRoot = (change: Partial<EligibilityProbe> = {}) =>
+    probe({
+      uid: 0,
+      home: "/root",
+      accountHome: "/root",
+      stateDir: "/root/.ravi",
+      env: { IS_SANDBOX: "1" },
+      launchEnv: () => ({ IS_SANDBOX: "1", HOME: "/root" }),
+      processes: () => [
+        { name: "ravi", execPath: rootBundle, args: ["daemon", "run"], status: "online", pid: 10 },
+        {
+          name: "ravi-channels",
+          execPath: "/root/.bun/bin/bun",
+          args: [rootBundle, "channels", "run"],
+          status: "online",
+          pid: 11,
+        },
+      ],
+      pathLink: () => ({ resolved: "/root/.bun/install/global/node_modules/ravi.bot/bin/ravi", writable: true }),
+      ...change,
+    });
+  const head = "ravi: esta instalação não pode migrar por aqui: ";
+
+  test("root in /root, with the running daemon's IS_SANDBOX in this shell, is eligible", () => {
+    expect(firstHopRefusal(asRoot())).toBeNull();
+  });
+
+  test("root with another user's HOME (a sudo that kept it) is refused before PM2 is read", () => {
+    let read = false;
+    const refusal = firstHopRefusal(
+      asRoot({
+        home: "/home/u",
+        stateDir: "/home/u/.ravi",
+        processes: () => {
+          read = true;
+          return [];
+        },
+      }),
+    );
+    expect(refusal).toBe(
+      `${head}o HOME (/home/u) não é a pasta do usuário que está rodando (/root). Nada foi mudado. Próximo passo: entre como root com "sudo -i" (ou rode com o usuário dono do Ravi) e rode de novo.`,
+    );
+    expect(read).toBe(false);
+  });
+
+  test("a file of another owner in /root/.ravi is refused (no mixed owners)", () => {
+    expect(firstHopRefusal(asRoot({ foreignOwned: () => "/root/.ravi/knowledge.db" }))).toBe(
+      `${head}/root/.ravi/knowledge.db não pertence ao usuário que está migrando (uid 0), ou não consegui lê-lo. Nada foi mudado. Próximo passo: deixe tudo em /root/.ravi com o mesmo dono do Ravi e rode de novo, ou chame o suporte do Ravi antes de migrar.`,
+    );
+  });
+
+  test("the running daemon has IS_SANDBOX=1 and this shell does not: refused, with the value to set", () => {
+    expect(firstHopRefusal(asRoot({ env: {} }))).toBe(
+      `${head}o Ravi no ar roda com IS_SANDBOX=1, e este terminal não tem. Nada foi mudado. Próximo passo: rode a migração com IS_SANDBOX=1 no ambiente, para o Ravi novo herdar.`,
+    );
+    expect(firstHopRefusal(asRoot({ env: { IS_SANDBOX: "0" } }))).toBe(
+      `${head}o Ravi no ar roda com IS_SANDBOX=1, e este terminal tem IS_SANDBOX=0. Nada foi mudado. Próximo passo: rode a migração com IS_SANDBOX=1 no ambiente, para o Ravi novo herdar.`,
+    );
+  });
+
+  test("this shell has IS_SANDBOX and the running daemon does not: refused the other way", () => {
+    expect(firstHopRefusal(asRoot({ launchEnv: () => ({ HOME: "/root" }) }))).toBe(
+      `${head}o Ravi no ar não tem IS_SANDBOX, e este terminal tem. Nada foi mudado. Próximo passo: rode a migração sem IS_SANDBOX no ambiente.`,
+    );
+  });
+
+  test("when the state's .env sets IS_SANDBOX, both daemons read it from there, so the shell does not matter", () => {
+    expect(firstHopRefusal(asRoot({ env: {}, stateEnvSets: (name) => name === "IS_SANDBOX" }))).toBeNull();
+  });
+
+  test("the IS_SANDBOX comparison reads the running daemon's own pid", () => {
+    const pids: number[] = [];
+    firstHopRefusal(
+      asRoot({
+        launchEnv: (pid) => {
+          pids.push(pid);
+          return { IS_SANDBOX: "1" };
+        },
+      }),
+    );
+    expect(pids).toEqual([10]);
+  });
+});
+
+describe("host probes for root: owners and the state's .env", () => {
+  test("foreignOwned walks the tree without following links and names the first entry of another owner", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ravi-owner-"));
+    try {
+      mkdirSync(join(dir, "jetstream/stream"), { recursive: true });
+      writeFileSync(join(dir, "ravi.db"), "");
+      symlinkSync("/etc/passwd", join(dir, "jetstream/stream/link"));
+      const uid = process.getuid!();
+      expect(foreignOwned(dir, uid)).toBeNull();
+      expect(foreignOwned(dir, uid + 1)).toBe(dir);
+      expect(foreignOwned(join(dir, "missing"), uid)).toBe(join(dir, "missing"));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("stateEnvSets reads <state>/.env: a set line counts, a comment or another name does not", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ravi-env-"));
+    try {
+      const sets = (text: string | null) => {
+        if (text === null) rmSync(join(dir, ".env"), { force: true });
+        else writeFileSync(join(dir, ".env"), text);
+        return hostEligibilityProbe(
+          dir,
+          () => [],
+          () => null,
+          null,
+        ).stateEnvSets("IS_SANDBOX");
+      };
+      expect(sets("A=1\n  IS_SANDBOX = 1\n")).toBe(true);
+      expect(sets("IS_SANDBOX=\n")).toBe(true);
+      expect(sets("# IS_SANDBOX=1\nIS_SANDBOX_X=1\nIS_SANDBOX\n")).toBe(false);
+      expect(sets(null)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -3,11 +3,12 @@
 // versions whose pruning/cleanup was read from their source. Everything else is refused BEFORE any
 // effect (no staging, fetch, spawn or write), in Portuguese, with what the operator does instead.
 //
-// Exercised form: Linux x64; a regular user; the Bun global package
+// Exercised form: Linux x64; a regular user or root (30/12), with HOME the account's own home; the Bun global package
 // `~/.bun/install/global/node_modules/ravi.bot`; PM2 with one `ravi` (and at most one
 // `ravi-channels`, at most one `ravi-nats`) run by that package; the default state `~/.ravi`, a real
-// directory, selected without RAVI_STATE_DIR pointing elsewhere.
-import { lstatSync, readFileSync } from "node:fs";
+// directory, selected without RAVI_STATE_DIR pointing elsewhere, holding no file of another owner; the
+// running daemon's IS_SANDBOX (what lets Claude Code run as root) equal to the one the new daemon gets.
+import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { safeRealpathSync } from "../fs/safe-realpath.js";
@@ -22,6 +23,8 @@ export type EligibilityProbe = {
   arch: string;
   uid: number;
   home: string;
+  /** The account's home from the password database by UID (not $HOME, which Bun's userInfo() can inherit): a `sudo` that keeps another HOME differs. */
+  accountHome: string | null;
   env: NodeJS.ProcessEnv;
   stateDir: string;
   /** PM2's list, read only (name, exec path). Null when PM2 cannot be read. */
@@ -43,12 +46,20 @@ export type EligibilityProbe = {
   pathLink: () => { resolved: string | null; writable: boolean } | null;
   /** B15: whether this user's PM2 daemon is alive (read from its pid file; nothing is spawned). */
   pm2Alive: () => boolean;
+  /** The first path under `dir` (itself included) not owned by `uid`, links not followed; null when all are. */
+  foreignOwned: (dir: string, uid: number) => string | null;
+  /** Whether `<state>/.env` sets `name` (the daemon loads it over what it inherited). */
+  stateEnvSets: (name: string) => boolean;
+  /** The environment the process `pid` was started with (/proc/<pid>/environ); null when unreadable. */
+  launchEnv: (pid: number) => Record<string, string> | null;
 };
 
 export function hostEligibilityProbe(
   stateDir: string,
   processes: EligibilityProbe["processes"],
   pathLink: EligibilityProbe["pathLink"],
+  /** From resolveAccountHome() (the password database by UID), looked up once by the caller. */
+  accountHome: string | null,
 ): EligibilityProbe {
   return {
     pathLink,
@@ -57,6 +68,35 @@ export function hostEligibilityProbe(
     arch: process.arch,
     uid: process.getuid?.() ?? -1,
     home: homedir(),
+    accountHome,
+    foreignOwned,
+    stateEnvSets: (name) => {
+      try {
+        const text = readFileSync(join(stateDir, ".env"), "utf8");
+        return text.split("\n").some((line) => {
+          const trimmed = line.trim();
+          return (
+            !trimmed.startsWith("#") && trimmed.slice(0, trimmed.indexOf("=")).trim() === name && trimmed.includes("=")
+          );
+        });
+      } catch {
+        // no-cause: no .env (or an unreadable one) sets nothing; the shell's value is then compared.
+        return false;
+      }
+    },
+    launchEnv: (pid) => {
+      try {
+        const env: Record<string, string> = {};
+        for (const entry of readFileSync(`/proc/${pid}/environ`, "utf8").split("\0")) {
+          const at = entry.indexOf("=");
+          if (at > 0) env[entry.slice(0, at)] = entry.slice(at + 1);
+        }
+        return env;
+      } catch {
+        // no-cause: an unreadable environment cannot prove what the new daemon must keep; refused.
+        return null;
+      }
+    },
     env: process.env,
     stateDir,
     processes,
@@ -85,6 +125,30 @@ export function hostEligibilityProbe(
       }
     },
   };
+}
+
+/** Reads only: lstat of every entry (no link followed), stopping at the first one another account owns. */
+export function foreignOwned(dir: string, uid: number): string | null {
+  const pending = [dir];
+  while (pending.length) {
+    const path = pending.pop()!;
+    let info: ReturnType<typeof lstatSync>;
+    try {
+      info = lstatSync(path);
+    } catch {
+      // no-cause: an entry that vanished or cannot be read is reported as not provably this account's.
+      return path;
+    }
+    if (info.uid !== uid) return path;
+    if (!info.isDirectory()) continue;
+    try {
+      for (const name of readdirSync(path)) pending.push(join(path, name));
+    } catch {
+      // no-cause: a directory this account cannot list is not provably its own.
+      return path;
+    }
+  }
+  return null;
 }
 
 type Pm2DaemonProbe = {
@@ -141,12 +205,26 @@ export function firstHopRefusal(p: EligibilityProbe): string | null {
     `ravi: esta instalação não pode migrar por aqui: ${why}. Nada foi mudado. Próximo passo: ${todo}.`;
   if (p.platform !== "linux" || p.arch !== "x64")
     return no(`a migração automática só cobre Linux x64 (este é ${p.platform} ${p.arch})`);
-  if (p.uid === 0) return no("ela roda como root; migre com o usuário que roda o Ravi");
+  // Root is accepted (30/12) as its own account: HOME must be root's home, never another user's kept by `sudo`.
+  if (p.accountHome === null || resolve(p.home) !== resolve(p.accountHome))
+    return no(
+      `o HOME (${p.home}) não é a pasta do usuário que está rodando (${p.accountHome ?? "sem entrada no sistema"})`,
+      p.uid === 0
+        ? 'entre como root com "sudo -i" (ou rode com o usuário dono do Ravi) e rode de novo'
+        : `rode com HOME=${p.accountHome ?? "a pasta do usuário"}, ou ${CALL}`,
+    );
   const defaultState = join(p.home, ".ravi");
   const selected = p.env.RAVI_STATE_DIR;
   if ((selected && resolve(selected) !== defaultState) || resolve(p.stateDir) !== defaultState)
     return no(`o estado não é o padrão ${defaultState} (RAVI_STATE_DIR aponta para outro lugar)`);
   if (!p.isRealDirectory(defaultState)) return no(`${defaultState} não é um diretório real (é um link ou não existe)`);
+  // No mixed owners: everything the new release reads and writes in the state stays this account's.
+  const foreign = p.foreignOwned(defaultState, p.uid);
+  if (foreign)
+    return no(
+      `${foreign} não pertence ao usuário que está migrando (uid ${p.uid}), ou não consegui lê-lo`,
+      `deixe tudo em ${defaultState} com o mesmo dono do Ravi e rode de novo, ou ${CALL}`,
+    );
   // B15: PM2 is read (one `pm2 jlist`) only when its daemon is alive; without it there is no Ravi to migrate.
   if (!p.pm2Alive()) return no("o PM2 deste usuário não está no ar, então não há um Ravi rodando para migrar");
   const list = p.processes();
@@ -165,6 +243,19 @@ export function firstHopRefusal(p: EligibilityProbe): string | null {
     );
   if (daemon.execPath !== bundle)
     return no(`o Ravi no ar não é o pacote global do Bun em ${root} (npm, systemd ou daemon manual não são cobertos)`);
+  // IS_SANDBOX is what lets Claude Code run as root. The new daemon gets it from the state's .env when the file
+  // sets it, else from this shell (launchEnv in lifecycle.ts); it must equal what the running daemon started with.
+  const started = p.launchEnv(daemon.pid);
+  if (!started) return no("não consegui ler o ambiente do processo ravi no ar", CALL);
+  if (!p.stateEnvSets("IS_SANDBOX") && (p.env.IS_SANDBOX ?? null) !== (started.IS_SANDBOX ?? null))
+    return no(
+      started.IS_SANDBOX === undefined
+        ? "o Ravi no ar não tem IS_SANDBOX, e este terminal tem"
+        : `o Ravi no ar roda com IS_SANDBOX=${started.IS_SANDBOX}, e este terminal ${p.env.IS_SANDBOX === undefined ? "não tem" : `tem IS_SANDBOX=${p.env.IS_SANDBOX}`}`,
+      started.IS_SANDBOX === undefined
+        ? "rode a migração sem IS_SANDBOX no ambiente"
+        : `rode a migração com IS_SANDBOX=${started.IS_SANDBOX} no ambiente, para o Ravi novo herdar`,
+    );
   const runner = list.find((entry) => entry.name === "ravi-channels");
   if (runner && runner.args?.[0] !== bundle) return no("o ravi-channels no ar não é do mesmo pacote global");
   const version = p.readVersion(root);

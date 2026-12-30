@@ -29,10 +29,15 @@ anchor only for the initial notice; the recovery policy is empty). R prints its 
 the line (the transaction token included).
 
 ## 1. Eligibility (narrow, decided 22/12): refused before ANY effect
-Only the form the lab rehearses migrates: Linux x64, a regular user, the Bun global package
+Only the form the lab rehearses migrates: Linux x64, a regular user or root (accepted 30/12) whose `HOME` is the
+account's own home in the password database (the same account lookup by UID as the anchor's, done once; not Bun's
+`userInfo()`, which can inherit HOME), so a `sudo` that keeps another user's HOME is refused before PM2 is read, the Bun global package
 `~/.bun/install/global/node_modules/ravi.bot`, PM2 with one `ravi` (≤1 `ravi-channels`, ≤1
 `ravi-nats`) run by that package, the default state `~/.ravi` as a real directory without a
-diverging RAVI_STATE_DIR, and a legacy version whose cleanup rules were read: the range 3.261113.3 to 3.261213.13, as listed by the generated inventory
+diverging RAVI_STATE_DIR in which every entry belongs to this account (lstat of the whole tree, links not followed:
+no mixed owners), the running daemon's `IS_SANDBOX` equal to the one the new daemon will get (it is what lets
+Claude Code run as root; the new daemon gets it from `~/.ravi/.env` when the file sets it, else from the shell that
+runs the hop, so the hop compares that shell with `/proc/<pid>/environ` of the running `ravi`), and a legacy version whose cleanup rules were read: the range 3.261113.3 to 3.261213.13, as listed by the generated inventory
 (`src/distribution/legacy-cleanup-inventory.json`, `scripts/legacy-cleanup-inventory.ts`). Older than 3.261113.3 is refused and pointed to
 the 3.261113.3 waypoint (the first release with the schema fence).
 Anything else is refused in Portuguese, saying what to do, before the catalog is read and before any
@@ -45,7 +50,7 @@ live daemon there are ZERO calls to PM2 and nothing else is started besides the 
 eligible, the references scan's `crontab -l` and `pm2 jlist`. The `ravi` entry must be online with a pid (a stopped registration is refused),
 and the user's `ravi` must be a symlink into this package in a writable directory (a regular wrapper or
 no link is refused, never moved silently).
-- `src/distribution/first-hop-eligibility.test.ts` › first-hop eligibility › "every other form is refused in Portuguese, with what to do", "macOS is refused before PM2 is even read".
+- `src/distribution/first-hop-eligibility.test.ts` › first-hop eligibility › "every other form is refused in Portuguese, with what to do", "macOS is refused before PM2 is even read"; › root (30/12) (accepted in /root; another HOME, a file of another owner and a different `IS_SANDBOX`, each with its exact text); › host probes for root.
 - `scripts/bootstrap-env.test.ts` › first hop refused before any effect (N16) › "an ineligible installation is refused with no fetch, connection or write, and no process but the account lookup" (the lookup is counted apart), and › "B15" (PM2 executions counted by a stand-in `pm2`: zero without a live daemon).
 - The supervisor refuses an ineligible legacy version and a version also pinned in the catalog
   (decided by the installation, never by the catalog): `github-distribution.test.ts` › "a global
@@ -273,7 +278,7 @@ Each item is a known limit of the first release and a line in the hardening back
    not each exercised through R and the supervisor with real resources.
 7. The legacy package's dependency tree: only its bundle is hashed; a changed dependency with
    an identical bundle is not detected before A stops.
-8. macOS, npm global installs, root, systemd/manual daemons, other PM2 layouts, a non-default
+8. macOS, npm global installs, root with another user's HOME, a state with mixed owners, systemd/manual daemons, other PM2 layouts, a non-default
    state and every legacy version outside the inventory (section 1): refused, not migrated.
 9. The save PM2 makes INSIDE B's daemon start (`daemon-restart-supervision.ts`, before the runner and
    before the hop's own checked save): a death there leaves the broker and B's daemon without the runner.
