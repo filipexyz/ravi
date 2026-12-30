@@ -195,7 +195,15 @@ Run `pm2 save` again whenever PM2 gets a new process, for example after `ravi ch
 
 ## Update
 
-On an install from a GitHub release, `ravi update` only activates a release that the imported catalog authorizes, so import the new release first, after the same checks as in [Install the CLI](#install), then update:
+On an install from a GitHub release, one command updates:
+
+```bash
+ravi update --next
+```
+
+It fetches the signed catalog of the channel from the public GitHub releases and accepts it only if it is signed by the key of the trust anchor already in your home, unexpired, and not older than the one you have; the anchor is never changed. Then it downloads the release that catalog authorizes and checks every file against it. If the newest release is already active, it says so.
+
+If the catalog cannot be fetched (no internet, GitHub unavailable) or is refused, `ravi update` says why, leaves the catalog as it was and goes on with the one already imported. On a machine without internet, import the new release by hand first, after the same checks as in [Install the CLI](#install), then update:
 
 ```bash
 bun --no-install --no-env-file --config=/dev/null ravi-stage-from-dir.js <directory> --version <version>

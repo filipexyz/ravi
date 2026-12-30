@@ -1,6 +1,9 @@
 # Package update and managed runtime reconciliation / CHECKS
 
 - `bun test src/cli/commands/update.test.ts` MUST pass.
+- `bun test --preload ./src/distribution/isolated-fixtures-preload.ts src/distribution/catalog-fetch.test.ts`
+  MUST pass: every refused fetch leaves the installed catalog unchanged and the
+  anchor is never written.
 - A source-update fixture with two online siblings MUST invoke the rebind
   supervisor, replace both PIDs and verify new boot receipts before success.
 - This fixture MUST also converge with the actual PM2 7.1.1/7.1.2 version

@@ -19,6 +19,7 @@ applies_to:
   - src/runtime/planned-update.ts
   - src/runtime/restart-checkpoint.ts
   - src/runtime/update-epoch.ts
+  - src/distribution/catalog-fetch.ts
 owners:
   - ravi-dev
 status: active
@@ -111,6 +112,39 @@ normative: true
   `~/.bun/bin` gets it back at its next update or restart, even when the
   recorded PATH no longer has it. Only PATH is carried: every other variable
   still follows the caller, and the retained runtime context is still cleared.
+
+## Signed catalog fetch (install from a GitHub release)
+
+`ravi update` on an install that follows the signed releases first fetches the
+signed catalog of its channel from the public GitHub releases
+(`src/distribution/catalog-fetch.ts`), then chooses and stages the release as
+before. Named tests are in `src/distribution/catalog-fetch.test.ts`.
+
+- The release listing (`api.github.com`) only says which tag holds the newest
+  catalog of the channel and platform; it is not trusted. The catalog is read
+  from that tag's asset on `github.com` and accepted only by `installCatalog`:
+  signed by the key of the anchor already in the account home, unexpired,
+  generation at or above the anchor floor and not older than the installed
+  catalog. The anchor is never written. ("valid release", "signature swapped",
+  "catalog from another key", "generation older than the installed one, or
+  below the anchor floor", "expired catalog".)
+- Every refusal leaves the installed catalog byte for byte as it was: a failed
+  connection, an HTTP error, an oversized listing or catalog, a redirect off
+  GitHub, a bad signature, an older generation. ("network down", "listing
+  rate-limited", "catalog asset larger than the policy limit", "release listing
+  larger than its limit", "a redirect of the catalog to a host outside GitHub".)
+- `--version <v>` reads the catalog of tag `v<v>` and no listing. ("--version
+  reads that tag's catalog directly".)
+- A failed fetch does not stop the update: it is said as a warning (in the
+  output and in `warnings`) and the update goes on with the catalog already
+  imported, so a machine without internet keeps the manual import
+  (`ravi-stage-from-dir.js`). Not part of this contract: telling a tampered
+  catalog apart from a missing network.
+- When the chosen release is already active, the command says so: after a
+  successful fetch, that it is the newest of the channel; otherwise, that the
+  imported catalog has nothing newer, with the manual import step. ("what ravi
+  update says when nothing is newer".)
+- The first hop from an npm install (`ravi-bootstrap.js`) does not fetch.
 
 ## Forward update checkpoint
 

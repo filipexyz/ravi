@@ -1,8 +1,9 @@
 import { migratedPredecessor, pending, recoverable, requireIdle } from "../../distribution/journal.js";
 import { recoveryId, recoveryPlan } from "../../distribution/recovery.js";
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
-import { channelName, check } from "../../distribution/artifact.js";
-import { choose, currentId, releaseId, ReleaseStore } from "../../distribution/releases.js";
+import { channelName, check, REPOSITORY, type Channel } from "../../distribution/artifact.js";
+import { choose, currentId, distributionRoot, releaseId, ReleaseStore } from "../../distribution/releases.js";
+import { CatalogFetchError, fetchSignedCatalog } from "../../distribution/catalog-fetch.js";
 import { legacyHopRollbackRefusal, UPDATE_INTERRUPTED } from "../../distribution/legacy-transaction.js";
 import { getRuntimeBootObservation } from "../../runtime-process-identity.js";
 import { BOOTSTRAP, activateFresh, planTransition, predecessor, verifiedCli } from "../../distribution/lifecycle.js";
@@ -1041,12 +1042,74 @@ async function reparentUpdate(deps: UpdateExecutionDeps): Promise<never> {
   return exit(0);
 }
 
+/** Channel of the active release, read from its own immutable manifest: no catalog needed, so an expired catalog can still be refreshed. */
+function activeReleaseChannel(stateDir: string): Channel | null {
+  const id = currentId(stateDir);
+  if (!id) return null;
+  try {
+    const manifest = JSON.parse(
+      readFileSync(join(distributionRoot(stateDir), "releases", id, "manifest.json"), "utf8"),
+    );
+    return channelName(manifest?.channel) ? manifest.channel : null;
+  } catch {
+    // no-cause: an unreadable manifest only skips the catalog fetch; the caller says so and the update reads the imported catalog.
+    return null;
+  }
+}
+
+/**
+ * Brings the signed catalog of the channel from the public GitHub releases before choosing the release.
+ * The downloaded catalog is accepted only by installCatalog (key of the local anchor, generation, expiry).
+ * Any failure, of the network or of the check, changes nothing: the update goes on with the catalog already
+ * imported, so a machine without internet (or a lab with its own test key) keeps the manual import. The failure
+ * is said, never silent. Returns whether the catalog in the home is the one GitHub publishes now.
+ */
+async function refreshSignedCatalog(
+  options: RaviUpdateOptions,
+  reporter: UpdateReporter,
+  stateDir: string,
+): Promise<{ fetched: boolean; warning: string | null }> {
+  const channel: Channel | null = options.next ? "next" : options.stable ? "latest" : activeReleaseChannel(stateDir);
+  if (!channel)
+    return { fetched: false, warning: "Não sei o canal da release ativa; sigo com o catálogo já importado." };
+  try {
+    const fetched = await fetchSignedCatalog(channel, { version: options.version });
+    reporter.log(
+      fetched.changed
+        ? `Catálogo assinado atualizado do GitHub: geração ${fetched.epoch} (${fetched.tag}).`
+        : `Catálogo assinado conferido no GitHub: geração ${fetched.epoch} (${fetched.tag}), já importado.`,
+    );
+    return { fetched: true, warning: null };
+  } catch (cause) {
+    if (!(cause instanceof CatalogFetchError)) throw cause;
+    return { fetched: false, warning: `${cause.message} Sigo com o catálogo já importado.` };
+  }
+}
+
+/** Said when the release chosen is the one already active, so the command never looks like it silently did nothing. */
+export function noNewerReleaseNotice(channel: string, version: string, fetched: boolean): string[] {
+  if (fetched) return [`Já está na versão mais nova do canal ${channel} (${version}). Nada a fazer.`];
+  return [
+    `Nenhuma versão mais nova no catálogo já importado; a ativa é ${version} (canal ${channel}).`,
+    "Sem o catálogo do GitHub, importe a release nova à mão e rode de novo:",
+    `  baixe os arquivos da release em https://github.com/${REPOSITORY}/releases e confira-os`,
+    "  bun --no-install --no-env-file --config=/dev/null ravi-stage-from-dir.js <diretório> --version <versão>",
+    `  ravi update --${channel === "next" ? "next" : "stable"}`,
+  ];
+}
+
 async function updateGitHub(
   options: RaviUpdateOptions,
   reporter: UpdateReporter,
   stateDir: string,
   callerId: string | null,
 ): Promise<RaviUpdateResult> {
+  // The first hop from npm (bootstrap) imports its catalog by hand: out of this path.
+  const refreshed =
+    process.argv[2] === BOOTSTRAP
+      ? { fetched: false, warning: null }
+      : await refreshSignedCatalog(options, reporter, stateDir);
+  if (refreshed.warning) reporter.warn(refreshed.warning);
   const store = new ReleaseStore(stateDir);
   const active = store.current();
   const pin = choose(store.policy, active?.channel, options);
@@ -1110,11 +1173,14 @@ async function updateGitHub(
   const path = describePathCli(whichRavi());
   const cliUpdated = path?.packageRoot === target.cwd;
   const warnings = cliUpdated ? [] : [`Use ${join(store.base, "current/bin/ravi")}. PATH points elsewhere.`];
+  if (refreshed.warning) warnings.unshift(refreshed.warning);
   if (managed) {
     const runnerWarning = await readNativeChannelRunnerUpdateWarning(processes);
     if (runnerWarning) warnings.push(runnerWarning);
   }
-  for (const message of warnings) reporter.warn(message);
+  for (const message of warnings) if (message !== refreshed.warning) reporter.warn(message);
+  if (active?.sha256 === pin.sha256)
+    for (const line of noNewerReleaseNotice(pin.channel, pin.version, refreshed.fetched)) reporter.log(line);
   reporter.ok(`Active release: ${pin.channel} · Ravi ${pin.version}`);
   return {
     success: true,

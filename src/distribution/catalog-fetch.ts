@@ -1,0 +1,171 @@
+// `ravi update` fetches the signed catalog of its channel from the public GitHub
+// releases, so one command updates an install that already follows the signed
+// releases. The network is never a source of trust: the release list only says
+// WHERE a catalog may be, and the downloaded catalog goes through installCatalog,
+// the same check the offline importer (ravi-stage-from-dir.js) uses: signed by the
+// key of the anchor already in the account home, unexpired, generation at or above
+// the anchor floor and never older than the catalog already installed. The anchor
+// is never written. The package itself is then downloaded and checked by
+// ReleaseStore.stage, as before.
+import { semver } from "bun";
+import {
+  channelName,
+  hostPlatform,
+  installCatalog,
+  LIMITS,
+  REPOSITORY,
+  releaseRoute,
+  type Channel,
+  type Envelope,
+  type Platform,
+} from "./artifact.js";
+import { receive } from "./releases.js";
+
+type Get = (url: string, options: RequestInit) => Promise<Response>;
+
+/** Asset name of a release's signed catalog. Same format as release/signer/release-tools.ts (tested equal). */
+export const catalogName = (channel: Channel, platform: Platform) => `ravi-${channel}-catalog-${platform}.json`;
+
+/** Release listing answered by api.github.com. Only a hint of where the catalog is: never trusted. */
+export const RELEASES_API = `https://api.github.com/repos/${REPOSITORY}/releases?per_page=50`;
+/** The release listing is metadata; it is cut at this size and never parsed beyond it. */
+export const LISTING_LIMIT = 4 * 1024 ** 2;
+const LISTING_TIMEOUT_MS = 30_000;
+const TAG = /^v3\.\d{6}\.[1-9]\d{0,7}$/;
+
+/**
+ * Why the fetch failed. `network`: the catalog could not be obtained (offline, GitHub down, rate limit, no release
+ * with a catalog); nothing changed and the catalog already imported still applies. `verification`: a catalog was
+ * obtained and refused (signature, key, generation, expiry, size); nothing changed and the update stops.
+ */
+export class CatalogFetchError extends Error {
+  constructor(
+    readonly kind: "network" | "verification",
+    readonly reason: string,
+  ) {
+    super(
+      kind === "network"
+        ? `Não consegui buscar o catálogo assinado no GitHub (${reason}). Nada foi alterado.`
+        : `O catálogo baixado do GitHub foi recusado (${reason}). Nada foi alterado.`,
+    );
+    this.name = "CatalogFetchError";
+  }
+}
+
+const reasonOf = (cause: unknown) =>
+  (cause instanceof Error ? cause.message : String(cause)).replace(/^GitHub distribution refused: /, "");
+
+type Listed = { tag_name?: unknown; draft?: unknown; prerelease?: unknown; assets?: { name?: unknown }[] };
+
+/** Newest release tag of `channel` that carries the catalog for `platform`, from a listing that is only a hint. */
+export function newestCatalogTag(listing: unknown, channel: Channel, platform: Platform): string | null {
+  if (!Array.isArray(listing)) return null;
+  const name = catalogName(channel, platform);
+  const prerelease = releaseRoute(channel).prerelease;
+  const tags = (listing as Listed[])
+    .filter(
+      (r) =>
+        r &&
+        typeof r.tag_name === "string" &&
+        TAG.test(r.tag_name) &&
+        r.draft === false &&
+        r.prerelease === prerelease &&
+        Array.isArray(r.assets) &&
+        r.assets.some((a) => a?.name === name),
+    )
+    .map((r) => (r.tag_name as string).slice(1));
+  if (!tags.length) return null;
+  tags.sort((a, b) => semver.order(b, a));
+  return "v" + tags[0];
+}
+
+async function readListing(get: Get): Promise<unknown> {
+  let response: Response;
+  try {
+    response = await get(RELEASES_API, {
+      signal: AbortSignal.timeout(LISTING_TIMEOUT_MS),
+      redirect: "manual",
+      credentials: "omit",
+      headers: { Accept: "application/vnd.github+json", "User-Agent": "ravi-update" },
+    });
+  } catch (cause) {
+    throw new CatalogFetchError("network", `lista de releases: ${reasonOf(cause)}`);
+  }
+  if (response.status !== 200 || !response.body) {
+    await response.body?.cancel();
+    throw new CatalogFetchError("network", `lista de releases respondeu HTTP ${response.status}`);
+  }
+  const reader = response.body.getReader();
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > LISTING_LIMIT) throw new CatalogFetchError("network", "lista de releases grande demais");
+      parts.push(value);
+    }
+  } catch (cause) {
+    if (cause instanceof CatalogFetchError) throw cause;
+    throw new CatalogFetchError("network", `lista de releases: ${reasonOf(cause)}`);
+  } finally {
+    // no-cause: the listing was already read or refused; a failed cancel of its stream changes nothing.
+    await reader.cancel().catch(() => {});
+  }
+  try {
+    return JSON.parse(Buffer.concat(parts).toString("utf8"));
+  } catch (cause) {
+    throw new CatalogFetchError("network", `lista de releases ilegível: ${reasonOf(cause)}`);
+  }
+}
+
+export type CatalogFetchResult = { tag: string; epoch: number; changed: boolean; head: string | undefined };
+
+/**
+ * Downloads the signed catalog of `channel` and installs it in the account home through installCatalog.
+ * With `version`, the catalog comes from that release's tag and no listing is read.
+ * Throws CatalogFetchError; on any throw the installed catalog is unchanged.
+ */
+export async function fetchSignedCatalog(
+  channel: Channel,
+  options: { version?: string; get?: Get; platform?: Platform; now?: number; home?: string } = {},
+): Promise<CatalogFetchResult> {
+  if (!channelName(channel)) throw new CatalogFetchError("verification", "canal inválido");
+  const get = options.get ?? (fetch as Get);
+  const platform = options.platform ?? hostPlatform();
+  const wanted = options.version?.replace(/^v/, "");
+  let tag: string | null;
+  if (wanted !== undefined) {
+    tag = "v" + wanted;
+    if (!TAG.test(tag)) throw new CatalogFetchError("verification", `versão inválida: ${options.version}`);
+  } else {
+    tag = newestCatalogTag(await readListing(get), channel, platform);
+    if (!tag)
+      throw new CatalogFetchError("network", `nenhuma release do canal ${channel} com catálogo para ${platform}`);
+  }
+  const url = `https://github.com/${REPOSITORY}/releases/download/${tag}/${catalogName(channel, platform)}`;
+  const parts: Buffer[] = [];
+  let size: number | null;
+  try {
+    size = await receive(get, url, LIMITS.policy, (chunk) => parts.push(Buffer.from(chunk)));
+  } catch (cause) {
+    const reason = reasonOf(cause);
+    // An oversized or redirected-away answer is a refusal of what GitHub sent, not a failed connection.
+    const refused = reason === "download limit exceeded" || reason === "untrusted download host";
+    throw new CatalogFetchError(refused ? "verification" : "network", `catálogo de ${tag}: ${reason}`);
+  }
+  if (!size) throw new CatalogFetchError("network", `catálogo de ${tag} vazio`);
+  let envelope: Envelope;
+  try {
+    envelope = JSON.parse(Buffer.concat(parts).toString("utf8"));
+  } catch (cause) {
+    throw new CatalogFetchError("verification", `catálogo de ${tag} ilegível: ${reasonOf(cause)}`);
+  }
+  try {
+    const installed = installCatalog(envelope, platform, options.now ?? Date.now(), options.home);
+    return { tag, epoch: installed.catalog.epoch, changed: installed.changed, head: installed.catalog.heads[channel] };
+  } catch (cause) {
+    throw new CatalogFetchError("verification", reasonOf(cause));
+  }
+}
