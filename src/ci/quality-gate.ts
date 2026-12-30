@@ -268,6 +268,7 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/distribution/legacy-proof.test.ts",
     "src/distribution/legacy-path.test.ts",
     "src/distribution/first-hop-eligibility.test.ts",
+    "src/distribution/legacy-cleanup.test.ts",
     "src/distribution/legacy-references.test.ts",
     "src/cli/commands/github-distribution.test.ts",
     "scripts/bootstrap-env.test.ts",

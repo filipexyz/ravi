@@ -1,0 +1,2555 @@
+{
+  "schemaVersion": 1,
+  "range": {
+    "from": "3.261113.3",
+    "to": "3.261213.13"
+  },
+  "generatedBy": "scripts/legacy-cleanup-inventory.ts",
+  "versions": [
+    {
+      "version": "3.261113.3",
+      "commit": "813b71a1cf872f1fe0e12b3508d66fd58f72c96b",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261114.1",
+      "commit": "4c4c5c7d071fee75fbbaf73c7458a6226d2eed50",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261114.2",
+      "commit": "279759e9c725b4ea89db6d37c7633fbae12df457",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261116.1",
+      "commit": "3f8e735cd445ce5aba75fc8f888864c7e200ac85",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261116.2",
+      "commit": "e5abce010c8c25198ce375b6a8cb1dceb496a922",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261116.3",
+      "commit": "8fa3617f5cc49d7d360323670d8d1c90e32ba859",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261116.4",
+      "commit": "f3068aec3e0dd510055579c9da9abc593d04e27c",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261116.5",
+      "commit": "808ea8720093a40144668fb7a1214898ce2087a0",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261116.6",
+      "commit": "63193d1664b65850a648385f75c57028a6ca49c3",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261116.7",
+      "commit": "df62670598090f70f9ba29be30b4b5c2293694c7",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261116.8",
+      "commit": "392e0213fea38203c6d9b79f55b1354225179929",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261116.9",
+      "commit": "36f32b24b3b56efb906f28de5a1f143d0b4bf95a",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261116.10",
+      "commit": "3190230d597b39e4a6f16725dbadc0f8e84fffd5",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261116.11",
+      "commit": "11673cfd5b01e7b0103a08c76842f2bc1c04671b",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261117.1",
+      "commit": "b8668c646b7cbd942a3eb26648ea81fa9a19cb36",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261117.2",
+      "commit": "bdd0faa354dd1462809bc75b758a0a16dbfdb2ea",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261117.3",
+      "commit": "2eebd8b25127cdb0ca9c790dce49438ec219eb39",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261117.4",
+      "commit": "3c0b140b55e8cf4c3fdac2b83f7879bf730425a7",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261117.5",
+      "commit": "36fbf768e188b7287e7bec45f12f4ac9d83a6494",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261117.6",
+      "commit": "a78396a95bf32d01ccf9929da2b0b567206c77f4",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261117.7",
+      "commit": "776e19248ee94e2590894ca1c71a76e8a0098860",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261118.1",
+      "commit": "6fa173de2bb9f9e35679f42216bab3704940c5c4",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261118.2",
+      "commit": "7bf6fa07a531413b850b592734ba7e9b77ce6b45",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261118.3",
+      "commit": "c55cc40591994157fbf0912ee1819948a67cd311",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261118.4",
+      "commit": "22bcadf651883a05e10a4943bdd890852c257910",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261118.5",
+      "commit": "d2fa75f7f93cac822a29c8e3c75819c409d02208",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261118.6",
+      "commit": "9921adbd8b5d28896747ab0c3aa3a581dd099db8",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261118.7",
+      "commit": "9969590c538d10599f6e74b517a6574bcc946ea9",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261118.8",
+      "commit": "ad090388844ec58d3533a74aca4391053df778c6",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261118.9",
+      "commit": "27efe2400cfd3d8214a246b3c915540236f6f775",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261118.10",
+      "commit": "80f98cc193a880c69c88db5dd7c16b9a81e8cb65",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261118.11",
+      "commit": "90c6023929dea1f9a6aba464f978b615c7dab74f",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261118.12",
+      "commit": "5dca28a63471f87a801592563d37f6f98c761b22",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261118.13",
+      "commit": "a999c4ef9c34ec5ecf5471ea4792aafc937c4e18",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261118.14",
+      "commit": "b3c290eb83cdffd2016eadbef7dceb8b1050156d",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261118.15",
+      "commit": "29198e5176530f159bda521442e45fa5cda0b745",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261118.16",
+      "commit": "335e74b8bc26ad19bda6a34fdbaaf45728a1e305",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261118.17",
+      "commit": "7e1a0a3c45a451a8be346f53a3f8a8d259abb248",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261118.18",
+      "commit": "032041dff18cefda7f862716a02ada9be69630a7",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261118.19",
+      "commit": "6a03daf5537a50aa94bbe7d52b6f2feab2521f99",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261118.20",
+      "commit": "1a5753ebfb658fd4110961dbc5b57d66508405e9",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261119.1",
+      "commit": "f603fb1a5aa7beea87619e596246673deebed1c7",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261119.2",
+      "commit": "29022e957167a155e77762d45f4194580e68613e",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261119.3",
+      "commit": "3a8b132a648d0a1b0ce840fc855e1db062ecb5ea",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261119.4",
+      "commit": "454bc7d191f7096a29dec483325881955a88b0c3",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261119.5",
+      "commit": "64df1c4b16db1ac30b5fefb37abe4db02f7670d5",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261119.6",
+      "commit": "870c15152bffb2bc12c50a9c7c224b1739607f3b",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261119.7",
+      "commit": "d4d5c8d95a0ec5dc9d2840729b965cb5a83862cb",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261119.8",
+      "commit": "362d1b4bb77029cdea27aa5657185f9d6e64c8b8",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261119.9",
+      "commit": "23758303e80ac6bc3adaee8256d59c60ff95d56a",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261119.10",
+      "commit": "75032482057ffaa369faecbf02872d5ee6e10cc3",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261119.11",
+      "commit": "4e62484a45b056166dac89aa90be01bd8b68ef3b",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261119.12",
+      "commit": "64db0019bfac665830fa94f2c613cb083f2e9c39",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261119.13",
+      "commit": "9cf30fc2e349bcc8214910154a29a286502e7e8e",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261119.14",
+      "commit": "28369d0c3830191c5a9966b06da9460e22eeaf78",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261119.15",
+      "commit": "418605537cc54ff44be7348efa1ad3d128dfa856",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261119.16",
+      "commit": "1d32ccef541dce91473fd06ac683942c67b57782",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261119.17",
+      "commit": "1dd9521cf44b5d427a8af4ed86ce6d8ab0cd2a7d",
+      "cleanup": "bun-lock-only"
+    },
+    {
+      "version": "3.261119.18",
+      "commit": "9ae10ee31abc8ceb6fb874b68cf3e12be7c1f621",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261119.19",
+      "commit": "f2e3842e87a9dd068c569885e41e6e392ffd2100",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261120.1",
+      "commit": "7599ed1a3cd642def4dd3e16bdd61409546301bb",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261120.2",
+      "commit": "29b3b19375a22aede52a4b06a343a03b26be4209",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261120.3",
+      "commit": "e6e9411845e5b7c072fb27ff3144a39040cf63d4",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261120.4",
+      "commit": "9aa9a341413241edf22564fc27e6499eecf9f298",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261120.5",
+      "commit": "b50f3de1c98175f611f24b1402a9518b5b99d8b7",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261120.6",
+      "commit": "6bb4f5e60c501197e8a055bcd6535ef26a410c30",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261120.7",
+      "commit": "96d70524246e65e8d5d49184b531d90f9a37213c",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261120.8",
+      "commit": "cf68f06fc17173283e2155c2d2f3d8ee109d14cf",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261120.9",
+      "commit": "28ba291bfbb8d39b152e23ade5046037588276cc",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261120.10",
+      "commit": "517b6a00f8a6903229fe2044c3e17c7257a6461b",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261120.11",
+      "commit": "c86edc987fc57218bf4b8584742321e6990cdb50",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261120.12",
+      "commit": "b6580ff97fc632f9bb9c69f3c390fe792ce98172",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261120.13",
+      "commit": "b77624856e725fad1afe68e675220a479366f9a2",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261123.1",
+      "commit": "5b9d911e683ba072160c43af5512ab822f36b68b",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261123.2",
+      "commit": "8c0ee11261301cda0003ee85bf1ade2ca8956577",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261123.3",
+      "commit": "7accdcf71bcb22104cd67e3ed3c6551d80f68e0b",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261123.4",
+      "commit": "a1f84f22ca1018be1b7ccc11a291c95bb829d49f",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261123.5",
+      "commit": "7caaddff352a32cab04307c45512493e51f2a9bc",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261123.6",
+      "commit": "c058cfeed8903f56a273ca157f6b75cc816079ec",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261123.7",
+      "commit": "29476678afdabb48ce30a2c1dc71ed0e6dc73bb4",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261123.8",
+      "commit": "cb8ec3c41eaa4241f624e67ac7c53a696b15b1c1",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261123.9",
+      "commit": "09cf9fd89c6d71063a3b5b490d5b6add464b914e",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261123.10",
+      "commit": "157c6a123acc3d0e53e7a40bc8d58094bf34c334",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261123.11",
+      "commit": "5749ade2102376547d00e7f746c6186414da7805",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261123.12",
+      "commit": "758168179024f8322a4b98f5764d364ce2746df7",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261123.13",
+      "commit": "23cef03bb2abaf4256baa0995a44054dc746d872",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261124.1",
+      "commit": "0e925ec77c17f3246c2c2c43508b1dfa3972b4c6",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261124.2",
+      "commit": "0377dbfa4d4949704589df5b76bacee2d67e1cf3",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261124.3",
+      "commit": "ca8afa19d4384206b6386d61be6b05b44e512781",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261124.4",
+      "commit": "d599b3c3fe45b23cc74dba3521fe4a594a644464",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261124.5",
+      "commit": "7c3ac538c4cce09aaca350747c08654a7f6843c4",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261124.6",
+      "commit": "85caa79b3bfee2c77d75a5fd74e3f387232abf09",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261124.7",
+      "commit": "94b082c3b60cc61f19bab90356c7cd324f6df15f",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261124.8",
+      "commit": "da5cad2aba9bf992b8fbe42b5c486f71e8314062",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261124.9",
+      "commit": "9f063b760423ff018f241726ef7bdefc2aa3d2ec",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261124.10",
+      "commit": "fc994ea7c4217e12e4271673e6e3c4675cfc0629",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261124.11",
+      "commit": "db83faafc33c56594ad4f6548d67da797f109c34",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261124.12",
+      "commit": "82b68084d43ac41c62f615b88715274255286f20",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261124.13",
+      "commit": "bb08ad08d903643f2970c6e617b6a60a5d770f60",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261124.14",
+      "commit": "4230445b6eb221592a281ce6236f29e1b812ae32",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261124.15",
+      "commit": "da416b2e3f29dba179432bcb3b34d32c3f0d90db",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261124.16",
+      "commit": "2e83d1655548d1423b38d3e74f36471c8f5fe420",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261124.17",
+      "commit": "f0808c619b37f1a0018cacc9d65fe007076f6a58",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261124.18",
+      "commit": "1c5bce1cee96f5233cfe7f9e14b332398bb9df4b",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261124.19",
+      "commit": "afdb8164da31d2d14e8df3415123cd4408fd2baf",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261124.20",
+      "commit": "52bb66ac43cb6f4489f553e3806a977768541341",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261124.21",
+      "commit": "a0b11b12ea41a7588cfd8ad694d8f8935cd19c70",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261124.22",
+      "commit": "35e50642bf57473e26b2c53a3cb48a9dcb47c9cb",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261124.23",
+      "commit": "dcd824991d2218b3f0e2402157e3508d0c2d46c9",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261124.24",
+      "commit": "5fca8119915df99bae6bb826d9f6467e6b42c60d",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261124.25",
+      "commit": "091a017e0c309d8a00e47a06536a824d0870642a",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261124.26",
+      "commit": "74a893bcc8cd3e5c3fb7b3a81f620656a9ff4ab0",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261124.27",
+      "commit": "0899af28741f4a57405a9d6233330ec9742d5e1d",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261124.28",
+      "commit": "9d373285f8988c3c1f0d13c3ff052af41170f221",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261124.29",
+      "commit": "b8c4c16560da7638075ebb1f9ce3111e36e86d02",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261124.30",
+      "commit": "2ef70354e54b6a96a3c08a038d7c3c049c5e351d",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261124.31",
+      "commit": "c3b031724977cd564ee16822c10340ef3f320aa5",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261124.32",
+      "commit": "c8a05fb48462146d593ec51a9dcb40de74cc7fe7",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261124.33",
+      "commit": "ad49777e78e3042ea37202c2e1e71afbaa607446",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261124.34",
+      "commit": "325815f0709c6525960120e318a76c462e0579fc",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261124.35",
+      "commit": "afd5624e64eab564d4fd3d5e0eb52bf4d88db458",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261124.36",
+      "commit": "c28f277921b0be7bd2558a6de43034d6592b6b4d",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261125.1",
+      "commit": "6ae7a8f7cb60d7c215f06d7553f10e30b7a8251e",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261125.2",
+      "commit": "9c742d08f399cb5693c25567a818919625812724",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261125.3",
+      "commit": "e2cfcacce58a93fe4f0769abef2d51692da29ea1",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261125.4",
+      "commit": "ab299e92d4f2c6c6522ef7e3fefe396883d21461",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261125.5",
+      "commit": "5ac22f830108155133a27a8c9d5f83d63f6ff7b5",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261125.6",
+      "commit": "6d1ab4297a955a396f68c0a631b6643bc77d6b19",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261125.7",
+      "commit": "0247fa28d3fbfab92b7cc3317b1b5af3936d9079",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261125.8",
+      "commit": "c46642bf2d14fc470cf660d94b454cc2efa9f3f8",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261125.9",
+      "commit": "83c9538086ac006b0566136c49f1f8e5d8490c44",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261125.10",
+      "commit": "a2d8630d4851aa82501ca09255fc5e211cafcf9d",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261125.11",
+      "commit": "5d2b97e16813e53bf15fb2f9214c270a868e5d53",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261125.12",
+      "commit": "02e4e265cdd2aadcafe30d6c88d6eea2544510fc",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261125.13",
+      "commit": "ed217f3c0bf15042cf09b3100dfe14a9c7712e2e",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261125.14",
+      "commit": "663bae9480c61f24846b038ac791f53f7fd8775f",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261125.15",
+      "commit": "89c741d44e87371cb6eef2388ffd54189fe35998",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261125.16",
+      "commit": "c33558a4cdc28bcdec27777c0289ac6b627ef4cd",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261125.17",
+      "commit": "0338b2c2973379d1f99975578b84a2c2efb9f0f1",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261125.18",
+      "commit": "a2e141b282695ed7d79ea5aa43e88a82091a52fd",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261125.19",
+      "commit": "cd38a0e935f803c899f75be32d5406bccd8e7c45",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261125.20",
+      "commit": "22b99a2c5fa77938a57e605aa5ae1c261cf4182f",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261125.21",
+      "commit": "fb6e29ba9353862a318b12e6ed012f915e0a5b15",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261125.22",
+      "commit": "087f036e85ba62dcbecb1c59678a6b7ea50daeca",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261125.23",
+      "commit": "4659e3dc6078aa4bb6eef5bd892ab815d4946914",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261125.24",
+      "commit": "39c4c4957168b576e26fa1fff96d51fc661c81ec",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261125.25",
+      "commit": "2a3af742053e84a446655070b8647961a6ab7369",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261125.26",
+      "commit": "cf5b3d667f25ade4befc52d45ee7d8d1d34d87a9",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261125.27",
+      "commit": "02ab37a0097b8a6f59359e4c27d3bc61e0b187c5",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261126.1",
+      "commit": "c9c20784afe8cd9cbff454dc7d2b6c5367842a71",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261126.2",
+      "commit": "4aaffb1c42cf0774d08366ad10bf4948a29e6fcb",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261126.3",
+      "commit": "94021dd811941f15498c51b935da6eeb35d3ecf3",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261126.4",
+      "commit": "421afd1b3c576da629e999313fbe35aa2636dd0f",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261126.5",
+      "commit": "373384031031ed426de8c3acb7dfb19eac2103fe",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261126.6",
+      "commit": "ea97d194d0a3a2d3c7e8f3b31a7b93e9f4c48c44",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261126.7",
+      "commit": "87b99dab309ea5349bc11eedc35ab7b989bdec0a",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261126.8",
+      "commit": "3573a74f2e8e9e3ee5de74e0f0e4386099a8ee1f",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261126.9",
+      "commit": "cee9465b50784c7251f796b925bdfa2ecb704650",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261126.10",
+      "commit": "d89aa1a659e07408e1216f72b2e563fe4d678755",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261126.11",
+      "commit": "90f8d0a0d11cdbdaf73c522cc4e7313d649a1660",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261126.12",
+      "commit": "e6ca4d3a2de77f824b2137dfde6a6718df015652",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261126.13",
+      "commit": "a8d473b23a539ff4f5b499feb1e319bb8ed46296",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261126.14",
+      "commit": "5a674fc8ef81f843c2608970af720459ccd4c79a",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261126.15",
+      "commit": "9ffdbdfed23a91f3bfd89673a41f689cb833ac95",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261126.16",
+      "commit": "c2f9ba677b8e2af94a05ac68d9aa131c95c50e29",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261126.17",
+      "commit": "6c20549689ff7ab6436af2ff2774c48062261d8a",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261126.18",
+      "commit": "0cde6b8d2bc1cf857f4fb665166fb85ec944ecd3",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261126.19",
+      "commit": "9785fda24f09c24a6bb7a89b44096a4531edf92c",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261126.20",
+      "commit": "7eef5c9905f5d3cd7a5b4610e144a491236932ad",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261126.21",
+      "commit": "0f4fd4d3ab2affe428400c791951407363f4d7e7",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261126.22",
+      "commit": "bf1fe19cf0d7a05f5bf6baf54c22242d31824ab6",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261126.23",
+      "commit": "1fae4e76076eb2ce3bd4774db421e30d71012f19",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261126.24",
+      "commit": "8d8f2eac0e63e9b206c1edf43073ec2091f18e41",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261127.1",
+      "commit": "6b960b55fdcde0e13e0e0ed1729fe17beaf9071b",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261127.2",
+      "commit": "6aeaff076e5dd470e901dbf094b05a2b3e029dff",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261127.3",
+      "commit": "46cf606906b1df0e785cb3d534675f35b2cf2097",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261127.4",
+      "commit": "2eea39940f7450ad8ee907a2402e15d74371a619",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261127.5",
+      "commit": "1c963febbd80b84494f346b40e24a21312e75bbc",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261127.6",
+      "commit": "c124e75d35690d631b7601274aec2098b0428694",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261127.7",
+      "commit": "04d276f065e39e1d919016bbec63bad63fe63615",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261127.8",
+      "commit": "b502e2a09e78268df188fb1e0a269b053fbe4460",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261127.9",
+      "commit": "48bf441fa74dfc3bee86fa16821eb91cbc0cdc60",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261127.10",
+      "commit": "2a9a8645e5d264cd7e19e685b0fcfe5f953ddbd4",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261127.11",
+      "commit": "a8f330bafdb93037ddc63201cd27dc79df15515e",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261127.12",
+      "commit": "bd3971357e6af80233e14706eb6fba1ef4f26c6a",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261127.13",
+      "commit": "32bd980426c0a6b564ab8e393c6cd479d64ddea9",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261127.14",
+      "commit": "4e9bab72d94f7502f67387fb9bee87f86dbbd389",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261127.15",
+      "commit": "fd91259cd1681b151f569aabc35f66a1c22abcda",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261127.16",
+      "commit": "21c4245881cd67de29c2987fe32d36dcc661cc69",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261127.17",
+      "commit": "201940847e176ae9826d8377a0bdb04497f51759",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261127.18",
+      "commit": "5e5845205fd0c92f684651ba246c4967d0a06b0a",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261127.19",
+      "commit": "bf949c31954dcd602792dc7dba3c2690a764f43b",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261127.20",
+      "commit": "1f6488d8a3b025fe6a9e17501fa3cfb57c76503e",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261127.21",
+      "commit": "9f2b774a08a8f91e9fa3cbf3aef1e93cd2c3474a",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261127.22",
+      "commit": "f5ca939c50bd89af45a6b005690e6212729c17c9",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261127.23",
+      "commit": "598ba25a8f280dcb75bc3268c30e67c0053663f9",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261127.24",
+      "commit": "843c059a2a5a085bd83b584eaad1b9c49ffb449a",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261127.25",
+      "commit": "ac6e75ef08b0a5d9d44401aa92d44dc0f629607d",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261128.1",
+      "commit": "46dfd02c233b05c540ddafcecc52da0199afdb08",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261128.2",
+      "commit": "36406847e50a901cc9a5d7d5132bf8731ee0fbdf",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261128.3",
+      "commit": "86f108e0f293cf4d5d230ab32ae6f5e0a1b1c80a",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261128.4",
+      "commit": "8c6fc5440d4be8e10f23e77d2085a0ce2b40687c",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261128.5",
+      "commit": "c0ed174cb2a24216005601e8d9cf8d88edddadd8",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261128.6",
+      "commit": "f3559b9e656c7d63f4e145acb052414eeeb55290",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261128.7",
+      "commit": "ee08014ca0af2b63b2cab68c3f26a42209ed6a7e",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261128.8",
+      "commit": "270207085e2bb4cdc8998378347908f5a2da9e04",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261128.9",
+      "commit": "9aa6cbb915e502ccd8627af18044bb41a77ef479",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261128.10",
+      "commit": "9b2ba6bbe95536fe70407236a90de2a923ff5597",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261128.11",
+      "commit": "a1b2f4eb57b90fe7afc6892cb8f751cee01a7b04",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261128.12",
+      "commit": "a11b5614a08624c84686d47b4a1bbc5311f96cfe",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261128.13",
+      "commit": "c914f108e59ec702f7ecff9798c18ba180fdd689",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261128.14",
+      "commit": "30077fe2ce723e5bfa60ff3e67b82193fca80633",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261128.15",
+      "commit": "d72bfbdf1588a0c726895629d8ea290dbd283fdd",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261128.16",
+      "commit": "478f0abe5e0136f54d9cd43365e721a419dce5ac",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261128.17",
+      "commit": "14b108fbfe548e460d46f404e45afd4252be5b42",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261128.18",
+      "commit": "3481b2443cc2762f46d1e83767e0d87273441bdd",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261128.19",
+      "commit": "2afb94479490fa00706c2f22ae1029a6f0561ee2",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261128.20",
+      "commit": "12ee88202157a73a645a4ee34a57503e874d62ae",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261128.21",
+      "commit": "df899e0d89163d61f9a839c4c841e0152d037080",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261128.22",
+      "commit": "45a17f6afa55f6e6297bc924571a67a5a26c7f77",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261128.23",
+      "commit": "595f6b2f5e37e40fe11f0001a8c0845cd32a3480",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261128.24",
+      "commit": "c768cbb51aad53a45cef65b25087aaf39c50c65f",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261128.25",
+      "commit": "0fb4042f95138564abf9a0c99be20830b01780dd",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261128.26",
+      "commit": "6fd68c290b0457c395ff07d78ca7f3379a7b959a",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261128.27",
+      "commit": "773d7eb6f10a2d6ff35f653ce0c543e7409b4a62",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261129.1",
+      "commit": "951bae8beda90fa4685a1d3fca82c90cae6e257e",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261129.2",
+      "commit": "825ebcd84656d20f7ebde8144be2514c8ee8e6ec",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261129.3",
+      "commit": "ee7150490913003c450e1b9dd7dfb39b6638f509",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261129.4",
+      "commit": "326f6ddd3bc23427593694ecd6834e04fcc33641",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261129.5",
+      "commit": "7b313126f680d3984ec879715182d689390e079c",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261129.6",
+      "commit": "303d47f738a8d33a108e12b3f2dd415859a4bae8",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261129.7",
+      "commit": "668999fb283e631d995999e55625cdb0e3de2a93",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261129.8",
+      "commit": "f606532aa3544c72b77bae6e3bd84bf7e2ff73ef",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261129.9",
+      "commit": "5abc9d29312bcb9bd8dcd3a88abc74c12a8640d3",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261129.10",
+      "commit": "a70470a02aef0a1447da5bcf77b6b7e5c974aa72",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261130.1",
+      "commit": "6cd1d7ac90f7bb6549c12a649723d7113a1f2789",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261130.2",
+      "commit": "8303e52094b26dd12fdb06aebf7065fcc3e607a5",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261130.3",
+      "commit": "8cef84bc3066357b0a168b41b7c598bb5a6532d2",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261130.4",
+      "commit": "d16cfd8b65901f1418a36e0eed33ac1c53c0d53e",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261130.5",
+      "commit": "5bc981231bb897c8e50577bfdb688436e50ce0fd",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261130.6",
+      "commit": "284a345995b644dfdb29b2f122db76f47295f4eb",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261130.7",
+      "commit": "8e63831fec18ecdb7447454b4515eba10b0bd36e",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261130.8",
+      "commit": "5cbb8380c05830d830c76ccaca683ed57db96752",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261130.9",
+      "commit": "e9cbbb1aef4a0836d680375788351cc6bcc3ab5c",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261130.10",
+      "commit": "7e9b39a4a395488ff2ed057d547d335be44c28dc",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261130.11",
+      "commit": "ce7b4fb4fe4295b3eb3620b8d8ef4e983aeccc06",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261130.12",
+      "commit": "b03e9f297de804186d15da371e5f66d79e4a1b23",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261130.13",
+      "commit": "819756135bcbb8fabbc8ff668aa67b7eb9525a92",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261130.14",
+      "commit": "702a5d78a63e2be8aba39839c79e9dc0684e3593",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261130.15",
+      "commit": "37c994bd667ceac0124eb21844d2f0c672c10b74",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261130.16",
+      "commit": "12680cc9fd538e5fec66d46ed613617db30375cb",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261130.17",
+      "commit": "de481f8bbba475bdd91e74f5b9f2a45f1631c113",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261130.18",
+      "commit": "c0d075547a1bd987b184ae7e2aa8efd7e342f053",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261130.19",
+      "commit": "b1bb4434a0236e0fd9d611b62a9fbf4a0d416fbb",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261130.20",
+      "commit": "f5d6cf36df42bd515887d042515c64a07ed96e1d",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.1",
+      "commit": "14c5b8b9e96557be60d61fbd60b5dcdc10f47c46",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.2",
+      "commit": "7a5499f19546fce47b1a4d7298057b51c3c9ae34",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.3",
+      "commit": "73237305a941ff8fa215b7a2b64ddd29f6d18fd0",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.4",
+      "commit": "91328edec433acc7997a5c55266d2474aa85b27d",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.5",
+      "commit": "a8d3fadbb2e29c238405f03f63a3aa7b50c29c9c",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.6",
+      "commit": "e5986b0a30cc5cd530289964a37808e2d6415aab",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.7",
+      "commit": "9709d57e7115a47ae2a532d5c769b8127b42a86e",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.8",
+      "commit": "7c81ef687ba31279bb5242c5376f7eabbf7cd3d1",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.9",
+      "commit": "adf6f34505e908ee4a0b5f8bf0fde62bccf61672",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.10",
+      "commit": "825c1ab125a0958df1a346d70333c6b8da7cb0df",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.11",
+      "commit": "98d1f5c0bc529bbe887225d89619fa4078d1588f",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.12",
+      "commit": "06c23eab6a0a28af93dd16a459ff6c515528a236",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.13",
+      "commit": "51cd29acccdd67fd7fb0d439092f4a212385c242",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.14",
+      "commit": "06c25a224f79d5d9531378b65b3967d40241c82c",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.15",
+      "commit": "3996cf60fe84dfafe7159cc3348e2768f4b9aab3",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.16",
+      "commit": "d03537f527549a1b303db1d8efddb3681e95c73c",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.17",
+      "commit": "9b2fedb911ad0694159001433912105088fea4ae",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.18",
+      "commit": "973dd053b1efae690d54969be84b0cadf2020d8b",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.19",
+      "commit": "0b8753bd078309b1a0847e2289135de0742adc7d",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.20",
+      "commit": "3319341c8223a8aab04b48f861e5bc42274cdd4d",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.21",
+      "commit": "6ec5e45ecf7172b2b38be8c5baf6b82dc176b22a",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.22",
+      "commit": "c1a3067ff60f53e4c42550ccfc89460b41535512",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.23",
+      "commit": "5a0d8afb21dc3c5b743b431d6b0884f6a3db372f",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.24",
+      "commit": "27cc99cc0021cbb7df7cb4f11a9ad6f6f5a1abd5",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.25",
+      "commit": "c0915914f43836a781f427e668553d0e46b5e58e",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.26",
+      "commit": "b8b737f993c9f5b0c4613cb3691d37cc40dedc92",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.27",
+      "commit": "fe8c2cd537e5592cff2ae7fda0ea6d00e8fb8b37",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.28",
+      "commit": "7d032b319ca1a1c65d41e0552f78ae4155aca90b",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.29",
+      "commit": "1c9180e04b2cd346fc3fbf994b98b07b0896dcef",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.30",
+      "commit": "e7a35a5fd29b2412d82c1e6a0ef9d487ec653b8f",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.31",
+      "commit": "fade075d38cf71df6dc82c87db70065be49775b7",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.32",
+      "commit": "5327a2c4537fd7a99023ba751d854cda5ddf4314",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.33",
+      "commit": "43f06dbdff20b8c3e3650f948aefe3ee15c03fe1",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.34",
+      "commit": "43e5bebecd6f5d695c0dd0a07fcf2a2208026f16",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.35",
+      "commit": "d450dbeb7ff502d291082fa6c645334f2ab0a079",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.36",
+      "commit": "2e91618b41dd63fcc1ebe44d237b3e65eb38e450",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.37",
+      "commit": "084451fa1b6ab18e2a5e4065404d5c1bb072db02",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.38",
+      "commit": "1d3466a0e5cee597ab4a02d31755a8d587a44614",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.39",
+      "commit": "c0509a86ef219618d4ba3d921852755f5a9822be",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.40",
+      "commit": "c803325feecdcd2861c45c7cf92c6aa338a58a6f",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.41",
+      "commit": "8eb3c49840d19ee55d1f7db220735f0fcda802c9",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.42",
+      "commit": "972dd46635d92d54bb93a3d546ca73be245dc933",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.43",
+      "commit": "3d270b92947d276d8b454dd4cc6500e4f227502d",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.44",
+      "commit": "67638cfe67e2c18e81b618b6d790ae6d9b8f6536",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.45",
+      "commit": "82cd0a9b39edaaa5340a790b0092f49863e16221",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.46",
+      "commit": "f6e5f71964d9f2ac7e56bfc794ea8e938c436378",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.47",
+      "commit": "0a727467741b7536c715b856273f957f8d2dc914",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.48",
+      "commit": "0d730e520fe74a70930719ed8dcab7b7cbfe8307",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.49",
+      "commit": "42120a12ccea9f973a1c8eaaa62662325249c74c",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261201.50",
+      "commit": "3c67e5c8b6b97d85ad604b53c9035ec8bbade1a9",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261202.1",
+      "commit": "afadca32bf50047fe5e0c77f8977d44b6bedfc4e",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261202.2",
+      "commit": "0acbf8246003801f36c26140e7bfa7012e9ede4f",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261202.3",
+      "commit": "3c716b9cc517bd1e5e516fa71700cfa46994b650",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261202.4",
+      "commit": "830cd41cd25bed74a6d2160880af75770c4a5d8c",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261202.5",
+      "commit": "2315153025cc9c748d58dc41c7f8dc9676125035",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261202.6",
+      "commit": "a63ae89ce4479b31ef7c0ebca61a33bcbf2f431d",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261202.7",
+      "commit": "490462ac6b516fccddfb91fdb0fef2f0d8da2549",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261202.8",
+      "commit": "8496a56e3d8f7fbbba0befe0385641fcc6f66277",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261202.9",
+      "commit": "0d1bd1dda85b22ca5aca52e908f0cc263b8b8d51",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261202.10",
+      "commit": "0adec94cbaf8c9ccc7b0a4086c7fab28af2ff6f7",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261202.11",
+      "commit": "eb264b560224cab8ee35eca0ef179be420ab6b21",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261202.12",
+      "commit": "a843b7ca1a20635f5b054a1560ac517f4acaf18a",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261202.13",
+      "commit": "a902e2d0fa71dd22dc519bfa99ab8af40b6ae3b1",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261202.14",
+      "commit": "0b334a3e748caade6396d796703cd6815a3009b7",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261202.15",
+      "commit": "3cb1a70a34625df9e3db27ec9a92017245589dac",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261202.16",
+      "commit": "ad7020334873a44d755a01b580e98bc10d87edb3",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261202.17",
+      "commit": "61bdfce087eb26d2db6efc3f76521c6f5e878d3e",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261202.18",
+      "commit": "1742571718b096b8aa2c9c677aad324ebb448971",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261202.19",
+      "commit": "3a88af655718fbf6742b0bdd8ebe43a9a6394269",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261202.20",
+      "commit": "af8ca58cb912d0bd490f5f6f14c2911a9679bcd9",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261202.21",
+      "commit": "21866d070b74a9d747fc37135b7fa2d3426853ce",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261202.22",
+      "commit": "2a20bc8fb8fdc7a30bf331fdfc18aad0cc56336d",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261202.23",
+      "commit": "cbc54a41c970980a4d26cfd91990b2ac2ed1b9f6",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261202.24",
+      "commit": "7d4d680fc981b6d1a4f750e1b288206056dd5cdb",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261202.25",
+      "commit": "09dc3d44c5c7f77654f6149f9a3b3a185bc35007",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261202.26",
+      "commit": "7789f3d88a71e8006b9f0a3bd1a19ef3280cb047",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261202.27",
+      "commit": "877738e5da1f92f7e5f8595ab367436208127e1d",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261202.28",
+      "commit": "b31d953271ed9c4cdf411a6520f55c31cb81d9e1",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261202.29",
+      "commit": "4b7a88d84d8e7536232527a9db4b99280e282bbb",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261202.30",
+      "commit": "e25dc46302d68d79c90e144ffc3a81a75237d91c",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261202.31",
+      "commit": "6c7bcc6a7963a69edc88f4b20972ec144ece47e6",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261202.32",
+      "commit": "924f28a8b97460f5a3910573f4bfa7c21c687fd2",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261202.33",
+      "commit": "5f9fac6e6ab3638f9745281945fa9664f6c91e78",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261202.34",
+      "commit": "834beac4cd6067a0f256bba0029b6cdd84e74872",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261202.35",
+      "commit": "a73c71ddac05c559ffa7c2be2bbeb03d3140afde",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261203.1",
+      "commit": "6fafb7d8bdfb9f268ddf26f1f7f654903322d579",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261203.2",
+      "commit": "58d5b865c224228615440b56f7799614a8ea366a",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261203.3",
+      "commit": "4996f470da425262ef41068207401e1100816b03",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261203.4",
+      "commit": "f466a6d0cdecfe48f29805671c78f9e494330138",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261203.5",
+      "commit": "e40c966607b4dfedef0a6db54a4bf3b7a9fa29ec",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261203.6",
+      "commit": "224e11161c1a9ea7697e172e2445209e752dcce2",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261203.7",
+      "commit": "765d846f70047a5d9c88f872e8d56088cdcf51b0",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261203.8",
+      "commit": "bc81ffccb81768c94e86aacf354240348106f63c",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261203.9",
+      "commit": "80b4f2d832b75d5aae3b4d2eb02651d3a03c9d04",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261203.10",
+      "commit": "5e221824485c1d3eddbfa2960c10b089e9bebd7f",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261203.11",
+      "commit": "edf01071927c7730d497bab8972744271921517e",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261203.12",
+      "commit": "506b668d3186219bd154ff579d041d33c7f21e43",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261203.13",
+      "commit": "41b3263066ef4a1ac1a3ea52926ed09799304a13",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261203.14",
+      "commit": "e1a4556e52083c4876b290bd0762a7d5064a05d0",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261203.15",
+      "commit": "cbc8ff2f9373d149fa0ea95f493f386e6fe42acc",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261203.16",
+      "commit": "2fe1d7269af31abeba4be2708650986918f05d44",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261203.17",
+      "commit": "3c4328f6935a461e0946b57b686673f9f6777c81",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261203.18",
+      "commit": "4052e2627092a24ed03eca10b4723e9f6e4bbd44",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261203.19",
+      "commit": "f4762e03faeb56f4d971f18872ef9407c823d9b0",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261203.20",
+      "commit": "654031256ee2eec981f11e535da0749cc7d4f319",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261203.21",
+      "commit": "70f8608c1c5a219f69bd765787d38e486c554b36",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261203.22",
+      "commit": "e1cccf994f2479fbae6aa1e99ff310bcefbdd3cb",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261203.23",
+      "commit": "899ce546bcc399f75f5f5f822ea8b7edf2da5eed",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261203.24",
+      "commit": "66eaae47f6a6a0eee7e9161fd51364dccaf975d1",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261203.25",
+      "commit": "8f11b00052875346f519593694764ee61befa2d7",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261203.26",
+      "commit": "3a235464e43ef03e6c66d2008a797de6730f5dd2",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261203.27",
+      "commit": "ed032c6c34f6995d449b850852539b849b34a92a",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261203.28",
+      "commit": "c58e010ddbade75dda2849ec02864252a43d74e3",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261203.29",
+      "commit": "55217d56668fdc3728a21aca950a056c6d45ed18",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261203.30",
+      "commit": "edc58f680dd55b83c8f4edc38c935698beddc0f9",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261203.31",
+      "commit": "56820c8a9885330dacc75db39e3bc03ba85e2ac7",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261203.32",
+      "commit": "699da7c2375aacc728e690c224dbaf130d9e9556",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261203.33",
+      "commit": "e1fcd7d32e2db858c7f7b533438d63838f39f921",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261203.34",
+      "commit": "4d338f8cf4ef59f50580b87ed12e7615bbf01014",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261203.35",
+      "commit": "90d11f8ef1d29dc2249ad5123db37e5019a903bf",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261203.36",
+      "commit": "924689cd598e42be5bb370a91481cfeb5610bf2e",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261203.37",
+      "commit": "bda0ba739b55420215dcffd045d5e19a06ff0fbb",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261203.38",
+      "commit": "ee61739d92893cb681ab506728222a2e4042192f",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261203.39",
+      "commit": "2368cf5260ba23694c398ea09cc8b54e85bbc2fa",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261203.40",
+      "commit": "9ea73bbb700a67c7bcf75e0f706146024b26dd8c",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261204.1",
+      "commit": "b491e489c46fd50d949f4fe2afc49af43d03a7aa",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261204.2",
+      "commit": "b0a0011d828ae96af7d07ac3625843122748f1e8",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261204.3",
+      "commit": "2f6db42d5a5ac093b776a5cae506fb280dcdd4ef",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261204.4",
+      "commit": "5763bfe57bd83ef28c8d51e97c68aac1f3b9e4be",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261204.5",
+      "commit": "40a83dc9010d19b8f94db55d848b6ef910cd8dd6",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261204.6",
+      "commit": "2e91342e62750a9fe2f2ed58312f0b43703017fd",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261204.7",
+      "commit": "3dfcb987fc89f6603c018b5a145f0e1689835e08",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261204.8",
+      "commit": "3b6e2ea4d5ad8d6918efb9c1046b89b8602f0f80",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261204.9",
+      "commit": "60bc195502577899dbbac03295ba234943c62dc6",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261204.10",
+      "commit": "288a3e986d9bb1745f0d1c6063187e1c928a8868",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261204.11",
+      "commit": "66c9051e56b8d786cc45be9f4b035fd788cf063d",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261204.12",
+      "commit": "e78ca21d20b8c205bf4a09e764256aececa97d8b",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261204.13",
+      "commit": "b7a6ec8eed645bbf99e24d7eb2a38ad081f26cc5",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261204.14",
+      "commit": "b3dcd3fcb0a8a6712a6e7b4b91849cc11bcd9275",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261204.15",
+      "commit": "6731b7b463ba661746668fd3c35c8473050b31d6",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261204.16",
+      "commit": "c02ae48d5bdd2a7bff24d166ca31fbcf5af1d45e",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261204.17",
+      "commit": "d3466652e6176577ab2abfc63fb2bcb78c33b305",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261204.18",
+      "commit": "dcad5e6bae5f551f2571fa55dbc3354fe5db82c5",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261204.19",
+      "commit": "27025b9cc181f02850303032925e9c95493d84ab",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261204.20",
+      "commit": "ecf309e8aff10a1ad59e33b09de0cea88e003746",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261204.21",
+      "commit": "bd7e2f3766699ac536254eb7f6d60e30c522c92d",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261204.22",
+      "commit": "567fce7d0cbe0fc10324ac2d5ee83d6b0bd4236e",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261204.23",
+      "commit": "858cd94fa18f4bcf7287f237f701358763c11ec1",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261204.24",
+      "commit": "c887101f78ae51a3a5c3b12b64bb70df41bff14e",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261204.25",
+      "commit": "2a2f3add0d9c17c4dc45ffb2b866c3dbff6a00d5",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261204.26",
+      "commit": "f44f8868a4745b213d73f7daf93d5c7cf10cb898",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261204.27",
+      "commit": "1945d196d32453372a1f968e85881a78ada9fb28",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261204.28",
+      "commit": "aea10b9a0bbd7e21df14ac6fe178f31d4d8cbfa8",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261204.29",
+      "commit": "91011369697d0650e7ed0694049adf34727e9570",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261204.30",
+      "commit": "081b1ad2d4aedfa35a40cfc70877108ceea8be1a",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261204.31",
+      "commit": "b6ddb6e7f538a7ca36e8b2b99b34d95a7f6f62b9",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261204.32",
+      "commit": "a72814136dfbe8124a2b7130b670d50bfdfa5c5a",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261204.33",
+      "commit": "b452663a4a795ab074f43da96222fd26b7b3f317",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261204.34",
+      "commit": "734c79c7dc927d9e7e2e5c0b542e6552318fcb67",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261204.35",
+      "commit": "deb78cff34993b63718c7f0d975ab1cba09a8979",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261204.36",
+      "commit": "89f7dbb7b7b2df60b53f1e09d38b7a8255987ace",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261204.37",
+      "commit": "d9d4a8a01e4e019de821dc87601539dbd0d945f7",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261204.38",
+      "commit": "fecc3fa394792db3f70af1c08d9ef7ea575e0ed7",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261204.39",
+      "commit": "c9d7a401fa6c9e294613608eaa13fe6ba3ceb6d1",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261204.40",
+      "commit": "dc03f56caa80542828d3ce6dc4d58d8449a3e519",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261204.41",
+      "commit": "24e03a3ba8c40ccc1753a99b9c250788adbbc80c",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261204.42",
+      "commit": "5dd451ac0a133d743ac570716e7ffd099c67e2f8",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261204.43",
+      "commit": "46e14c7c1fa5139cc744ff69e0468bd8a145452c",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261204.44",
+      "commit": "594cc2d7e89a5a8be730dda9b7c86c84ca1b056b",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261205.1",
+      "commit": "cb8b65a957f96f8e253e433877cd590ac98fc1d9",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261205.2",
+      "commit": "fb1660456b8762c48d6428d462a7eee60dbe4d34",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261205.3",
+      "commit": "7892eed83c58e508c479820f95a953f6eb8ecab8",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261205.4",
+      "commit": "b1cd5673ba8a4dfab1acb605488473ac3526efab",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261205.5",
+      "commit": "9b6e90a86ddaff90fb58a62f7dcb1cf65966f8e1",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261205.6",
+      "commit": "70967277cf6cdbcf7c7f38a3f4bca2766299baba",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261205.7",
+      "commit": "213eeed66300d33c271767b8e13506fbbfbdaf2c",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261205.8",
+      "commit": "116c6eba108c63560417cd279690706868187710",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261205.9",
+      "commit": "2dd7966586c73f07ec9da5ac39024bbc2c8e987d",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261205.10",
+      "commit": "7d34c17a3a61dab9561c42221f13a15b7101ed5e",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261205.11",
+      "commit": "e26559934a5ea82f51ff7b597bbf16390f50912b",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261205.12",
+      "commit": "7e397d5ec677d2fe9e77fd781ed060556192ac17",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261205.13",
+      "commit": "f18eff7d2206ca436b0f60fbdd65bd68de8b3db0",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261205.14",
+      "commit": "4bdf91484063bc7cf0f91924ae57bdb20419482f",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261205.15",
+      "commit": "d652441aa19be4c1419d41f863fcc37bcd523273",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261205.16",
+      "commit": "cb97f544cf7ff4daf6453c856448ce6bfc95160e",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261208.1",
+      "commit": "c60e538513b597378a861db5e196233f29bad369",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261208.2",
+      "commit": "20f6970cd225daa6613204ae1405b0ce7e3160dd",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261208.3",
+      "commit": "fa7ae1e279d88cc8e8dbf42460d373dc97de24b4",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261208.4",
+      "commit": "80e8c4d2f41869cb76accebb5752e8a731342d24",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261208.5",
+      "commit": "5053c8ca9d162d93484850bb12d330cff9eaa9f9",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261208.6",
+      "commit": "d8f702956dafb8e5b2c136e7ee58ee5af6ac4dec",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261208.7",
+      "commit": "3a506c694a4dc8483afad7f34df0ebb3110b297d",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261208.8",
+      "commit": "5ab3e5cf08fdde5b046857d68afeb860c9b8dd38",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261208.9",
+      "commit": "97fd2ec1b3e434e8062f24f7512798fb23b1e062",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261208.10",
+      "commit": "bbec81dd636bc2fab16d2acdb8d33d6ff9cb5b34",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261209.1",
+      "commit": "bde1644d20a916a4484356b2e4e3284d8c2f62db",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261209.2",
+      "commit": "31003a1334affbd6c16e05979f9bd07e3ecaf871",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261209.3",
+      "commit": "3e837279aa15682984eff2c318d2405010a18963",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261209.4",
+      "commit": "94d557644a1e3a04ec695600ca4ba7a49d116c1c",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261209.5",
+      "commit": "3458ae5e9e53947b79d757f5204aac647e8c5f23",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261209.6",
+      "commit": "ff17bff2234b722c844f2daf612de7c726e2780b",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261209.7",
+      "commit": "32800c54f984e2a5b2593ff879aa569d19871302",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261210.1",
+      "commit": "5f125531f8746f54634123a06ac8e2d647396c76",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261210.2",
+      "commit": "1432820b635e2e70259143fd1d07ab72593ed49c",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261210.3",
+      "commit": "258de9fd7a5e753912b6f7128fa1413a38c0f79d",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261210.4",
+      "commit": "6cb32e97eb9c132f51d2f281062706987684944e",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261210.5",
+      "commit": "668874686ff5fa43b16b5d61bc8b521696a9c2cc",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261210.6",
+      "commit": "1550d9dd5df6265694f4d5059d3894b3a89fc52d",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261210.7",
+      "commit": "8230797a3000c51c1bcd07ae584928502d545393",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261210.8",
+      "commit": "942cc2959b18e642e5715f32a486f9dd0136f79d",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261210.9",
+      "commit": "e7c25e142f75c1a16a8508cc596788af1ba01b2e",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261210.10",
+      "commit": "6b320e85d61f16ad14111eaa69fed528f56a04d2",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261210.11",
+      "commit": "0bf66dcc176109b2c299bc5554ee06b45836fd03",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261210.12",
+      "commit": "516eca602c4b36ec22696527388336ed707d1f97",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261210.13",
+      "commit": "4522b779e40f952b57bd11de4e70e07f143e6def",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261211.1",
+      "commit": "8fe32cb8ea3d3d73f5e658ce3843c15142ecb6d7",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261211.2",
+      "commit": "8424d76bb90d685826e96aff5e517af214cd7d38",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261211.3",
+      "commit": "d01a14bbf765e0d09ea9f8d046a08070299ca4f0",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261211.4",
+      "commit": "d35a02c033bdac7d2e38d93064d85b987c7a086a",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261211.5",
+      "commit": "c8478470d285e7ad17269de73d60423d65ec5347",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261211.6",
+      "commit": "40ba3a189c4287f883e9be1189546780e552b539",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261211.7",
+      "commit": "5072d448a13ba3b3667c86142c70871e2849b459",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261211.8",
+      "commit": "a64960a3a0dde245cf301148763a93940cabfe01",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261211.9",
+      "commit": "4c7d4a4f799523244211f8b1e167495f853c32a6",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261211.10",
+      "commit": "24e6e1edb4c13d4dbda42bb5f9f026e3a67cdd11",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261211.11",
+      "commit": "f14ed8742830aafc68e01150bcee0d8c9d836e35",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261211.12",
+      "commit": "0388333bacbb4fad0db9336c8ba44a8b4b3a64c7",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261211.13",
+      "commit": "5455dfe48fefc913d31765128051627f24f6eb72",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261211.14",
+      "commit": "ce50f46878e2e7ddd3c6323359016b7fdac5ad8b",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261211.15",
+      "commit": "5e9290341c4c3b2d0a5ef5cf0460f4225f4e071f",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261211.16",
+      "commit": "60f84f85f88a7ab5ce4316fe1057ac63eb52807b",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261211.17",
+      "commit": "f85df149d2c2bad1ea22a3fcd4a437c26cea5109",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261211.18",
+      "commit": "34d3eebbaa34e3f28113c9faf1abf58fddfcd57d",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261211.19",
+      "commit": "0f871a5f01356b33c9049b6e9cd0082bfb19c0e0",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261211.20",
+      "commit": "9ddb20a84bd2226ccdad484ca680cfd9faf3124c",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261212.1",
+      "commit": "03d24218947e95c3af745a5e72861bf3245d2034",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261212.2",
+      "commit": "e07b48edaa5e4aaf0e7379d16c3f57aacd510e4d",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261212.3",
+      "commit": "ce472de7c329c7954689f275d34333c828215a42",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261212.4",
+      "commit": "090cc81807a92ed783b8942c6f8bde0721177941",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261212.5",
+      "commit": "aabe9da8a78cc88bdb291f2652c71e61d64fd5f9",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261212.6",
+      "commit": "9ce2d63cae58c4cae635bfd01301f8f85cc475f7",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261213.1",
+      "commit": "9cb32e0c1a0469a136d75ff62af40ef74c8d726a",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261213.2",
+      "commit": "b4a90337c8b9c99a27cc1e98007e8aa73eadcfe2",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261213.3",
+      "commit": "0b02c6f721485c40253c00a542835df9732cbe6b",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261213.4",
+      "commit": "b4d3aca0b00bc897b8928f7507bb696e20f0c820",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261213.5",
+      "commit": "2088d8ba587f3ce6aca6895ee496d72ec7bbcadc",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261213.6",
+      "commit": "41c7d4dbd930434bd651c8578b9b01c332ce608d",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261213.7",
+      "commit": "e7c2ef1d6fca25afaffc840c7661e5808ba572e7",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261213.8",
+      "commit": "a9a6fea342a7608f03dcc4c6775ac5d65a7f0d89",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261213.9",
+      "commit": "4f1a53c0efcff7d5b41d68aab9441e0d9a1d57f9",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261213.10",
+      "commit": "b81fd832a2cd81e50bd04f0adc6892225e91d295",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261213.11",
+      "commit": "62f6c0f6a93b687a78a2390ef194fd78350b33a9",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261213.12",
+      "commit": "b3c187227e68e6dfc5f0683d7faee1527cd25d48",
+      "cleanup": "snapshot-prune"
+    },
+    {
+      "version": "3.261213.13",
+      "commit": "25775d801682028c2aa0b56c245a73fa42e96e23",
+      "cleanup": "snapshot-prune"
+    }
+  ]
+}

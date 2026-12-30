@@ -12,8 +12,10 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { safeRealpathSync } from "../fs/safe-realpath.js";
 
-/** Legacy versions whose cleanup rules were read (design/first-migration-legacy.md). */
-export const ELIGIBLE_LEGACY_VERSIONS = Object.freeze(["3.261213.13"]);
+import { belowLegacyRange, ELIGIBLE_LEGACY_VERSIONS, LEGACY_RANGE } from "./legacy-cleanup.js";
+
+/** Legacy versions whose cleanup rules were read: the generated inventory (src/distribution/legacy-cleanup.ts). */
+export { ELIGIBLE_LEGACY_VERSIONS };
 
 export type EligibilityProbe = {
   platform: string;
@@ -166,10 +168,15 @@ export function firstHopRefusal(p: EligibilityProbe): string | null {
   const runner = list.find((entry) => entry.name === "ravi-channels");
   if (runner && runner.args?.[0] !== bundle) return no("o ravi-channels no ar não é do mesmo pacote global");
   const version = p.readVersion(root);
+  if (version && belowLegacyRange(version))
+    return no(
+      `a versão instalada (${version}) é anterior a ${LEGACY_RANGE.from}, a primeira que o salto sabe ler`,
+      `atualize antes pelo "ravi update" da instalação atual para ${LEGACY_RANGE.from}, ou ${CALL}`,
+    );
   if (!version || !ELIGIBLE_LEGACY_VERSIONS.includes(version))
     return no(
-      `a versão instalada (${version ?? "desconhecida"}) não está entre as provadas (${ELIGIBLE_LEGACY_VERSIONS.join(", ")})`,
-      `atualize antes pelo "ravi update" da instalação atual para ${ELIGIBLE_LEGACY_VERSIONS.at(-1)}, ou ${CALL}`,
+      `a versão instalada (${version ?? "desconhecida"}) não está entre as provadas (${LEGACY_RANGE.from} a ${LEGACY_RANGE.to}, as versões cujas tags o inventário leu)`,
+      CALL,
     );
   // B5: the user's `ravi` must be a link into THIS package, in a directory the hop can rewrite. A regular
   // wrapper (or no link) is never moved silently: refused, with what to do.

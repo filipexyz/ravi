@@ -83,7 +83,8 @@ describe("first-hop eligibility (narrow, decided 22/12)", () => {
         },
         "mesmo pacote global",
       ],
-      [{ readVersion: () => "3.261205.16" }, "não está entre as provadas"],
+      [{ readVersion: () => "3.261213.14" }, "não está entre as provadas"],
+      [{ readVersion: () => "3.261113.2" }, "é anterior a 3.261113.3"],
       [{ readVersion: () => null }, "desconhecida"],
       [{ pm2Alive: () => false }, "não está no ar"],
       [{ processes: () => [{ name: "ravi", execPath: bundle, status: "stopped", pid: 0 }] }, "está parado ou sem pid"],
@@ -106,7 +107,7 @@ describe("first-hop eligibility (narrow, decided 22/12)", () => {
       expect(refusal).toContain("Nada foi mudado");
       expect(refusal).toContain("Próximo passo");
     }
-    expect(firstHopRefusal(probe({ readVersion: () => "3.261205.16" }))).toContain('"ravi update"');
+    expect(firstHopRefusal(probe({ readVersion: () => "3.261113.2" }))).toContain('"ravi update"');
   });
 
   test("B15: PM2 is read at most once, and never for a form refused before it or when PM2 is not alive", () => {
@@ -131,7 +132,7 @@ describe("first-hop eligibility (narrow, decided 22/12)", () => {
       { pm2Alive: () => false },
     ] as Array<Partial<EligibilityProbe>>)
       expect(counted(change)).toBe(0);
-    for (const change of [{}, { readVersion: () => "3.261205.16" }, { pathLink: () => null }] as Array<
+    for (const change of [{}, { readVersion: () => "3.261213.14" }, { pathLink: () => null }] as Array<
       Partial<EligibilityProbe>
     >)
       expect(counted(change)).toBe(1);
@@ -184,5 +185,34 @@ describe("N13: PM2 is alive only when the pid in its pid file IS this root's PM2
         cmdline: () => "",
       }),
     ).toBe(false);
+  });
+});
+
+describe("first-hop eligibility: the legacy range (inventory read from the tags)", () => {
+  const refusalOf = (version: string | null) => firstHopRefusal(probe({ readVersion: () => version }));
+
+  test("the versions the clients run are eligible", () => {
+    for (const version of ["3.261118.11", "3.261119.6", "3.261213.12", "3.261213.13"])
+      expect(refusalOf(version)).toBeNull();
+  });
+
+  test("both ends of the range are eligible", () => {
+    expect(refusalOf("3.261113.3")).toBeNull();
+    expect(refusalOf("3.261213.13")).toBeNull();
+  });
+
+  test("below the range: refused with the exact text, pointing to the 3.261113.3 waypoint", () => {
+    expect(refusalOf("3.261113.2")).toBe(
+      'ravi: esta instalação não pode migrar por aqui: a versão instalada (3.261113.2) é anterior a 3.261113.3, a primeira que o salto sabe ler. Nada foi mudado. Próximo passo: atualize antes pelo "ravi update" da instalação atual para 3.261113.3, ou chame o suporte do Ravi antes de migrar.',
+    );
+  });
+
+  test("above the range, or a version the inventory did not read: refused with the exact text", () => {
+    const text = (v: string) =>
+      `ravi: esta instalação não pode migrar por aqui: a versão instalada (${v}) não está entre as provadas (3.261113.3 a 3.261213.13, as versões cujas tags o inventário leu). Nada foi mudado. Próximo passo: chame o suporte do Ravi antes de migrar.`;
+    expect(refusalOf("3.261213.14")).toBe(text("3.261213.14"));
+    expect(refusalOf("3.261229.1")).toBe(text("3.261229.1"));
+    // inside the range by number, but no tag was read for it
+    expect(refusalOf("3.261118.999")).toBe(text("3.261118.999"));
   });
 });
