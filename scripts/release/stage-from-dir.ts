@@ -36,7 +36,7 @@ const catalogs = ["next", "latest"].map(c => join(resolve(dir), `ravi-${c}-catal
 check(catalogs.length <= 1, "more than one catalog in the release directory");
 // Same writer as ravi update: the generation is compared and replaced under the per-account catalog lock.
 const installed = catalogs.length
-  ? installCatalogExclusive(JSON.parse(readFileSync(catalogs[0], "utf8")), platform, Date.now(), undefined)
+  ? installCatalogExclusive(JSON.parse(readFileSync(catalogs[0], "utf8")), platform, undefined, undefined)
   : null;
 
 const stateDir = resolve(getRaviStateDir());

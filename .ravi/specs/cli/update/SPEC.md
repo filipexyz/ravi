@@ -122,7 +122,12 @@ before. Named tests are in `src/distribution/catalog-fetch.test.ts`.
 
 - Only the active release fetches: the CLI must be the active release and pass
   its identity check before anything is downloaded, and the fetch runs under
-  `update.lock`. The identity check reads the installed catalog without judging
+  `update.lock`. The active release is read again once `update.lock` is held,
+  before any request: an update that activated another release in between makes
+  this one refuse with nothing fetched or written ("a CLI that stopped being the
+  active release never fetches the catalog"). The identity check needs an
+  installed catalog: with none, the update is refused before any request and
+  the first catalog comes from `ravi-stage-from-dir.js`. The identity check reads the installed catalog without judging
   its expiry (it confirms a release this install already activated and
   authorizes nothing new); activation re-reads the catalog in full, expiry
   included.
@@ -158,6 +163,13 @@ before. Named tests are in `src/distribution/catalog-fetch.test.ts`.
   installed one with a forged signature", "installed catalog itself expired and
   served again", "directory sync fails after the rename", "classification is by
   type only".)
+- The file written holds only the signed `payload` and `signature`, and its
+  exact bytes, final newline included, are checked against the limit the
+  operator file reader enforces before any temporary file exists: a catalog
+  that could not be read back is refused and the installed one stays ("the
+  written catalog file always fits the limit its reader enforces"). The expiry
+  is judged with the time read once the catalog lock is held ("the expiry clock
+  of a catalog write is read once the catalog lock is held").
 - A catalog installed by the fetch stays installed if the update is refused
   afterwards (busy lock elsewhere, PM2, an interrupted update); it is only ever
   replaced by a newer generation.
@@ -166,7 +178,9 @@ before. Named tests are in `src/distribution/catalog-fetch.test.ts`.
 - A failed fetch does not stop the update: it is said as a warning (in the
   output and in `warnings`) and the update goes on with the catalog already
   imported, so a machine without internet keeps the manual import
-  (`ravi-stage-from-dir.js`). Not part of this contract: telling a tampered
+  (`ravi-stage-from-dir.js`). `warnings` is part of a successful result only:
+  when the update then fails (for example an expired catalog that could not be
+  renewed), the error is what is reported. Not part of this contract: telling a tampered
   catalog apart from a missing network.
 - When the chosen release is already active, the command says so with the
   notice of the already active release below (a single notice, whether the

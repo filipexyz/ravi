@@ -1096,7 +1096,8 @@ async function refreshSignedCatalog(
 /**
  * The catalog is fetched only by the active release, after its own identity check, and under update.lock: a CLI that
  * is not the active release, or an update while another one holds the lock, is refused before anything is
- * downloaded or written. The identity check reads the installed catalog without judging its expiry (it confirms a
+ * downloaded or written. The active release is read again once the lock is held, so an update that activated another
+ * release in between makes this one refuse before any request. The identity check reads the installed catalog without judging its expiry (it confirms a
  * release this install already activated and authorizes nothing new), so an expired catalog can still be renewed.
  * Activation later re-reads the catalog in full, expiry included. A catalog installed here stays installed even if
  * the update is refused afterwards; it can only be replaced by a newer generation.
@@ -1110,9 +1111,26 @@ async function refreshAsActiveRelease(
   check(callerId && currentId(stateDir) === callerId, "use the active release or the authenticated bootstrap");
   const known = new ReleaseStore(stateDir, undefined, () => operatorPolicy(hostPlatform(), 0));
   verifiedCli(known, callerId, process.argv[1], getRuntimeBootObservation());
-  const lock = acquireUpdateSupervisorLock(stateDir);
+  return refreshWhileStillActive(callerId, {
+    acquire: () => acquireUpdateSupervisorLock(stateDir),
+    current: () => currentId(stateDir),
+    refresh: () => refreshSignedCatalog(options, reporter, stateDir),
+  });
+}
+
+/**
+ * Runs `refresh` under update.lock only if `callerId` is still the active release once the lock is held. Another
+ * update may activate a different release between the caller's identity check and the lock: re-reading the active
+ * release here, before any request, keeps a CLI that is no longer active from fetching or writing the catalog.
+ */
+export async function refreshWhileStillActive<T>(
+  callerId: string,
+  hooks: { acquire: () => { release(): void }; current: () => string | null; refresh: () => Promise<T> },
+): Promise<T> {
+  const lock = hooks.acquire();
   try {
-    return await refreshSignedCatalog(options, reporter, stateDir);
+    check(hooks.current() === callerId, "use the active release or the authenticated bootstrap");
+    return await hooks.refresh();
   } finally {
     lock.release();
   }

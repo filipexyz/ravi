@@ -9,7 +9,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { catalogName as signerCatalogName } from "../../release/signer/release-tools.js";
 import { acquireKernelLock } from "../cloud-auth/store-lock.js";
-import { CatalogWrittenError, REPOSITORY, trustFileNames, type Platform } from "./artifact.js";
+import {
+  CatalogWrittenError,
+  LIMITS,
+  readOperatorFile,
+  REPOSITORY,
+  trustFileNames,
+  type Platform,
+} from "./artifact.js";
 import {
   activeReleaseChannel,
   CatalogFetchError,
@@ -20,7 +27,7 @@ import {
   newestCatalogTag,
   RELEASES_API,
 } from "./catalog-fetch.js";
-import { activeReleaseNotice, describeRequested } from "../cli/commands/update.js";
+import { activeReleaseNotice, describeRequested, refreshWhileStillActive } from "../cli/commands/update.js";
 import type { Pin, Policy } from "./artifact.js";
 
 const platform: Platform = "linux-x64-gnu";
@@ -95,7 +102,12 @@ beforeEach(() => {
 afterEach(() => rmSync(home, { recursive: true, force: true }));
 const run = (
   get: ReturnType<typeof fakeGitHub>["get"],
-  extra: { version?: string; now?: number; lockTimeoutMs?: number; syncDirectory?: (dir: string) => void } = {},
+  extra: {
+    version?: string;
+    now?: number | (() => number);
+    lockTimeoutMs?: number;
+    syncDirectory?: (dir: string) => void;
+  } = {},
 ) =>
   fetchSignedCatalog("next", {
     get,
@@ -465,5 +477,130 @@ describe("ravi update --version names the requested version, not the channel hea
       expect(lines.join("\n")).toContain("channel head is 3.261230.2");
       expect(lines.join("\n")).not.toContain("No newer release");
     }
+  });
+});
+
+// Signed catalog of generation `epoch` padded so its persisted file (signed fields plus the final newline) is `bytes`.
+function catalogOfFileSize(epoch: number, bytes: number) {
+  const make = (pad: number) => {
+    const payload = JSON.stringify({
+      repository: REPOSITORY,
+      heads: { next: version(epoch) },
+      releases: Array.from({ length: epoch }, (_, i) => ({
+        channel: "next" as const,
+        version: version(i + 1),
+        commit: "a".repeat(40),
+        platform,
+        sha256: (i + 1).toString(16).padStart(64, "0"),
+      })),
+      epoch,
+      expiresAt: 10_000,
+      pad: "x".repeat(pad),
+    });
+    return { payload, signature: sign(null, Buffer.from(payload), key.privateKey).toString("hex") };
+  };
+  const fileSize = (e: { payload: string; signature: string }) => Buffer.byteLength(JSON.stringify(e) + "\n");
+  const probe = make(0);
+  const sized = make(bytes - fileSize(probe));
+  expect(fileSize(sized)).toBe(bytes);
+  return sized;
+}
+
+describe("the written catalog file always fits the limit its reader enforces", () => {
+  it("persisted file of exactly the limit: installed and read back by the operator file reader", async () => {
+    const next = catalogOfFileSize(2, LIMITS.policy);
+    const gh = fakeGitHub({
+      [RELEASES_API]: json([listed("v" + version(2))]),
+      ...redirectToAsset("v" + version(2), next),
+    });
+    expect((await run(gh.get)).epoch).toBe(2);
+    expect(Buffer.byteLength(installed())).toBe(LIMITS.policy);
+    expect(readOperatorFile(names.catalog, home)).toEqual(next);
+  });
+
+  it("persisted file one byte over the limit: refused as verification, the installed catalog unchanged", async () => {
+    const before = installed();
+    const next = catalogOfFileSize(2, LIMITS.policy + 1);
+    // The download itself fits: the HTTP body has no final newline, so only the file to be written is too large.
+    expect(Buffer.byteLength(JSON.stringify(next))).toBe(LIMITS.policy);
+    const gh = fakeGitHub({
+      [RELEASES_API]: json([listed("v" + version(2))]),
+      ...redirectToAsset("v" + version(2), next),
+    });
+    const error = await run(gh.get).catch((e) => e);
+    expect(error.kind).toBe("verification");
+    expect(error.reason).toContain("catalog file larger than the operator file limit");
+    expect(installed()).toBe(before);
+    expect(existsSync(join(home, `${names.catalog}.tmp-${process.pid}`))).toBe(false);
+    expect(JSON.parse(JSON.stringify(readOperatorFile(names.catalog, home)))).toEqual(JSON.parse(before));
+  });
+
+  it("extra envelope fields are not written: only payload and signature reach the file", async () => {
+    const next = { ...catalog(key.privateKey, 2), extra: "y".repeat(1024) };
+    const gh = fakeGitHub({
+      [RELEASES_API]: json([listed("v" + version(2))]),
+      ...redirectToAsset("v" + version(2), next),
+    });
+    await run(gh.get);
+    expect(Object.keys(JSON.parse(installed())).sort()).toEqual(["payload", "signature"]);
+  });
+});
+
+describe("the expiry clock of a catalog write is read once the catalog lock is held", () => {
+  it("the clock is called while the lock is taken, so a catalog that expires during the wait is refused", async () => {
+    const before = installed();
+    let heldWhenClockRead = null as boolean | null;
+    const clock = () => {
+      const probe = acquireKernelLock(join(home, `${names.catalog}.lock`), 0);
+      heldWhenClockRead = probe === null;
+      probe?.release();
+      return 20_000; // after expiresAt (10_000): the catalog expired while the writer waited
+    };
+    const gh = fakeGitHub({
+      [RELEASES_API]: json([listed("v" + version(2))]),
+      ...redirectToAsset("v" + version(2), catalog(key.privateKey, 2)),
+    });
+    const error = await run(gh.get, { now: clock }).catch((e) => e);
+    expect(heldWhenClockRead).toBe(true);
+    expect(error.kind).toBe("verification");
+    expect(installed()).toBe(before);
+  });
+});
+
+describe("a CLI that stopped being the active release never fetches the catalog", () => {
+  it("another update activates a different release before the lock is taken: zero requests, catalog unchanged", async () => {
+    const before = installed();
+    let active = "A";
+    let released = false;
+    const gh = fakeGitHub({
+      [RELEASES_API]: json([listed("v" + version(2))]),
+      ...redirectToAsset("v" + version(2), catalog(key.privateKey, 2)),
+    });
+    const error = await refreshWhileStillActive("A", {
+      acquire: () => {
+        active = "B"; // the other update finished activating B and released update.lock
+        return { release: () => (released = true) };
+      },
+      current: () => active,
+      refresh: () => run(gh.get),
+    }).catch((e) => e);
+    expect(String(error.message)).toContain("use the active release or the authenticated bootstrap");
+    expect(gh.asked).toEqual([]);
+    expect(installed()).toBe(before);
+    expect(released).toBe(true);
+  });
+
+  it("still the active release once the lock is held: the catalog is fetched", async () => {
+    const gh = fakeGitHub({
+      [RELEASES_API]: json([listed("v" + version(2))]),
+      ...redirectToAsset("v" + version(2), catalog(key.privateKey, 2)),
+    });
+    const result = await refreshWhileStillActive("A", {
+      acquire: () => ({ release: () => {} }),
+      current: () => "A",
+      refresh: () => run(gh.get),
+    });
+    expect(result.epoch).toBe(2);
+    expect(gh.asked.length).toBeGreaterThan(0);
   });
 });

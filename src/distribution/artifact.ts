@@ -279,10 +279,14 @@ export function installCatalog(
       return { catalog: next, changed: false };
     }
   }
+  // Only the signed fields are written, and the exact bytes are measured against the limit the reader enforces
+  // before the temporary file exists: a catalog that could not be read back never replaces the installed one.
+  const bytes = Buffer.from(JSON.stringify({ payload: envelope.payload, signature: envelope.signature }) + "\n");
+  check(bytes.length <= LIMITS.policy, "catalog file larger than the operator file limit");
   const tmp = join(home, names.catalog + ".tmp-" + process.pid);
   const fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
   try {
-    writeAll(fd, Buffer.from(JSON.stringify(envelope) + "\n"));
+    writeAll(fd, bytes);
     fsyncSync(fd);
   } finally {
     closeSync(fd);

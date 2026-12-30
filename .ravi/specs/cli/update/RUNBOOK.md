@@ -3,13 +3,17 @@
 1. Run `ravi update --next`, `ravi update --stable`, or
    `ravi update --version <version>` for the intended release. On an install
    from a GitHub release the update first fetches the signed catalog of the
-   channel from GitHub and activates only what it authorizes. Without internet,
+   channel from GitHub and activates only what it authorizes. It needs a
+   catalog already installed: on an install that has none, import the first
+   one with `ravi-stage-from-dir.js` (`docs/start/install.mdx`, Update). The
+   catalog can be renewed while the active release stays the same. Without internet,
    import the new release with `ravi-stage-from-dir.js` first
    (`docs/start/install.mdx`, Update). A warning that the catalog could not be
    fetched or was refused means nothing changed in the catalog. Only the `next`
    channel has a signed release, so `--stable` is refused there.
-2. The command restarts the managed siblings that were online. Allow a brief
-   native channel intake interruption during reconciliation.
+2. When the release changes, the command restarts the managed siblings that
+   were online; when the active release stays the same, nothing is restarted.
+   Allow a brief native channel intake interruption during reconciliation.
 3. Inspect `ravi daemon status --json` and `ravi channels status --json`.
    Running versions come from boot receipts; disk versions are separate.
 4. On reconciliation failure, inspect the named process and follow its

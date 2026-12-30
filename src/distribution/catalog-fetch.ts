@@ -79,12 +79,14 @@ export const CATALOG_LOCK_TIMEOUT_MS = 10_000;
  * installCatalog under a kernel lock per account and platform (a file next to the catalog), so the read of the
  * installed generation, the comparison and the replacement are one step: two writers (two updates, or an update and
  * the offline importer) can never make the installed generation go back. Both the download and ravi-stage-from-dir
- * use this. A writer that cannot get the lock in time is refused before reading anything.
+ * use this. A writer that cannot get the lock in time is refused before reading anything. `now` is a test clock (a
+ * function is called once the lock is held); in production it is undefined and the current time is read once the
+ * lock is held.
  */
 export function installCatalogExclusive(
   envelope: Envelope,
   platform: Platform,
-  now: number,
+  now: number | (() => number) | undefined,
   home: string | undefined,
   options: { lockTimeoutMs?: number; syncDirectory?: (dir: string) => void } = {},
 ) {
@@ -101,7 +103,9 @@ export function installCatalogExclusive(
   }
   if (!lock) throw new Error("GitHub distribution refused: another process is replacing the catalog");
   try {
-    return installCatalog(envelope, platform, now, accountHome, { syncDirectory: options.syncDirectory });
+    // The expiry clock is read after the wait for the lock, so a catalog that expired meanwhile is refused here.
+    const clock = typeof now === "function" ? now() : (now ?? Date.now());
+    return installCatalog(envelope, platform, clock, accountHome, { syncDirectory: options.syncDirectory });
   } finally {
     lock.release();
   }
@@ -190,7 +194,7 @@ export async function fetchSignedCatalog(
     version?: string;
     get?: Get;
     platform?: Platform;
-    now?: number;
+    now?: number | (() => number);
     home?: string;
     lockTimeoutMs?: number;
     syncDirectory?: (dir: string) => void;
@@ -229,7 +233,7 @@ export async function fetchSignedCatalog(
     throw new CatalogFetchError("verification", `catálogo de ${tag} ilegível`);
   }
   try {
-    const installed = installCatalogExclusive(envelope, platform, options.now ?? Date.now(), options.home, {
+    const installed = installCatalogExclusive(envelope, platform, options.now, options.home, {
       lockTimeoutMs: options.lockTimeoutMs,
       syncDirectory: options.syncDirectory,
     });

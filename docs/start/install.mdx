@@ -201,7 +201,7 @@ On an install from a GitHub release, one command updates:
 ravi update --next
 ```
 
-It fetches the signed catalog of the channel from the public GitHub releases and accepts it only if it is signed by the key of the trust anchor already in your home, unexpired, and not older than the one you have; the anchor is never changed. Then it downloads the release that catalog authorizes and checks every file against it. If the release that catalog names as the newest is already active, it says so and changes nothing.
+It fetches the signed catalog of the channel from the public GitHub releases and accepts it only if it is signed by the key of the trust anchor already in your home, unexpired, and not older than the one you have; the anchor is never changed. Then it downloads the release that catalog authorizes and checks every file against it. If the release that catalog names as the newest is already active, it says so and leaves the active release as it is; the catalog itself may have been renewed. The command needs a catalog already installed; on an install without one, import the first release by hand as below.
 
 If the catalog cannot be fetched (no internet, GitHub unavailable) or is refused, `ravi update` says why, leaves the catalog as it was and goes on with the one already imported. On a machine without internet, import the new release by hand first, after the same checks as in [Install the CLI](#install), then update:
 
