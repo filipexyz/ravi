@@ -43,10 +43,10 @@ so the proof runs both on a clean box.
    programmatic access and the policy in `iam-policy.json` (see
    [The IAM policy](#the-iam-policy): only what Terraform calls, in one region,
    and it can change or remove only what carries this module's tag). Not the root
-   user. Create it as a customer managed policy and attach it to the user: at 4.6 KB it is too long for an
-   inline policy of a user (2,048 characters) and has about 1.5 KB left in a managed one (6,144), which the check guards. If you
-   change the region, the instance type, the disk size or the image owner (`-var aws_region=...`, `instance_type`,
-   `root_volume_gb`, `ami_id` of another owner), change them in the policy too: the section says where.
+   user. Create it as a customer managed policy and attach it to the user: at 4.9 KB it is too long for an
+   inline policy of a user (2,048 characters) and has about 1.2 KB left in a managed one (6,144), which the check guards. If you
+   change the region, the instance type, the disk size or the image (`-var aws_region=...`, `instance_type`,
+   `root_volume_gb`, `ami_id`), change them in the policy too: the section says where.
 2. **Profile.**
    ```sh
    aws configure --profile ravi-standalone      # access key, secret, region
@@ -109,8 +109,9 @@ really calls, not from memory:
   - It can launch an instance only of the module's type (`t3.large`) and only when the request carries
     `Project = ravi-standalone`; the disk of that launch only `gp3`, at most 60 GiB (the module's `root_volume_gb`),
     with no more IOPS and throughput than gp3 gives for free (3000 and 125; the cap is `...IfExists`, because the module
-    sets neither and a plain cap on a key the request does not carry is false), encrypted, and tagged; the image only if its owner is Canonical's account (`ec2:Owner = 099720109477`, the owner the module
-    picks); and only into the security group of the module, which carries the tag. It can make an address, a security group
+    sets neither and a plain cap on a key the request does not carry is false), encrypted, and tagged; the image only the one the module pins by its id (`ami_id`, Canonical's Ubuntu 24.04 amd64
+    in `us-east-2`; not by owner: that image carries the owner alias `amazon`, and `ec2:Owner = 099720109477` refused the
+    launch in a real account, while `amazon` would also let in the paid images of AWS); and only into the security group of the module, which carries the tag. It can make an address, a security group
     and a key pair only when the request carries the tag too. It cannot launch another type of machine, an `io2` disk, a
     disk over 60 GiB, provisioned IOPS or throughput, an unencrypted copy or a paid image, and what it makes is what the
     fence below covers. It can still launch more machines of the module's type, each with more than one 60 GiB disk (the
@@ -142,10 +143,12 @@ really calls, not from memory:
   another machine, because the association evaluates that interface and nothing fences it (to be seen at the first apply:
   if IAM does not evaluate the interface when the request names an instance, `AssociateAddress` leaves that statement). An
   account dedicated to the proof makes all of this moot.
-- **The policy names the module's region, instance type, disk and image owner** (`sa-east-1`, `t3.large`, `gp3`, 60 GiB,
-  `099720109477`). If you change `aws_region`, `instance_type` or `root_volume_gb`, or pass an `ami_id` of another owner,
-  change them in the policy too (every `sa-east-1`, `ec2:InstanceType`, `ec2:VolumeSize`, `ec2:Owner`); the check refuses a
-  policy that does not carry the module's defaults, and an apply with a policy that differs fails closed.
+- **The policy names the module's region, instance type, disk and image** (`us-east-2`, `t3.large`, `gp3`, 60 GiB,
+  `ami-0be55ff1a61ce4469`). If you change `aws_region`, `instance_type`, `root_volume_gb` or `ami_id` (an image id is per
+  region: another region needs its own), change them in the policy too (every `us-east-2`, `ec2:InstanceType`,
+  `ec2:VolumeSize`, the image ARN); the check refuses a policy that does not carry the module's defaults, and an apply with a
+  policy that differs fails closed. With `ami_id = null` the module looks the newest Canonical image up, and the policy
+  refuses the launch until its id is pinned there.
 - **`ModifyNetworkInterfaceAttribute` is not allowed**, though the mock apply calls it: only moto does, because it does
   not report an instance's security groups. On AWS the plan after an apply is empty. Replacing the security group
   (changing its description, for example) would probably need it, on that interface: add it then, on purpose, and the
@@ -157,7 +160,7 @@ a policy with a wildcard, with one action too many or too few, without a region,
 with a create on a type of resource that the module's calls do not evaluate (a launch template, a pool of addresses),
 with a write that no tag fences (whatever its name starts with: the check allows reads and the four creates by name, fences
 everything else, and excuses a resource without a fence only for the action that needs it), with a create that does not
-ask for the Project tag, that launches another instance type, another disk or another image owner, or that joins any
+ask for the Project tag, that launches another instance type, another disk or another image than the pinned one, or that joins any
 security group, with what shows a machine read without the fence, with `CreateTags` outside the creating calls, or with a
 statement dropped that a call needs (the disk of a launch, the VPC of a group: IAM would refuse the call at the first apply,
 and the mock does not evaluate IAM). It checks the policy's structure. **It does not prove that a real account accepts
@@ -176,9 +179,10 @@ does not give (the AWS managed `aws/ebs` key needs none).
 ## Cost and cleanup
 
 The machine bills while it exists: instance, disk and the public IPv4 address.
-The `ravi-standalone` policy cannot stop or start the instance (`ec2:StopInstances` and `ec2:StartInstances` are not in
-it, because Terraform never calls them). To pause it, the account owner stops it from the EC2 console or with their own
-credentials; the disk and the address stay. `terraform destroy` removes everything, **including the data on the
+The `ravi-standalone` policy can stop and start the instance of the module, and no other (`ec2:StopInstances` and
+`ec2:StartInstances`, fenced by the Project tag; Terraform never calls them):
+`aws ec2 stop-instances --profile ravi-standalone --instance-ids "$(terraform output -raw instance_id)"`. The disk and the
+address stay, and the address keeps billing while the machine is stopped. `terraform destroy` removes everything, **including the data on the
 disk**. There is no backup.
 
 ## State

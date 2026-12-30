@@ -38,6 +38,9 @@ pass() { printf 'ok: %s\n' "$*"; }
 
 # EC2 asks for ec2:CreateTags to tag a resource while it creates it. That is no API call of its own in the provider's log.
 ALSO_ALLOWED=" CreateTags "
+# What the operator calls with the module's key and Terraform never does: pausing the machine (README, "Cost and cleanup").
+# They are writes on a machine that exists, so the fence of the Project tag applies to them like to the rest.
+OPERATOR_CALLS="StartInstances StopInstances"
 # What only reads. Any other action in the list is a write and needs the fence.
 READS='^(Describe|Get|List)'
 # Reads that show what a machine holds (its user data, UEFI variables, console output or password): fenced by the Project tag
@@ -56,7 +59,7 @@ TAGGING_CALLS=" RunInstances AllocateAddress CreateSecurityGroup ImportKeyPair A
 # if any of them is not allowed, and nothing else in CI would notice a statement that was dropped: the mock does not evaluate IAM.
 # (DescribeInstanceAttribute is here though it reads: its statement is on instances with the tag, so one that names another
 # type, or none, would refuse the refresh of the machine.)
-NEEDS='{"DescribeInstanceAttribute":["instance"],"RunInstances":["image","instance","key-pair","network-interface","security-group","subnet","volume"],"AllocateAddress":["elastic-ip"],"CreateSecurityGroup":["security-group","vpc"],"ImportKeyPair":["key-pair"],"AssociateAddress":["elastic-ip","instance","network-interface"],"DisassociateAddress":["elastic-ip","network-interface"],"AuthorizeSecurityGroupIngress":["security-group","security-group-rule"],"AuthorizeSecurityGroupEgress":["security-group","security-group-rule"],"RevokeSecurityGroupIngress":["security-group"],"RevokeSecurityGroupEgress":["security-group"],"DeleteSecurityGroup":["security-group"],"DeleteKeyPair":["key-pair"],"ReleaseAddress":["elastic-ip"],"TerminateInstances":["instance"]}'
+NEEDS='{"DescribeInstanceAttribute":["instance"],"RunInstances":["image","instance","key-pair","network-interface","security-group","subnet","volume"],"StartInstances":["instance"],"StopInstances":["instance"],"AllocateAddress":["elastic-ip"],"CreateSecurityGroup":["security-group","vpc"],"ImportKeyPair":["key-pair"],"AssociateAddress":["elastic-ip","instance","network-interface"],"DisassociateAddress":["elastic-ip","network-interface"],"AuthorizeSecurityGroupIngress":["security-group","security-group-rule"],"AuthorizeSecurityGroupEgress":["security-group","security-group-rule"],"RevokeSecurityGroupIngress":["security-group"],"RevokeSecurityGroupEgress":["security-group"],"DeleteSecurityGroup":["security-group"],"DeleteKeyPair":["key-pair"],"ReleaseAddress":["elastic-ip"],"TerminateInstances":["instance"]}'
 # The only four places where a write may be without the fence, because no tag can be there: the network interface that EC2
 # makes for the machine (an address is moved to it), and a rule while it is being authorized (it has no tag yet; EC2 only
 # reads the tags of the request). Per action: any other write on those resources, or these actions on other unfenced
@@ -84,10 +87,10 @@ check() {
   [ -f "$CALLS" ] || fail "no list of EC2 calls at $CALLS"
 
   local calls
-  calls="$(grep -v -e '^#' -e '^$' "$CALLS" | LC_ALL=C sort -u || true)"
+  calls="$({ grep -v -e '^#' -e '^$' "$CALLS" || true; tr ' ' '\n' <<<"$OPERATOR_CALLS"; } | LC_ALL=C sort -u)"
   [ -n "$calls" ] || fail "$CALLS lists no EC2 action"
 
-  local module_region project instance_type volume_size volume_type image_owner
+  local module_region project instance_type volume_size volume_type image_owner image_id
   module_region="$(awk '/variable "aws_region"/ { f = 1 } f && /default/ { gsub(/"/, "", $3); print $3; exit }' "$MODULE_DIR/variables.tf")"
   instance_type="$(awk '/variable "instance_type"/ { f = 1 } f && /default/ { gsub(/"/, "", $3); print $3; exit }' "$MODULE_DIR/variables.tf")"
   volume_size="$(awk '/variable "root_volume_gb"/ { f = 1 } f && /default/ { gsub(/"/, "", $3); print $3; exit }' "$MODULE_DIR/variables.tf")"
@@ -100,6 +103,8 @@ check() {
   [ -n "$project" ] || fail "could not read the Project tag from main.tf"
   [ -n "$volume_type" ] || fail "could not read the volume_type of the root disk from main.tf"
   [ -n "$image_owner" ] || fail "could not read the owner of the image (owners) from main.tf"
+  image_id="$(awk '/variable "ami_id"/ { f = 1 } f && /default/ { gsub(/"/, "", $3); print $3; exit }' "$MODULE_DIR/variables.tf")"
+  [[ "$image_id" =~ ^ami-[0-9a-f]+$ ]] || fail "variables.tf does not pin an image (ami_id default \"$image_id\"): the policy allows one image by its id"
 
   # --- shape -------------------------------------------------------------------
   local bad
@@ -188,14 +193,16 @@ check() {
                or (((.Condition.NumericLessThanEqualsIfExists["ec2:VolumeThroughput"] // "") | tostring) != "125"))
       | sid ] | join(", ")')"
   [ -z "$bad" ] || fail "statement $bad launches a disk that is not the module's: ec2:VolumeType has to be $volume_type, ec2:VolumeSize at most $volume_size (NumericLessThanEquals), ec2:Encrypted true, and ec2:VolumeIops and ec2:VolumeThroughput at most 3000 and 125 (NumericLessThanEqualsIfExists)"
-  # The image of a launch: the owner of the one the module picks. A paid image (Marketplace, Windows) costs more than the machine.
-  bad="$(pol --arg o "$image_owner" '
+  # The image of a launch: only the one the module pins (ami_id in variables.tf), by its id. Not by owner: the image of
+  # Canonical that the real apply used carries the owner alias "amazon", and ec2:Owner = 099720109477 refused the launch; an
+  # owner condition of "amazon" would let in the paid images of AWS too. A paid image costs more than the machine.
+  bad="$(pol --arg r "$module_region" --arg i "$image_id" '
     [ .Statement[]
       | select(acts | index("RunInstances"))
       | select(rtypes | index("image"))
-      | select(se("ec2:Owner") != $o)
+      | select([.Resource | arr[] | select(. != ("arn:aws:ec2:" + $r + "::image/" + $i))] | length > 0)
       | sid ] | join(", ")')"
-  [ -z "$bad" ] || fail "statement $bad launches from images of any owner: ec2:Owner has to be $image_owner, the owner of the image the module picks"
+  [ -z "$bad" ] || fail "statement $bad launches from images other than the one the module pins: its only image has to be arn:aws:ec2:$module_region::image/$image_id"
   # The group of a launch: only the module's own, or a machine of the key could join the security group of somebody else's database.
   bad="$(pol --arg t "$LAUNCH_FENCED_TYPE" --arg p "$project" '
     [ .Statement[]
@@ -267,7 +274,7 @@ check() {
         | "ec2:\($a) on \($t)" ] | join(", ")')"
   [ -z "$bad" ] || fail "iam-policy.json does not allow $bad, which the call evaluates: IAM would refuse it at the first apply"
 
-  pass "iam-policy.json allows exactly the $(wc -l <<<"$calls" | tr -d ' ') EC2 calls of the module (plus CreateTags), in $module_region: reads open (what shows a machine fenced), creating tagged Project=$project, $instance_type, a $volume_type disk of at most $volume_size GiB, encrypted, from images of $image_owner, in the module's group; the rest fenced by the tag"
+  pass "iam-policy.json allows exactly the $(wc -l <<<"$calls" | tr -d ' ') EC2 calls of the module and the operator's stop and start (plus CreateTags), in $module_region: reads open (what shows a machine fenced), creating tagged Project=$project, $instance_type, a $volume_type disk of at most $volume_size GiB, encrypted, from the image $image_id, in the module's group; the rest fenced by the tag"
 }
 
 # --- The check must fail on a policy that is wrong ------------------------------
@@ -302,7 +309,7 @@ self_test() {
   # the two edges of the fence: the interface of an address, and a rule while it is authorized
   local edge_interface='(.Statement[] | select(.Sid == "TheUntaggedEdgesOfThoseCalls"))'
   local edge_rule='(.Statement[] | select(.Sid == "TheRulesWhileTheyAreAuthorized"))'
-  local opened='{Effect: "Allow", Condition: {StringEquals: {"aws:RequestedRegion": "sa-east-1"}}}'
+  local opened='{Effect: "Allow", Condition: {StringEquals: {"aws:RequestedRegion": "us-east-2"}}}'
 
   # the shape and the list of calls
   breaks "a wildcard action" 'wildcard action ec2:\*' '.Statement[0].Action |= (arr + ["ec2:*"])'
@@ -320,7 +327,7 @@ self_test() {
   breaks "a statement with no region" 'is not bound to the region' 'del(.Statement[0].Condition.StringEquals["aws:RequestedRegion"])'
   breaks "another region" 'is not bound to the region' '.Statement[0].Condition.StringEquals["aws:RequestedRegion"] = "us-east-1"'
   breaks "a resource in another region" 'is not an EC2 resource of any account' \
-    "(.Statement[] | select(.Resource | arr | any(. != \"*\"))).Resource |= (arr | map(sub(\"sa-east-1\"; \"us-east-1\")))"
+    "(.Statement[] | select(.Resource | arr | any(. != \"*\"))).Resource |= (arr | map(sub(\"us-east-2\"; \"us-east-1\")))"
 
   # N14: what is not a read or a create needs the fence, whatever its name starts with, and a resource without one is excused
   # per action, not per type
@@ -338,7 +345,7 @@ self_test() {
       "$edge_interface.Action += [\"ec2:$write\"]" "$write"
   done
   breaks "ec2:ModifySecurityGroupRules on a rule, where only the authorizing is excused" 'without being fenced by the Project tag' \
-    ".Statement += [$opened + {Sid: \"R\", Action: \"ec2:ModifySecurityGroupRules\", Resource: \"arn:aws:ec2:sa-east-1:*:security-group-rule/*\"}]" ModifySecurityGroupRules
+    ".Statement += [$opened + {Sid: \"R\", Action: \"ec2:ModifySecurityGroupRules\", Resource: \"arn:aws:ec2:us-east-2:*:security-group-rule/*\"}]" ModifySecurityGroupRules
   breaks "an authorizing on the interface of an address" 'without being fenced by the Project tag' \
     "$edge_interface.Action += [\"ec2:AuthorizeSecurityGroupIngress\"]"
   breaks "an association of an address on a rule" 'without being fenced by the Project tag' \
@@ -348,25 +355,25 @@ self_test() {
   breaks "an association of an address on every resource, where only the interface of the address is excused" 'without being fenced by the Project tag' \
     ".Statement += [$opened + {Sid: \"Every\", Action: \"ec2:AssociateAddress\", Resource: \"*\"}]"
   breaks "an authorizing on a security group, where only the rule being authorized is excused" 'without being fenced by the Project tag' \
-    ".Statement += [$opened + {Sid: \"Group\", Action: \"ec2:AuthorizeSecurityGroupIngress\", Resource: \"arn:aws:ec2:sa-east-1:*:security-group/*\"}]"
+    ".Statement += [$opened + {Sid: \"Group\", Action: \"ec2:AuthorizeSecurityGroupIngress\", Resource: \"arn:aws:ec2:us-east-2:*:security-group/*\"}]"
 
   # N15: a wildcard in the type of a resource escapes the guards of what creates and of what changes
   breaks "RunInstances on every type of resource" 'is not an EC2 resource of any account' \
-    ".Statement += [$opened + {Sid: \"Any\", Action: \"ec2:RunInstances\", Resource: \"arn:aws:ec2:sa-east-1:*:*\"}]"
+    ".Statement += [$opened + {Sid: \"Any\", Action: \"ec2:RunInstances\", Resource: \"arn:aws:ec2:us-east-2:*:*\"}]"
   breaks "RunInstances on a type with a wildcard and no slash" 'is not an EC2 resource of any account' \
-    ".Statement += [$opened + {Sid: \"Inst\", Action: \"ec2:RunInstances\", Resource: \"arn:aws:ec2:sa-east-1:*:instance*\"}]"
+    ".Statement += [$opened + {Sid: \"Inst\", Action: \"ec2:RunInstances\", Resource: \"arn:aws:ec2:us-east-2:*:instance*\"}]"
   breaks "every type of resource added to what a launch is given" 'is not an EC2 resource of any account' \
-    '(.Statement[] | select(.Sid == "LaunchOnTopOfWhatItIsGiven")).Resource += ["arn:aws:ec2:sa-east-1:*:*"]'
+    '(.Statement[] | select(.Sid == "LaunchOnTopOfWhatItIsGiven")).Resource += ["arn:aws:ec2:us-east-2:*:*"]'
   breaks "the three creates on every type of resource, with no Project tag" 'is not an EC2 resource of any account' \
-    "$creates |= (.Resource = \"arn:aws:ec2:sa-east-1:*:*\" | del(.Condition.StringEquals[\"aws:RequestTag/Project\"]))"
+    "$creates |= (.Resource = \"arn:aws:ec2:us-east-2:*:*\" | del(.Condition.StringEquals[\"aws:RequestTag/Project\"]))"
   breaks "TerminateInstances on every type of resource, with no fence" 'is not an EC2 resource of any account|without being fenced' \
-    ".Statement += [$opened + {Sid: \"T\", Action: \"ec2:TerminateInstances\", Resource: \"arn:aws:ec2:sa-east-1:*:*\"}]"
+    ".Statement += [$opened + {Sid: \"T\", Action: \"ec2:TerminateInstances\", Resource: \"arn:aws:ec2:us-east-2:*:*\"}]"
   # N23: the same, with the slash that a looser pattern of the type would let through (the wildcard is then the type, and the
   # guards of what creates only look for the "*" that stands alone)
   breaks "RunInstances on every type of resource, with a slash after the wildcard" 'is not an EC2 resource of any account' \
-    ".Statement += [$opened + {Sid: \"Any\", Action: \"ec2:RunInstances\", Resource: \"arn:aws:ec2:sa-east-1:*:*/*\"}]"
+    ".Statement += [$opened + {Sid: \"Any\", Action: \"ec2:RunInstances\", Resource: \"arn:aws:ec2:us-east-2:*:*/*\"}]"
   breaks "RunInstances on a type with a wildcard and a slash" 'is not an EC2 resource of any account' \
-    ".Statement += [$opened + {Sid: \"Inst\", Action: \"ec2:RunInstances\", Resource: \"arn:aws:ec2:sa-east-1:*:instance*/*\"}]"
+    ".Statement += [$opened + {Sid: \"Inst\", Action: \"ec2:RunInstances\", Resource: \"arn:aws:ec2:us-east-2:*:instance*/*\"}]"
 
   # N11: what creates asks for the Project tag, and RunInstances for the module's type
   breaks "RunInstances for any instance type" 'launches instances of a type other than the module' \
@@ -382,21 +389,21 @@ self_test() {
   breaks "a create on every resource" 'creates on every resource' "$creates.Resource = \"*\""
   # N24: the tag is asked for on what every create of a statement makes, not only on what the first one makes
   breaks "two creates in one statement, the group made without the Project tag because the address comes first" 'creates without requiring aws:RequestTag/Project' \
-    ".Statement += [$opened + {Sid: \"TwoCreates\", Action: [\"ec2:AllocateAddress\", \"ec2:CreateSecurityGroup\"], Resource: \"arn:aws:ec2:sa-east-1:*:security-group/*\"}]"
+    ".Statement += [$opened + {Sid: \"TwoCreates\", Action: [\"ec2:AllocateAddress\", \"ec2:CreateSecurityGroup\"], Resource: \"arn:aws:ec2:us-east-2:*:security-group/*\"}]"
 
   # N19: a create on a type of resource that no create of its statement evaluates for the module has no guard of its own, and the
   # region would be its only condition
   local kind
   for kind in launch-template snapshot spot-instances-request capacity-reservation placement-group license-configuration; do
     breaks "RunInstances on $kind, which the launch of the module does not evaluate" 'resource type that none of the creating calls' \
-      ".Statement += [$opened + {Sid: \"Kind\", Action: \"ec2:RunInstances\", Resource: \"arn:aws:ec2:sa-east-1:*:$kind/*\"}]"
+      ".Statement += [$opened + {Sid: \"Kind\", Action: \"ec2:RunInstances\", Resource: \"arn:aws:ec2:us-east-2:*:$kind/*\"}]"
   done
   for kind in ipv4pool-ec2 ipam-pool; do
     breaks "AllocateAddress on $kind, which the address of the module does not evaluate" 'resource type that none of the creating calls' \
-      ".Statement += [$opened + {Sid: \"Kind\", Action: \"ec2:AllocateAddress\", Resource: \"arn:aws:ec2:sa-east-1:*:$kind/*\"}]"
+      ".Statement += [$opened + {Sid: \"Kind\", Action: \"ec2:AllocateAddress\", Resource: \"arn:aws:ec2:us-east-2:*:$kind/*\"}]"
   done
   breaks "a launch template added to the statement that makes the address, the group and the key, with the tag kept" 'resource type that none of the creating calls' \
-    '(.Statement[] | select(.Sid == "CreateTheAddressTheGroupAndTheKeyWithTheProjectTag")).Resource += ["arn:aws:ec2:sa-east-1:*:launch-template/*"]'
+    '(.Statement[] | select(.Sid == "CreateTheAddressTheGroupAndTheKeyWithTheProjectTag")).Resource += ["arn:aws:ec2:us-east-2:*:launch-template/*"]'
 
   # N17: the disk of a launch is the module's, and the image is of the module's owner
   breaks "a disk of any type" 'launches a disk that is not the module' "del($disk.Condition.StringEquals[\"ec2:VolumeType\"])"
@@ -411,13 +418,17 @@ self_test() {
   breaks "a disk with more throughput than the baseline" 'launches a disk that is not the module' "$disk.Condition.NumericLessThanEqualsIfExists[\"ec2:VolumeThroughput\"] = \"1000\""
   breaks "a disk whose IOPS cap is the strict operator, false when the request does not carry the key" 'launches a disk that is not the module' \
     "$disk.Condition |= (.NumericLessThanEquals += {\"ec2:VolumeIops\": \"3000\"} | del(.NumericLessThanEqualsIfExists[\"ec2:VolumeIops\"]))"
-  breaks "an image of any owner" 'launches from images of any owner' "del($image.Condition.StringEquals[\"ec2:Owner\"])"
-  breaks "an image of another owner" 'launches from images of any owner' "$image.Condition.StringEquals[\"ec2:Owner\"] = \"aws-marketplace\""
+  breaks "an image of any id" 'launches from images other than the one the module pins' "$image.Resource = \"arn:aws:ec2:us-east-2::image/*\""
+  breaks "another image" 'launches from images other than the one the module pins' "$image.Resource = \"arn:aws:ec2:us-east-2::image/ami-0123456789abcdef0\""
+  breaks "a second image beside the pinned one" 'launches from images other than the one the module pins' "$image.Resource = [$image.Resource, \"arn:aws:ec2:us-east-2::image/*\"]"
+  local stopping='(.Statement[] | select(.Sid == "StopAndStartOnlyTheMachineOfTheModule"))'
+  breaks "a stop or start of any machine" 'without being fenced by the Project tag' "del($stopping.Condition.StringEquals[\"aws:ResourceTag/Project\"])"
+  breaks "the operator's stop, not allowed" 'does not allow ec2:StopInstances' "$stopping.Action = [\"ec2:StartInstances\"]"
 
   # N16: a machine of the key joins only the module's group, and what shows a machine is fenced
   breaks "a launch into any security group" 'lets RunInstances join any security-group' "del($group.Condition.StringEquals[\"aws:ResourceTag/Project\"])"
   breaks "any security group added to what a launch is given" 'lets RunInstances join any security-group' \
-    '(.Statement[] | select(.Sid == "LaunchOnTopOfWhatItIsGiven")).Resource += ["arn:aws:ec2:sa-east-1:*:security-group/*"]'
+    '(.Statement[] | select(.Sid == "LaunchOnTopOfWhatItIsGiven")).Resource += ["arn:aws:ec2:us-east-2:*:security-group/*"]'
   breaks "the user data of any machine, read" 'shows what a machine holds' '.Statement[0].Action |= (arr + ["ec2:DescribeInstanceAttribute"])'
   breaks "the attributes of the machine, read with no fence" 'shows what a machine holds' \
     '(.Statement[] | select((.Action | arr | index("ec2:DescribeInstanceAttribute")) and (.Resource != "*"))) |= del(.Condition.StringEquals["aws:ResourceTag/Project"])'
@@ -428,7 +439,7 @@ self_test() {
   # N12: ec2:CreateTags only during the calls that create
   breaks "ec2:CreateTags for any resource" 'ec2:CreateTags without ec2:CreateAction' "del($tagging.Condition.StringEquals[\"ec2:CreateAction\"])"
   breaks "ec2:CreateTags for the rules of any group, with no CreateAction" 'ec2:CreateTags without ec2:CreateAction' \
-    ".Statement += [$opened + {Sid: \"TagAnyRule\", Action: \"ec2:CreateTags\", Resource: \"arn:aws:ec2:sa-east-1:*:security-group-rule/*\"}]"
+    ".Statement += [$opened + {Sid: \"TagAnyRule\", Action: \"ec2:CreateTags\", Resource: \"arn:aws:ec2:us-east-2:*:security-group-rule/*\"}]"
   breaks "ec2:CreateTags during a call that is not listed" 'ec2:CreateAction names CreateVolume' \
     "$tagging.Condition.StringEquals[\"ec2:CreateAction\"] |= (arr + [\"CreateVolume\"])"
   breaks "ec2:CreateTags during a call that does not create" 'ec2:CreateAction names TerminateInstances, which does not create' \
@@ -444,7 +455,7 @@ self_test() {
   breaks "the group of a launch, which no statement allows any more" 'does not allow ec2:RunInstances on security-group' \
     "(.Statement |= map(select(((acts | index(\"RunInstances\")) and (rtypes | index(\"security-group\"))) | not)))"
   breaks "the attributes of a machine, allowed on disks and not on instances" 'does not allow ec2:DescribeInstanceAttribute on instance' \
-    '(.Statement[] | select(.Sid == "ReadTheAttributesOfTheModulesMachineOnly")).Resource = "arn:aws:ec2:sa-east-1:*:volume/*"'
+    '(.Statement[] | select(.Sid == "ReadTheAttributesOfTheModulesMachineOnly")).Resource = "arn:aws:ec2:us-east-2:*:volume/*"'
   breaks "the VPC that the security group is made in, which no statement allows any more" 'does not allow ec2:CreateSecurityGroup on vpc' \
     '.Statement |= map(select(.Sid != "CreateTheGroupInsideTheVpc"))'
   breaks "the network interface of an address, which no statement allows any more" 'does not allow ec2:AssociateAddress on network-interface' \
