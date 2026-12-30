@@ -1,0 +1,15 @@
+# Checks
+
+- `ravi console control on` MUST be refused from an agent turn, a gateway call and a non-interactive process, and MUST need `--execute` (`src/console-control/command.test.ts`).
+- The control file MUST be mode 0600 and the key MUST NOT appear in any answer the relay returns (`src/console-control/relay.test.ts`, "on: the credential is a 0600 local file...").
+- With control off, the relay MUST NOT contact the Console ("without control on, the relay never asks the Console").
+- `off`, a logout, a different login, a call for another control id and a call older than 120 s MUST each stop the call before dispatch (`relay.test.ts`).
+- Every gateway command MUST be classified, and only gateway commands (`src/console-control/classification.test.ts`).
+- `tools invoke`, `context *` (reads included), `credentials *`, `runtime *`, `permissions *`, `agents permissions`, `agents create`, `contacts allow|link|merge`, `owner claim`, `jobs *`, `sessions send|ask|execute`, `cron add`, `tasks create|dispatch`, and `daemon` other than `status` MUST be refused with `CONSOLE_CONTROL_REFUSED` and not dispatched (`relay.test.ts`, `classification.test.ts`).
+- The control key used directly on the gateway MUST get the same refusals, and still run an allowed command (`relay.test.ts`, "the gateway itself holds the control key to the allowlist").
+- `off` or another control while the relay waits MUST cut the wait and drop the call with no dispatch and no answer (`relay.test.ts`).
+- The link MUST send nothing under another login, before or after a renewal (`console-link.test.ts`).
+- `off` MUST revoke every live control root and its children even with the file gone (`relay.test.ts`).
+- A body with `cwd` and a binary answer MUST NOT be relayed (`relay.test.ts`).
+- The control identity MUST be a remote caller (`callerIsAgentOrRemote`) and never own an operator cron (`relay.test.ts`).
+- `bun test src/console-control/` MUST pass.

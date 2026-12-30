@@ -1,0 +1,87 @@
+import "reflect-metadata";
+import { expect, test } from "bun:test";
+import * as allCommands from "../cli/commands/index.js";
+import { buildRegistry } from "../cli/registry-snapshot.js";
+import { buildRouteTable } from "../sdk/gateway/route-table.js";
+import { consoleControlClassification, consoleControlRefusal } from "./eligibility.js";
+
+const table = buildRouteTable(buildRegistry(Object.values(allCommands) as Array<new () => object>));
+const commands = [...table.byPath.values()];
+const classification = consoleControlClassification();
+
+test("every gateway command is classified for Console control, and only gateway commands are", () => {
+  const names = commands.map((cmd) => cmd.fullName).sort();
+  // A new command lands here first: add it to classification.json as "allow" or "refuse:<reason>".
+  expect(names.filter((name) => classification[name] === undefined)).toEqual([]);
+  expect(Object.keys(classification).filter((name) => !names.includes(name))).toEqual([]);
+  expect(
+    Object.entries(classification).filter(
+      ([, value]) =>
+        value !== "allow" &&
+        !["authority", "credential", "host-execution", "generic-dispatch", "agent-turn", "not-available"].includes(
+          value.slice("refuse:".length),
+        ),
+    ),
+  ).toEqual([]);
+});
+
+test("nothing that grants authority, returns keys, runs another command or runs on the host is allowed", () => {
+  const allowed = commands.filter((cmd) => consoleControlRefusal(cmd) === null).map((cmd) => cmd.fullName);
+  const forbiddenRoots = [
+    "access",
+    "bridge",
+    "bridges",
+    "cloud",
+    "connectors",
+    "context",
+    "credentials",
+    "db",
+    "hooks",
+    "identity",
+    "instances",
+    "invites",
+    "jobs",
+    "mcp",
+    "owner",
+    "permissions",
+    "runtime",
+    "sdk",
+    "self",
+    "settings",
+    "tag-rules",
+    "tags",
+    "tools",
+  ];
+  expect(allowed.filter((name) => forbiddenRoots.includes(name.split(".")[0]!))).toEqual([]);
+  for (const name of [
+    "agents.permissions",
+    "agents.create",
+    "apps.run",
+    "contacts.allow",
+    "contacts.link",
+    "cron.run",
+    "cron.add",
+    "sessions.send",
+    "sessions.ask",
+    "sessions.execute",
+    "tasks.dispatch",
+    "tasks.create",
+    "daemon.logs",
+    "contacts.add",
+    "settings.set",
+    "skills.grant",
+    "instances.pending.approve",
+    "runtime.env.set",
+    "apps.import-cli",
+    "triggers.test",
+    "daemon.restart",
+    "pages.share",
+    "bases.views.share",
+    "voice.devices.pair",
+  ])
+    expect([name, allowed.includes(name)]).toEqual([name, false]);
+  // Every allowed command is a decorated, non-superadmin gateway command.
+  expect(
+    commands.filter((cmd) => allowed.includes(cmd.fullName) && (!cmd.access || cmd.scope === "superadmin")),
+  ).toEqual([]);
+});

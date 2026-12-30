@@ -10,18 +10,21 @@
 import { chmodSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { dbCreateAgent, dbGetAgent } from "../router/router-db.js";
-import {
-  ADMIN_BOOTSTRAP_AGENT_ID,
-  createRuntimeContext,
-  resolveRuntimeContextById,
-  revokeRuntimeContext,
-} from "../runtime/context-registry.js";
+import { dbCreateAgent, dbGetAgent, dbListContexts } from "../router/router-db.js";
+import { createRuntimeContext, resolveRuntimeContextById, revokeRuntimeContext } from "../runtime/context-registry.js";
 import { getRaviStateDir } from "../utils/paths.js";
+import { CONSOLE_CONTROL_KIND } from "./kind.js";
 import type { CloudCredentials } from "../cloud-auth/types.js";
 import { readCloudCredentials } from "../cloud-auth/storage.js";
 
-export const CONSOLE_CONTROL_KIND = "console-control";
+export { CONSOLE_CONTROL_KIND };
+/**
+ * The technical agent the credential acts as. Never `bootstrap`: a turn relayed by the `bootstrap` agent is classified as
+ * the owner's own relay (owner speaker, operator-owned crons), which would hand the Console the terminal's power.
+ */
+export const CONSOLE_CONTROL_AGENT_ID = "console-control";
+/** Control lasts 7 days at most; `status` shows when it ends, and `on` again renews it. */
+export const CONSOLE_CONTROL_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 const bindingSchema = z
   .object({
@@ -42,6 +45,7 @@ const fileSchema = z
     contextKey: z.string().startsWith("rctx_"),
     issuedAt: z.number().int().positive(),
     issuedBy: z.string().min(1),
+    expiresAt: z.number().int().positive(),
     binding: bindingSchema,
   })
   .strict();
@@ -72,6 +76,7 @@ export interface ConsoleControlState {
   contextKey: string;
   issuedAt: number;
   issuedBy: string;
+  expiresAt: number;
   binding: ConsoleControlBinding;
 }
 
@@ -103,8 +108,22 @@ export function readConsoleControl(env: NodeJS.ProcessEnv = process.env): Consol
     contextKey: file.contextKey,
     issuedAt: file.issuedAt,
     issuedBy: file.issuedBy,
+    expiresAt: file.expiresAt,
     binding: file.binding,
   };
+}
+
+/**
+ * What `status` shows, with no side effect: whether control is live, when it ends or ended, and whether the current
+ * Console login is still the one the owner consented to.
+ */
+export function describeConsoleControl(
+  login: CloudCredentials | null,
+  env: NodeJS.ProcessEnv = process.env,
+): { live: ConsoleControlState | null; file: ConsoleControlFile | null; loginMatches: boolean } {
+  const file = readFile(consoleControlPath(env));
+  const live = readConsoleControl(env);
+  return { live, file, loginMatches: Boolean(file && login && sameBinding(file.binding, loginBinding(login))) };
 }
 
 /** Issue the control credential. Any previous one is revoked first, so there is one per installation. */
@@ -114,14 +133,15 @@ export function issueConsoleControl(
   env: NodeJS.ProcessEnv = process.env,
 ): ConsoleControlState {
   revokeConsoleControl(env);
-  if (!dbGetAgent(ADMIN_BOOTSTRAP_AGENT_ID)) {
-    dbCreateAgent({ id: ADMIN_BOOTSTRAP_AGENT_ID, cwd: getRaviStateDir(env) });
+  if (!dbGetAgent(CONSOLE_CONTROL_AGENT_ID)) {
+    dbCreateAgent({ id: CONSOLE_CONTROL_AGENT_ID, cwd: getRaviStateDir(env) });
   }
   const record = createRuntimeContext({
     kind: CONSOLE_CONTROL_KIND,
-    agentId: ADMIN_BOOTSTRAP_AGENT_ID,
+    agentId: CONSOLE_CONTROL_AGENT_ID,
     capabilities: [{ permission: "admin", objectType: "system", objectId: "*", source: "config:console-control" }],
     metadata: { label: "console-control", issuedBy },
+    ttlMs: CONSOLE_CONTROL_TTL_MS,
   });
   const state: ConsoleControlFile = {
     version: 1,
@@ -129,6 +149,7 @@ export function issueConsoleControl(
     contextKey: record.contextKey,
     issuedAt: record.createdAt,
     issuedBy,
+    expiresAt: record.expiresAt ?? record.createdAt + CONSOLE_CONTROL_TTL_MS,
     binding,
   };
   const path = consoleControlPath(env);
@@ -136,25 +157,32 @@ export function issueConsoleControl(
   writeFileSync(temp, `${JSON.stringify(state)}\n`, { mode: 0o600 });
   chmodSync(temp, 0o600);
   renameSync(temp, path);
-  return { contextId: state.contextId, contextKey: state.contextKey, issuedAt: state.issuedAt, issuedBy, binding };
+  // Another `on` that ran at the same time may have issued its own root before this file landed: only this one stays.
+  revokeConsoleControl(env, record.contextId);
+  return {
+    contextId: state.contextId,
+    contextKey: state.contextKey,
+    issuedAt: state.issuedAt,
+    issuedBy,
+    expiresAt: state.expiresAt,
+    binding,
+  };
 }
 
 /**
- * Turn control off: revoke the context with its whole lineage (a child the Console issued from it dies with it), then
- * remove the file. Returns the revoked context id, or null when nothing was on.
+ * Turn control off: revoke every live control context of this installation with its whole lineage (a child issued from
+ * one dies with it), then remove the file. It reads neither the Console login nor the file to find them, so a missing or
+ * unreadable file, or a broken login, never leaves a root alive. `keep` spares the one just issued. Returns the revoked
+ * context ids.
  */
-export function revokeConsoleControl(env: NodeJS.ProcessEnv = process.env): string | null {
-  const path = consoleControlPath(env);
-  const file = readFile(path);
-  let revoked: string | null = null;
-  if (file) {
-    const live = resolveRuntimeContextById(file.contextId);
-    if (live) {
-      revokeRuntimeContext(file.contextId, { cascade: true, reason: "console-control-off" });
-      revoked = file.contextId;
-    }
+export function revokeConsoleControl(env: NodeJS.ProcessEnv = process.env, keep?: string): string[] {
+  const revoked: string[] = [];
+  for (const context of dbListContexts({ kind: CONSOLE_CONTROL_KIND, includeInactive: false })) {
+    if (context.contextId === keep) continue;
+    revokeRuntimeContext(context.contextId, { cascade: true, reason: "console-control-off" });
+    revoked.push(context.contextId);
   }
-  rmSync(path, { force: true });
+  if (!keep) rmSync(consoleControlPath(env), { force: true });
   return revoked;
 }
 
@@ -171,6 +199,9 @@ export function liveConsoleControl(
   if (!control) return null;
   const current = login();
   if (current && sameBinding(control.binding, loginBinding(current))) return control;
-  revokeConsoleControl(env);
+  // Only the generation observed here: an `on` that landed meanwhile for the new login is not touched.
+  revokeRuntimeContext(control.contextId, { cascade: true, reason: "console-control-login-changed" });
+  if (readFile(consoleControlPath(env))?.contextId === control.contextId)
+    rmSync(consoleControlPath(env), { force: true });
   return null;
 }

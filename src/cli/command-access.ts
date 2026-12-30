@@ -1,4 +1,6 @@
 import { getContext } from "./context.js";
+import { CONSOLE_CONTROL_KIND } from "../console-control/kind.js";
+import { consoleControlRefusal } from "../console-control/eligibility.js";
 import { currentConsoleInvocation, authorizeConsoleCommand } from "../sdk/gateway/console-context.js";
 import type { CommandAccessOptions, ScopeType } from "./decorators.js";
 import {
@@ -85,6 +87,25 @@ export interface CliCommandAuthorizationInput extends CliCommandAccessInput {
   scope: ScopeType;
 }
 
+/**
+ * The Console control credential is bound to its allowlist wherever it authenticates, not only in the relay: a call made
+ * with the key directly on the gateway, or a command re-dispatched under its context, gets the same refusal. A command
+ * this layer cannot name is refused (fail closed).
+ */
+function consoleControlCommandDenial(input: CliCommandAuthorizationInput): CliCommandAccessResult | null {
+  if (getContext()?.context?.kind !== CONSOLE_CONTROL_KIND) return null;
+  const refused = input.canonicalName
+    ? consoleControlRefusal({ fullName: input.canonicalName, scope: input.scope, cliOnly: false, access: input.access })
+    : "unclassified";
+  if (!refused) return null;
+  return {
+    allowed: false,
+    errorMessage: `Permission denied: ${input.group} ${input.command} is not available through Console control (${refused})`,
+    attempted: [],
+    denialDetails: commandAccessDenialDetails(input),
+  };
+}
+
 /** Apply command-declared audit redactions without mutating the invocation. */
 export function redactCommandAccessInput(
   access: Pick<CommandAccessOptions, "redactions"> | undefined,
@@ -100,6 +121,8 @@ export function redactCommandAccessInput(
 }
 
 export function enforceCliCommandAuthorization(input: CliCommandAuthorizationInput): CliCommandAccessResult {
+  const consoleControlDenial = consoleControlCommandDenial(input);
+  if (consoleControlDenial) return consoleControlDenial;
   const accessResult = enforceCliCommandAccess(input);
   if (!accessResult.allowed || input.scope !== "superadmin") return accessResult;
 

@@ -7,7 +7,7 @@
  * does nothing: it does not even ask the Console.
  */
 import type { CommandRegistryEntry } from "../cli/registry-snapshot.js";
-import { liveConsoleControl, type ConsoleControlState } from "./credential.js";
+import { liveConsoleControl, type ConsoleControlBinding, type ConsoleControlState } from "./credential.js";
 import { consoleControlRefusal } from "./eligibility.js";
 
 /** One gateway call queued in the Console for this installation. */
@@ -30,11 +30,14 @@ export interface RelayAnswer {
   body: string;
 }
 
-/** The Console side of the connection. The relay only ever calls out. */
+/**
+ * The Console side of the connection. The relay only ever calls out. Each call names the Console login the owner
+ * consented to (`binding`): the link sends nothing when the current login is another one, before and after a renewal.
+ */
 export interface ConsoleRelayLink {
   /** The next call, waiting up to the link's own long-poll limit; null when none arrived. */
-  next(signal: AbortSignal, controlId: string): Promise<RelayCall | null>;
-  answer(id: string, answer: RelayAnswer): Promise<void>;
+  next(signal: AbortSignal, controlId: string, binding: ConsoleControlBinding): Promise<RelayCall | null>;
+  answer(id: string, answer: RelayAnswer, binding: ConsoleControlBinding, signal: AbortSignal): Promise<void>;
 }
 
 export type GatewayDispatch = (request: Request) => Promise<Response>;
@@ -47,7 +50,22 @@ export const RELAY_MAX_ANSWER = 8 * 1024 * 1024;
 /** A call older than this never runs: it was queued for a moment that has passed. */
 export const RELAY_CALL_MAX_AGE_MS = 120_000;
 
-export type RelayStep = "off" | "idle" | "answered";
+export type RelayStep = "off" | "idle" | "answered" | "cut";
+
+/** How often the relay checks that control is still the one it is waiting for. */
+export const RELAY_CONTROL_CHECK_MS = 1_000;
+/** How long the relay waits for the Console to take an answer. */
+export const RELAY_ANSWER_TIMEOUT_MS = 30_000;
+
+const REFUSAL_MESSAGES: Record<Exclude<ReturnType<typeof consoleControlRefusal>, null>, string> = {
+  authority: "Granting or changing authority stays with the owner at the host terminal",
+  credential: "Keys and secrets never leave this installation through Console control",
+  "host-execution": "Running arbitrary commands on the host stays with the owner at the host terminal",
+  "generic-dispatch": "Commands that run another command by name are not available through Console control",
+  "agent-turn": "Making an agent act, now or on a schedule, is not available through Console control",
+  "not-available": "This command is not available through Console control",
+  unclassified: "This command is not classified for Console control yet",
+};
 
 function refusal(code: string, message: string, status = 403): RelayAnswer {
   return { status, body: JSON.stringify({ success: false, error: { code, message } }) };
@@ -55,7 +73,8 @@ function refusal(code: string, message: string, status = 403): RelayAnswer {
 
 /** Why a call cannot go to the gateway, or null when it may. Checked before anything is dispatched. */
 export function refuseRelayCall(call: RelayCall, lookup: GatewayLookup): RelayAnswer | null {
-  if (call.method !== "GET" && call.method !== "POST") return refusal("INVALID_REQUEST", "Unsupported method", 400);
+  // Gateway commands are POST; anything else never reaches the gateway.
+  if (call.method !== "POST") return refusal("INVALID_REQUEST", "Only POST gateway calls are relayed", 405);
   if (
     typeof call.path !== "string" ||
     !call.path.startsWith("/api/v1/") ||
@@ -64,20 +83,25 @@ export function refuseRelayCall(call: RelayCall, lookup: GatewayLookup): RelayAn
     return refusal("INVALID_REQUEST", "Invalid gateway path", 400);
   if (call.body !== undefined && (typeof call.body !== "string" || Buffer.byteLength(call.body) > RELAY_MAX_BODY))
     return refusal("PAYLOAD_TOO_LARGE", "Request body too large", 413);
-  if (call.method === "GET" && call.body) return refusal("INVALID_REQUEST", "GET body is not supported", 400);
+  // The gateway reads a caller working directory from the body's protocol fields; the Console has none on this host.
+  if (call.body !== undefined && bodyNamesCwd(call.body))
+    return refusal("INVALID_REQUEST", "A Console call carries no working directory", 400);
   // The same eligibility rule the Console's catalog uses (`eligibility.ts`), on the command the path names.
   const cmd = lookup(call.path.split("?")[0]!);
   if (!cmd) return refusal("NOT_FOUND", "No such gateway command", 404);
   const refused = consoleControlRefusal(cmd);
-  if (refused === "authority")
-    return refusal("CONSOLE_CONTROL_REFUSED", "Granting authority stays with the owner at the host terminal");
-  if (refused === "host-execution")
-    return refusal(
-      "CONSOLE_CONTROL_REFUSED",
-      "Running arbitrary commands on the host stays with the owner at the host terminal",
-    );
-  if (refused) return refusal("CONSOLE_CONTROL_REFUSED", "This command is not available through Console control");
+  if (refused) return refusal("CONSOLE_CONTROL_REFUSED", REFUSAL_MESSAGES[refused]);
   return null;
+}
+
+function bodyNamesCwd(body: string): boolean {
+  try {
+    const parsed: unknown = JSON.parse(body);
+    return typeof parsed === "object" && parsed !== null && Object.hasOwn(parsed, "cwd");
+  } catch {
+    // no-cause: A body that is not JSON carries no protocol field; the gateway refuses it as a usage error.
+    return false;
+  }
 }
 
 /** Why this call does not belong to the control credential in use now, or null when it does. */
@@ -98,25 +122,52 @@ export class ConsoleGatewayRelay {
     private readonly log: (event: string, data: Record<string, unknown>) => void = () => {},
   ) {}
 
-  /** One round: off (no credential, the Console is not asked), idle (no call), or one call answered. */
+  /**
+   * One round: off (no credential, the Console is not asked), idle (no call), cut (control ended or changed while
+   * waiting: the call is dropped, nothing is dispatched and nothing is sent back), or one call answered.
+   */
   async step(signal: AbortSignal): Promise<RelayStep> {
     const before = this.control();
     if (!before) return "off";
-    const call = await this.link.next(signal, before.contextId);
-    if (!call) return "idle";
-    // Read again after the wait: `off` during the long poll cuts this call too.
-    const control = this.control();
-    const answer = !control
-      ? refusal("CONSOLE_CONTROL_OFF", "Console control is off on this installation", 401)
-      : (refuseRelayCall(call, this.lookup) ?? staleRelayCall(call, control) ?? (await this.run(call, control)));
+    const sameControl = () => this.control()?.contextId === before.contextId;
+    // `off`, a new `on` or another login during the long poll cuts the wait itself.
+    const wait = new AbortController();
+    const cut = () => wait.abort();
+    signal.addEventListener("abort", cut, { once: true });
+    const watcher = setInterval(() => {
+      if (!sameControl()) cut();
+    }, RELAY_CONTROL_CHECK_MS);
+    let call: RelayCall | null;
+    try {
+      call = await this.link.next(wait.signal, before.contextId, before.binding);
+    } catch (error) {
+      if (wait.signal.aborted && !signal.aborted) return "cut";
+      throw error;
+    } finally {
+      clearInterval(watcher);
+      signal.removeEventListener("abort", cut);
+    }
+    if (!call) return sameControl() ? "idle" : "cut";
+    // Read again after the wait: a call that arrives with `off` or another control is dropped, not answered.
+    if (!sameControl()) {
+      this.log("console.relay.dropped", { callId: call.id, reason: "control-changed" });
+      return "cut";
+    }
+    const answer = refuseRelayCall(call, this.lookup) ?? staleRelayCall(call, before) ?? (await this.run(call, before));
     this.log("console.relay.call", {
       callId: call.id,
       member: call.member ?? null,
       path: call.path.split("?")[0],
       status: answer.status,
-      contextId: control?.contextId ?? null,
+      contextId: before.contextId,
     });
-    await this.link.answer(call.id, answer);
+    // The answer goes back only under the login the call came in with; the link checks it again before sending.
+    await this.link.answer(
+      call.id,
+      answer,
+      before.binding,
+      AbortSignal.any([signal, AbortSignal.timeout(RELAY_ANSWER_TIMEOUT_MS)]),
+    );
     return "answered";
   }
 
@@ -125,10 +176,15 @@ export class ConsoleGatewayRelay {
     const request = new Request(`http://ravi.internal${call.path}`, {
       method: call.method,
       headers: { authorization: `Bearer ${control.contextKey}`, "content-type": "application/json" },
-      body: call.method === "GET" ? undefined : (call.body ?? "{}"),
+      body: call.body ?? "{}",
     });
     try {
       const response = await this.dispatch(request);
+      const type = response.headers.get("content-type") ?? "";
+      if (type && !/^(application\/json|text\/)/i.test(type)) {
+        await response.body?.cancel();
+        return refusal("ANSWER_NOT_RELAYED", "Binary answers are not relayed through Console control", 502);
+      }
       const body = await response.text();
       if (Buffer.byteLength(body) > RELAY_MAX_ANSWER)
         return refusal("ANSWER_TOO_LARGE", "The answer is larger than the relay carries", 502);
@@ -160,14 +216,14 @@ export class ConsoleGatewayRelay {
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     if (signal.aborted) return resolve();
-    const timer = setTimeout(resolve, ms);
-    signal.addEventListener(
-      "abort",
-      () => {
-        clearTimeout(timer);
-        resolve();
-      },
-      { once: true },
-    );
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
   });
 }
