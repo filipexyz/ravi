@@ -334,7 +334,7 @@ describe("root (30/12): accepted as its own account, with its home, one owner an
         if (!entry) throw new Error(`ENOENT ${path}`);
         return { uid: entry.uid, mode: entry.mode, isSymbolicLink: () => Boolean(entry.link) };
       },
-      realpath: (path: string) => real[path] ?? path,
+      canonical: (path: string) => real[path] ?? path,
     });
     const rootDir = { uid: 0, mode: 0o40755 };
     const base = { "/": rootDir, "/srv": rootDir, "/srv/shared": rootDir, "/srv/shared/root-bin": rootDir };

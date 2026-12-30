@@ -120,8 +120,8 @@ export function hostEligibilityProbe(
 }
 
 type PathStat = { uid: number; mode: number; isSymbolicLink(): boolean };
-type PathReader = { lstat: (path: string) => PathStat; realpath: (path: string) => string };
-const hostPath: PathReader = { lstat: (path) => lstatSync(path), realpath: (path) => safeRealpathSync(path) };
+type PathReader = { lstat: (path: string) => PathStat; canonical: (path: string) => string };
+const hostPath: PathReader = { lstat: (path) => lstatSync(path), canonical: (path) => safeRealpathSync(path) };
 
 function prefixes(path: string): string[] {
   const parts = resolve(path).split("/").filter(Boolean);
@@ -141,7 +141,7 @@ export function linkDirectoryGuard(
   try {
     let uid = 0;
     let openToOthers = false;
-    for (const walk of [prefixes(dir), prefixes(fs.realpath(dir))])
+    for (const walk of [prefixes(dir), prefixes(fs.canonical(dir))])
       walk.forEach((path, index) => {
         const info = fs.lstat(path);
         if (info.isSymbolicLink()) return;
