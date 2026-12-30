@@ -221,9 +221,20 @@ function issueUnlocked(issuedBy: string, binding: ConsoleControlBinding, env: No
   };
   const path = consoleControlPath(env);
   const temp = `${path}.${process.pid}.tmp`;
-  writeFileSync(temp, `${JSON.stringify(state)}\n`, { mode: 0o600 });
-  chmodSync(temp, 0o600);
-  renameSync(temp, path);
+  try {
+    writeFileSync(temp, `${JSON.stringify(state)}\n`, { mode: 0o600 });
+    chmodSync(temp, 0o600);
+    renameSync(temp, path);
+  } catch (error) {
+    // A root nobody can find through the file must not stay live.
+    revokeRuntimeContext(record.contextId, { cascade: true, reason: "console-control-publish-failed" });
+    try {
+      rmSync(temp, { force: true });
+    } catch {
+      // no-cause: A leftover temporary file holds a revoked key; the publish failure below is what the owner sees.
+    }
+    throw new Error("Could not write the Console control file; control stays off", { cause: error });
+  }
   // A root left by a crashed run, or created outside this lock: only this one stays.
   revokeUnlocked(env, record.contextId);
   return {
@@ -289,9 +300,16 @@ export function liveConsoleControl(
   return null;
 }
 
-/** Extend a live control by a full TTL when less than half is left; a revoked or expired one is never revived. */
-export function renewConsoleControl(control: ConsoleControlState, now = Date.now()): ConsoleControlState {
+/**
+ * Extend a live control by a full TTL when less than half is left; a revoked or expired one is never revived. When the
+ * renewal loses (an `off` landed, or another round renewed first), the context is read again: null when it is no longer
+ * live, so the relay never starts a wait for a control that ended.
+ */
+export function renewConsoleControl(control: ConsoleControlState, now = Date.now()): ConsoleControlState | null {
   if (control.expiresAt - now > CONSOLE_CONTROL_TTL_MS / 2) return control;
   const renewed = dbRenewConsoleControlContext(control.contextId, control.expiresAt, CONSOLE_CONTROL_TTL_MS, now);
-  return renewed?.expiresAt ? { ...control, expiresAt: renewed.expiresAt } : control;
+  if (renewed?.expiresAt) return { ...control, expiresAt: renewed.expiresAt };
+  const current = resolveRuntimeContextById(control.contextId);
+  if (!current || current.kind !== CONSOLE_CONTROL_KIND || !current.expiresAt || current.expiresAt <= now) return null;
+  return { ...control, expiresAt: current.expiresAt };
 }

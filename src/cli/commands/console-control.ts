@@ -113,7 +113,7 @@ export class ConsoleControlCommands {
           {
             console: login.consoleUrl,
             effect:
-              "The Console may read this installation through the few commands allowed for Console control (read-only: no changes, no keys or secrets, no host files), through a connection this installation opens, until `ravi console control off`, a logout or another Console login. The credential lives 6 hours; the relay renews it (when less than half is left) while control is live, and a daemon stopped longer lets it lapse.",
+              "The Console may read this installation through the few commands allowed for Console control (read-only: no changes, no keys or secrets, no file path named by the Console), through a connection this installation opens, until `ravi console control off`, a logout or another Console login. The credential lives 6 hours; the relay renews it (when less than half is left) while control is live, and a daemon stopped longer lets it lapse.",
             credentialHours: CONSOLE_CONTROL_TTL_MS / 3_600_000,
             renewedWhenHoursLeft: CONSOLE_CONTROL_TTL_MS / 3_600_000 / 2,
           },

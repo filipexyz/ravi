@@ -684,7 +684,7 @@
   "sessions.goal": "refuse:write",
   "sessions.handoff-ack": "refuse:write",
   "sessions.handoffs": "refuse:not-demonstrated",
-  "sessions.info": "refuse:not-demonstrated",
+  "sessions.info": "refuse:credential",
   "sessions.inform": "refuse:agent-turn",
   "sessions.keep": "refuse:write",
   "sessions.list": "allow",
