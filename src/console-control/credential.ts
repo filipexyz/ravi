@@ -10,7 +10,7 @@
 import { chmodSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { dbCreateAgent, dbGetAgent, dbListContexts } from "../router/router-db.js";
+import { dbCreateAgent, dbGetAgent, dbListContexts, dbRenewConsoleControlContext } from "../router/router-db.js";
 import { createRuntimeContext, resolveRuntimeContextById, revokeRuntimeContext } from "../runtime/context-registry.js";
 import { getRaviStateDir } from "../utils/paths.js";
 import { CONSOLE_CONTROL_KIND } from "./kind.js";
@@ -23,8 +23,11 @@ export { CONSOLE_CONTROL_KIND };
  * the owner's own relay (owner speaker, operator-owned crons), which would hand the Console the terminal's power.
  */
 export const CONSOLE_CONTROL_AGENT_ID = "console-control";
-/** Control lasts 7 days at most; `status` shows when it ends, and `on` again renews it. */
-export const CONSOLE_CONTROL_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+/**
+ * The credential lives 6 hours and the relay renews it while control is live and bound to the same login (when less
+ * than half is left). A daemon down for longer, or a relay that stopped, lets it expire: control is off until `on` again.
+ */
+export const CONSOLE_CONTROL_TTL_MS = 6 * 60 * 60 * 1000;
 
 const bindingSchema = z
   .object({
@@ -102,13 +105,13 @@ export function readConsoleControl(env: NodeJS.ProcessEnv = process.env): Consol
   const file = readFile(consoleControlPath(env));
   if (!file) return null;
   const record = resolveRuntimeContextById(file.contextId);
-  if (!record || record.kind !== CONSOLE_CONTROL_KIND) return null;
+  if (!record || record.kind !== CONSOLE_CONTROL_KIND || !record.expiresAt) return null;
   return {
     contextId: file.contextId,
     contextKey: file.contextKey,
     issuedAt: file.issuedAt,
     issuedBy: file.issuedBy,
-    expiresAt: file.expiresAt,
+    expiresAt: record.expiresAt,
     binding: file.binding,
   };
 }
@@ -198,10 +201,17 @@ export function liveConsoleControl(
   const control = readConsoleControl(env);
   if (!control) return null;
   const current = login();
-  if (current && sameBinding(control.binding, loginBinding(current))) return control;
+  if (current && sameBinding(control.binding, loginBinding(current))) return renewConsoleControl(control);
   // Only the generation observed here: an `on` that landed meanwhile for the new login is not touched.
   revokeRuntimeContext(control.contextId, { cascade: true, reason: "console-control-login-changed" });
   if (readFile(consoleControlPath(env))?.contextId === control.contextId)
     rmSync(consoleControlPath(env), { force: true });
   return null;
+}
+
+/** Extend a live control by a full TTL when less than half is left; a revoked or expired one is never revived. */
+export function renewConsoleControl(control: ConsoleControlState, now = Date.now()): ConsoleControlState {
+  if (control.expiresAt - now > CONSOLE_CONTROL_TTL_MS / 2) return control;
+  const renewed = dbRenewConsoleControlContext(control.contextId, control.expiresAt, CONSOLE_CONTROL_TTL_MS, now);
+  return renewed?.expiresAt ? { ...control, expiresAt: renewed.expiresAt } : control;
 }

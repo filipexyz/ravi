@@ -9,7 +9,8 @@
 
 ## Control turned itself off
 
-- `expiresAt` in the past: control lasts 7 days; run `on --execute` again.
+- `expiresAt` in the past: the credential lives 6 hours and the relay renews it while the daemon runs; it lapsed (daemon
+  stopped longer, or relay down). Run `on --execute` again.
 - `loginMatches: false`: a logout or another login ended it; run `on --execute` again with the right login.
 - A refusal `CONSOLE_CONTROL_REFUSED`: the command is not on the allowlist (`src/console-control/classification.json`).
   Run it at the host terminal instead.

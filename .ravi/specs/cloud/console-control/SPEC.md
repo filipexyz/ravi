@@ -35,7 +35,8 @@ Console, and connecting one does not give it control.
    interactive terminal. An agent turn, an app, a call that came through the gateway and a non-interactive process MUST
    be refused (`CONTROL_TERMINAL_ONLY`). The command is `@CliOnly`: it is not on the gateway.
 2. `on` issues one runtime context of kind `console-control`, technical agent `console-control` (never `bootstrap`, whose
-   relays count as the owner's), capability `admin:system:*`, expiring 7 days after it is issued; `status` shows when.
+   relays count as the owner's), capability `admin:system:*`, living 6 hours; the relay renews it (compare-and-set, never reviving a revoked or expired
+   one) while control is live and bound to the same login. `status` shows when it ends.
    Issuing again revokes every other live control root: there is one per installation.
 3. The key is written to `console-control.json` in the state directory, mode 0600, and is never sent to the Console.
 4. Control is bound to the Console login that was current at `on` (Console URL, installation, organization, user,

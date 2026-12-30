@@ -431,3 +431,22 @@ test("a call carrying a working directory, or a binary answer, is not relayed", 
   expect(dispatched).toBe(1);
   expect(link.answers.map((a) => a.answer.status)).toEqual([400, 502]);
 });
+
+test("the credential lives hours, is renewed while live, and lapses when not renewed", async () => {
+  const { CONSOLE_CONTROL_TTL_MS, renewConsoleControl } = await import("./credential.js");
+  const { dbGetContext } = await import("../router/router-db.js");
+  const issued = issue();
+  expect(issued.expiresAt - issued.issuedAt).toBe(CONSOLE_CONTROL_TTL_MS);
+  expect(CONSOLE_CONTROL_TTL_MS).toBeLessThanOrEqual(12 * 60 * 60 * 1000);
+  // More than half left: unchanged. Less than half: a full TTL from now.
+  expect(renewConsoleControl(issued, issued.issuedAt + 1000).expiresAt).toBe(issued.expiresAt);
+  const late = issued.expiresAt - 1000;
+  const renewed = renewConsoleControl(issued, late);
+  expect(renewed.expiresAt).toBe(late + CONSOLE_CONTROL_TTL_MS);
+  expect(dbGetContext(issued.contextId)?.expiresAt).toBe(late + CONSOLE_CONTROL_TTL_MS);
+  // A revoked control is never revived.
+  revokeConsoleControl();
+  const after = renewConsoleControl(renewed, renewed.expiresAt - 1000);
+  expect(after.expiresAt).toBe(renewed.expiresAt);
+  expect(dbGetContext(issued.contextId)?.revokedAt).toBeDefined();
+});

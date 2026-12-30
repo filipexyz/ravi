@@ -112,8 +112,8 @@ export class ConsoleControlCommands {
           {
             console: login.consoleUrl,
             effect:
-              "The Console may run the commands allowed for Console control (no authority grants, no keys or secrets, no arbitrary host execution) on this installation, through a connection this installation opens, until `ravi console control off`, a logout or another Console login, or 7 days, whichever comes first.",
-            expiresInDays: CONSOLE_CONTROL_TTL_MS / 86_400_000,
+              "The Console may run the commands allowed for Console control (no authority grants, no keys or secrets, no arbitrary host execution) on this installation, through a connection this installation opens, until `ravi console control off`, a logout or another Console login. The credential lives 6 hours and the relay renews it while control is live; a daemon stopped longer lets it lapse.",
+            renewedEveryHours: CONSOLE_CONTROL_TTL_MS / 3_600_000,
           },
           { asJson },
         );
@@ -127,7 +127,7 @@ export class ConsoleControlCommands {
       contextId: file?.contextId ?? null,
       issuedAt: file?.issuedAt ?? null,
       issuedBy: file?.issuedBy ?? null,
-      expiresAt: file?.expiresAt ?? null,
+      expiresAt: live?.expiresAt ?? file?.expiresAt ?? null,
       loginMatches,
       console: login?.consoleUrl ?? null,
     };
