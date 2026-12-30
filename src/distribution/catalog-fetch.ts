@@ -19,7 +19,9 @@ import {
   type Envelope,
   type Platform,
 } from "./artifact.js";
-import { receive } from "./releases.js";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { currentId, distributionRoot, receive } from "./releases.js";
 
 type Get = (url: string, options: RequestInit) => Promise<Response>;
 
@@ -167,5 +169,23 @@ export async function fetchSignedCatalog(
     return { tag, epoch: installed.catalog.epoch, changed: installed.changed, head: installed.catalog.heads[channel] };
   } catch (cause) {
     throw new CatalogFetchError("verification", reasonOf(cause));
+  }
+}
+
+/**
+ * Channel of the active release, read from its own immutable manifest in the state directory: no catalog is
+ * needed, so an expired catalog can still be refreshed. Null when there is no active release or it is unreadable.
+ */
+export function activeReleaseChannel(stateDir: string): Channel | null {
+  try {
+    const id = currentId(stateDir);
+    if (!id) return null;
+    const manifest = JSON.parse(
+      readFileSync(join(distributionRoot(stateDir), "releases", id, "manifest.json"), "utf8"),
+    );
+    return channelName(manifest?.channel) ? manifest.channel : null;
+  } catch {
+    // no-cause: an unreadable manifest only skips the catalog fetch; the caller says so and the update reads the imported catalog.
+    return null;
   }
 }

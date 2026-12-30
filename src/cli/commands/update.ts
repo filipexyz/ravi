@@ -2,8 +2,8 @@ import { migratedPredecessor, pending, recoverable, requireIdle } from "../../di
 import { recoveryId, recoveryPlan } from "../../distribution/recovery.js";
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import { channelName, check, REPOSITORY, type Channel } from "../../distribution/artifact.js";
-import { choose, currentId, distributionRoot, releaseId, ReleaseStore } from "../../distribution/releases.js";
-import { CatalogFetchError, fetchSignedCatalog } from "../../distribution/catalog-fetch.js";
+import { choose, currentId, releaseId, ReleaseStore } from "../../distribution/releases.js";
+import { activeReleaseChannel, CatalogFetchError, fetchSignedCatalog } from "../../distribution/catalog-fetch.js";
 import { legacyHopRollbackRefusal, UPDATE_INTERRUPTED } from "../../distribution/legacy-transaction.js";
 import { getRuntimeBootObservation } from "../../runtime-process-identity.js";
 import { BOOTSTRAP, activateFresh, planTransition, predecessor, verifiedCli } from "../../distribution/lifecycle.js";
@@ -1040,21 +1040,6 @@ async function reparentUpdate(deps: UpdateExecutionDeps): Promise<never> {
     return exit(1);
   }
   return exit(0);
-}
-
-/** Channel of the active release, read from its own immutable manifest: no catalog needed, so an expired catalog can still be refreshed. */
-function activeReleaseChannel(stateDir: string): Channel | null {
-  const id = currentId(stateDir);
-  if (!id) return null;
-  try {
-    const manifest = JSON.parse(
-      readFileSync(join(distributionRoot(stateDir), "releases", id, "manifest.json"), "utf8"),
-    );
-    return channelName(manifest?.channel) ? manifest.channel : null;
-  } catch {
-    // no-cause: an unreadable manifest only skips the catalog fetch; the caller says so and the update reads the imported catalog.
-    return null;
-  }
 }
 
 /**
