@@ -10,10 +10,10 @@ export class OidcAccessDeniedError extends Error {
   constructor() { super("This identity has no active access to this installation."); }
 }
 
-/** The IdP returned no refresh token (`offline_access`): no session and no lineage is created. */
+/** The IdP returned no refresh token with the code: no session and no lineage is created. */
 export class OidcRefreshUnavailableError extends Error {
   readonly code = "idp_refresh_unavailable";
-  constructor() { super("The identity provider did not return a refresh token; ask the operator to allow offline_access for this client."); }
+  constructor() { super("The identity provider did not return a refresh token; ask the operator to let this client receive refresh tokens."); }
 }
 
 type Executor = Pick<typeof db, "select">;

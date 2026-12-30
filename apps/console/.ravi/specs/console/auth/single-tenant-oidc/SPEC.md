@@ -59,8 +59,12 @@ is not implemented.
 
 ## Login lineage
 
-Sign-in requests the `offline_access` scope. An IdP that returns no refresh
-token gets no session (`idp_refresh_unavailable`). Each interactive sign-in
+Sign-in requests `openid profile email` and needs the IdP to return a refresh
+token with the authorization code, as Keycloak does for a client with the
+standard flow. `offline_access` is not requested: the bundled Keycloak realm
+does not allow it for the Console client, and a realm imported by an earlier
+version is not changed by an upgrade. An IdP that returns no refresh token gets
+no session (`idp_refresh_unavailable`). Each interactive sign-in
 creates a login lineage that keeps the IdP refresh token sealed on the server;
 it never reaches the UI, a log, an audit event or a route response.
 

@@ -35,7 +35,7 @@ export async function beginOidcLogin(returnTo: string, config = getOidcConfig())
     verifier: oidc.randomPKCECodeVerifier(), state: oidc.randomState(), nonce: oidc.randomNonce(), returnTo,
   };
   const url = oidc.buildAuthorizationUrl(client, {
-    redirect_uri: `${config.origin}/callback`, response_type: "code", scope: "openid profile email offline_access",
+    redirect_uri: `${config.origin}/callback`, response_type: "code", scope: "openid profile email",
     code_challenge: await oidc.calculatePKCECodeChallenge(transaction.verifier),
     code_challenge_method: "S256", state: transaction.state, nonce: transaction.nonce,
   });

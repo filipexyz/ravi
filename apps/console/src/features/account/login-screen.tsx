@@ -65,8 +65,8 @@ export function LoginScreen({
         ) : null}
         {notice === "idp-refresh-unavailable" && !nothingConfigured ? (
           <Notice className="mt-6 text-left" icon={AlertTriangle} title="Sign-in isn't fully set up" tone="warn">
-            The identity provider did not allow this Console to confirm your sign-in later (offline access). Ask the
-            installation operator to enable offline_access for the Console client, then sign in again.
+            The identity provider did not give this Console a way to confirm your sign-in later (a refresh token).
+            Ask the installation operator to let the Console client receive refresh tokens, then sign in again.
           </Notice>
         ) : null}
         {notice === "signed-out" ? <p className="mt-6 text-sm text-ink-2">You have signed out of this Console.</p> : null}
