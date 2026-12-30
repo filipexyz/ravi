@@ -90,6 +90,8 @@ Not part of this contract:
 
 - credentials not issued from an OIDC sign-in (installation credentials, daemon
   and operator tokens) and MCP OAuth tokens;
+- CLI and Pages sessions issued before login lineages existed (no lineage); a
+  browser session without a lineage is refused instead;
 - signed storage URLs already handed out: a Pages file read URL lives until its
   own expiry, at most 300 seconds after it was issued; a Pages upload policy
   900 seconds by default; an MCP upload link at most 60 minutes. These may outlive V
