@@ -29,10 +29,22 @@ anchor only for the initial notice; the recovery policy is empty). R prints its 
 the line (the transaction token included).
 
 ## 1. Eligibility (narrow, decided 22/12): refused before ANY effect
-Only the form the lab rehearses migrates: Linux x64, a regular user, the Bun global package
+Only the form the lab rehearses migrates: Linux x64, a regular user or root (accepted 30/12) whose `HOME` is the
+account's own home in the password database (the same account lookup by UID as the anchor's, done once; not Bun's
+`userInfo()`, which can inherit HOME), so a `sudo` that keeps another user's HOME is refused before PM2 is read, the Bun global package
 `~/.bun/install/global/node_modules/ravi.bot`, PM2 with one `ravi` (≤1 `ravi-channels`, ≤1
 `ravi-nats`) run by that package, the default state `~/.ravi` as a real directory without a
-diverging RAVI_STATE_DIR, and a legacy version whose cleanup rules were read (today 3.261213.12 and 3.261213.13).
+diverging RAVI_STATE_DIR in which every entry belongs to this account (lstat of the whole tree, links not followed:
+no mixed owners), the running daemon's `IS_SANDBOX` equal to the one the new daemon will get (it is what lets
+Claude Code run as root; the new daemon gets it from `~/.ravi/.env` when the file sets it, else from the shell that
+runs the hop, so the hop compares that shell with `/proc/<pid>/environ` of the running `ravi`; the value is recorded in
+`distribution/legacy-sandbox.json`, bound to the hop's target, and `--recover` compares its own shell with it before any
+read of PM2, lock or write, because a return starts A again from that shell: `legacy-sandbox.test.ts`), as root no entry
+of the state and not the folder of the `ravi` link writable by the group or others, and a legacy version whose cleanup rules were read: the range 3.261116.4 to 3.261213.13, as listed by the generated inventory
+(`src/distribution/legacy-cleanup-inventory.json`, `scripts/legacy-cleanup-inventory.ts`). Older than 3.261116.4 is refused and pointed to
+3.261116.4, the first release whose source has the thread schema fence (`thread_schema_fence`). 3.261113.3 (the
+fence-adoption waypoint, `state_schema_versions`) and the five releases after it predate the thread fence and were
+never rehearsed; no known client runs them (30/12), so they are refused rather than proven.
 Anything else is refused in Portuguese, saying what to do, before the catalog is read and before any
 download, staging, stop or write. The only processes R starts before such a refusal are READ probes,
 listed here: the account lookup by UID that finds the trust anchor's home (`getent passwd <uid>` on Linux,
@@ -43,7 +55,7 @@ live daemon there are ZERO calls to PM2 and nothing else is started besides the 
 eligible, the references scan's `crontab -l` and `pm2 jlist`. The `ravi` entry must be online with a pid (a stopped registration is refused),
 and the user's `ravi` must be a symlink into this package in a writable directory (a regular wrapper or
 no link is refused, never moved silently).
-- `src/distribution/first-hop-eligibility.test.ts` › first-hop eligibility › "every other form is refused in Portuguese, with what to do", "macOS is refused before PM2 is even read".
+- `src/distribution/first-hop-eligibility.test.ts` › first-hop eligibility › "every other form is refused in Portuguese, with what to do", "macOS is refused before PM2 is even read"; › root (30/12) (accepted in /root; another HOME, a file of another owner and a different `IS_SANDBOX`, each with its exact text); › host probes for root.
 - `scripts/bootstrap-env.test.ts` › first hop refused before any effect (N16) › "an ineligible installation is refused with no fetch, connection or write, and no process but the account lookup" (the lookup is counted apart), and › "B15" (PM2 executions counted by a stand-in `pm2`: zero without a live daemon).
 - The supervisor refuses an ineligible legacy version and a version also pinned in the catalog
   (decided by the installation, never by the catalog): `github-distribution.test.ts` › "a global
@@ -198,10 +210,18 @@ also from the installed bundle's source map):
 
 | Legacy version | Deletes |
 |---|---|
-| 3.261113.3 | no snapshot mechanism (`src/update-snapshot.ts` absent); only `~/.bun/install/global/bun.lock` |
-| 3.261205.16 | on each snapshot: `updates/snapshots/<id>` matching `^\d{8}T\d{6}Z-[0-9a-f]{6}$` (except the kept one), and `.ravi-update-candidate-*` / `.ravi-update-restore-*` next to the stores; its own `runtime-processes/<name>.json` |
-| 3.261211.3 | no tag; between v3.261205.16 and v3.261211.20, whose pruning code is identical, so the same |
-| 3.261211.20, 3.261213.12, 3.261213.13 | same as 3.261205.16 (`src/update-snapshot.ts` is identical between the v3.261213.12 and v3.261213.13 tags, and no table or index changes between them) |
+| 3.261116.4 to 3.261119.17 (class `bun-lock-only`, 52 tags) | no snapshot mechanism (`src/update-snapshot.ts` absent); only `~/.bun/install/global/bun.lock` |
+| 3.261119.18 to 3.261213.13 (class `snapshot-prune`, 451 tags, 3.261213.12 included) | on each snapshot: `updates/snapshots/<id>` matching `^\d{8}T\d{6}Z-[0-9a-f]{6}$` (except the kept one), and `.ravi-update-candidate-*` / `.ravi-update-restore-*` next to the stores; its own `runtime-processes/<name>.json` |
+
+The classes are not assumed: `scripts/legacy-cleanup-inventory.ts` reads every tag in the range and writes
+`src/distribution/legacy-cleanup-inventory.json`. For a tag without `src/update-snapshot.ts`, every deletion call in the
+updater files (`src/update*.ts`, `src/cli/commands/update.ts`, tests excluded) must name `bun.lock`. For a tag with it,
+the three pruning literals (`SNAPSHOT_ID_PATTERN`, `CANDIDATE_PREFIX`, `STAGED_PREFIX`) must be exactly the ones above.
+No updater file in any of them names `distribution`. A tag that fits neither class fails the script, and the first hop
+accepts only the versions the file lists (`--check` rereads the tags and fails on any difference; CI runs it in the
+"Ratchet, build, runtime checks" job, with full history and the v3 tags fetched). The script reads
+code; it does not run any legacy release. 3.261213.12 has a tag but no npm package (it was unpublished). Between the v3.261213.12 and v3.261213.13 tags `src/update-snapshot.ts` is
+identical and no table or index changes (read for PR #1606).
 
 The pattern is anchored and never changed since it appeared (commit dada9711c8). None of them
 touches `distribution/`. So:
@@ -264,8 +284,8 @@ Each item is a known limit of the first release and a line in the hardening back
    not each exercised through R and the supervisor with real resources.
 7. The legacy package's dependency tree: only its bundle is hashed; a changed dependency with
    an identical bundle is not detected before A stops.
-8. macOS, npm global installs, root, systemd/manual daemons, other PM2 layouts, a non-default
-   state and every legacy version other than 3.261213.12 and 3.261213.13: refused, not migrated (section 1).
+8. macOS, npm global installs, root with another user's HOME, a state with mixed owners, systemd/manual daemons, other PM2 layouts, a non-default
+   state and every legacy version outside the inventory (section 1): refused, not migrated.
 9. The save PM2 makes INSIDE B's daemon start (`daemon-restart-supervision.ts`, before the runner and
    before the hop's own checked save): a death there leaves the broker and B's daemon without the runner.
    `bun ravi-bootstrap.js --recover` does NOT show which services are up (its preview reads the

@@ -19,6 +19,7 @@ applies_to:
   - src/runtime/planned-update.ts
   - src/runtime/restart-checkpoint.ts
   - src/runtime/update-epoch.ts
+  - src/distribution/catalog-fetch.ts
 owners:
   - ravi-dev
 status: active
@@ -112,6 +113,83 @@ normative: true
   recorded PATH no longer has it. Only PATH is carried: every other variable
   still follows the caller, and the retained runtime context is still cleared.
 
+## Signed catalog fetch (install from a GitHub release)
+
+`ravi update` on an install that follows the signed releases first fetches the
+signed catalog of its channel from the public GitHub releases
+(`src/distribution/catalog-fetch.ts`), then chooses and stages the release as
+before. Named tests are in `src/distribution/catalog-fetch.test.ts`.
+
+- Only the active release fetches: the CLI must be the active release and pass
+  its identity check before anything is downloaded, and the fetch runs under
+  `update.lock`. The active release is read again once `update.lock` is held,
+  before any request: an update that activated another release in between makes
+  this one refuse with nothing fetched or written ("a CLI that stopped being the
+  active release never fetches the catalog"; the order identity, check, lock,
+  fetch and the expiry-blind identity policy: "how ravi update wires the fetch";
+  the first hop never fetches: "the first hop from npm (bootstrap) never
+  fetches"). The identity check needs an
+  installed catalog: with none, the update is refused before any request and
+  the first catalog comes from `ravi-stage-from-dir.js`. The identity check reads the installed catalog without judging
+  its expiry (it confirms a release this install already activated and
+  authorizes nothing new); activation re-reads the catalog in full, expiry
+  included.
+- The release listing (`api.github.com`) only says which tag holds the newest
+  catalog of the channel and platform; it is not trusted. The catalog is read
+  from that tag's asset on `github.com` and accepted only by `installCatalog`:
+  signed by the key of the anchor already in the account home, unexpired,
+  generation at or above the anchor floor and not older than the installed
+  catalog. The anchor is never written. ("valid release", "signature swapped",
+  "catalog from another key", "generation older than the installed one, or
+  below the anchor floor", "expired catalog".)
+- An expired installed catalog does not stop its own renewal: the requested
+  channel comes from the explicit selector or from the active release's own
+  manifest, never from the catalog, also when the update is handed to the
+  detached worker. ("installed catalog expired 91 days ago", "the requested
+  channel is resolved without the catalog".)
+- The read of the installed generation, the comparison and the replacement run
+  under a kernel lock per account and platform, shared with the offline
+  importer, so two writers never make the installed generation go back. A
+  writer that cannot get the lock in time is refused before reading anything.
+  ("while another writer holds the catalog lock", "generation 3 then generation
+  2".)
+- Every refusal leaves the installed catalog byte for byte as it was: a failed
+  connection, an HTTP error, an oversized listing or catalog, a redirect off
+  GitHub, a bad signature, an older generation, a busy lock. ("network down",
+  "listing rate-limited", "catalog asset larger than the policy limit",
+  "release listing larger than its limit", "a redirect of the catalog to a host
+  outside GitHub".)
+- Whether the catalog was written is decided by where the failure happened,
+  never by comparing bytes: only a failure after the rename (the directory sync)
+  says the catalog was written, and the update goes on with it. A refusal of a
+  catalog equal to the installed one stays a refusal. ("payload equal to the
+  installed one with a forged signature", "installed catalog itself expired and
+  served again", "directory sync fails after the rename", "classification is by
+  type only".)
+- The file written holds only the signed `payload` and `signature`, and its
+  exact bytes, final newline included, are checked against the limit the
+  operator file reader enforces before any temporary file exists: a catalog
+  that could not be read back is refused and the installed one stays ("the
+  written catalog file always fits the limit its reader enforces"). The expiry
+  is judged with the time read once the catalog lock is held ("the expiry clock
+  of a catalog write is read once the catalog lock is held").
+- A catalog installed by the fetch stays installed if the update is refused
+  afterwards (busy lock elsewhere, PM2, an interrupted update); it is only ever
+  replaced by a newer generation.
+- `--version <v>` reads the catalog of tag `v<v>` and no listing. ("--version
+  reads that tag's catalog directly".)
+- A failed fetch does not stop the update: it is said as a warning (in the
+  output and in `warnings`) and the update goes on with the catalog already
+  imported, so a machine without internet keeps the manual import
+  (`ravi-stage-from-dir.js`). `warnings` is part of a successful result only:
+  when the update then fails (for example an expired catalog that could not be
+  renewed), the error is what is reported. Not part of this contract: telling a tampered
+  catalog apart from a missing network.
+- When the chosen release is already active, the command says so with the
+  notice of the already active release below (a single notice, whether the
+  catalog was fetched or imported by hand).
+- The first hop from an npm install (`ravi-bootstrap.js`) does not fetch.
+
 ## Forward update checkpoint
 
 Under the update lock, a forward replacement of an online daemon MUST pair the predecessor stop and successor launch with one fresh restart epoch. Before removing the predecessor, the supervisor creates the state directory's restart reason exclusively, preserving an existing caller's file. It records the predecessor PID and start time, the creation time, the epoch and the supervisor PID; reusing another update's checkpoint requires the same predecessor and a supervisor that has exited. It supplies that epoch to the daemon launch through the PM2 allowlist. The runner does not use it. Operator rollback MUST NOT issue a forward update checkpoint.
@@ -172,9 +250,16 @@ CLI that run installed.
   and prints the import step. `--version` equal to the active release says
   that version is already active and, when the channel head of the imported
   catalog is a different release, names it with the command that activates it;
-  it MUST NOT say that nothing newer is imported then. The notice reads only
-  the imported catalog, fetches nothing, and changes neither the exit code nor
-  the result. (`update-refusal-message.test.ts`, "update notice: ...".)
+  it MUST NOT say that nothing newer is imported then. When the signed catalog
+  of the channel was just fetched and accepted (see "Signed catalog fetch"), a
+  channel selection instead says the fetched catalog names the active release
+  as the channel head, without the manual import step, and `--version` equal
+  to that head says only that the version is already active and how to look
+  for a newer release; neither claims the release listing as the source. The
+  notice itself reads only the catalog in the home, fetches nothing, and
+  changes neither the exit code nor the result. (`update-refusal-message.test.ts`,
+  "update notice: ..."; `catalog-fetch.test.ts`, "what ravi update says when
+  nothing is newer", "ravi update --version names the requested version".)
 - A release that can roll back starts the previous release, on a rollback,
   through that release's own `ravi daemon start`, which stops and deletes a
   pre-PM2 service (`~/Library/LaunchAgents/sh.ravi.daemon.plist`,

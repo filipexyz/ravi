@@ -1,8 +1,19 @@
 import { migratedPredecessor, pending, recoverable, requireIdle } from "../../distribution/journal.js";
 import { recoveryId, recoveryPlan } from "../../distribution/recovery.js";
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
-import { channelName, check, type Pin, type Policy, REPOSITORY } from "../../distribution/artifact.js";
+import {
+  channelName,
+  check,
+  hostPlatform,
+  operatorPolicy,
+  type Pin,
+  type Platform,
+  type Policy,
+  REPOSITORY,
+  type Channel,
+} from "../../distribution/artifact.js";
 import { choose, currentId, releaseId, ReleaseStore } from "../../distribution/releases.js";
+import { activeReleaseChannel, CatalogFetchError, fetchSignedCatalog } from "../../distribution/catalog-fetch.js";
 import { legacyHopRollbackRefusal, UPDATE_INTERRUPTED } from "../../distribution/legacy-transaction.js";
 import { getRuntimeBootObservation } from "../../runtime-process-identity.js";
 import { BOOTSTRAP, activateFresh, planTransition, predecessor, verifiedCli } from "../../distribution/lifecycle.js";
@@ -218,7 +229,7 @@ interface CommandOptions {
   stream?: boolean;
 }
 
-interface UpdateReporter {
+export interface UpdateReporter {
   readonly json: boolean;
   line(message?: string): void;
   log(message: string): void;
@@ -271,7 +282,13 @@ function updateConfigPath(stateDir: string = getRaviStateDir()): string {
 }
 
 function readUpdateConfig(stateDir: string = getRaviStateDir()): RaviUpdateConfig {
-  if (currentId(stateDir)) return { updateChannel: new ReleaseStore(stateDir).current()!.channel };
+  // The channel comes from the active release's own manifest, not from the catalog: an expired catalog must not stop
+  // the update that would renew it. The update itself re-reads the catalog in full before activating anything.
+  if (currentId(stateDir)) {
+    const channel = activeReleaseChannel(stateDir);
+    if (!channel) throw new UpdateFailure("Could not read the channel of the active release.", "UPDATE_FAILED", 1);
+    return { updateChannel: channel };
+  }
   try {
     const config = JSON.parse(readFileSync(updateConfigPath(stateDir), "utf8")) as RaviUpdateConfig;
     check(config.updateChannel === undefined || channelName(config.updateChannel), "invalid saved channel");
@@ -832,8 +849,11 @@ export function daemonUpdateArgs(options: RaviUpdateOptions): string[] {
 }
 
 /** `stateDir` is the directory the run will use: the saved channel is read from there, not from the caller's cwd. */
-function describeRequested(options: RaviUpdateOptions, stateDir?: string): string {
+export function describeRequested(options: RaviUpdateOptions, stateDir?: string): string {
   if (options.version) return normalizeExactVersion(options.version);
+  // An explicit selector needs no saved setting: nothing is read before the worker runs.
+  if (options.next) return "next";
+  if (options.stable) return "latest";
   return resolveUpdateChannel(options, readUpdateConfig(stateDir));
 }
 
@@ -1042,16 +1062,124 @@ async function reparentUpdate(deps: UpdateExecutionDeps): Promise<never> {
 }
 
 /**
+ * Brings the signed catalog of the channel from the public GitHub releases before choosing the release.
+ * The downloaded catalog is accepted only by installCatalog (key of the local anchor, generation, expiry).
+ * Any failure, of the network or of the check, changes nothing: the update goes on with the catalog already
+ * imported, so a machine without internet (or a lab with its own test key) keeps the manual import. The failure
+ * is said, never silent. Returns whether the catalog in the home is the one GitHub publishes now.
+ */
+async function refreshSignedCatalog(
+  options: RaviUpdateOptions,
+  reporter: UpdateReporter,
+  stateDir: string,
+): Promise<{ fetched: boolean; warning: string | null }> {
+  const channel: Channel | null = options.next ? "next" : options.stable ? "latest" : activeReleaseChannel(stateDir);
+  if (!channel)
+    return { fetched: false, warning: "Não sei o canal da release ativa; sigo com o catálogo já importado." };
+  try {
+    const fetched = await fetchSignedCatalog(channel, { version: options.version });
+    reporter.log(
+      fetched.changed
+        ? `Catálogo assinado atualizado do GitHub: geração ${fetched.epoch} (${fetched.tag}).`
+        : `Catálogo assinado conferido no GitHub: geração ${fetched.epoch} (${fetched.tag}), já importado.`,
+    );
+    return { fetched: true, warning: null };
+  } catch (cause) {
+    if (!(cause instanceof CatalogFetchError)) throw cause;
+    const next =
+      cause.kind === "durability"
+        ? "Sigo com o catálogo novo, que está no disco."
+        : "Sigo com o catálogo já importado.";
+    return { fetched: cause.kind === "durability", warning: `${cause.message} ${next}` };
+  }
+}
+
+/**
+ * The catalog is fetched only by the active release, after its own identity check, and under update.lock: a CLI that
+ * is not the active release, or an update while another one holds the lock, is refused before anything is
+ * downloaded or written. The active release is read again once the lock is held, so an update that activated another
+ * release in between makes this one refuse before any request. The identity check reads the installed catalog without judging its expiry (it confirms a
+ * release this install already activated and authorizes nothing new), so an expired catalog can still be renewed.
+ * Activation later re-reads the catalog in full, expiry included. A catalog installed here stays installed even if
+ * the update is refused afterwards; it can only be replaced by a newer generation.
+ */
+export async function refreshAsActiveRelease(
+  options: RaviUpdateOptions,
+  reporter: UpdateReporter,
+  stateDir: string,
+  callerId: string | null,
+  deps: {
+    current?: () => string | null;
+    verify?: (callerId: string) => void;
+    acquire?: () => { release(): void };
+    refresh?: () => Promise<{ fetched: boolean; warning: string | null }>;
+  } = {},
+): Promise<{ fetched: boolean; warning: string | null }> {
+  const current = deps.current ?? (() => currentId(stateDir));
+  check(callerId && current() === callerId, "use the active release or the authenticated bootstrap");
+  const verify =
+    deps.verify ??
+    ((id: string) =>
+      verifiedCli(
+        new ReleaseStore(stateDir, undefined, () => activeIdentityPolicy()),
+        id,
+        process.argv[1],
+        getRuntimeBootObservation(),
+      ));
+  verify(callerId);
+  return refreshWhileStillActive(callerId, {
+    acquire: deps.acquire ?? (() => acquireUpdateSupervisorLock(stateDir)),
+    current,
+    refresh: deps.refresh ?? (() => refreshSignedCatalog(options, reporter, stateDir)),
+  });
+}
+
+/**
+ * The policy the identity check of the running CLI reads: the installed catalog, signature, generation and manifest
+ * checked, its expiry not judged (clock 0). It confirms a release this install already activated and authorizes
+ * nothing new, so an expired catalog does not stop its own renewal.
+ */
+export function activeIdentityPolicy(platform: Platform = hostPlatform(), home?: string): Policy {
+  return operatorPolicy(platform, 0, home);
+}
+
+/** The first hop from npm (bootstrap) imports its catalog by hand: only a normal update fetches it. */
+export function refreshesCatalog(argv: readonly string[]): boolean {
+  return argv[2] !== BOOTSTRAP;
+}
+
+/**
+ * Runs `refresh` under update.lock only if `callerId` is still the active release once the lock is held. Another
+ * update may activate a different release between the caller's identity check and the lock: re-reading the active
+ * release here, before any request, keeps a CLI that is no longer active from fetching or writing the catalog.
+ */
+export async function refreshWhileStillActive<T>(
+  callerId: string,
+  hooks: { acquire: () => { release(): void }; current: () => string | null; refresh: () => Promise<T> },
+): Promise<T> {
+  const lock = hooks.acquire();
+  try {
+    check(hooks.current() === callerId, "use the active release or the authenticated bootstrap");
+    return await hooks.refresh();
+  } finally {
+    lock.release();
+  }
+}
+
+/**
  * What `ravi update` says when the selected release is already the active one. Local state only: it reads the
  * imported catalog and prints a public URL, nothing is fetched and no trust is added.
  * - A channel selection (no --version) selects the channel head, so "active" means no newer release is imported.
  * - An explicit --version says nothing about newer imports: the head may be a different, already imported release.
+ * - `fetched` means the signed catalog of the channel was just fetched from GitHub and accepted: a channel selection
+ *   then names that catalog as the source, never the release listing, and drops the manual import step.
  */
 export function activeReleaseNotice(
   policy: Policy,
   options: { version?: string },
   selected: Pin,
   activeSha: string | undefined,
+  fetched = false,
 ): string[] {
   if (activeSha !== selected.sha256) return [];
   const flag = selected.channel === "next" ? "next" : "stable";
@@ -1062,6 +1190,12 @@ export function activeReleaseNotice(
       `The ${selected.channel} channel head is ${head}, which the imported catalog authorizes. Activate it with: ravi update --${flag}`,
     ];
   }
+  if (fetched && options.version)
+    return [`Version ${selected.version} is already active. To look for a newer release, run: ravi update --${flag}`];
+  if (fetched)
+    return [
+      `No newer release: the signed catalog of the ${selected.channel} channel, fetched from GitHub, names the active release ${selected.version} as the channel head.`,
+    ];
   return [
     `No newer release is imported; the active release is ${selected.version} (channel ${selected.channel}).`,
     `To update, download the new release files from https://github.com/${REPOSITORY}/releases and check them first (the attestation and sha256 checks in docs/start/install.mdx, section "Install"), then import:`,
@@ -1077,16 +1211,87 @@ export function logActiveReleaseNotice(
   options: { version?: string },
   selected: Pin,
   activeSha: string | undefined,
+  fetched = false,
 ): void {
-  for (const line of activeReleaseNotice(policy, options, selected, activeSha)) reporter.log(line);
+  for (const line of activeReleaseNotice(policy, options, selected, activeSha, fetched)) reporter.log(line);
 }
 
-async function updateGitHub(
+/** What the catalog fetch hands to the rest of `ravi update`: whether GitHub's catalog is the one in the home, and the warning to say. */
+export type CatalogRefresh = { fetched: boolean; warning: string | null };
+
+/** What activating the selected release leaves for the closing lines of `ravi update`. */
+export interface GitHubActivation {
+  policy: Policy;
+  pin: Pin;
+  activeSha: string | undefined;
+  previousVersion: string | null;
+  restarted: boolean;
+  runtime: ManagedRuntimeState;
+  path: PathCliSnapshot | null;
+  cliUpdated: boolean;
+  /** Warnings of the activation itself (PATH, channel runner), without the warning of the catalog fetch. */
+  warnings: string[];
+}
+
+/**
+ * Seams of `updateGitHub`, for tests only: production passes none. `refresh` is the catalog fetch of the active
+ * release, `activate` everything after it (choose, identity check, stage, activation), `argv` the process argv.
+ */
+export interface UpdateGitHubDeps {
+  argv?: readonly string[];
+  refresh?: typeof refreshAsActiveRelease;
+  activate?: (
+    options: RaviUpdateOptions,
+    reporter: UpdateReporter,
+    stateDir: string,
+    callerId: string | null,
+  ) => Promise<GitHubActivation>;
+}
+
+export async function updateGitHub(
   options: RaviUpdateOptions,
   reporter: UpdateReporter,
   stateDir: string,
   callerId: string | null,
+  deps: UpdateGitHubDeps = {},
 ): Promise<RaviUpdateResult> {
+  // The first hop from npm (bootstrap) imports its catalog by hand: out of this path.
+  const refreshed: CatalogRefresh = refreshesCatalog(deps.argv ?? process.argv)
+    ? await (deps.refresh ?? refreshAsActiveRelease)(options, reporter, stateDir, callerId)
+    : { fetched: false, warning: null };
+  if (refreshed.warning) reporter.warn(refreshed.warning);
+  const activation = await (deps.activate ?? activateGitHubRelease)(options, reporter, stateDir, callerId);
+  const { pin } = activation;
+  const warnings = [...activation.warnings];
+  if (refreshed.warning) warnings.unshift(refreshed.warning);
+  for (const message of warnings) if (message !== refreshed.warning) reporter.warn(message);
+  logActiveReleaseNotice(reporter, activation.policy, options, pin, activation.activeSha, refreshed.fetched);
+  reporter.ok(`Active release: ${pin.channel} · Ravi ${pin.version}`);
+  return {
+    success: true,
+    package: PACKAGE_NAME,
+    requested: options.version ?? pin.channel,
+    channel: pin.channel,
+    previousVersion: activation.previousVersion,
+    currentVersion: pin.version,
+    installMethod: "github",
+    restarted: activation.restarted,
+    integrityVerified: true,
+    updated: { kind: "github", commit: pin.commit, platform: pin.platform, manifest: pin.sha256 },
+    cliUpdated: activation.cliUpdated,
+    pathCli: activation.path ? { ...activation.path, updated: activation.cliUpdated } : null,
+    staleInstalls: [],
+    runtime: activation.runtime,
+    warnings,
+  };
+}
+
+async function activateGitHubRelease(
+  options: RaviUpdateOptions,
+  reporter: UpdateReporter,
+  stateDir: string,
+  callerId: string | null,
+): Promise<GitHubActivation> {
   const store = new ReleaseStore(stateDir);
   const active = store.current();
   const pin = choose(store.policy, active?.channel, options);
@@ -1154,24 +1359,15 @@ async function updateGitHub(
     const runnerWarning = await readNativeChannelRunnerUpdateWarning(processes);
     if (runnerWarning) warnings.push(runnerWarning);
   }
-  for (const message of warnings) reporter.warn(message);
-  logActiveReleaseNotice(reporter, store.policy, options, pin, active?.sha256);
-  reporter.ok(`Active release: ${pin.channel} · Ravi ${pin.version}`);
   return {
-    success: true,
-    package: PACKAGE_NAME,
-    requested: options.version ?? pin.channel,
-    channel: pin.channel,
+    policy: store.policy,
+    pin,
+    activeSha: active?.sha256,
     previousVersion: previous?.version ?? null,
-    currentVersion: pin.version,
-    installMethod: "github",
     restarted,
-    integrityVerified: true,
-    updated: { kind: "github", commit: pin.commit, platform: pin.platform, manifest: pin.sha256 },
-    cliUpdated,
-    pathCli: path ? { ...path, updated: cliUpdated } : null,
-    staleInstalls: [],
     runtime,
+    path,
+    cliUpdated,
     warnings,
   };
 }

@@ -9,6 +9,13 @@
 /src/distribution/           @filipexyz
 /src/fs/safe-realpath.ts     @filipexyz
 /src/utils/account-home.ts   @filipexyz
+# The import closure of scripts/release/stage-from-dir.ts (the offline importer, a release asset pinned by sha256),
+# checked by src/ci/release-signed-workflow.test.ts.
+/src/cloud-auth/store-lock.ts @filipexyz
+/src/utils/logger.ts         @filipexyz
+/src/utils/error-diagnostic.ts @filipexyz
+/src/utils/paths.ts          @filipexyz
+/packages/ravi-os-sdk/src/diagnostic-redactor.ts @filipexyz
 /bunfig.toml                 @filipexyz
 
 # Cloudflare Worker deploy configs and the Workers they publish: a changed `[vars]` value or path variable decides where

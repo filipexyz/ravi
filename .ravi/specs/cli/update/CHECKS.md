@@ -1,6 +1,9 @@
 # Package update and managed runtime reconciliation / CHECKS
 
 - `bun test src/cli/commands/update.test.ts` MUST pass.
+- `bun test --preload ./src/distribution/isolated-fixtures-preload.ts src/distribution/catalog-fetch.test.ts`
+  MUST pass: every refused fetch leaves the installed catalog unchanged and the
+  anchor is never written.
 - A source-update fixture with two online siblings MUST invoke the rebind
   supervisor, replace both PIDs and verify new boot receipts before success.
 - This fixture MUST also converge with the actual PM2 7.1.1/7.1.2 version
@@ -368,8 +371,10 @@ In the isolated supervisor fixture, change only the last runner sample. Exercise
 Stop-first path: let the read that confirms the runner's delete throw once, or let PM2 report a failure after removing it: intake comes back under the predecessor. Keep the reads failing: nothing is started and the `update-refused` intent is kept. Coordinated path: the successor already runs, so the intent is kept and intake is not restarted (`update.test.ts` › the four `… (B30)` cases, `stop-first:` and `coordinated:`).
 
 - `bun test src/cli/commands/update-refusal-message.test.ts` MUST prove the notice
-  of an already active GitHub release: a channel selection says no newer release
-  is imported, with the import step and the checks ("update notice: channel
+  of an already active GitHub release when no catalog was fetched (the variant
+  after an accepted fetch is proven in `src/distribution/catalog-fetch.test.ts`,
+  "what ravi update says when nothing is newer"): a channel selection says no
+  newer release is imported, with the import step and the checks ("update notice: channel
   selection already active says no newer release is imported, with the
   verified import step"); `--version` equal to the active one, with a newer head
   imported, names that head and never says nothing newer is imported ("update
