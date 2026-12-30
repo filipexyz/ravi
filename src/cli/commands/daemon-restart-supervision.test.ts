@@ -416,7 +416,7 @@ describe("boot after the schema barrier (30/12/2026: ready after ~114 s on a loa
 
     expect(result).toMatchObject({ ok: false, code: "successor_lost" });
     // The boot wait stops at the death; what follows is the existing recovery search (the 45 s ready window,
-    // ~225 polls), not the 150 s boot bound (750 polls) plus it.
+    // ~225 polls), not the boot bound (240 s by default) plus it.
     expect(waits).toBeLessThan(300);
   });
 

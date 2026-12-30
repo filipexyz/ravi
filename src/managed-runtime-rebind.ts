@@ -35,6 +35,18 @@ import { join, resolve } from "node:path";
 import { isInsideDaemonProcessTree } from "./cli/daemon-process-tree.js";
 import { MANAGED_RUNTIME_READY_TIMEOUT_MS } from "./db/state-boundary.js";
 import {
+  DEFAULT_STABILITY_WINDOW_MS,
+  formatUpdateProgress,
+  MAX_STABILITY_WINDOW_MS,
+  PROGRESS_INTERVAL_MS,
+  terminalProgressLine,
+  SNAPSHOT_EXIT_TIMEOUT_MS,
+  SNAPSHOT_LOCK_TIMEOUT_MS,
+  SUPERVISOR_EXIT_MARGIN_MS,
+  TARGET_SETTLE_TIMEOUT_MS,
+  updateSupervisorWaitMs,
+} from "./update-budget.js";
+import {
   compareRaviVersions,
   readPreparedStateRelease,
   requiredFenceAdoptionWaypoint,
@@ -128,28 +140,21 @@ export const MANAGED_RUNTIME_REBIND_ENV = "RAVI_INTERNAL_UPDATE_RUNTIME_REBIND";
  * window (`supervisorStabilityPlan`).
  */
 export const MANAGED_RUNTIME_SUPERVISOR_BUDGET_ENV = "RAVI_UPDATE_SUPERVISOR_BUDGET_MS";
-/** Kept after the window for the supervisor to exit and the CLI to verify. */
-export const SUPERVISOR_EXIT_MARGIN_MS = 10_000;
+/** Kept after the window for the supervisor to exit and the CLI to verify (`update-budget.ts`). */
+export { SUPERVISOR_EXIT_MARGIN_MS };
 /** How long the replaced runtime must stay unchanged before the update claims success. */
 export const MANAGED_RUNTIME_STABILITY_WINDOW_ENV = "RAVI_UPDATE_STABILITY_WINDOW_MS";
-export const DEFAULT_STABILITY_WINDOW_MS = 30_000;
+export { DEFAULT_STABILITY_WINDOW_MS };
 /**
- * How long the CLI waits for the supervisor: the rebind, the stability window
- * and, when the target does not converge, the automatic rollback (which
- * reinstalls a release). CLIs before the window declare no wait and give up
- * after 30 s (up to 3.261113.2) or 90 s (3.261113.3 on); they get no window,
- * and the supervisor records its result for them.
- *
- * A fixed 15 minutes, as the update spec says, not a sum: the reinstall has no
- * timeout of its own, so any share left for it would be calibrated, not
- * measured. What it must always cover is asserted from the phases that do have
- * limits (`state-boundary.test.ts`), so a longer state-guard bound fails there
- * instead of eating the reinstall's share.
+ * How long the CLI waits for the supervisor with the default stability window: every limited phase of the longest
+ * run (a cutover whose successor is lost and replaced, then a rollback whose daemon and runner take their whole
+ * bounds) plus the restore's share, as `update-budget.ts` lists them. With another window the CLI waits
+ * `updateSupervisorWaitMs(window)` instead. The restore has no limit of its own: one longer than its share outlives
+ * the CLI's wait, and the CLI then says the supervisor is still running.
  */
-export const MANAGED_RUNTIME_REBIND_TIMEOUT_MS = 900_000;
+export const MANAGED_RUNTIME_REBIND_TIMEOUT_MS = updateSupervisorWaitMs();
 /** How long the rebind waits for the channels runner after the daemon: the ready window, as every supervisor. */
 export const MANAGED_RUNTIME_CHANNELS_WAIT_MS = MANAGED_RUNTIME_READY_TIMEOUT_MS;
-const MAX_STABILITY_WINDOW_MS = 300_000;
 
 type RunResult = {
   success: boolean;
@@ -466,7 +471,7 @@ async function waitForManagedRuntimeTarget(
   previousProcesses: ManagedRuntimeProcessSnapshot[],
   target: ManagedRuntimeTarget,
   getProcesses: () => Pm2Process[],
-  timeoutMs = 10_000,
+  timeoutMs = TARGET_SETTLE_TIMEOUT_MS,
 ): Promise<Pm2Process[] | null> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
@@ -485,13 +490,24 @@ async function waitForChannelsAfterUpgrade(
 ): Promise<boolean> {
   const now = dependencies.now ?? Date.now;
   const wait = dependencies.wait ?? ((ms: number) => delay(ms));
-  const deadline = now() + (dependencies.readyTimeoutMs ?? MANAGED_RUNTIME_CHANNELS_WAIT_MS);
+  const started = now();
+  const deadline = started + (dependencies.readyTimeoutMs ?? MANAGED_RUNTIME_CHANNELS_WAIT_MS);
+  let reported = started;
   for (;;) {
     const online = getProcesses().some(
       (process) => process.name === CHANNELS_PM2_PROCESS_NAME && process.status === "online",
     );
     if (online && !readChannelsStoppedForUpgrade(stateDir)) return true;
     if (now() >= deadline) return false;
+    if (now() - reported >= PROGRESS_INTERVAL_MS) {
+      reported = now();
+      console.error(
+        formatUpdateProgress(
+          "runner-wait",
+          `waiting for the channel runner to come back (${Math.round((reported - started) / 1000)} s so far)`,
+        ),
+      );
+    }
     await wait(250);
   }
 }
@@ -1081,7 +1097,10 @@ export async function rebindManagedRuntimeProcesses(
           readyTimeoutMs: dependencies.readyTimeoutMs,
           progress: (waitedMs) =>
             console.error(
-              `ravi update: waiting for Ravi ${target.version}'s daemon to report ready (${Math.round(waitedMs / 1000)} s so far)`,
+              formatUpdateProgress(
+                "boot-wait",
+                `waiting for Ravi ${target.version}'s daemon to report ready (${Math.round(waitedMs / 1000)} s so far)`,
+              ),
             ),
         });
       } catch (error) {
@@ -1524,7 +1543,7 @@ async function snapshotStoppedState(input: {
   const now = input.dependencies.now ?? Date.now;
   const wait = input.dependencies.wait ?? ((ms: number) => delay(ms));
   const pids = input.pids.filter((pid) => pid > 0);
-  const deadline = now() + 30_000;
+  const deadline = now() + SNAPSHOT_EXIT_TIMEOUT_MS;
   while (!pids.every(input.gone) && now() < deadline) {
     const before = now();
     await wait(250);
@@ -1539,7 +1558,7 @@ async function snapshotStoppedState(input: {
     ownership = (input.dependencies.acquireOwnership ?? acquireStateStoreOwnership)(
       input.stateDir,
       input.stores,
-      30_000,
+      SNAPSHOT_LOCK_TIMEOUT_MS,
     );
   } catch (cause) {
     input.warnings.push(
@@ -1610,7 +1629,8 @@ export function buildManagedRuntimeRebindSupervisorInvocation(
     if (env.RAVI_STATE_DIR) env.RAVI_STATE_DIR = stateDir;
   }
   env[MANAGED_RUNTIME_REBIND_ENV] = encodeManagedRuntimeRebindRequest(request);
-  env[MANAGED_RUNTIME_SUPERVISOR_BUDGET_ENV] = String(MANAGED_RUNTIME_REBIND_TIMEOUT_MS);
+  // The same wait the CLI keeps (`superviseManagedRuntimeRebind`), for the window this supervisor will use.
+  env[MANAGED_RUNTIME_SUPERVISOR_BUDGET_ENV] = String(updateSupervisorWaitMs(configuredStabilityWindowMs(env)));
   const args = githubId
     ? ["--no-install", "--no-env-file", "--config=/dev/null", target.bundlePath]
     : [target.bundlePath];
@@ -1902,6 +1922,8 @@ const SUPERVISOR_LOG_FILE = "supervisor.log";
 
 export type ManagedRuntimeSupervisorOutcome = {
   converged: boolean;
+  /** The CLI's wait ended while the supervisor still ran (converging or rolling back): no result yet. */
+  timedOut?: boolean;
   /** What the supervisor recorded when it refused before stopping anything. */
   refusal: SupervisorRefusal | null;
   /** What a supervisor that could roll back recorded: converged, rolled back, or why not. */
@@ -1941,9 +1963,11 @@ export async function runManagedRuntimeRebindSupervisor(
   // Release routing can refuse the launch before the child takes ownership of the log.
   const invocation = buildManagedRuntimeRebindSupervisorInvocation(target, processes, options.env, options);
   const log = openSupervisorLog(stateDir);
-  const converged = await superviseManagedRuntimeRebind(invocation, log?.fd, log?.path);
+  const { converged, timedOut } = await superviseManagedRuntimeRebind(invocation, log?.fd, log?.path);
   return {
     converged,
+    // The CLI stopped waiting while the supervisor still ran (it may be rolling back): not a result yet.
+    timedOut,
     // A refusal is recorded before any stop, so only an unconverged run can carry one.
     refusal: converged ? null : readSupervisorRefusal(startedAt, stateDir),
     result: readUpdateSupervisorResult(startedAt, stateDir),
@@ -1952,8 +1976,10 @@ export async function runManagedRuntimeRebindSupervisor(
 }
 
 /**
- * Echoes what the supervisor appends to its log while the CLI waits, so its steps (and its "waiting ... s so far"
- * lines) reach the terminal as they happen instead of only in the file. Best effort: a read error stops the echo.
+ * Shows the supervisor's progress while the CLI waits: of what the supervisor appends to its log, only the progress
+ * events (`terminalProgressLine`) reach the terminal, so a slow boot or a long restore does not look like a hang and
+ * nothing else of the private log (paths of the state, subprocess output) is printed. Best effort and idempotent: a
+ * read error stops the echo once, and stop closes the log once.
  */
 export function followSupervisorLog(
   path: string | undefined,
@@ -1962,54 +1988,82 @@ export function followSupervisorLog(
 ): () => void {
   if (!path) return () => {};
   let fd: number | null = null;
-  let offset = 0;
   try {
     fd = openSync(path, "r");
-    offset = fstatSync(fd).size;
   } catch {
-    // no-cause: Without the log there is nothing to echo; the CLI still reports the outcome and the log path.
+    // no-cause: Without the log there is nothing to show; the CLI still reports the outcome and the log path.
     return () => {};
   }
-  const drain = () => {
+  let offset = 0;
+  let pending = "";
+  let started = false;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  const close = () => {
+    if (timer) clearInterval(timer);
     if (fd === null) return;
+    const open = fd;
+    fd = null;
+    try {
+      closeSync(open);
+    } catch {
+      // no-cause: Closing a read-only descriptor of a log has nothing to undo.
+    }
+  };
+  const emit = (final: boolean) => {
+    const lines = pending.split("\n");
+    pending = final ? "" : (lines.pop() ?? "");
+    for (const line of lines) {
+      const shown = terminalProgressLine(line);
+      if (shown) write(`${shown}\n`);
+    }
+  };
+  const drain = (): boolean => {
+    if (fd === null) return false;
     try {
       const size = fstatSync(fd).size;
+      if (offset === 0 && size > 0 && pending === "" && !started) offset = size;
       while (offset < size) {
         const buffer = Buffer.alloc(Math.min(size - offset, 64 * 1024));
         const read = readSync(fd, buffer, 0, buffer.length, offset);
         if (read <= 0) break;
         offset += read;
-        write(buffer.subarray(0, read).toString("utf8"));
+        pending += buffer.subarray(0, read).toString("utf8");
       }
+      emit(false);
+      return true;
     } catch {
       // no-cause: The echo is a convenience; the file keeps every line.
-      stop();
+      close();
+      return false;
     }
   };
-  const timer = setInterval(drain, intervalMs);
-  timer.unref?.();
-  const stop = () => {
-    clearInterval(timer);
-    if (fd !== null) {
-      drain();
+  // What the log already holds belongs to an earlier run: start after it.
+  drain();
+  started = true;
+  if (fd !== null) {
+    timer = setInterval(drain, intervalMs);
+    timer.unref?.();
+  }
+  return () => {
+    if (fd === null) return;
+    if (drain()) {
       try {
-        closeSync(fd);
+        emit(true);
       } catch {
-        // no-cause: Closing a read-only descriptor of a log has nothing to undo.
+        // no-cause: The last progress line is a convenience; the file keeps it.
       }
-      fd = null;
     }
+    close();
   };
-  return stop;
 }
 
 function superviseManagedRuntimeRebind(
   invocation: ReturnType<typeof buildManagedRuntimeRebindSupervisorInvocation>,
   logFd: number | undefined,
   logPath?: string,
-): Promise<boolean> {
+): Promise<{ converged: boolean; timedOut: boolean }> {
   const stopFollowing = followSupervisorLog(logPath);
-  return new Promise<boolean>((resolve) => {
+  return new Promise((resolve) => {
     let child: ReturnType<typeof spawn>;
     try {
       child = spawnDetachedSupervisor(invocation, logFd);
@@ -2017,7 +2071,7 @@ function superviseManagedRuntimeRebind(
       // no-cause: A supervisor that cannot start reaches the CLI as a run that did not converge; the update fails on that result.
       console.error(`ravi update: could not start the update supervisor: ${(cause as Error).message}`);
       stopFollowing();
-      resolve(false);
+      resolve({ converged: false, timedOut: false });
       return;
     } finally {
       // The child holds its own copy of the descriptor.
@@ -2026,15 +2080,16 @@ function superviseManagedRuntimeRebind(
 
     let settled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const finish = (success: boolean) => {
+    const finish = (success: boolean, timedOut = false) => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
       stopFollowing();
       child.unref();
-      resolve(success);
+      resolve({ converged: success, timedOut });
     };
-    timer = setTimeout(() => finish(false), MANAGED_RUNTIME_REBIND_TIMEOUT_MS);
+    const waitMs = Number(invocation.env[MANAGED_RUNTIME_SUPERVISOR_BUDGET_ENV]) || MANAGED_RUNTIME_REBIND_TIMEOUT_MS;
+    timer = setTimeout(() => finish(false, true), waitMs);
     child.once("error", () => finish(false));
     child.once("close", (code) => finish(code === 0));
   });

@@ -679,6 +679,16 @@ async function reconcileManagedRuntime(
   });
   // The supervisor refused before stopping anything: its reason is the result.
   if (supervisor.refusal) fail(supervisor.refusal.message, supervisorRefusalCode(supervisor.refusal.code));
+  // The CLI stopped waiting while the supervisor still runs: it may be rolling back. Never call that an update.
+  if (supervisor.timedOut && !supervisor.result) {
+    fail(
+      `The update to Ravi ${target.version} did not finish while this command waited: its supervisor is still ` +
+        "running, converging or rolling back to the previous release. Do not start, stop or restart Ravi processes " +
+        "meanwhile; check `ravi daemon status` and `ravi channels status` when it ends." +
+        (supervisor.logPath ? ` Its progress is in ${supervisor.logPath}.` : ""),
+      "UPDATE_STILL_RUNNING",
+    );
+  }
   // The target did not converge and the supervisor rolled back (or tried): that is the result.
   const result = supervisor.converged ? null : supervisor.result;
   if (result?.outcome === "rolled-back") fail(result.message, "UPDATE_ROLLED_BACK");

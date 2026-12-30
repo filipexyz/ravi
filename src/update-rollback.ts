@@ -25,6 +25,17 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { ROLLBACK_BOOT_TIMEOUT_MS } from "./db/state-boundary.js";
+import {
+  DEFAULT_STABILITY_WINDOW_MS,
+  formatUpdateProgress,
+  PROGRESS_INTERVAL_MS,
+  ROLLBACK_EXIT_TIMEOUT_MS,
+  ROLLBACK_LOCK_TIMEOUT_MS,
+  ROLLBACK_RUNNER_ATTEMPTS,
+  ROLLBACK_RUNNER_PAUSE_MS,
+  ROLLBACK_RUNNER_TIMEOUT_MS,
+  type UpdateProgressCode,
+} from "./update-budget.js";
 import type { ManagedDaemonProcess } from "./cli/daemon-restart-supervision.js";
 import { readDaemonSchemaPhase } from "./db/daemon-schema-owner.js";
 import {
@@ -56,6 +67,7 @@ import {
   acquireStateStoreOwnership,
   readUpdateSnapshot,
   restoreUpdateSnapshot,
+  formatBytes,
   restoreSpaceShortfall,
   storesChangedSinceSnapshot,
   UpdateSnapshotRestoreError,
@@ -805,6 +817,8 @@ export type UpdateRollbackDependencies = {
   settleLeftovers?: (stateDir: string) => "none" | "settled" | "running";
   resolveTarget?: (packageRoot: string) => ManagedRuntimeTarget | null;
   log?: (line: string) => void;
+  /** Progress events for the terminal (`update-budget.ts`); by default written to stderr for the CLI to show. */
+  progress?: (code: UpdateProgressCode, text: string) => void;
   exitTimeoutMs?: number;
   lockTimeoutMs?: number;
   /** Bound for each channel-runner start (split across attempts); also the daemon's bound when `bootTimeoutMs` is absent. */
@@ -822,7 +836,7 @@ export type UpdateRollbackDependencies = {
   stabilityWindowMs?: number;
 };
 
-const DEFAULT_ROLLBACK_STABILITY_WINDOW_MS = 30_000;
+const DEFAULT_ROLLBACK_STABILITY_WINDOW_MS = DEFAULT_STABILITY_WINDOW_MS;
 /** B12: the return to a legacy A is never confirmed on a shorter window (an env set to 0 does not shorten it). */
 export const FIRST_HOP_MINIMUM_STABILITY_WINDOW_MS = 10_000;
 /**
@@ -890,6 +904,9 @@ export async function rollBackUpdate(deps: UpdateRollbackDependencies): Promise<
   const now = deps.now ?? Date.now;
   const wait = deps.wait ?? ((ms: number) => delay(ms));
   const log = deps.log ?? ((line: string) => console.error(`ravi update rollback: ${line}`));
+  // The terminal shows only these events (`update-budget.ts`); the log above keeps the full detail.
+  const progress =
+    deps.progress ?? ((code: UpdateProgressCode, text: string) => console.error(formatUpdateProgress(code, text)));
   const env = previousReleaseCliEnv(deps.env ?? process.env);
   const phase = deps.schemaPhase ?? ((process: ManagedDaemonProcess) => readDaemonSchemaPhase(process, stateDir));
   const snapshotDir = manifest ? join(updateSnapshotsDir(stateDir), manifest.id) : null;
@@ -931,15 +948,20 @@ export async function rollBackUpdate(deps: UpdateRollbackDependencies): Promise<
       candidateDir: restored?.candidateDir ?? null,
     };
   };
-  const waitFor = async (check: () => boolean, timeoutMs: number, waiting?: string): Promise<boolean> => {
+  const waitFor = async (
+    check: () => boolean,
+    timeoutMs: number,
+    waiting?: { code: UpdateProgressCode; text: string },
+  ): Promise<boolean> => {
     const started = now();
     const deadline = started + timeoutMs;
     let reported = started;
     for (;;) {
       if (check()) return true;
-      if (waiting && now() - reported >= 15_000) {
+      if (waiting && now() - reported >= PROGRESS_INTERVAL_MS) {
         reported = now();
-        log(`${waiting} (${Math.round((reported - started) / 1000)} s so far)`);
+        log(`${waiting.text} (${Math.round((reported - started) / 1000)} s so far)`);
+        progress(waiting.code, `${waiting.text} (${Math.round((reported - started) / 1000)} s so far)`);
       }
       if (now() >= deadline) return false;
       const before = now();
@@ -1036,7 +1058,7 @@ export async function rollBackUpdate(deps: UpdateRollbackDependencies): Promise<
       ownership = (deps.acquireOwnership ?? acquireStateStoreOwnership)(
         stateDir,
         manifest.stores,
-        deps.lockTimeoutMs ?? 30_000,
+        deps.lockTimeoutMs ?? ROLLBACK_LOCK_TIMEOUT_MS,
       );
     } catch (cause) {
       return failed("stop", unrestored(`A process still owns the state stores (${describe(cause)}).`), manualRestore());
@@ -1047,10 +1069,11 @@ export async function rollBackUpdate(deps: UpdateRollbackDependencies): Promise<
       const restoreBytes = manifest.files.reduce((total, file) => total + (file.bytes ?? 0), 0);
       // The restore prints nothing until it ends and can take minutes on a large state: say so before it starts, so
       // nobody interrupts it halfway (30/12/2026: about 7 minutes with no output).
-      log(
-        `restoring ${manifest.files.length} state file(s), ${(restoreBytes / 1024 ** 3).toFixed(1)} GiB, from the snapshot of ` +
-          `${manifest.createdAt}; this can take several minutes. Do not interrupt it.`,
-      );
+      const restoreText =
+        `restoring ${manifest.files.length} state file(s), ${formatBytes(restoreBytes)}, from the snapshot of ` +
+        `${manifest.createdAt}; this can take several minutes. Do not interrupt it.`;
+      log(restoreText);
+      progress("restore", restoreText);
       restored = deps.restore
         ? deps.restore({ stateDir, manifest })
         : restoreUpdateSnapshot({ stateDir, manifest, resume: Boolean(store && deps.expectedLive) });
@@ -1155,6 +1178,12 @@ export async function rollBackUpdate(deps: UpdateRollbackDependencies): Promise<
       manifest
         ? `stopping Ravi ${manifest.targetRelease} to restore the state Ravi ${plan.previousRelease} wrote`
         : `bringing Ravi ${plan.previousRelease} back on its untouched state`,
+    );
+    progress(
+      "rollback-start",
+      manifest
+        ? `the update to Ravi ${manifest.targetRelease} did not converge; returning to Ravi ${plan.previousRelease}`
+        : `returning to Ravi ${plan.previousRelease} on its untouched state`,
     );
     const pids = waited;
     // Every pid PM2 lists before the first removal: a removal that fails must not leave one out of the guidance.
@@ -1295,7 +1324,12 @@ export async function rollBackUpdate(deps: UpdateRollbackDependencies): Promise<
         removedEntries.push(entry);
       }
     }
-    if (!(await waitFor(() => [...pids].every((pid) => !deps.pidAlive(pid)), deps.exitTimeoutMs ?? 30_000))) {
+    if (
+      !(await waitFor(
+        () => [...pids].every((pid) => !deps.pidAlive(pid)),
+        deps.exitTimeoutMs ?? ROLLBACK_EXIT_TIMEOUT_MS,
+      ))
+    ) {
       return failed("stop", unrestored("A removed process did not exit."), manualRestore());
     }
 
@@ -1317,7 +1351,7 @@ export async function rollBackUpdate(deps: UpdateRollbackDependencies): Promise<
       const ownership = (deps.acquireOwnership ?? acquireStateStoreOwnership)(
         stateDir,
         binding.stores,
-        deps.lockTimeoutMs ?? 30_000,
+        deps.lockTimeoutMs ?? ROLLBACK_LOCK_TIMEOUT_MS,
       );
       let late: string | null;
       try {
@@ -1421,9 +1455,10 @@ export async function rollBackUpdate(deps: UpdateRollbackDependencies): Promise<
         return false;
       return !phaseRecorded || phase(managed) === "ready";
     };
-    const startTimeoutMs = deps.startTimeoutMs ?? 60_000;
+    const runnerTimeoutMs = deps.startTimeoutMs ?? ROLLBACK_RUNNER_TIMEOUT_MS;
     const bootTimeoutMs = deps.bootTimeoutMs ?? deps.startTimeoutMs ?? ROLLBACK_BOOT_TIMEOUT_MS;
     log(`starting the daemon with Ravi ${plan.previousRelease}`);
+    progress("rollback-daemon-start", `starting the daemon with Ravi ${plan.previousRelease}`);
     if (store) {
       const clean = launchEnv(target, stateDir, deps.bunPath, env);
       for (const key of Object.keys(env)) if (!(key in clean)) delete env[key];
@@ -1443,16 +1478,23 @@ export async function rollBackUpdate(deps: UpdateRollbackDependencies): Promise<
     log(daemonStart.output.trim());
     if (
       !daemonStart.success ||
-      !(await waitFor(
-        () => member(PM2_PROCESS_NAME) && daemonReady(deps.getProcesses()),
-        bootTimeoutMs,
-        `waiting for the daemon with Ravi ${plan.previousRelease} to report ready`,
-      ))
+      !(await waitFor(() => member(PM2_PROCESS_NAME) && daemonReady(deps.getProcesses()), bootTimeoutMs, {
+        code: "rollback-daemon-wait",
+        text: `waiting for the daemon with Ravi ${plan.previousRelease} to report ready`,
+      }))
     ) {
       // The channel runner was online before the update: bring it back even when the daemon is late, so a daemon
       // that becomes ready after this deadline is not left serving with no intake (the runner waits for it).
+      // Only when the daemon PM2 runs is the expected one (this release, identity verified) and only late: a daemon
+      // of another release or identity is a failure that gets no intake.
       let runnerNote = "";
-      if (plan.channelsOnline && daemonStart.success && !member(CHANNELS_PM2_PROCESS_NAME)) {
+      if (
+        plan.channelsOnline &&
+        daemonStart.success &&
+        member(PM2_PROCESS_NAME) &&
+        !daemonReady(deps.getProcesses()) &&
+        !member(CHANNELS_PM2_PROCESS_NAME)
+      ) {
         log(`starting the channel runner with Ravi ${plan.previousRelease} while the daemon is still not ready`);
         const channelsStart = await deps.run(deps.bunPath, [...launcher, target.bundlePath, "channels", "start"], {
           cwd: target.cwd,
@@ -1460,8 +1502,13 @@ export async function rollBackUpdate(deps: UpdateRollbackDependencies): Promise<
           stream: false,
         });
         log(channelsStart.output.trim());
+        progress(
+          "rollback-runner-start",
+          `starting the channel runner with Ravi ${plan.previousRelease} while its daemon boots`,
+        );
         runnerNote = channelsStart.success
-          ? " The channel runner was started again and waits for the daemon."
+          ? " The channel runner was started (PM2 accepted it; its health is not verified)." +
+            (store ? " Stop it with `ravi channels stop` before resuming the rollback offline." : "")
           : " The channel runner did not start either.";
       }
       return failed(
@@ -1475,10 +1522,14 @@ export async function rollBackUpdate(deps: UpdateRollbackDependencies): Promise<
     readyDaemon = daemonNow ? asManaged(daemonNow) : null;
     if (plan.channelsOnline) {
       let started = false;
-      const attempts = deps.channelStartAttempts ?? 3;
+      const attempts = deps.channelStartAttempts ?? ROLLBACK_RUNNER_ATTEMPTS;
       started = resumeAfterStart && member(CHANNELS_PM2_PROCESS_NAME);
       for (let attempt = 1; attempt <= attempts && !started; attempt += 1) {
         log(`starting the channel runner with Ravi ${plan.previousRelease} (attempt ${attempt})`);
+        progress(
+          "rollback-runner-start",
+          `starting the channel runner with Ravi ${plan.previousRelease} (attempt ${attempt})`,
+        );
         const channelsStart = await deps.run(deps.bunPath, [...launcher, target.bundlePath, "channels", "start"], {
           cwd: target.cwd,
           env,
@@ -1486,8 +1537,12 @@ export async function rollBackUpdate(deps: UpdateRollbackDependencies): Promise<
         });
         log(channelsStart.output.trim());
         started =
-          channelsStart.success && (await waitFor(() => member(CHANNELS_PM2_PROCESS_NAME), startTimeoutMs / attempts));
-        if (!started && attempt < attempts) await wait(5_000);
+          channelsStart.success &&
+          (await waitFor(() => member(CHANNELS_PM2_PROCESS_NAME), runnerTimeoutMs / attempts, {
+            code: "runner-wait",
+            text: `waiting for the channel runner with Ravi ${plan.previousRelease}`,
+          }));
+        if (!started && attempt < attempts) await wait(ROLLBACK_RUNNER_PAUSE_MS);
       }
       if (!started) {
         return failed(

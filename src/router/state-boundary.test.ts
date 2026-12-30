@@ -42,12 +42,11 @@ import { DEFAULT_READY_TIMEOUT_MS } from "../cli/daemon-restart-supervision.js";
 import { CHANNELS_WAIT_MS } from "../cli/daemon-upgrade-restart.js";
 import {
   buildManagedRuntimeRebindPlan,
-  DEFAULT_STABILITY_WINDOW_MS,
   MANAGED_RUNTIME_CHANNELS_WAIT_MS,
   MANAGED_RUNTIME_REBIND_TIMEOUT_MS,
-  SUPERVISOR_EXIT_MARGIN_MS,
 } from "../managed-runtime-rebind.js";
 import { OUTDATED_PM2_BANNER } from "../test/pm2-jlist.js";
+import { UPDATE_RESTORE_SHARE_MS, updateSupervisorPhases, updateSupervisorWaitMs } from "../update-budget.js";
 
 const dirs: string[] = [];
 function fixture() {
@@ -641,24 +640,38 @@ it("keeps the outage of the attempts already made when the PM2 manager leaves be
   expect(readPm2RegistryOutcome(timedOut, () => false).outage).toBeNull();
 });
 
-it("the update supervisor's budget covers every bounded phase and leaves the reinstall a real share", () => {
-  // The first attempt uses the ready window twice: the daemon's boot receipt (`daemon-restart-supervision.ts`) and
-  // the runner (`managed-runtime-rebind.ts`); the supervised daemon's `ready` gets the boot bound; plus the 10 s wait
-  // for the target, the stability window and the margin the supervisor keeps before the CLI stops waiting.
-  const firstAttempt =
-    2 * MANAGED_RUNTIME_READY_TIMEOUT_MS + MANAGED_RUNTIME_BOOT_TIMEOUT_MS + 10_000 + DEFAULT_STABILITY_WINDOW_MS;
-  // The rollback's own fixed waits (`update-rollback.ts`): 30 s exit, 30 s lock, its boot bound for the daemon,
-  // 60 s runner, 30 s window.
-  const rollbackWaits = 30_000 + 30_000 + ROLLBACK_BOOT_TIMEOUT_MS + 60_000 + 30_000;
-  // What the reinstall and the restore (no timeout of their own) and the PM2/snapshot commands are guaranteed at
-  // least: what is left of the 15 minutes. It is less than the restore measured on 30/12/2026 (about 7 minutes): a
-  // longer one outlives the CLI's wait, and the supervisor records its result for `ravi update` to report.
-  const reinstallShare = 220_000;
-  expect(MANAGED_RUNTIME_REBIND_TIMEOUT_MS).toBeGreaterThanOrEqual(
-    firstAttempt + rollbackWaits + SUPERVISOR_EXIT_MARGIN_MS + reinstallShare,
-  );
-  // The spec promises the CLI waits up to 15 minutes.
-  expect(MANAGED_RUNTIME_REBIND_TIMEOUT_MS).toBe(900_000);
+it("the CLI waits for every limited phase of the longest update run plus the restore's share", () => {
+  // The longest run (`update-budget.ts`): a cutover whose successor is lost and replaced, then a rollback whose
+  // daemon and runner take their whole bounds. Every wait comes from the constant its module uses.
+  const phases = updateSupervisorPhases();
+  expect(phases.map((phase) => phase.phase)).toEqual([
+    "snapshot: stopped processes exit",
+    "snapshot: state store locks",
+    "cutover: successor shows up supervised",
+    "cutover: successor boots to ready",
+    "cutover: lost successor, replacement shows up",
+    "cutover: replacement reaches ready",
+    "cutover: runner after the daemon",
+    "cutover: PM2 shows the target",
+    "cutover: stability window",
+    "rollback: update processes exit",
+    "rollback: state store locks",
+    "rollback: previous daemon reaches ready",
+    "rollback: runner attempts and pauses",
+    "rollback: legacy runner evidence",
+    "rollback: stability window",
+    "supervisor exit margin",
+  ]);
+  const limited = phases.reduce((total, phase) => total + phase.ms, 0);
+  expect(limited).toBe(870_000);
+  expect(MANAGED_RUNTIME_REBIND_TIMEOUT_MS).toBe(limited + UPDATE_RESTORE_SHARE_MS);
+  // 21.5 minutes with the default window: the worst case the SPEC states.
+  expect(MANAGED_RUNTIME_REBIND_TIMEOUT_MS).toBe(1_290_000);
+  // A longer window is spent on both sides, and the CLI waits for it instead of cutting the rollback short.
+  expect(updateSupervisorWaitMs(300_000)).toBe(MANAGED_RUNTIME_REBIND_TIMEOUT_MS + 2 * (300_000 - 30_000));
+  expect(updateSupervisorWaitMs(10 * 60_000)).toBe(updateSupervisorWaitMs(300_000));
+  expect(MANAGED_RUNTIME_BOOT_TIMEOUT_MS).toBe(240_000);
+  expect(ROLLBACK_BOOT_TIMEOUT_MS).toBe(150_000);
 });
 
 it("a daemon refused because `pm2 jlist` failed says PM2 did not answer, not that it is unregistered", () => {

@@ -608,8 +608,12 @@ describe("activation, migration and recovery without a registry", () => {
     });
   }
 
-  for (const readyAfterMs of [70_000, null] as const) {
-    it(`rollback waits for a slow previous daemon and brings the runner back (${readyAfterMs === null ? "never ready" : "ready after 70 s"})`, async () => {
+  for (const [readyAfterMs, bootedVersion] of [
+    [70_000, "previous"],
+    [null, "previous"],
+    [null, "other"],
+  ] as const) {
+    it(`rollback waits for a slow previous daemon and brings the runner back only when it is that daemon (${readyAfterMs === null ? "never ready" : "ready after 70 s"}, ${bootedVersion} release)`, async () => {
       const [a, b] = [next, main];
       const previous = await store.stage(a.sha256, github);
       activateFresh(
@@ -641,6 +645,7 @@ describe("activation, migration and recovery without a registry", () => {
       const commands: string[] = [];
       let now = 0;
       let daemonStartedAt: number | null = null;
+      const events: Array<[string, string]> = [];
       const outcome = await rollBackUpdate({
         stateDir: state,
         dumpPath: join(root, "dump.pm2"),
@@ -663,6 +668,7 @@ describe("activation, migration and recovery without a registry", () => {
               : "owned",
         stabilityWindowMs: 0,
         log: () => {},
+        progress: (code, text) => events.push([code, text]),
         now: () => now,
         wait: async (ms) => {
           now += ms;
@@ -672,7 +678,8 @@ describe("activation, migration and recovery without a registry", () => {
           commands.push([bin, ...args].join(" "));
           if (bin === "pm2" && args[0] === "delete") processes.length = 0;
           else if (bin === "/fixture/bun" && args[3] === previous.bundlePath && args[4] === "daemon") {
-            processes.push(boot(previous.cwd, a.version, 33));
+            // "other": what PM2 runs is not the release the rollback started (another version in its receipt).
+            processes.push(boot(previous.cwd, bootedVersion === "previous" ? a.version : "3.0.0", 33));
             daemonStartedAt = now;
           } else if (bin === "/fixture/bun" && args[3] === previous.bundlePath && args[4] === "channels") {
             processes.push(boot(previous.cwd, a.version, 34, "ravi-channels"));
@@ -686,13 +693,24 @@ describe("activation, migration and recovery without a registry", () => {
         // A fixed 60 s declared this return failed and left the runner down (30/12/2026).
         expect(outcome.ok ? true : outcome.message).toBe(true);
         expect(commands).toContain(runnerStart);
-      } else {
+        // Progress on the terminal: the return, then the daemon's wait every 15 s (70 s: four times), no path.
+        expect(events[0]?.[0]).toBe("rollback-start");
+        expect(events.filter(([code]) => code === "rollback-daemon-wait").length).toBe(4);
+        expect(events.some(([code]) => code === "restore")).toBe(true);
+        expect(events.every(([, text]) => !text.includes(state))).toBe(true);
+      } else if (bootedVersion === "previous") {
         expect(outcome.ok).toBe(false);
         expect(outcome.ok ? "" : outcome.message).toContain("did not come up running it and ready on that state");
-        expect(outcome.ok ? "" : outcome.message).toContain("The channel runner was started again");
+        expect(outcome.ok ? "" : outcome.message).toContain("The channel runner was started");
+        expect(outcome.ok ? "" : outcome.message).toContain("ravi channels stop");
         // The runner comes back even though the daemon never became ready.
         expect(commands).toContain(runnerStart);
         expect(processes.some((p) => p.name === "ravi-channels")).toBe(true);
+      } else {
+        // A daemon of another release is a failure that gets no intake.
+        expect(outcome.ok).toBe(false);
+        expect(outcome.ok ? "" : outcome.message).not.toContain("The channel runner was started");
+        expect(commands).not.toContain(runnerStart);
       }
       expect(readFileSync(db, "utf8")).toBe("before");
     });

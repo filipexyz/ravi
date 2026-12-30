@@ -1,3 +1,4 @@
+import { LEGACY_RUNNER_EVIDENCE_TIMEOUT_MS } from "../update-budget.js";
 import { agreedStores } from "./stores.js";
 import { legacyStoreBinding } from "./legacy-proof.js";
 import { spawnSync } from "node:child_process";
@@ -156,7 +157,7 @@ export async function settledLegacyRunnerEvidence(
 ) {
   const now = options.now ?? Date.now;
   const wait = options.wait ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
-  const deadline = now() + (options.timeoutMs ?? 30_000);
+  const deadline = now() + (options.timeoutMs ?? LEGACY_RUNNER_EVIDENCE_TIMEOUT_MS);
   for (;;) {
     try {
       return await legacyRunnerEvidence(state, getProcesses(), options.probe);

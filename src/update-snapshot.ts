@@ -188,7 +188,7 @@ export function verifiedRestorePhase(stateDir: string, manifest: UpdateSnapshotM
   }
 }
 
-function formatBytes(bytes: number): string {
+export function formatBytes(bytes: number): string {
   if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
   return `${Math.ceil(bytes / 1024 ** 2)} MiB`;
 }

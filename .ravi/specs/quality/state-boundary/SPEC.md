@@ -132,21 +132,34 @@ applies_to:
   its death or a restart ends the wait at once, and only a boot still running
   gets the longer bound (a loaded host took about 114 s on 30/12/2026). The
   update's automatic rollback waits `ROLLBACK_BOOT_TIMEOUT_MS` (150 s) for the
-  restored release's daemon and 60 s for the runner; when the daemon misses its bound
-  and the runner was online before the update, the rollback MUST still start the
-  runner before it reports the failure, so a daemon that becomes ready later is
-  not left with no intake. While those waits run, the supervisor MUST say every
-  15 s that it is still waiting, the rollback MUST say before the restore how
-  many files and bytes it puts back, and the CLI MUST echo the supervisor's log
-  lines to the terminal as they are written. The CLI's wait for the update
-  supervisor (`MANAGED_RUNTIME_REBIND_TIMEOUT_MS`, 15 min) MUST stay at or above
-  the phases that have a limit plus a share for the reinstall, which has none.
-  With the bounds above the limited phases take 680 s (cutover: 2 × 45 s +
-  240 s + 10 s + 30 s window; rollback: 30 s + 30 s + 150 s + 60 s + 30 s;
-  10 s margin), which leaves 220 s for the reinstall and the restore. The
-  restore measured on 30/12/2026 took about 7 minutes: in that case the CLI
-  stops waiting before the rollback ends, and the supervisor records its result
-  for `ravi update` to report.
+  restored release's daemon and 60 s for the runner (three attempts). When the
+  daemon misses its bound, is the expected one (this release, identity
+  verified) and the runner was online before the update, the rollback MUST
+  start the runner before it reports the failure, and say that PM2 accepted it
+  without proof of its health and, with a signed release, that it must be
+  stopped before an offline resume; a daemon of another release or identity
+  gets no runner. Every wait above MUST say every 15 s that it still waits (the
+  daemon's boot, the runner after it, both in the rollback), the rollback MUST
+  say before the restore how many files and bytes it puts back, and the CLI
+  MUST show these progress events on the terminal as they are written. Only
+  events of the closed set `UPDATE_PROGRESS_CODES` reach the terminal, with
+  anything that looks like a path replaced; the rest of the supervisor log
+  (paths of the state, subprocess output) stays in the private file.
+- Every wait with a limit that one update run can spend MUST come from
+  `update-budget.ts`, and the CLI's wait for the supervisor MUST be their sum
+  for the longest run plus the restore's share (`updateSupervisorWaitMs`), not
+  a number written by hand. The longest run is a cutover whose successor is
+  lost and replaced (snapshot 30 + 30 s, 45 s supervised, 240 s boot, 45 + 45 s
+  for the replacement, 45 s runner, 10 s target, the window) and then a
+  rollback whose daemon and runner take their whole bounds (30 + 30 s, 150 s,
+  60 s runner + 2 × 5 s pauses, 30 s legacy evidence, the window), plus a 10 s
+  margin: 870 s with the default 30 s window, and 420 s for the restore and the
+  reinstall, which have no limit of their own (the restore measured on
+  30/12/2026). The worst case the CLI waits is therefore 21.5 minutes with the
+  default window, and longer with a longer `RAVI_UPDATE_STABILITY_WINDOW_MS`
+  (spent on both sides). A restore longer than its share outlives that wait: the
+  CLI MUST then fail with `UPDATE_STILL_RUNNING`, saying the supervisor still
+  runs and may be rolling back, and MUST NOT say Ravi was updated.
 - A channels runner refused by the guard under PM2 MUST pause (30 s, like the
   daemon's entry) before exiting, so PM2 does not restart it in a loop that
   loads the host and slows `pm2 jlist` further. The refusal MAY come before

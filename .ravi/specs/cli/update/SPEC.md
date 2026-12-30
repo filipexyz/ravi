@@ -420,9 +420,12 @@ CLI that run installed.
   error thrown inside a step MUST end as a failure of that step, and one
   thrown by the rollback itself as `rollback-failed` at step `unknown`, with
   where to read what it did. The CLI
-  waits up to 15 min and fails with `UPDATE_ROLLED_BACK` or
-  `UPDATE_ROLLBACK_FAILED` from that record. A CLI that stops waiting earlier
-  reports a generic failure, and the record still holds the outcome.
+  waits for the longest limited run plus the restore's share
+  (`updateSupervisorWaitMs`, 21.5 min with the default stability window; see
+  the state-boundary SPEC) and fails with `UPDATE_ROLLED_BACK` or
+  `UPDATE_ROLLBACK_FAILED` from that record. When that wait ends with the
+  supervisor still running, the CLI fails with `UPDATE_STILL_RUNNING` and does
+  not say Ravi was updated; the record still holds the outcome.
 - Not part of this contract (no test proves them; the text the code prints is
   free to change): what a failed rollback of a signed GitHub release tells the
   operator to do by hand (today it points at `distribution/pending.json`, the

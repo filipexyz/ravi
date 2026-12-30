@@ -1,4 +1,5 @@
 import { MANAGED_RUNTIME_BOOT_TIMEOUT_MS, MANAGED_RUNTIME_READY_TIMEOUT_MS } from "../db/state-boundary.js";
+import { PROGRESS_INTERVAL_MS } from "../update-budget.js";
 import { assertRuntimeMaintenanceInactive } from "../runtime-maintenance.js";
 /**
  * Supervised daemon restart cutover.
@@ -116,7 +117,7 @@ export const DEFAULT_READY_TIMEOUT_MS = MANAGED_RUNTIME_READY_TIMEOUT_MS;
 const DEFAULT_DETACH_TIMEOUT_MS = 5_000;
 const DEFAULT_POLL_MS = 200;
 /** How often a long boot wait says it is still waiting, so a slow boot does not look like a hang. */
-export const PROGRESS_INTERVAL_MS = 15_000;
+export { PROGRESS_INTERVAL_MS };
 const DEFAULT_CONFIRMATIONS = 2;
 
 function timing(deps: SupervisedDaemonRestartDeps): TimingDeps {
@@ -277,11 +278,14 @@ export async function performSupervisedDaemonRestart(
     return current !== undefined && deps.schemaPhase(current) !== null;
   };
 
-  const waitForReady = async (expected: ManagedDaemonProcess): Promise<"ready" | "lost" | "timeout"> => {
+  const waitForReady = async (
+    expected: ManagedDaemonProcess,
+    boundMs = clock.bootTimeoutMs,
+  ): Promise<"ready" | "lost" | "timeout"> => {
     const started = clock.now();
     let readyHits = 0;
     let reported = started;
-    while (clock.now() - started <= clock.bootTimeoutMs) {
+    while (clock.now() - started <= boundMs) {
       const current = currentProcess(expected);
       if (!current) return "lost";
       if (deps.progress && clock.now() - reported >= PROGRESS_INTERVAL_MS) {
@@ -399,7 +403,8 @@ export async function performSupervisedDaemonRestart(
         await clock.wait(clock.pollMs);
         if (clock.now() <= beforeWait) break;
       }
-      if (recovered && (await waitForReady(recovered)) !== "ready") recovered = undefined;
+      // The replacement of a lost successor gets the ready window, not the boot bound (`update-budget.ts`).
+      if (recovered && (await waitForReady(recovered, clock.readyTimeoutMs)) !== "ready") recovered = undefined;
     }
     const recoverySave = recovered ? await deps.save() : null;
     return result({
