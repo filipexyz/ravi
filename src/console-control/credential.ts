@@ -84,6 +84,7 @@ function readFile(path: string): ConsoleControlFile | null {
   try {
     return fileSchema.parse(JSON.parse(readFileSync(path, "utf8")));
   } catch {
+    // no-cause: An unreadable or malformed control file means control is off; `on` rewrites it atomically.
     return null;
   }
 }

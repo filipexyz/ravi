@@ -1,7 +1,15 @@
 import "reflect-metadata";
 import { afterEach, expect, test } from "bun:test";
 import { existsSync, statSync } from "node:fs";
-import { ContextCommands } from "../cli/commands/context.js";
+import { BridgeCommands } from "../cli/commands/bridge.js";
+import { ContactsCommands } from "../cli/commands/contacts.js";
+import { ContextCommands, ContextCredentialsCommands } from "../cli/commands/context.js";
+import { DaemonCommands } from "../cli/commands/daemon.js";
+import { JobsCommands } from "../cli/commands/jobs.js";
+import { OwnerCommands } from "../cli/commands/owner.js";
+import { PermissionsCommands } from "../cli/commands/permissions.js";
+import { RuntimeCredentialsCommands } from "../cli/commands/runtime-credentials.js";
+import { TagCommands } from "../cli/commands/tags.js";
 import { buildRegistry } from "../cli/registry-snapshot.js";
 import { createGatewayHandlerContext, handleGatewayRequest } from "../sdk/gateway/server.js";
 import { dbListContexts } from "../router/router-db.js";
@@ -25,7 +33,21 @@ import {
   type RelayCall,
 } from "./relay.js";
 
-const gateway = createGatewayHandlerContext({ registry: buildRegistry([ContextCommands]) });
+const gateway = createGatewayHandlerContext({
+  registry: buildRegistry([
+    ContextCommands,
+    ContextCredentialsCommands,
+    BridgeCommands,
+    ContactsCommands,
+    DaemonCommands,
+    JobsCommands,
+    OwnerCommands,
+    PermissionsCommands,
+    RuntimeCredentialsCommands,
+    TagCommands,
+  ]),
+});
+const lookup = (pathname: string) => gateway.table.byPath.get(pathname);
 const dispatch = async (request: Request) =>
   (await handleGatewayRequest(request, gateway)) ?? new Response("{}", { status: 404 });
 
@@ -89,7 +111,7 @@ afterEach(() => {
 
 test("without control on, the relay never asks the Console", async () => {
   const link = new FakeLink([whoami]);
-  expect(await step(new ConsoleGatewayRelay(link, dispatch, live))).toBe("off");
+  expect(await step(new ConsoleGatewayRelay(link, dispatch, lookup, live))).toBe("off");
   expect(link.asked).toEqual([]);
 });
 
@@ -97,7 +119,7 @@ test("on: the credential is a 0600 local file and a Console call runs in the gat
   const issued = issue();
   expect(statSync(consoleControlPath()).mode & 0o777).toBe(0o600);
   const link = new FakeLink([whoami]);
-  expect(await step(new ConsoleGatewayRelay(link, dispatch, live))).toBe("answered");
+  expect(await step(new ConsoleGatewayRelay(link, dispatch, lookup, live))).toBe("answered");
   expect(link.asked).toEqual([issued.contextId]);
   const [{ id, answer }] = link.answers;
   expect(id).toBe("c1");
@@ -117,14 +139,14 @@ test("off revokes the credential and its lineage, and the old key is refused by 
   expect(existsSync(consoleControlPath())).toBe(false);
   expect(dbListContexts({ kind: CONSOLE_CONTROL_KIND, includeInactive: false })).toEqual([]);
   const link = new FakeLink([whoami]);
-  await step(new ConsoleGatewayRelay(link, dispatch, (): ConsoleControlState => issued));
+  await step(new ConsoleGatewayRelay(link, dispatch, lookup, (): ConsoleControlState => issued));
   expect(link.answers[0]!.answer.status).toBe(401);
 });
 
 test("off during the Console's long poll cuts the call that arrives with it", async () => {
   issue();
   const link = new FakeLink([whoami], () => revokeConsoleControl());
-  expect(await step(new ConsoleGatewayRelay(link, dispatch, live))).toBe("answered");
+  expect(await step(new ConsoleGatewayRelay(link, dispatch, lookup, live))).toBe("answered");
   expect(link.answers[0]!.answer.status).toBe(401);
   expect(JSON.parse(link.answers[0]!.answer.body)).toMatchObject({ error: { code: "CONSOLE_CONTROL_OFF" } });
 });
@@ -158,7 +180,7 @@ test("a call sent for an earlier control, or too old, never runs", async () => {
     () => whoami("ctx_earlier"),
     call("/api/v1/context/whoami", { createdAt: Date.now() - RELAY_CALL_MAX_AGE_MS - 1 }),
   ]);
-  const relay = new ConsoleGatewayRelay(link, counting, live);
+  const relay = new ConsoleGatewayRelay(link, counting, lookup, live);
   await step(relay);
   await step(relay);
   expect(dispatched).toBe(0);
@@ -173,15 +195,26 @@ test("issuing again keeps one credential per installation", () => {
   expect(ids).toEqual([second.contextId]);
 });
 
-test("calls that could keep or widen the Console's power, or leave the gateway path, are refused before dispatch", async () => {
+test("what grants authority or runs arbitrary commands on the host is refused before dispatch; the rest passes", async () => {
   issue();
   const refused = [
+    // granting authority that would outlive `off`
+    call("/api/v1/permissions/allow"),
+    call("/api/v1/tags/set"),
+    call("/api/v1/contacts/allow"),
+    call("/api/v1/contacts/link"),
+    call("/api/v1/owner/claim"),
+    call("/api/v1/context/issue"),
+    call("/api/v1/context/revoke"),
+    call("/api/v1/context/credentials/add"),
+    call("/api/v1/runtime/credentials/add"),
+    call("/api/v1/bridge/enroll"),
+    // arbitrary execution on the host, and the daemon's lifecycle
+    call("/api/v1/jobs/run"),
     call("/api/v1/daemon/init-admin-key"),
     call("/api/v1/daemon/restart"),
     call("/api/v1/daemon/stop"),
-    call("/api/v1/context/issue"),
-    call("/api/v1/context/credentials/add"),
-    call("/api/v1/bridge/enroll"),
+    // not a gateway command, or not a well-formed call
     call("/api/v1/console/control"),
     call("/api/v1/../webhooks/x"),
     call("/other"),
@@ -196,12 +229,19 @@ test("calls that could keep or widen the Console's power, or leave the gateway p
     return dispatch(request);
   };
   const link = new FakeLink([...refused]);
-  const relay = new ConsoleGatewayRelay(link, counting, live);
+  const relay = new ConsoleGatewayRelay(link, counting, lookup, live);
   for (const _ of refused) await step(relay);
   expect(dispatched).toBe(0);
   expect(link.answers.every((a) => a.answer.status >= 400)).toBe(true);
-  expect(refuseRelayCall(whoami("x"))).toBeNull();
-  expect(refuseRelayCall(call("/api/v1/daemon/status")("x"))).toBeNull();
+  for (const allowed of [
+    "/api/v1/context/whoami",
+    "/api/v1/context/list",
+    "/api/v1/daemon/status",
+    "/api/v1/permissions/list",
+    "/api/v1/contacts/note",
+    "/api/v1/jobs/list",
+  ])
+    expect([allowed, refuseRelayCall(call(allowed)("x"), lookup)]).toEqual([allowed, null]);
 });
 
 test("a gateway failure after dispatch is reported as possibly run, never retried", async () => {
@@ -214,6 +254,7 @@ test("a gateway failure after dispatch is reported as possibly run, never retrie
       calls += 1;
       throw new Error("boom");
     },
+    lookup,
     live,
   );
   await step(relay);
@@ -222,18 +263,14 @@ test("a gateway failure after dispatch is reported as possibly run, never retrie
   expect(JSON.parse(link.answers[0]!.answer.body)).toMatchObject({ error: { code: "EXECUTION_UNKNOWN" } });
 });
 
-test("through the relay the Console is a remote client: owner codes refuse it like any agent", async () => {
-  const { OwnerCommands } = await import("../cli/commands/owner.js");
-  const ownerGateway = createGatewayHandlerContext({ registry: buildRegistry([OwnerCommands]) });
-  issue();
-  const link = new FakeLink([call("/api/v1/owner/claim", { body: JSON.stringify({ execute: true }) })]);
-  const relay = new ConsoleGatewayRelay(
-    link,
-    async (request) => (await handleGatewayRequest(request, ownerGateway)) ?? new Response("{}", { status: 404 }),
-    live,
-  );
-  await step(relay);
-  const { answer } = link.answers[0]!;
-  expect(answer.status).not.toBe(200);
-  expect(answer.body).toContain("OWNER_CLAIM_NEEDS_PERSON");
+test("behind the relay, the gateway itself treats the control credential as remote: owner codes refuse it", async () => {
+  const issued = issue();
+  const request = new Request("http://ravi.internal/api/v1/owner/claim", {
+    method: "POST",
+    headers: { authorization: `Bearer ${issued.contextKey}`, "content-type": "application/json" },
+    body: JSON.stringify({ execute: true }),
+  });
+  const response = await dispatch(request);
+  expect(response.status).not.toBe(200);
+  expect(await response.text()).toContain("OWNER_CLAIM_NEEDS_PERSON");
 });

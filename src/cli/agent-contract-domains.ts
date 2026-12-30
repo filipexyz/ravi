@@ -23,6 +23,7 @@ export const AGENT_CONTRACT_DOMAINS = [
   "cloud",
   "commands",
   "connectors",
+  "console",
   "contacts",
   "context",
   "costs",

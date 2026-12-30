@@ -205,6 +205,7 @@ export const ADMIN_ONLY_GROUPS: readonly string[] = [
   "cloud_worker",
   "cloud_worker_key",
   "connectors",
+  "console",
   "context",
   "context_credentials",
   "costs",

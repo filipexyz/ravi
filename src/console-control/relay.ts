@@ -6,7 +6,9 @@
  * answer. No port is opened to the internet, and the Console never holds the credential. Without control on the relay
  * does nothing: it does not even ask the Console.
  */
+import type { CommandRegistryEntry } from "../cli/registry-snapshot.js";
 import { liveConsoleControl, type ConsoleControlState } from "./credential.js";
+import { consoleControlRefusal } from "./eligibility.js";
 
 /** One gateway call queued in the Console for this installation. */
 export interface RelayCall {
@@ -36,18 +38,12 @@ export interface ConsoleRelayLink {
 }
 
 export type GatewayDispatch = (request: Request) => Promise<Response>;
+/** The gateway command a path names, from the same route table the dispatcher uses. */
+export type GatewayLookup = (pathname: string) => CommandRegistryEntry | undefined;
 
 export const RELAY_MAX_BODY = 65_536;
 export const RELAY_MAX_ANSWER = 8 * 1024 * 1024;
 
-/**
- * Commands that would let the Console keep or widen its power after `off`: minting a key that outlives the control
- * credential, or touching the local credential store. The control switch itself is terminal-only and not on the gateway.
- */
-const REFUSED_PREFIXES = ["/api/v1/console/", "/api/v1/context/credentials/", "/api/v1/bridge/", "/api/v1/daemon/"];
-const REFUSED_PATHS = new Set(["/api/v1/context/issue"]);
-/** Reads of the daemon stay available; starting, stopping, restarting, updating or minting a root key do not (yet). */
-const ALLOWED_PATHS = new Set(["/api/v1/daemon/status", "/api/v1/daemon/logs"]);
 /** A call older than this never runs: it was queued for a moment that has passed. */
 export const RELAY_CALL_MAX_AGE_MS = 120_000;
 
@@ -58,7 +54,7 @@ function refusal(code: string, message: string, status = 403): RelayAnswer {
 }
 
 /** Why a call cannot go to the gateway, or null when it may. Checked before anything is dispatched. */
-export function refuseRelayCall(call: RelayCall): RelayAnswer | null {
+export function refuseRelayCall(call: RelayCall, lookup: GatewayLookup): RelayAnswer | null {
   if (call.method !== "GET" && call.method !== "POST") return refusal("INVALID_REQUEST", "Unsupported method", 400);
   if (
     typeof call.path !== "string" ||
@@ -69,12 +65,18 @@ export function refuseRelayCall(call: RelayCall): RelayAnswer | null {
   if (call.body !== undefined && (typeof call.body !== "string" || Buffer.byteLength(call.body) > RELAY_MAX_BODY))
     return refusal("PAYLOAD_TOO_LARGE", "Request body too large", 413);
   if (call.method === "GET" && call.body) return refusal("INVALID_REQUEST", "GET body is not supported", 400);
-  const pathname = call.path.split("?")[0]!;
-  if (
-    !ALLOWED_PATHS.has(pathname) &&
-    (REFUSED_PATHS.has(pathname) || REFUSED_PREFIXES.some((prefix) => pathname.startsWith(prefix)))
-  )
-    return refusal("CONSOLE_CONTROL_REFUSED", "This command is not available through Console control");
+  // The same eligibility rule the Console's catalog uses (`eligibility.ts`), on the command the path names.
+  const cmd = lookup(call.path.split("?")[0]!);
+  if (!cmd) return refusal("NOT_FOUND", "No such gateway command", 404);
+  const refused = consoleControlRefusal(cmd);
+  if (refused === "authority")
+    return refusal("CONSOLE_CONTROL_REFUSED", "Granting authority stays with the owner at the host terminal");
+  if (refused === "host-execution")
+    return refusal(
+      "CONSOLE_CONTROL_REFUSED",
+      "Running arbitrary commands on the host stays with the owner at the host terminal",
+    );
+  if (refused) return refusal("CONSOLE_CONTROL_REFUSED", "This command is not available through Console control");
   return null;
 }
 
@@ -91,6 +93,7 @@ export class ConsoleGatewayRelay {
   constructor(
     private readonly link: ConsoleRelayLink,
     private readonly dispatch: GatewayDispatch,
+    private readonly lookup: GatewayLookup,
     private readonly control: () => ConsoleControlState | null = () => liveConsoleControl(),
     private readonly log: (event: string, data: Record<string, unknown>) => void = () => {},
   ) {}
@@ -105,7 +108,7 @@ export class ConsoleGatewayRelay {
     const control = this.control();
     const answer = !control
       ? refusal("CONSOLE_CONTROL_OFF", "Console control is off on this installation", 401)
-      : (refuseRelayCall(call) ?? staleRelayCall(call, control) ?? (await this.run(call, control)));
+      : (refuseRelayCall(call, this.lookup) ?? staleRelayCall(call, control) ?? (await this.run(call, control)));
     this.log("console.relay.call", {
       callId: call.id,
       member: call.member ?? null,
@@ -131,7 +134,7 @@ export class ConsoleGatewayRelay {
         return refusal("ANSWER_TOO_LARGE", "The answer is larger than the relay carries", 502);
       return { status: response.status, body };
     } catch {
-      // The gateway may have started the command: say so, never retry here.
+      // no-cause: The gateway logs its own failure; the Console only learns that the command may have run, never why.
       return refusal("EXECUTION_UNKNOWN", "The command may have run; check before repeating", 503);
     }
   }

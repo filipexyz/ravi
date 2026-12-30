@@ -12,6 +12,7 @@ export function startConsoleRelay(log: (event: string, data: Record<string, unkn
     async (request) =>
       (await handleGatewayRequest(request, gateway)) ??
       new Response(JSON.stringify({ success: false, error: { code: "NOT_FOUND" } }), { status: 404 }),
+    (pathname) => gateway.table.byPath.get(pathname),
     undefined,
     log,
   );
