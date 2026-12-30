@@ -34,6 +34,7 @@ function harness(input: {
   /** Omitted (undefined) on purpose to test the defaults; null keeps the harness's 1 s. */
   readyTimeoutMs?: number | null;
   bootTimeoutMs?: number;
+  deadlineMs?: number;
   now?: () => number;
   progress?: (waitedMs: number) => void;
 }) {
@@ -93,6 +94,7 @@ function harness(input: {
         ...(input.readyTimeoutMs === undefined ? { readyTimeoutMs: 1_000 } : {}),
         ...(typeof input.readyTimeoutMs === "number" ? { readyTimeoutMs: input.readyTimeoutMs } : {}),
         ...(input.bootTimeoutMs !== undefined ? { bootTimeoutMs: input.bootTimeoutMs } : {}),
+        ...(input.deadlineMs !== undefined ? { deadlineMs: input.deadlineMs } : {}),
         ...(input.progress ? { progress: input.progress } : {}),
         detachTimeoutMs: 400,
         pollMs: 200,
@@ -418,6 +420,46 @@ describe("boot after the schema barrier (30/12/2026: ready after ~114 s on a loa
     // The boot wait stops at the death; what follows is the existing recovery search (the 45 s ready window,
     // ~225 polls), not the boot bound (240 s by default) plus it.
     expect(waits).toBeLessThan(300);
+  });
+
+  it("ends the boot wait at the cutover deadline when that comes before the 240 s bound", async () => {
+    let waits = 0;
+    const test = harness({
+      processes: [predecessor],
+      readyTimeoutMs: null,
+      deadlineMs: 60_000,
+      schemaPhase: (process) => (process.pmId === 5 ? "owned" : "ready"),
+      onWait: () => {
+        waits += 1;
+      },
+    });
+    const result = await test.run();
+
+    expect(result).toMatchObject({ ok: false, code: "successor_not_ready" });
+    // 60 s / 200 ms = 300 polls in all, not the ~1200 of the boot bound.
+    expect(waits).toBeLessThanOrEqual(301);
+    expect(waits).toBeGreaterThan(250);
+  });
+
+  it("gives the replacement of a lost successor the 45 s ready window, not the 240 s boot bound (update-budget.ts)", async () => {
+    let replacementWaits = 0;
+    const test = harness({
+      processes: [{ ...predecessor }],
+      readyTimeoutMs: null,
+      dropSuccessorOnDelete: true,
+      // The successor is ready; its replacement starts but never becomes ready.
+      schemaPhase: (process) => (process.pmId === 6 ? "owned" : "ready"),
+      onWait: (processes) => {
+        if (processes.some((process) => process.pmId === 6)) replacementWaits += 1;
+      },
+    });
+    const result = await test.run();
+
+    expect(result).toMatchObject({ ok: false, code: "successor_lost", successorPmId: null });
+    expect(test.calls).toContain("start force=false");
+    // 45 s / 200 ms polls = ~225; the boot bound would be ~1200.
+    expect(replacementWaits).toBeGreaterThan(200);
+    expect(replacementWaits).toBeLessThan(300);
   });
 
   it("keeps an explicit readyTimeoutMs as the boot bound too (the restart's RAVI_DAEMON_RESTART_READY_TIMEOUT_MS)", async () => {

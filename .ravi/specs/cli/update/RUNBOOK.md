@@ -217,9 +217,18 @@ no restart) or restart it from a login shell (`bash -lc 'ravi daemon restart -m 
   escalate to the operator with the step it names, `restore.json` (in the
   snapshot directory, when it exists) and `<state>/updates/supervisor.log`. An
   assisted recovery is a separate piece of work (backlog).
-- A CLI older than this change may report "did not converge" while the
-  supervisor is still rolling back. Wait for `supervisor-result.json` before
-  acting.
+- `UPDATE_STILL_RUNNING`: the CLI stopped waiting while the supervisor still
+  runs, converging or rolling back. Do not start, stop or restart Ravi
+  processes. Wait until `<state>/updates/supervisor-result.json` is written
+  (read `<state>/updates/supervisor.log` meanwhile), then act on the outcome it
+  records, as for the codes here. When the message says the previous release's
+  daemon did not report ready yet (the rollback's step `boot`), the rollback is
+  done and no runner was started: wait until `ravi daemon status` shows the
+  daemon ready, then run `ravi channels start` if the message names it. If the
+  daemon never becomes ready, treat it as `UPDATE_ROLLBACK_FAILED`.
+- A CLI older than this change (the one that runs the first update to it) may
+  report "did not converge" while the supervisor is still rolling back. Wait
+  for `supervisor-result.json` before acting.
 - `UPDATE_SNAPSHOT_SPACE`: nothing was stopped. Free the space the message
   names (the state disk, or the disk of a store that lives elsewhere) and run
   the update again. Do not delete `<state>/updates/snapshots/` while an update

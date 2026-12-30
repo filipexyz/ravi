@@ -424,8 +424,16 @@ CLI that run installed.
   (`updateSupervisorWaitMs`, 21.5 min with the default stability window; see
   the state-boundary SPEC) and fails with `UPDATE_ROLLED_BACK` or
   `UPDATE_ROLLBACK_FAILED` from that record. When that wait ends with the
-  supervisor still running, the CLI fails with `UPDATE_STILL_RUNNING` and does
-  not say Ravi was updated; the record still holds the outcome.
+  supervisor still running and no record yet, the cutover of `ravi update`
+  fails with `UPDATE_STILL_RUNNING` and does not say Ravi was updated; the
+  record still holds the outcome. A rollback recorded at step `boot` (the
+  previous release's daemon started but still not ready at its bound, no
+  runner started) is `UPDATE_STILL_RUNNING` too, naming `ravi daemon status`
+  and then `ravi channels start`. (`ravi update --rollback` reports such a wait
+  as `UPDATE_ROLLBACK_FAILED`, saying the supervisor may still run.) The first
+  update to this release is driven by the previous CLI, which waits its own
+  shorter limit and may say the runtime did not converge while the supervisor
+  still runs; see the RUNBOOK.
 - Not part of this contract (no test proves them; the text the code prints is
   free to change): what a failed rollback of a signed GitHub release tells the
   operator to do by hand (today it points at `distribution/pending.json`, the

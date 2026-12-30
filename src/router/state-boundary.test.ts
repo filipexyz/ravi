@@ -46,7 +46,12 @@ import {
   MANAGED_RUNTIME_REBIND_TIMEOUT_MS,
 } from "../managed-runtime-rebind.js";
 import { OUTDATED_PM2_BANNER } from "../test/pm2-jlist.js";
-import { UPDATE_RESTORE_SHARE_MS, updateSupervisorPhases, updateSupervisorWaitMs } from "../update-budget.js";
+import {
+  UPDATE_RESTORE_SHARE_MS,
+  updateRollbackReserveMs,
+  updateSupervisorPhases,
+  updateSupervisorWaitMs,
+} from "../update-budget.js";
 
 const dirs: string[] = [];
 function fixture() {
@@ -667,6 +672,13 @@ it("the CLI waits for every limited phase of the longest update run plus the res
   expect(MANAGED_RUNTIME_REBIND_TIMEOUT_MS).toBe(limited + UPDATE_RESTORE_SHARE_MS);
   // 21.5 minutes with the default window: the worst case the SPEC states.
   expect(MANAGED_RUNTIME_REBIND_TIMEOUT_MS).toBe(1_290_000);
+  // The rollback's reserve: its phases (30 + 30 + 150 + 70 + 30 + the window), the exit margin and the restore share.
+  expect(updateRollbackReserveMs()).toBe((30 + 30 + 150 + 70 + 30 + 30 + 10) * 1_000 + UPDATE_RESTORE_SHARE_MS);
+  expect(
+    updateSupervisorPhases()
+      .filter((phase) => phase.side === "cutover")
+      .reduce((total, phase) => total + phase.ms, 0) + updateRollbackReserveMs(),
+  ).toBe(MANAGED_RUNTIME_REBIND_TIMEOUT_MS);
   // A longer window is spent on both sides, and the CLI waits for it instead of cutting the rollback short.
   expect(updateSupervisorWaitMs(300_000)).toBe(MANAGED_RUNTIME_REBIND_TIMEOUT_MS + 2 * (300_000 - 30_000));
   expect(updateSupervisorWaitMs(10 * 60_000)).toBe(updateSupervisorWaitMs(300_000));

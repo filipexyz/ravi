@@ -604,13 +604,73 @@ export function pm2JlistOptions(strict: boolean) {
   };
 }
 
-function readPm2Jlist(strict: boolean): Pm2Process[] {
-  const raw = execSync("pm2 jlist", pm2JlistOptions(strict)).trim();
+function readPm2Jlist(strict: boolean, timeoutMs?: number): Pm2Process[] {
+  const options = pm2JlistOptions(strict);
+  const raw = execSync("pm2 jlist", timeoutMs === undefined ? options : { ...options, timeout: timeoutMs }).trim();
   if (!raw) throw new Error("pm2 jlist printed nothing");
   return parsePm2Processes(raw);
 }
 
-function parsePm2List(strict = false, once = false): Pm2Process[] {
+/** A strict read ran out of the time its caller had left (the update's cutover deadline). */
+export class Pm2DeadlineError extends Error {
+  readonly code = "PM2_DEADLINE";
+}
+
+/**
+ * A strict `pm2 jlist`: retried once after a failure. With `deadlineAt`, every attempt waits at most what is left
+ * before it (never more than its own 30 s), the retry runs only if time is left for it, and an answer that arrives
+ * after the deadline is refused: a slow PM2 can never carry the caller past its deadline. `now`, `jlist` and `sleep`
+ * are seams for tests.
+ */
+export function readStrictPm2Within(
+  input: {
+    deadlineAt?: number;
+    now?: () => number;
+    jlist?: (timeoutMs: number) => Pm2Process[];
+    sleep?: (ms: number) => void;
+  } = {},
+): Pm2Process[] {
+  const now = input.now ?? Date.now;
+  const jlist = input.jlist ?? ((timeoutMs: number) => readPm2Jlist(true, timeoutMs));
+  const sleep = input.sleep ?? sleepSync;
+  const { deadlineAt } = input;
+  const left = () => (deadlineAt === undefined ? Number.POSITIVE_INFINITY : deadlineAt - now());
+  const outOfTime = (cause?: unknown) =>
+    new Pm2DeadlineError(
+      "The update's time for this step ran out before PM2 answered `pm2 jlist`; runtime reconciliation cannot be verified.",
+      cause === undefined ? undefined : { cause },
+    );
+  let lastCause: unknown;
+  let lastTimeoutMs = STRICT_PM2_READ_TIMEOUT_MS;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt > 0) {
+      if (left() <= STRICT_PM2_READ_RETRY_DELAY_MS) throw outOfTime(lastCause);
+      sleep(STRICT_PM2_READ_RETRY_DELAY_MS);
+    }
+    const timeoutMs = Math.min(STRICT_PM2_READ_TIMEOUT_MS, left());
+    if (timeoutMs <= 0) throw outOfTime(lastCause);
+    let processes: Pm2Process[];
+    try {
+      processes = jlist(timeoutMs);
+    } catch (cause) {
+      // no-cause: One failure is retried; the last one is reported with its own cause.
+      lastCause = cause;
+      lastTimeoutMs = timeoutMs;
+      continue;
+    }
+    if (left() < 0) throw outOfTime();
+    return processes;
+  }
+  // The last attempt was shortened by the deadline: the time ran out, not PM2's own 30 s.
+  if (lastTimeoutMs < STRICT_PM2_READ_TIMEOUT_MS) throw outOfTime(lastCause);
+  throw new Error(
+    `Unable to read the managed PM2 processes (${describePm2ReadFailure(lastCause, lastTimeoutMs)}); ` +
+      "runtime reconciliation cannot be verified.",
+    { cause: lastCause },
+  );
+}
+
+function parsePm2List(strict = false, once = false, deadlineAt?: number): Pm2Process[] {
   // B15: a pre-flight read (`once`) runs `pm2 jlist` exactly one time: a failure is reported, never retried.
   if (once) return readPm2Jlist(true);
   if (!strict) {
@@ -621,21 +681,7 @@ function parsePm2List(strict = false, once = false): Pm2Process[] {
       return [];
     }
   }
-  try {
-    return readPm2Jlist(true);
-  } catch {
-    // no-cause: One failure is retried; the second one is reported with its own cause.
-    sleepSync(STRICT_PM2_READ_RETRY_DELAY_MS);
-  }
-  try {
-    return readPm2Jlist(true);
-  } catch (cause) {
-    throw new Error(
-      `Unable to read the managed PM2 processes (${describePm2ReadFailure(cause, STRICT_PM2_READ_TIMEOUT_MS)}); ` +
-        "runtime reconciliation cannot be verified.",
-      { cause },
-    );
-  }
+  return readStrictPm2Within({ deadlineAt });
 }
 
 /**
@@ -655,8 +701,8 @@ export function getRaviPid(): number | null {
 /**
  * Get all PM2 processes (for status display).
  */
-export function getPm2Processes(options: { strict?: boolean; once?: boolean } = {}): Pm2Process[] {
-  return parsePm2List(options.strict, options.once);
+export function getPm2Processes(options: { strict?: boolean; once?: boolean; deadlineAt?: number } = {}): Pm2Process[] {
+  return parsePm2List(options.strict, options.once, options.deadlineAt);
 }
 
 export function getPm2Process(name: string): Pm2Process | undefined {

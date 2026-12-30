@@ -99,6 +99,11 @@ export type SupervisedDaemonRestartDeps = {
    * live process. Defaults to `readyTimeoutMs` when that is given, else `MANAGED_RUNTIME_BOOT_TIMEOUT_MS`.
    */
   bootTimeoutMs?: number;
+  /**
+   * Absolute time (`now()` clock) after which no wait here goes on: each wait ends at its own bound or at this
+   * deadline, whichever comes first (the update's cutover deadline).
+   */
+  deadlineMs?: number;
   /** Called about every `PROGRESS_INTERVAL_MS` while the supervised successor boots, with the time waited so far. */
   progress?: (waitedMs: number) => void;
   detachTimeoutMs?: number;
@@ -163,6 +168,7 @@ export async function performSupervisedDaemonRestart(
   assertRuntimeMaintenanceInactive();
   const processName = deps.processName ?? "ravi";
   const clock = timing(deps);
+  const beforeDeadline = () => deps.deadlineMs === undefined || clock.now() < deps.deadlineMs;
   const deletedPmIds: number[] = [];
 
   if (deps.mustBeDetached) {
@@ -243,7 +249,7 @@ export async function performSupervisedDaemonRestart(
   let hits = 0;
   let successor: ManagedDaemonProcess | null = null;
   const startedAt = clock.now();
-  while (clock.now() - startedAt <= clock.readyTimeoutMs) {
+  while (clock.now() - startedAt <= clock.readyTimeoutMs && beforeDeadline()) {
     const candidate = named().find((process) => {
       if (!isSupervised(process, deps.pidAlive)) return false;
       if (replaceRunning && beforeIds.has(process.pmId)) return false;
@@ -285,7 +291,7 @@ export async function performSupervisedDaemonRestart(
     const started = clock.now();
     let readyHits = 0;
     let reported = started;
-    while (clock.now() - started <= boundMs) {
+    while (clock.now() - started <= boundMs && beforeDeadline()) {
       const current = currentProcess(expected);
       if (!current) return "lost";
       if (deps.progress && clock.now() - reported >= PROGRESS_INTERVAL_MS) {
@@ -394,7 +400,7 @@ export async function performSupervisedDaemonRestart(
     let recovered: ManagedDaemonProcess | undefined;
     if (recoveryStatus === 0) {
       const recoveryStarted = clock.now();
-      while (clock.now() - recoveryStarted <= clock.readyTimeoutMs) {
+      while (clock.now() - recoveryStarted <= clock.readyTimeoutMs && beforeDeadline()) {
         recovered = named().find(
           (process) => isSupervised(process, deps.pidAlive) && deps.schemaPhase(process) !== null,
         );

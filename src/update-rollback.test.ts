@@ -849,6 +849,26 @@ describe("update supervisor with a rollback plan", () => {
     expect(result?.commands.at(-1)).toContain("restore.json");
   });
 
+  it("records the step a failed rollback stopped at, so a daemon still booting is told apart from a broken return", async () => {
+    const fixture = supervisorFixture({ targetNeverReady: true });
+    const since = Date.now() - 1_000;
+    expect(
+      await fixture.rebind({
+        rollBack: async () => ({
+          ok: false,
+          step: "boot",
+          message: "its daemon did not report ready within 150 s",
+          commands: ["ravi daemon status", "ravi channels start"],
+          restoredAt: null,
+          candidateDir: null,
+        }),
+      }),
+    ).toBe(false);
+    const result = readUpdateSupervisorResult(since, fixture.stateDir);
+    expect(result).toMatchObject({ outcome: "rollback-failed", rollbackStep: "boot" });
+    expect(result?.commands).toEqual(["ravi daemon status", "ravi channels start"]);
+  });
+
   it("tells its automatic rollback that the update already stopped the processes", async () => {
     const fixture = supervisorFixture({ targetNeverReady: true });
     let told: string | null | undefined;

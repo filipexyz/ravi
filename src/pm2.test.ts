@@ -10,6 +10,8 @@ import {
   knownRuntimeBinDirs,
   mergePathEntries,
   parsePm2Processes,
+  Pm2DeadlineError,
+  readStrictPm2Within,
   pm2RegistrationLauncherMissing,
   daemonRegistrationNeedsRecreate,
   removeStaleDaemonRegistration,
@@ -725,5 +727,68 @@ describe("pm2JlistOptions", () => {
     expect(pm2JlistOptions(true)).toMatchObject({ timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
     expect(pm2JlistOptions(false)).toMatchObject({ timeout: 10_000, maxBuffer: 64 * 1024 * 1024 });
     expect(pm2JlistOptions(true).cwd).toBe(stableWorkingDirectory());
+  });
+});
+
+describe("readStrictPm2Within (a slow PM2 never carries the update's cutover past its deadline)", () => {
+  /** A PM2 that takes `answerMs` for each `pm2 jlist` on a simulated clock: a timeout shorter than that fails. */
+  function slowPm2(answerMs: number) {
+    let time = 0;
+    const timeouts: number[] = [];
+    return {
+      now: () => time,
+      timeouts,
+      sleep: (ms: number) => {
+        time += ms;
+      },
+      jlist: (timeoutMs: number) => {
+        timeouts.push(timeoutMs);
+        if (timeoutMs < answerMs) {
+          time += timeoutMs;
+          throw Object.assign(new Error("timed out"), { code: "ETIMEDOUT" });
+        }
+        time += answerMs;
+        return [];
+      },
+    };
+  }
+
+  it("ends at the deadline: each attempt waits at most what is left, and the retry gets only the rest", () => {
+    const pm2 = slowPm2(60_000);
+    expect(() => readStrictPm2Within({ deadlineAt: 40_000, ...pm2 })).toThrow(Pm2DeadlineError);
+    // 30 s, a 1 s pause, then the 9 s left: the read stops at 40 s, not at the 61 s of two full attempts.
+    expect(pm2.timeouts).toEqual([30_000, 9_000]);
+    expect(pm2.now()).toBe(40_000);
+  });
+
+  it("does not start a read or a retry with no time left, and refuses an answer that came after the deadline", () => {
+    const spent = slowPm2(1);
+    expect(() => readStrictPm2Within({ deadlineAt: 0, ...spent })).toThrow(Pm2DeadlineError);
+    expect(spent.timeouts).toEqual([]);
+    const late = slowPm2(20_000);
+    late.sleep(15_000);
+    // 20 s answer with 25 s left would fit; with 5 s left after the first try, no retry is attempted.
+    expect(() => readStrictPm2Within({ deadlineAt: 20_500, ...late })).toThrow(Pm2DeadlineError);
+    expect(late.timeouts).toEqual([5_500]);
+    // An answer PM2 gave past the deadline (the timeout did not fire in time) is not used.
+    let time = 0;
+    expect(() =>
+      readStrictPm2Within({
+        deadlineAt: 5_000,
+        now: () => time,
+        sleep: () => {},
+        jlist: () => {
+          time += 6_000;
+          return [];
+        },
+      }),
+    ).toThrow(Pm2DeadlineError);
+  });
+
+  it("without a deadline keeps the strict read as it was: two attempts of 30 s, then the PM2 failure", () => {
+    const pm2 = slowPm2(60_000);
+    expect(() => readStrictPm2Within(pm2)).toThrow("pm2 jlist did not answer within 30 s");
+    expect(pm2.timeouts).toEqual([30_000, 30_000]);
+    expect(readStrictPm2Within({ deadlineAt: 100_000, ...slowPm2(10_000) })).toEqual([]);
   });
 });

@@ -39,12 +39,16 @@ import {
   formatUpdateProgress,
   MAX_STABILITY_WINDOW_MS,
   PROGRESS_INTERVAL_MS,
-  terminalProgressLine,
+  progressCodeOf,
+  terminalProgressText,
+  type UpdateProgressCode,
   SNAPSHOT_EXIT_TIMEOUT_MS,
   SNAPSHOT_LOCK_TIMEOUT_MS,
   SUPERVISOR_EXIT_MARGIN_MS,
   TARGET_SETTLE_TIMEOUT_MS,
+  updateRollbackReserveMs,
   updateSupervisorWaitMs,
+  withinDeadlineMs,
 } from "./update-budget.js";
 import {
   compareRaviVersions,
@@ -219,6 +223,12 @@ type ManagedRuntimeRebindDependencies = {
   relinkPath?: (stateDir: string) => "relinked" | "absent" | "changed";
   /** The window ends by this time (`now()` clock): the CLI waiting for the supervisor stops soon after. */
   stabilityDeadlineMs?: number;
+  /**
+   * The cutover's deadline (`now()` clock): every wait of the cutover and every strict PM2 read in it end by then,
+   * so the rollback that may follow keeps its reserve of the CLI's wait (`updateRollbackReserveMs`). Recovery and
+   * the rollback themselves are never cut by it.
+   */
+  cutoverDeadlineMs?: number;
   /** Whether this update can roll back (`resolveUpdateRollbackPlan`); null keeps it without a snapshot. */
   rollbackPlan?: (input: {
     target: ManagedRuntimeTarget;
@@ -287,7 +297,7 @@ export function boundedStabilityWindowMs(input: { windowMs: number; deadlineMs?:
 
 export type SupervisorStabilityPlan = Pick<
   ManagedRuntimeRebindDependencies,
-  "stabilityWindowMs" | "stabilityDeadlineMs"
+  "stabilityWindowMs" | "stabilityDeadlineMs" | "cutoverDeadlineMs"
 >;
 
 /**
@@ -300,10 +310,18 @@ export type SupervisorStabilityPlan = Pick<
 export function supervisorStabilityPlan(
   declaredBudget: string | undefined,
   startedAt: number,
+  windowMs: number = configuredStabilityWindowMs(),
 ): SupervisorStabilityPlan {
   const value = declaredBudget?.trim();
   if (!value || !/^\d+$/.test(value)) return { stabilityWindowMs: 0 };
   const budgetMs = Math.min(Number(value), MANAGED_RUNTIME_REBIND_TIMEOUT_MS * 5);
+  // A CLI that waits this release's whole budget: the cutover (its waits, its PM2 reads, its window) ends early
+  // enough to leave the rollback its reserve. An older CLI declared a shorter wait that has no such reserve: its
+  // supervisor keeps the window that ends by that wait, as before.
+  if (budgetMs >= updateSupervisorWaitMs(windowMs)) {
+    const cutoverDeadlineMs = startedAt + budgetMs - updateRollbackReserveMs(windowMs);
+    return { stabilityDeadlineMs: cutoverDeadlineMs, cutoverDeadlineMs };
+  }
   return { stabilityDeadlineMs: startedAt + budgetMs - SUPERVISOR_EXIT_MARGIN_MS };
 }
 
@@ -491,7 +509,13 @@ async function waitForChannelsAfterUpgrade(
   const now = dependencies.now ?? Date.now;
   const wait = dependencies.wait ?? ((ms: number) => delay(ms));
   const started = now();
-  const deadline = started + (dependencies.readyTimeoutMs ?? MANAGED_RUNTIME_CHANNELS_WAIT_MS);
+  const deadline =
+    started +
+    withinDeadlineMs(
+      dependencies.readyTimeoutMs ?? MANAGED_RUNTIME_CHANNELS_WAIT_MS,
+      dependencies.cutoverDeadlineMs,
+      started,
+    );
   let reported = started;
   for (;;) {
     const online = getProcesses().some(
@@ -561,7 +585,12 @@ export async function rebindManagedRuntimeProcesses(
   }
   if (waypoint) throw new UpdateWaypointRequiredError(preparedRelease, target.version, sourceCheckout, null, true);
   const run = dependencies.run ?? runCommand;
-  const getProcesses = dependencies.getProcesses ?? (() => getPm2Processes({ strict: true }));
+  // The cutover's reads end by its deadline; recovery and rollback reads are never cut by it (they must finish).
+  const getProcesses =
+    dependencies.getProcesses ?? (() => getPm2Processes({ strict: true, deadlineAt: dependencies.cutoverDeadlineMs }));
+  const recoveryGetProcesses = dependencies.getProcesses ?? (() => getPm2Processes({ strict: true }));
+  const cutoverNow = dependencies.now ?? Date.now;
+  const cutoverWithin = (capMs: number) => withinDeadlineMs(capMs, dependencies.cutoverDeadlineMs, cutoverNow());
   const bunPath = dependencies.bunPath ?? process.execPath;
   const phase = dependencies.schemaPhase ?? readDaemonSchemaPhase;
   const daemon = previousProcesses.find((process) => process.name === PM2_PROCESS_NAME);
@@ -876,7 +905,7 @@ export async function rebindManagedRuntimeProcesses(
         )
           return;
       }
-      const ready = await waitForManagedRuntimeTarget([channels], serving, getProcesses);
+      const ready = await waitForManagedRuntimeTarget([channels], serving, recoveryGetProcesses);
       const runners = ready?.filter((p) => p.name === CHANNELS_PM2_PROCESS_NAME);
       if (!runners || runners.length !== 1) return;
       const { pm_id, pid, startedAt, createdAt } = runners[0]!;
@@ -965,7 +994,7 @@ export async function rebindManagedRuntimeProcesses(
             recoveryStoreFor(stateDir, rollbackPlan.distribution),
             pending(stateDir)!,
             {
-              getProcesses,
+              getProcesses: recoveryGetProcesses,
               run,
               bunPath,
               pidAlive: (pid) => !gone(pid),
@@ -1095,6 +1124,7 @@ export async function rebindManagedRuntimeProcesses(
           now: dependencies.now,
           wait: dependencies.wait,
           readyTimeoutMs: dependencies.readyTimeoutMs,
+          deadlineMs: dependencies.cutoverDeadlineMs,
           progress: (waitedMs) =>
             console.error(
               formatUpdateProgress(
@@ -1135,7 +1165,15 @@ export async function rebindManagedRuntimeProcesses(
       )) !== 0
     )
       return false;
-    if (!(await waitForManagedRuntimeTarget(previousProcesses, target, getProcesses))) return false;
+    if (
+      !(await waitForManagedRuntimeTarget(
+        previousProcesses,
+        target,
+        getProcesses,
+        cutoverWithin(TARGET_SETTLE_TIMEOUT_MS),
+      ))
+    )
+      return false;
     if (!daemonStillReady(getProcesses())) return false;
     if ((await save()) !== 0) return false;
     if (rollbackPlan?.distribution) {
@@ -1187,7 +1225,7 @@ export async function rebindManagedRuntimeProcesses(
   const record = (
     outcome: UpdateSupervisorResult["outcome"],
     message: string,
-    extra: Partial<Pick<UpdateSupervisorResult, "restoredAt" | "candidateDir" | "commands">> = {},
+    extra: Partial<Pick<UpdateSupervisorResult, "restoredAt" | "candidateDir" | "commands" | "rollbackStep">> = {},
   ) => {
     console.error(`ravi update: ${message}`);
     try {
@@ -1202,6 +1240,7 @@ export async function rebindManagedRuntimeProcesses(
         message,
         commands: extra.commands ?? [],
         warnings,
+        ...(extra.rollbackStep ? { rollbackStep: extra.rollbackStep } : {}),
       });
     } catch (cause) {
       console.error(`ravi update: could not record the supervisor result: ${(cause as Error).message}`);
@@ -1228,7 +1267,7 @@ export async function rebindManagedRuntimeProcesses(
         previousProcesses,
         bunPath,
         run,
-        getProcesses,
+        getProcesses: recoveryGetProcesses,
         pidAlive: (pid) => !gone(pid),
         now: dependencies.now,
         wait: dependencies.wait,
@@ -1280,6 +1319,7 @@ export async function rebindManagedRuntimeProcesses(
       restoredAt: outcome.restoredAt,
       candidateDir: outcome.candidateDir,
       commands: outcome.commands,
+      rollbackStep: outcome.step,
     });
   };
   // Both processes of the release that wrote the state are stopped. Without its snapshot nothing new starts on that
@@ -1310,7 +1350,7 @@ export async function rebindManagedRuntimeProcesses(
         packageRoot: rollbackPlan.packageRoot,
         bunPath,
         run,
-        getProcesses,
+        getProcesses: recoveryGetProcesses,
         now: dependencies.now,
         wait: dependencies.wait,
         schemaPhase: phase,
@@ -1543,7 +1583,7 @@ async function snapshotStoppedState(input: {
   const now = input.dependencies.now ?? Date.now;
   const wait = input.dependencies.wait ?? ((ms: number) => delay(ms));
   const pids = input.pids.filter((pid) => pid > 0);
-  const deadline = now() + SNAPSHOT_EXIT_TIMEOUT_MS;
+  const deadline = now() + withinDeadlineMs(SNAPSHOT_EXIT_TIMEOUT_MS, input.dependencies.cutoverDeadlineMs, now());
   while (!pids.every(input.gone) && now() < deadline) {
     const before = now();
     await wait(250);
@@ -1558,7 +1598,7 @@ async function snapshotStoppedState(input: {
     ownership = (input.dependencies.acquireOwnership ?? acquireStateStoreOwnership)(
       input.stateDir,
       input.stores,
-      SNAPSHOT_LOCK_TIMEOUT_MS,
+      withinDeadlineMs(SNAPSHOT_LOCK_TIMEOUT_MS, input.dependencies.cutoverDeadlineMs, now()),
     );
   } catch (cause) {
     input.warnings.push(
@@ -1976,17 +2016,32 @@ export async function runManagedRuntimeRebindSupervisor(
 }
 
 /**
- * Shows the supervisor's progress while the CLI waits: of what the supervisor appends to its log, only the progress
- * events (`terminalProgressLine`) reach the terminal, so a slow boot or a long restore does not look like a hang and
- * nothing else of the private log (paths of the state, subprocess output) is printed. Best effort and idempotent: a
- * read error stops the echo once, and stop closes the log once.
+ * Shows the supervisor's progress while the CLI waits. The terminal gets only the CLI's own fixed text: when the
+ * supervisor log announces a step (a progress line with a known code, `progressCodeOf`), that step's message
+ * (`terminalProgressText`); nothing written after the code and nothing else of the private log ever reaches it.
+ * Every `noticeMs` this process repeats the last announced step with how long it has lasted, on its own clock, so a
+ * supervisor blocked in a PM2 read does not stop the notices. Best effort and idempotent: a read error stops the
+ * reading once (the notices go on), and stop closes the log once.
  */
 export function followSupervisorLog(
   path: string | undefined,
   write: (text: string) => void = (text) => process.stderr.write(text),
-  intervalMs = 1_000,
+  options: {
+    pollMs?: number;
+    noticeMs?: number;
+    now?: () => number;
+    every?: (tick: () => void, ms: number) => { clear(): void };
+  } = {},
 ): () => void {
   if (!path) return () => {};
+  const now = options.now ?? Date.now;
+  const every =
+    options.every ??
+    ((tick: () => void, ms: number) => {
+      const handle = setInterval(tick, ms);
+      handle.unref?.();
+      return { clear: () => clearInterval(handle) };
+    });
   let fd: number | null = null;
   try {
     fd = openSync(path, "r");
@@ -1994,12 +2049,13 @@ export function followSupervisorLog(
     // no-cause: Without the log there is nothing to show; the CLI still reports the outcome and the log path.
     return () => {};
   }
+  const startedAt = now();
   let offset = 0;
   let pending = "";
   let started = false;
-  let timer: ReturnType<typeof setInterval> | undefined;
-  const close = () => {
-    if (timer) clearInterval(timer);
+  let current: { code: UpdateProgressCode; since: number } | null = null;
+  const timers: Array<{ clear(): void }> = [];
+  const closeLog = () => {
     if (fd === null) return;
     const open = fd;
     fd = null;
@@ -2013,8 +2069,10 @@ export function followSupervisorLog(
     const lines = pending.split("\n");
     pending = final ? "" : (lines.pop() ?? "");
     for (const line of lines) {
-      const shown = terminalProgressLine(line);
-      if (shown) write(`${shown}\n`);
+      const code = progressCodeOf(line);
+      if (!code || code === current?.code) continue;
+      current = { code, since: now() };
+      write(`${terminalProgressText(code)}\n`);
     }
   };
   const drain = (): boolean => {
@@ -2033,19 +2091,33 @@ export function followSupervisorLog(
       return true;
     } catch {
       // no-cause: The echo is a convenience; the file keeps every line.
-      close();
+      closeLog();
       return false;
     }
   };
   // What the log already holds belongs to an earlier run: start after it.
   drain();
   started = true;
-  if (fd !== null) {
-    timer = setInterval(drain, intervalMs);
-    timer.unref?.();
-  }
+  if (fd !== null) timers.push(every(drain, options.pollMs ?? 1_000));
+  timers.push(
+    every(() => {
+      const step = current;
+      try {
+        write(
+          step
+            ? `${terminalProgressText(step.code, now() - step.since)}\n`
+            : `ravi update: waiting for the update supervisor (${Math.round((now() - startedAt) / 1000)} s)\n`,
+        );
+      } catch {
+        // no-cause: A notice is a convenience; a terminal that cannot take it changes nothing in the update.
+      }
+    }, options.noticeMs ?? PROGRESS_INTERVAL_MS),
+  );
+  let stopped = false;
   return () => {
-    if (fd === null) return;
+    if (stopped) return;
+    stopped = true;
+    for (const timer of timers) timer.clear();
     if (drain()) {
       try {
         emit(true);
@@ -2053,20 +2125,30 @@ export function followSupervisorLog(
         // no-cause: The last progress line is a convenience; the file keeps it.
       }
     }
-    close();
+    closeLog();
   };
 }
 
-function superviseManagedRuntimeRebind(
-  invocation: ReturnType<typeof buildManagedRuntimeRebindSupervisorInvocation>,
+/**
+ * Waits for the detached supervisor at most the budget it declares (`updateSupervisorWaitMs`); a wait that ends first
+ * reports `timedOut`, never convergence. Exported for tests: `deps` replaces the spawn and the clock.
+ */
+export function superviseManagedRuntimeRebind(
+  invocation: Pick<ReturnType<typeof buildManagedRuntimeRebindSupervisorInvocation>, "env">,
   logFd: number | undefined,
   logPath?: string,
+  deps: {
+    spawn?: (invocation: never, logFd: number | undefined) => Pick<ReturnType<typeof spawn>, "once" | "unref">;
+    setTimer?: (fire: () => void, ms: number) => ReturnType<typeof setTimeout>;
+  } = {},
 ): Promise<{ converged: boolean; timedOut: boolean }> {
   const stopFollowing = followSupervisorLog(logPath);
+  const spawnSupervisor = deps.spawn ?? spawnDetachedSupervisor;
+  const setTimer = deps.setTimer ?? setTimeout;
   return new Promise((resolve) => {
-    let child: ReturnType<typeof spawn>;
+    let child: Pick<ReturnType<typeof spawn>, "once" | "unref">;
     try {
-      child = spawnDetachedSupervisor(invocation, logFd);
+      child = spawnSupervisor(invocation as never, logFd);
     } catch (cause) {
       // no-cause: A supervisor that cannot start reaches the CLI as a run that did not converge; the update fails on that result.
       console.error(`ravi update: could not start the update supervisor: ${(cause as Error).message}`);
@@ -2089,7 +2171,7 @@ function superviseManagedRuntimeRebind(
       resolve({ converged: success, timedOut });
     };
     const waitMs = Number(invocation.env[MANAGED_RUNTIME_SUPERVISOR_BUDGET_ENV]) || MANAGED_RUNTIME_REBIND_TIMEOUT_MS;
-    timer = setTimeout(() => finish(false, true), waitMs);
+    timer = setTimer(() => finish(false, true), waitMs);
     child.once("error", () => finish(false));
     child.once("close", (code) => finish(code === 0));
   });

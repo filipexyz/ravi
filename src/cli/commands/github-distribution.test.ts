@@ -613,7 +613,7 @@ describe("activation, migration and recovery without a registry", () => {
     [null, "previous"],
     [null, "other"],
   ] as const) {
-    it(`rollback waits for a slow previous daemon and brings the runner back only when it is that daemon (${readyAfterMs === null ? "never ready" : "ready after 70 s"}, ${bootedVersion} release)`, async () => {
+    it(`rollback waits for a slow previous daemon and brings the runner back only once that daemon is ready (${readyAfterMs === null ? "never ready" : "ready after 70 s"}, ${bootedVersion} release)`, async () => {
       const [a, b] = [next, main];
       const previous = await store.stage(a.sha256, github);
       activateFresh(
@@ -699,17 +699,17 @@ describe("activation, migration and recovery without a registry", () => {
         expect(events.some(([code]) => code === "restore")).toBe(true);
         expect(events.every(([, text]) => !text.includes(state))).toBe(true);
       } else if (bootedVersion === "previous") {
-        expect(outcome.ok).toBe(false);
-        expect(outcome.ok ? "" : outcome.message).toContain("did not come up running it and ready on that state");
-        expect(outcome.ok ? "" : outcome.message).toContain("The channel runner was started");
-        expect(outcome.ok ? "" : outcome.message).toContain("ravi channels stop");
-        // The runner comes back even though the daemon never became ready.
-        expect(commands).toContain(runnerStart);
-        expect(processes.some((p) => p.name === "ravi-channels")).toBe(true);
+        // The expected daemon, still not ready at its bound: no runner against it; the step says it may still come.
+        expect(outcome.ok ? null : outcome.step).toBe("boot");
+        expect(outcome.ok ? "" : outcome.message).toContain("did not report ready on that state within 150 s");
+        expect(outcome.ok ? "" : outcome.message).toContain("The channel runner was not started");
+        expect(outcome.ok ? "" : outcome.message).toContain("then run `ravi channels start`");
+        expect(commands).not.toContain(runnerStart);
+        expect(processes.some((p) => p.name === "ravi-channels")).toBe(false);
       } else {
-        // A daemon of another release is a failure that gets no intake.
-        expect(outcome.ok).toBe(false);
-        expect(outcome.ok ? "" : outcome.message).not.toContain("The channel runner was started");
+        // A daemon of another release is a failed start that gets no intake.
+        expect(outcome.ok ? null : outcome.step).toBe("start");
+        expect(outcome.ok ? "" : outcome.message).toContain("PM2 does not run its daemon");
         expect(commands).not.toContain(runnerStart);
       }
       expect(readFileSync(db, "utf8")).toBe("before");
@@ -3059,14 +3059,15 @@ describe("rollback steps on a signed GitHub release", () => {
     expect(f.offline.current()).toEqual(f.b);
   });
 
-  it("fails when the restored daemon never reaches ready, and names the daemon start and the logs", async () => {
+  it("ends at step boot, with no runner, when the restored daemon runs but never reaches ready", async () => {
     const f = await arrange();
     const outcome = await rollBackUpdate({ ...f.deps, schemaPhase: () => "waiting" });
     expect(outcome.ok).toBe(false);
     if (outcome.ok) throw new Error("unreachable");
-    expect(outcome.step).toBe("start");
-    expect(outcome.message).toContain("did not come up");
-    expect(outcome.message).toContain("ready");
+    expect(outcome.step).toBe("boot");
+    expect(outcome.message).toContain("did not report ready on that state");
+    expect(outcome.message).toContain("The channel runner was not started");
+    expect(f.processes.some((p) => p.name === "ravi-channels")).toBe(false);
     // The state was restored before the start; the pointer never moved back.
     expect(readFileSync(f.db, "utf8")).toBe("before");
     expect(f.offline.current()).toEqual(f.b);

@@ -9,6 +9,7 @@ import { resolveManagedRuntimeTargetFromPackageRoot } from "./managed-runtime.js
 import {
   boundedStabilityWindowMs,
   buildManagedRuntimeRebindSupervisorInvocation,
+  configuredStabilityWindowMs,
   decodeManagedRuntimeRebindRequest,
   MANAGED_RUNTIME_REBIND_TIMEOUT_MS,
   MANAGED_RUNTIME_SUPERVISOR_BUDGET_ENV,
@@ -23,6 +24,7 @@ import {
   UPDATE_IN_PROGRESS,
 } from "./managed-runtime-rebind.js";
 import type { Pm2Process } from "./pm2.js";
+import { updateRollbackReserveMs } from "./update-budget.js";
 import { observeRuntimeBoot, retireManagedRuntimeBoot, writeRuntimeBootReceipt } from "./runtime-process-identity.js";
 import {
   assertFenceAdoptionWaypoint,
@@ -252,13 +254,20 @@ describe("stability window", () => {
     // 3.261113.2 and older declare nothing and wait 30 s; 3.261113.3 to this change wait 90 s.
     expect(supervisorStabilityPlan(undefined, 1_000)).toEqual({ stabilityWindowMs: 0 });
     expect(supervisorStabilityPlan("soon", 1_000)).toEqual({ stabilityWindowMs: 0 });
-    expect(supervisorStabilityPlan(String(MANAGED_RUNTIME_REBIND_TIMEOUT_MS), 1_000)).toEqual({
-      stabilityDeadlineMs: 1_000 + MANAGED_RUNTIME_REBIND_TIMEOUT_MS - 10_000,
+    // This CLI's whole budget: the cutover (window included) ends early enough to leave the rollback its reserve.
+    const cutover = 1_000 + MANAGED_RUNTIME_REBIND_TIMEOUT_MS - updateRollbackReserveMs(30_000);
+    expect(supervisorStabilityPlan(String(MANAGED_RUNTIME_REBIND_TIMEOUT_MS), 1_000, 30_000)).toEqual({
+      stabilityDeadlineMs: cutover,
+      cutoverDeadlineMs: cutover,
     });
     // A declared budget is capped at five times the CLI's own wait.
-    expect(supervisorStabilityPlan("99999999", 1_000)).toEqual({
-      stabilityDeadlineMs: 1_000 + MANAGED_RUNTIME_REBIND_TIMEOUT_MS * 5 - 10_000,
+    const capped = 1_000 + MANAGED_RUNTIME_REBIND_TIMEOUT_MS * 5 - updateRollbackReserveMs(30_000);
+    expect(supervisorStabilityPlan("99999999", 1_000, 30_000)).toEqual({
+      stabilityDeadlineMs: capped,
+      cutoverDeadlineMs: capped,
     });
+    // The previous CLI declared 900 s, below this release's budget: no cutover deadline, the window ends by its wait.
+    expect(supervisorStabilityPlan("900000", 1_000, 30_000)).toEqual({ stabilityDeadlineMs: 1_000 + 900_000 - 10_000 });
     expect(SUPERVISOR_EXIT_MARGIN_MS).toBe(10_000);
     const invocation = buildManagedRuntimeRebindSupervisorInvocation(
       { bundlePath: "/opt/ravi/dist/bundle/index.js", cwd: "/opt/ravi", version: "3.261119.9" },
@@ -409,10 +418,14 @@ describe("supervisor refusal reaches the CLI", () => {
       uptime.mockRestore();
     }
     expect(plans[0]).toEqual({ stabilityWindowMs: 0, plannedUpdate: true });
-    const expectedDeadline = spawnedAt + MANAGED_RUNTIME_REBIND_TIMEOUT_MS - SUPERVISOR_EXIT_MARGIN_MS;
+    const expectedDeadline =
+      spawnedAt +
+      Number(invocation.env[MANAGED_RUNTIME_SUPERVISOR_BUDGET_ENV]) -
+      updateRollbackReserveMs(configuredStabilityWindowMs(process.env));
     expect(plans[1]).toMatchObject({ plannedUpdate: true });
     expect(plans[1]?.stabilityWindowMs).toBeUndefined();
     expect(Math.abs((plans[1]?.stabilityDeadlineMs ?? 0) - expectedDeadline)).toBeLessThan(1_000);
+    expect(plans[1]?.cutoverDeadlineMs).toBe(plans[1]?.stabilityDeadlineMs);
   });
 
   it("carries --running-release from the CLI to the rebind, and refuses a request with anything else", async () => {

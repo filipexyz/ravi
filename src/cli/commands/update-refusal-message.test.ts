@@ -1,8 +1,13 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { supervisorExitReason } from "./update.js";
+import type {
+  ManagedRuntimeSupervisorOutcome,
+  runManagedRuntimeRebindSupervisor,
+} from "../../managed-runtime-rebind.js";
+import type { Pm2Process } from "../../pm2.js";
+import { reconcileManagedRuntime, supervisorExitReason, updateSuggestedAction } from "./update.js";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -89,4 +94,100 @@ test("update notice: the reporter receives the lines for --version equal to the 
   said.length = 0;
   logActiveReleaseNotice(reporter, catalog(B.version), {}, B, A.sha256);
   expect(said).toEqual([]);
+});
+
+describe("the CLI never calls an unfinished supervisor an update", () => {
+  const target = { bundlePath: "/opt/ravi/new/dist/bundle/index.js", cwd: "/opt/ravi/new", version: "3.0.1" };
+  const previous: Pm2Process[] = [
+    {
+      name: "ravi",
+      pm_id: 1,
+      pid: 101,
+      status: "online",
+      cpu: 0,
+      memory: 0,
+      execPath: "/opt/ravi/old/dist/bundle/index.js",
+      cwd: "/opt/ravi/old",
+      args: ["daemon", "run"],
+      createdAt: 2,
+    },
+  ];
+  const reporter = { json: true, line() {}, log() {}, ok() {}, warn() {} };
+  const supervising =
+    (outcome: Partial<ManagedRuntimeSupervisorOutcome>): typeof runManagedRuntimeRebindSupervisor =>
+    async () => ({
+      converged: false,
+      refusal: null,
+      result: null,
+      logPath: "/state/updates/supervisor.log",
+      ...outcome,
+    });
+
+  test("a wait that ended with the supervisor still running fails with UPDATE_STILL_RUNNING", async () => {
+    const error = await reconcileManagedRuntime(previous, target, reporter, null, supervising({ timedOut: true })).then(
+      () => ({}) as { code?: string; message?: string },
+      (cause: unknown) => cause as { code?: string; message?: string },
+    );
+    expect(error.code).toBe("UPDATE_STILL_RUNNING");
+    expect(error.message).toContain("is still running");
+    expect(error.message).not.toContain("Ravi updated");
+  });
+
+  test("a result written before the wait ended is the outcome, not UPDATE_STILL_RUNNING", async () => {
+    const error = await reconcileManagedRuntime(
+      previous,
+      target,
+      reporter,
+      null,
+      supervising({
+        timedOut: true,
+        result: { outcome: "rolled-back", message: "Rolled back to 3.0.0.", commands: [] } as never,
+      }),
+    ).then(
+      () => ({}) as { code?: string },
+      (cause: unknown) => cause as { code?: string },
+    );
+    expect(error.code).toBe("UPDATE_ROLLED_BACK");
+  });
+
+  test("a rollback whose previous daemon was still booting is UPDATE_STILL_RUNNING with the runner command", async () => {
+    const rollbackResult = (rollbackStep: "boot" | "start") =>
+      ({
+        outcome: "rollback-failed",
+        rollbackStep,
+        message: "Ravi 3.0.1 did not converge, and its daemon did not report ready within 150 s.",
+        commands: ["ravi daemon status", "ravi channels start"],
+      }) as never;
+    const booting = await reconcileManagedRuntime(
+      previous,
+      target,
+      reporter,
+      null,
+      supervising({ result: rollbackResult("boot") }),
+    ).then(
+      () => ({}) as { code?: string; message?: string },
+      (cause: unknown) => cause as { code?: string; message?: string },
+    );
+    expect(booting.code).toBe("UPDATE_STILL_RUNNING");
+    expect(booting.message).toContain("ravi channels start");
+    const broken = await reconcileManagedRuntime(
+      previous,
+      target,
+      reporter,
+      null,
+      supervising({ result: rollbackResult("start") }),
+    ).then(
+      () => ({}) as { code?: string },
+      (cause: unknown) => cause as { code?: string },
+    );
+    expect(broken.code).toBe("UPDATE_ROLLBACK_FAILED");
+  });
+});
+
+test("UPDATE_STILL_RUNNING tells an agent to wait for the outcome, not to retry", () => {
+  const action = updateSuggestedAction("UPDATE_STILL_RUNNING");
+  expect(action).toContain("supervisor-result.json");
+  expect(action).toContain("Do not repeat the update");
+  expect(action).not.toContain("retry");
+  expect(updateSuggestedAction("UPDATE_FAILED")).toBe("Verify the requested release and retry.");
 });

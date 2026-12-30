@@ -132,34 +132,57 @@ applies_to:
   its death or a restart ends the wait at once, and only a boot still running
   gets the longer bound (a loaded host took about 114 s on 30/12/2026). The
   update's automatic rollback waits `ROLLBACK_BOOT_TIMEOUT_MS` (150 s) for the
-  restored release's daemon and 60 s for the runner (three attempts). When the
-  daemon misses its bound, is the expected one (this release, identity
-  verified) and the runner was online before the update, the rollback MUST
-  start the runner before it reports the failure, and say that PM2 accepted it
-  without proof of its health and, with a signed release, that it must be
-  stopped before an offline resume; a daemon of another release or identity
-  gets no runner. Every wait above MUST say every 15 s that it still waits (the
-  daemon's boot, the runner after it, both in the rollback), the rollback MUST
-  say before the restore how many files and bytes it puts back, and the CLI
-  MUST show these progress events on the terminal as they are written. Only
-  events of the closed set `UPDATE_PROGRESS_CODES` reach the terminal, with
-  anything that looks like a path replaced; the rest of the supervisor log
-  (paths of the state, subprocess output) stays in the private file.
+  restored release's daemon and 60 s for the runner (three attempts). The
+  rollback MUST decide on the runner from one PM2 sample: the runner starts
+  only after a sample shows the daemon PM2 runs is the expected one (this
+  release, identity verified) and ready, and the daemon held for the window is
+  the one of that sample. When the daemon misses its bound, nothing else
+  starts: if the last sample still showed the expected daemon, the rollback
+  ends at step `boot` (it may still become ready), the supervisor records that
+  step, and the CLI fails with `UPDATE_STILL_RUNNING` naming
+  `ravi daemon status` and then `ravi channels start`; a daemon PM2 does not
+  run, or of another release or identity, is a failed start
+  (`UPDATE_ROLLBACK_FAILED`). The replacement of a lost successor gets the ready
+  window (45 s), not the boot bound, also in a plain `ravi daemon restart`: a
+  slower replacement ends that restart as `successor_lost` without its save.
+- Progress on the terminal is the CLI's own fixed text. The supervisor writes
+  progress events of the closed set `UPDATE_PROGRESS_CODES` to its private
+  log; when a new one appears, the CLI prints that code's fixed message
+  (`UPDATE_PROGRESS_MESSAGES`), and every 15 s it repeats the last one with how
+  long it has lasted, on its own clock, so a supervisor blocked in a PM2 read
+  does not stop the notices. Nothing written after the code, and nothing else
+  of the supervisor log (paths of the state, subprocess output), reaches the
+  terminal.
 - Every wait with a limit that one update run can spend MUST come from
   `update-budget.ts`, and the CLI's wait for the supervisor MUST be their sum
   for the longest run plus the restore's share (`updateSupervisorWaitMs`), not
-  a number written by hand. The longest run is a cutover whose successor is
-  lost and replaced (snapshot 30 + 30 s, 45 s supervised, 240 s boot, 45 + 45 s
-  for the replacement, 45 s runner, 10 s target, the window) and then a
-  rollback whose daemon and runner take their whole bounds (30 + 30 s, 150 s,
-  60 s runner + 2 × 5 s pauses, 30 s legacy evidence, the window), plus a 10 s
-  margin: 870 s with the default 30 s window, and 420 s for the restore and the
-  reinstall, which have no limit of their own (the restore measured on
-  30/12/2026). The worst case the CLI waits is therefore 21.5 minutes with the
-  default window, and longer with a longer `RAVI_UPDATE_STABILITY_WINDOW_MS`
-  (spent on both sides). A restore longer than its share outlives that wait: the
-  CLI MUST then fail with `UPDATE_STILL_RUNNING`, saying the supervisor still
-  runs and may be rolling back, and MUST NOT say Ravi was updated.
+  a number written by hand. Counted are a cutover whose successor is lost and
+  replaced (snapshot 30 + 30 s, 45 s supervised, 240 s boot, 45 + 45 s for the
+  replacement) with its runner, target and window (45 s runner, 10 s target,
+  the window) and then a rollback whose daemon and runner take their whole
+  bounds (30 + 30 s, 150 s, 60 s runner + 2 × 5 s pauses, 30 s legacy
+  evidence, the window), plus a 10 s margin: 870 s with the default 30 s
+  window, and 420 s for the restore and the reinstall, which have no limit of
+  their own (the restore measured on 30/12/2026). The worst case the CLI waits
+  is therefore 21.5 minutes with the default window, and longer with a longer
+  `RAVI_UPDATE_STABILITY_WINDOW_MS` (spent on both sides). The sum is a
+  ceiling, not one real run: a lost successor ends the cutover before the
+  runner, the target check and the window.
+- One deadline: a supervisor started by a CLI that declares this budget ends
+  its cutover by `start + budget - updateRollbackReserveMs` (the rollback's
+  phases, the margin and the restore's share). Every wait of the cutover (the
+  snapshot's exits and locks, the successor's arrival and boot, the runner,
+  the target, the window) MUST take the smaller of its own bound and what is
+  left before that deadline, and every strict PM2 read in it MUST wait at most
+  what is left (its retry only with time left, an answer past the deadline
+  refused), so a slow PM2 ends the cutover at the deadline and the rollback
+  keeps its reserve. The rollback's and the recovery's own reads are not cut
+  by it: a rollback that started finishes its steps, and a slow PM2 there ends
+  the CLI's wait at `UPDATE_STILL_RUNNING`. A supervisor started by an older
+  CLI, which declared a shorter wait, has no cutover deadline. When the CLI's
+  wait ends with the supervisor still running and no result recorded, the CLI
+  MUST fail with `UPDATE_STILL_RUNNING`, saying the supervisor still runs and
+  may be rolling back, and MUST NOT say Ravi was updated.
 - A channels runner refused by the guard under PM2 MUST pause (30 s, like the
   daemon's entry) before exiting, so PM2 does not restart it in a loop that
   loads the host and slows `pm2 jlist` further. The refusal MAY come before

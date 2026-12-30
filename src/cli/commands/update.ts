@@ -659,11 +659,13 @@ export function supervisorRefusalCode(code: string): string {
   return /^[A-Z][A-Z0-9_]{2,63}$/.test(code) ? code : "UPDATE_FAILED";
 }
 
-async function reconcileManagedRuntime(
+/** Exported for tests; `supervise` is the seam for the detached supervisor (default: the real one). */
+export async function reconcileManagedRuntime(
   previousProcesses: Pm2Process[],
   target: ManagedRuntimeTarget,
   reporter: UpdateReporter,
   declaredRunningRelease: string | null = null,
+  supervise: typeof runManagedRuntimeRebindSupervisor = runManagedRuntimeRebindSupervisor,
 ): Promise<{ restarted: boolean; runtime: ManagedRuntimeState }> {
   const current = describeManagedRuntime(previousProcesses);
   reporter.line();
@@ -674,7 +676,7 @@ async function reconcileManagedRuntime(
   }
 
   reporter.log(`Rebinding managed runtime to Ravi ${target.version} (${target.cwd})`);
-  const supervisor = await runManagedRuntimeRebindSupervisor(target, previousProcesses, undefined, {
+  const supervisor = await supervise(target, previousProcesses, undefined, {
     declaredRunningRelease,
   });
   // The supervisor refused before stopping anything: its reason is the result.
@@ -692,6 +694,16 @@ async function reconcileManagedRuntime(
   // The target did not converge and the supervisor rolled back (or tried): that is the result.
   const result = supervisor.converged ? null : supervisor.result;
   if (result?.outcome === "rolled-back") fail(result.message, "UPDATE_ROLLED_BACK");
+  // Rolled back to the previous release, whose daemon was still booting at the rollback's bound: nothing else was
+  // started. Not finished yet, and not a broken rollback: wait for the daemon, then start the runner.
+  if (result?.outcome === "rollback-failed" && result.rollbackStep === "boot") {
+    fail(
+      `${result.message}` +
+        (supervisor.logPath ? ` Supervisor log: ${supervisor.logPath}.` : "") +
+        nextSteps(result.commands, updateSupervisorResultPath(getRaviStateDir())),
+      "UPDATE_STILL_RUNNING",
+    );
+  }
   if (result?.outcome === "rollback-failed") {
     fail(
       `${result.message}` +
@@ -1521,6 +1533,19 @@ function recordRunOutcome(env: NodeJS.ProcessEnv, runId: string | undefined, out
   }
 }
 
+/** The next step a failed `ravi update` names in its JSON envelope (exported for tests). */
+export function updateSuggestedAction(code: string): string {
+  if (code === "UPDATE_DETACH_FAILED") return "Run ravi update from a terminal.";
+  if (code === NPM_UPDATE_UNSUPPORTED) return "Reinstall Ravi from a signed GitHub release (docs/start/install).";
+  if (code === "UPDATE_STILL_RUNNING") {
+    return (
+      "Do not repeat the update or start, stop or restart Ravi processes: wait for " +
+      "<state>/updates/supervisor-result.json (progress in <state>/updates/supervisor.log), then act on its outcome."
+    );
+  }
+  return "Verify the requested release and retry.";
+}
+
 function failUpdate(options: RaviUpdateOptions, error: unknown): never {
   if (!(error instanceof UpdateFailure)) throw error;
   return contractFail("ravi update", error.code, error.message, {
@@ -1529,12 +1554,7 @@ function failUpdate(options: RaviUpdateOptions, error: unknown): never {
       exitCode: error.exitCode,
       details: {
         retryable: error.code === "REGISTRY_UNAVAILABLE" || error.code === "UPDATE_FAILED",
-        suggestedAction:
-          error.code === "UPDATE_DETACH_FAILED"
-            ? "Run ravi update from a terminal."
-            : error.code === NPM_UPDATE_UNSUPPORTED
-              ? "Reinstall Ravi from a signed GitHub release (docs/start/install)."
-              : "Verify the requested release and retry.",
+        suggestedAction: updateSuggestedAction(error.code),
       },
     },
     diagnostic: errorDiagnostic(error, { operation: "ravi update" }),

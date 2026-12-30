@@ -682,6 +682,8 @@ export type UpdateSupervisorResult = {
   commands: string[];
   warnings: string[];
   recoveryId?: string;
+  /** For `rollback-failed`: the step the rollback stopped at (`boot`: its daemon was still not ready). */
+  rollbackStep?: UpdateRollbackStep;
 };
 
 export function updateSupervisorResultPath(stateDir: string): string {
@@ -756,7 +758,19 @@ type RunOptions = { cwd?: string; env?: NodeJS.ProcessEnv; stream?: boolean };
  * `snapshot`: the snapshot cannot be put back, and the rollback stopped nothing. `unknown`: the rollback itself
  * threw, outside any step it tracks.
  */
-export type UpdateRollbackStep = "snapshot" | "stop" | "restore" | "reinstall" | "start" | "verify" | "unknown";
+/**
+ * `boot`: the previous release's daemon was started (and is the one PM2 runs) but did not report ready within its
+ * bound; nothing else was started, and it may still become ready.
+ */
+export type UpdateRollbackStep =
+  | "snapshot"
+  | "stop"
+  | "restore"
+  | "reinstall"
+  | "start"
+  | "boot"
+  | "verify"
+  | "unknown";
 
 export type UpdateRollbackOutcome =
   /** `restoredAt`/`candidateDir` are null when there was no snapshot to restore (`manifest: null`). */
@@ -1422,9 +1436,12 @@ export async function rollBackUpdate(deps: UpdateRollbackDependencies): Promise<
       receipted
         ? managedRuntimeMatchesTarget(deps.previousProcesses, processes, target, { stateDir, legacyRunner })
         : pm2MatchesRelease(deps.previousProcesses, processes, target, plan.previousRelease);
-    const member = (name: typeof PM2_PROCESS_NAME | typeof CHANNELS_PM2_PROCESS_NAME) => {
-      if (!receipted) return pm2RunsRelease(deps.getProcesses(), name, target, plan.previousRelease);
-      const identity = buildManagedRuntimeIdentity(deps.getProcesses(), target.bundlePath, -1, { stateDir });
+    const member = (
+      name: typeof PM2_PROCESS_NAME | typeof CHANNELS_PM2_PROCESS_NAME,
+      sample: Pm2Process[] = deps.getProcesses(),
+    ) => {
+      if (!receipted) return pm2RunsRelease(sample, name, target, plan.previousRelease);
+      const identity = buildManagedRuntimeIdentity(sample, target.bundlePath, -1, { stateDir });
       const current = name === PM2_PROCESS_NAME ? identity.daemon : identity.channels;
       return (
         current.online && current.identityVerified && !current.stale && current.runningVersion === plan.previousRelease
@@ -1476,49 +1493,55 @@ export async function rollBackUpdate(deps: UpdateRollbackDependencies): Promise<
           stream: false,
         });
     log(daemonStart.output.trim());
+    // One PM2 sample decides: the daemon PM2 runs is the expected one AND it is ready. Nothing is decided from a
+    // second read (the daemon could change between them).
+    let readySample: Pm2Process[] | null = null;
+    let lastExpected = false;
+    const daemonUp = (sample: Pm2Process[]) => {
+      lastExpected = member(PM2_PROCESS_NAME, sample);
+      if (!(lastExpected && daemonReady(sample))) return false;
+      readySample = sample;
+      return true;
+    };
+    if (!daemonStart.success) {
+      return failed(
+        "start",
+        `Ravi ${plan.previousRelease} is installed and ${stateIs.toLowerCase()}, but its daemon did not start.`,
+        [...startCommands, "pm2 logs ravi --lines 200 --nostream"],
+      );
+    }
     if (
-      !daemonStart.success ||
-      !(await waitFor(() => member(PM2_PROCESS_NAME) && daemonReady(deps.getProcesses()), bootTimeoutMs, {
+      !(await waitFor(() => daemonUp(deps.getProcesses()), bootTimeoutMs, {
         code: "rollback-daemon-wait",
         text: `waiting for the daemon with Ravi ${plan.previousRelease} to report ready`,
       }))
     ) {
-      // The channel runner was online before the update: bring it back even when the daemon is late, so a daemon
-      // that becomes ready after this deadline is not left serving with no intake (the runner waits for it).
-      // Only when the daemon PM2 runs is the expected one (this release, identity verified) and only late: a daemon
-      // of another release or identity is a failure that gets no intake.
-      let runnerNote = "";
-      if (
-        plan.channelsOnline &&
-        daemonStart.success &&
-        member(PM2_PROCESS_NAME) &&
-        !daemonReady(deps.getProcesses()) &&
-        !member(CHANNELS_PM2_PROCESS_NAME)
-      ) {
-        log(`starting the channel runner with Ravi ${plan.previousRelease} while the daemon is still not ready`);
-        const channelsStart = await deps.run(deps.bunPath, [...launcher, target.bundlePath, "channels", "start"], {
-          cwd: target.cwd,
-          env,
-          stream: false,
-        });
-        log(channelsStart.output.trim());
-        progress(
-          "rollback-runner-start",
-          `starting the channel runner with Ravi ${plan.previousRelease} while its daemon boots`,
+      // The last sample showed no daemon of this release (gone, another release or identity): a failed start.
+      if (!lastExpected) {
+        return failed(
+          "start",
+          `Ravi ${plan.previousRelease} is installed and ${stateIs.toLowerCase()}, but PM2 does not run its daemon ` +
+            `on that state (checked for ${Math.round(bootTimeoutMs / 1000)} s). The channel runner was not started.`,
+          [...startCommands, "pm2 logs ravi --lines 200 --nostream"],
         );
-        runnerNote = channelsStart.success
-          ? " The channel runner was started (PM2 accepted it; its health is not verified)." +
-            (store ? " Stop it with `ravi channels stop` before resuming the rollback offline." : "")
-          : " The channel runner did not start either.";
       }
+      // The expected daemon, still not ready within its bound: nothing else starts (no runner against a daemon that
+      // is not ready). It may still become ready; the operator starts the runner once it is.
       return failed(
-        "start",
-        `Ravi ${plan.previousRelease} is installed and ${stateIs.toLowerCase()}, but its daemon did not come up ` +
-          `running it and ready on that state within ${Math.round(bootTimeoutMs / 1000)} s.${runnerNote}`,
-        [...startCommands, "pm2 logs ravi --lines 200 --nostream"],
+        "boot",
+        `Ravi ${plan.previousRelease} is installed and ${stateIs.toLowerCase()}, and its daemon was started, but it ` +
+          `did not report ready on that state within ${Math.round(bootTimeoutMs / 1000)} s. The channel runner was ` +
+          "not started." +
+          (plan.channelsOnline
+            ? " Wait until `ravi daemon status` shows the daemon ready, then run `ravi channels start`."
+            : " Wait until `ravi daemon status` shows the daemon ready."),
+        ["ravi daemon status", ...(plan.channelsOnline ? ["ravi channels start"] : [])],
       );
     }
-    const daemonNow = deps.getProcesses().find((process) => process.name === PM2_PROCESS_NAME);
+    // The daemon held for the window is the one the deciding sample showed ready, not a later read.
+    const daemonNow = (readySample as Pm2Process[] | null)?.find(
+      (process) => process.name === PM2_PROCESS_NAME && process.status === "online",
+    );
     readyDaemon = daemonNow ? asManaged(daemonNow) : null;
     if (plan.channelsOnline) {
       let started = false;

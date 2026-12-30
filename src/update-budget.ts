@@ -41,31 +41,34 @@ export const PROGRESS_INTERVAL_MS = 15_000;
 export interface UpdatePhase {
   phase: string;
   ms: number;
+  /** The cutover runs under the cutover deadline; the rollback and the margin are its reserve. */
+  side: "cutover" | "rollback";
 }
 
 /** The limited phases of the longest run, for a stability window of `windowMs` on both sides. */
 export function updateSupervisorPhases(windowMs = DEFAULT_STABILITY_WINDOW_MS): UpdatePhase[] {
   const window = Math.min(Math.max(0, windowMs), MAX_STABILITY_WINDOW_MS);
   return [
-    { phase: "snapshot: stopped processes exit", ms: SNAPSHOT_EXIT_TIMEOUT_MS },
-    { phase: "snapshot: state store locks", ms: SNAPSHOT_LOCK_TIMEOUT_MS },
-    { phase: "cutover: successor shows up supervised", ms: MANAGED_RUNTIME_READY_TIMEOUT_MS },
-    { phase: "cutover: successor boots to ready", ms: MANAGED_RUNTIME_BOOT_TIMEOUT_MS },
-    { phase: "cutover: lost successor, replacement shows up", ms: MANAGED_RUNTIME_READY_TIMEOUT_MS },
-    { phase: "cutover: replacement reaches ready", ms: MANAGED_RUNTIME_READY_TIMEOUT_MS },
-    { phase: "cutover: runner after the daemon", ms: MANAGED_RUNTIME_READY_TIMEOUT_MS },
-    { phase: "cutover: PM2 shows the target", ms: TARGET_SETTLE_TIMEOUT_MS },
-    { phase: "cutover: stability window", ms: window },
-    { phase: "rollback: update processes exit", ms: ROLLBACK_EXIT_TIMEOUT_MS },
-    { phase: "rollback: state store locks", ms: ROLLBACK_LOCK_TIMEOUT_MS },
-    { phase: "rollback: previous daemon reaches ready", ms: ROLLBACK_BOOT_TIMEOUT_MS },
+    { phase: "snapshot: stopped processes exit", ms: SNAPSHOT_EXIT_TIMEOUT_MS, side: "cutover" },
+    { phase: "snapshot: state store locks", ms: SNAPSHOT_LOCK_TIMEOUT_MS, side: "cutover" },
+    { phase: "cutover: successor shows up supervised", ms: MANAGED_RUNTIME_READY_TIMEOUT_MS, side: "cutover" },
+    { phase: "cutover: successor boots to ready", ms: MANAGED_RUNTIME_BOOT_TIMEOUT_MS, side: "cutover" },
+    { phase: "cutover: lost successor, replacement shows up", ms: MANAGED_RUNTIME_READY_TIMEOUT_MS, side: "cutover" },
+    { phase: "cutover: replacement reaches ready", ms: MANAGED_RUNTIME_READY_TIMEOUT_MS, side: "cutover" },
+    { phase: "cutover: runner after the daemon", ms: MANAGED_RUNTIME_READY_TIMEOUT_MS, side: "cutover" },
+    { phase: "cutover: PM2 shows the target", ms: TARGET_SETTLE_TIMEOUT_MS, side: "cutover" },
+    { phase: "cutover: stability window", ms: window, side: "cutover" },
+    { phase: "rollback: update processes exit", ms: ROLLBACK_EXIT_TIMEOUT_MS, side: "rollback" },
+    { phase: "rollback: state store locks", ms: ROLLBACK_LOCK_TIMEOUT_MS, side: "rollback" },
+    { phase: "rollback: previous daemon reaches ready", ms: ROLLBACK_BOOT_TIMEOUT_MS, side: "rollback" },
     {
       phase: "rollback: runner attempts and pauses",
       ms: ROLLBACK_RUNNER_TIMEOUT_MS + (ROLLBACK_RUNNER_ATTEMPTS - 1) * ROLLBACK_RUNNER_PAUSE_MS,
+      side: "rollback",
     },
-    { phase: "rollback: legacy runner evidence", ms: LEGACY_RUNNER_EVIDENCE_TIMEOUT_MS },
-    { phase: "rollback: stability window", ms: window },
-    { phase: "supervisor exit margin", ms: SUPERVISOR_EXIT_MARGIN_MS },
+    { phase: "rollback: legacy runner evidence", ms: LEGACY_RUNNER_EVIDENCE_TIMEOUT_MS, side: "rollback" },
+    { phase: "rollback: stability window", ms: window, side: "rollback" },
+    { phase: "supervisor exit margin", ms: SUPERVISOR_EXIT_MARGIN_MS, side: "rollback" },
   ];
 }
 
@@ -75,8 +78,27 @@ export function updateSupervisorWaitMs(windowMs = DEFAULT_STABILITY_WINDOW_MS): 
 }
 
 /**
- * The closed set of progress events the supervisor writes for the CLI to show. Only these reach the terminal: the
- * rest of the supervisor log (paths of the state, subprocess output) stays in the private file.
+ * What the cutover leaves untouched of the CLI's wait: the rollback's phases, the exit margin and the restore's share.
+ * The supervisor ends the cutover (every wait and every PM2 read in it) this long before the CLI stops waiting, so a
+ * slow cutover can never eat the time of the rollback that follows it.
+ */
+export function updateRollbackReserveMs(windowMs = DEFAULT_STABILITY_WINDOW_MS): number {
+  return (
+    updateSupervisorPhases(windowMs)
+      .filter((phase) => phase.side === "rollback")
+      .reduce((total, phase) => total + phase.ms, 0) + UPDATE_RESTORE_SHARE_MS
+  );
+}
+
+/** The longest a wait may take: its own limit, or what is left before the deadline when there is one. */
+export function withinDeadlineMs(capMs: number, deadlineMs: number | undefined, now: number): number {
+  return deadlineMs === undefined ? capMs : Math.max(0, Math.min(capMs, deadlineMs - now));
+}
+
+/**
+ * The closed set of progress events the supervisor writes for the CLI. The terminal shows only the CLI's own fixed
+ * text for each code (`UPDATE_PROGRESS_MESSAGES`): nothing written after the code, and nothing else of the supervisor
+ * log (paths of the state, subprocess output), ever reaches it.
  */
 export const UPDATE_PROGRESS_CODES = [
   "boot-wait",
@@ -90,25 +112,35 @@ export const UPDATE_PROGRESS_CODES = [
 export type UpdateProgressCode = (typeof UPDATE_PROGRESS_CODES)[number];
 const PROGRESS_PREFIX = "ravi update progress:";
 
-/** One progress line for the supervisor log. `text` is built from versions, counts and seconds only. */
+/** What the terminal says for each progress code; fixed text, written here, never taken from the log. */
+export const UPDATE_PROGRESS_MESSAGES: Record<UpdateProgressCode, string> = {
+  "boot-wait": "waiting for the new daemon to report ready",
+  "runner-wait": "waiting for the channel runner to come back",
+  "rollback-start": "the update did not converge; rolling back to the previous release",
+  restore: "restoring the previous release's state (do not interrupt it)",
+  "rollback-daemon-start": "starting the previous release's daemon",
+  "rollback-daemon-wait": "waiting for the previous release's daemon to report ready",
+  "rollback-runner-start": "starting the previous release's channel runner",
+};
+
+/** One progress line for the supervisor log. Only `code` is ever read back; `text` is for the private log. */
 export function formatUpdateProgress(code: UpdateProgressCode, text: string): string {
   return `${PROGRESS_PREFIX} ${code}: ${text.replace(/[\r\n]+/g, " ")}`;
 }
 
-/**
- * The terminal line for one supervisor log line, or null: only a progress line with a known code, with anything
- * that looks like an absolute path replaced, so an event can never carry a path of the state to the terminal.
- */
-export function terminalProgressLine(line: string): string | null {
+/** The progress code of one supervisor log line, or null: the exact prefix at the start of the line, a known code. */
+export function progressCodeOf(line: string): UpdateProgressCode | null {
   if (!line.startsWith(`${PROGRESS_PREFIX} `)) return null;
   const rest = line.slice(PROGRESS_PREFIX.length + 1);
-  const colon = rest.indexOf(": ");
-  if (colon < 0) return null;
-  const code = rest.slice(0, colon);
-  if (!(UPDATE_PROGRESS_CODES as readonly string[]).includes(code)) return null;
-  const text = rest
-    .slice(colon + 2)
-    .replace(/(?:~|\.{0,2})\/[^\s'"`)]+/g, "<path>")
-    .replace(/[\u0000-\u001f\u007f]/g, "");
-  return `ravi update: ${text}`;
+  const colon = rest.indexOf(":");
+  const code = colon < 0 ? rest : rest.slice(0, colon);
+  return (UPDATE_PROGRESS_CODES as readonly string[]).includes(code) ? (code as UpdateProgressCode) : null;
+}
+
+/** The terminal line for a progress code: the fixed text, plus how long it has waited when it repeats. */
+export function terminalProgressText(code: UpdateProgressCode, waitedMs?: number): string {
+  const message = UPDATE_PROGRESS_MESSAGES[code];
+  return waitedMs === undefined
+    ? `ravi update: ${message}`
+    : `ravi update: ${message} (still in progress, ${Math.round(waitedMs / 1000)} s)`;
 }
