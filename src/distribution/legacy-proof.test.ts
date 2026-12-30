@@ -382,3 +382,16 @@ describe("heldFileMark: what is read, and what a failed read means", () => {
     expect(heldFileMark(true, "ext4", failing("ENOENT"))).toBe("gone");
   });
 });
+
+describe("the mount table is part of the reading", () => {
+  test.skipIf(process.platform !== "linux")(
+    "an unreadable mountinfo refuses (null), never an unknown filesystem",
+    () => {
+      const failing = () => {
+        throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+      };
+      expect(procOpenFiles(process.pid, failing)).toBeNull();
+      expect(procOpenFiles(process.pid)).not.toBeNull();
+    },
+  );
+});

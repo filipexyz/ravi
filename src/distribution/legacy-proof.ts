@@ -142,11 +142,15 @@ export function heldFileMark(
   }
 }
 
-export function procOpenFiles(pid: number): OpenFile[] | null {
+export function procOpenFiles(
+  pid: number,
+  readMountinfo: (pid: number) => string = (pid) => readFileSync(`/proc/${pid}/mountinfo`, "utf8"),
+): OpenFile[] | null {
   try {
     const before = procStart(pid);
     const dir = `/proc/${pid}/fd`;
-    const filesystems = mountFilesystems(readFileSync(`/proc/${pid}/mountinfo`, "utf8"));
+    // An unreadable mount table is an incomplete reading: the outer catch refuses.
+    const filesystems = mountFilesystems(readMountinfo(pid));
     const files: OpenFile[] = [];
     for (const fd of readdirSync(dir)) {
       let path: string;
