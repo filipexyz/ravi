@@ -1049,25 +1049,36 @@ async function reparentUpdate(deps: UpdateExecutionDeps): Promise<never> {
  */
 export function activeReleaseNotice(
   policy: Policy,
-  requestedVersion: string | undefined,
+  options: { version?: string },
   selected: Pin,
   activeSha: string | undefined,
 ): string[] {
   if (activeSha !== selected.sha256) return [];
   const flag = selected.channel === "next" ? "next" : "stable";
   const head = policy.heads[selected.channel];
-  if (requestedVersion && head && head !== selected.version) {
+  if (options.version && head && head !== selected.version) {
     return [
       `Version ${selected.version} is already active.`,
-      `The ${selected.channel} channel head is ${head}, which is already imported. Activate it with: ravi update --${flag}`,
+      `The ${selected.channel} channel head is ${head}, which the imported catalog authorizes. Activate it with: ravi update --${flag}`,
     ];
   }
   return [
     `No newer release is imported; the active release is ${selected.version} (channel ${selected.channel}).`,
-    `To update, download the new release files from https://github.com/${REPOSITORY}/releases and check them first (the attestation and sha256 checks in docs/start/install.mdx, "Install the CLI"), then import:`,
+    `To update, download the new release files from https://github.com/${REPOSITORY}/releases and check them first (the attestation and sha256 checks in docs/start/install.mdx, section "Install"), then import:`,
     "  bun --no-install --no-env-file --config=/dev/null ravi-stage-from-dir.js <directory> --version <version>",
     `Then run again: ravi update --${flag}`,
   ];
+}
+
+/** Prints the notice through the update reporter; kept apart so a test can drive it with a fake reporter. */
+export function logActiveReleaseNotice(
+  reporter: Pick<UpdateReporter, "log">,
+  policy: Policy,
+  options: { version?: string },
+  selected: Pin,
+  activeSha: string | undefined,
+): void {
+  for (const line of activeReleaseNotice(policy, options, selected, activeSha)) reporter.log(line);
 }
 
 async function updateGitHub(
@@ -1144,7 +1155,7 @@ async function updateGitHub(
     if (runnerWarning) warnings.push(runnerWarning);
   }
   for (const message of warnings) reporter.warn(message);
-  for (const line of activeReleaseNotice(store.policy, options.version, pin, active?.sha256)) reporter.log(line);
+  logActiveReleaseNotice(reporter, store.policy, options, pin, active?.sha256);
   reporter.ok(`Active release: ${pin.channel} · Ravi ${pin.version}`);
   return {
     success: true,

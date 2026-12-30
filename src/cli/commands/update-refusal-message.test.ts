@@ -49,7 +49,7 @@ const IMPORT_LINE =
 
 test("update notice: channel selection already active says no newer release is imported, with the verified import step", async () => {
   const { activeReleaseNotice } = await import("./update.js");
-  const lines = activeReleaseNotice(catalog(A.version), undefined, A, A.sha256);
+  const lines = activeReleaseNotice(catalog(A.version), {}, A, A.sha256);
   expect(lines[0]).toBe("No newer release is imported; the active release is 3.261222.4 (channel next).");
   expect(lines.join("\n")).toContain("https://github.com/filipexyz/ravi/releases");
   expect(lines.join("\n")).toContain("attestation and sha256 checks in docs/start/install.mdx");
@@ -59,9 +59,9 @@ test("update notice: channel selection already active says no newer release is i
 
 test("update notice: --version equal to the active one while a newer release is imported names that release and never says nothing newer is imported", async () => {
   const { activeReleaseNotice } = await import("./update.js");
-  const lines = activeReleaseNotice(catalog(B.version), A.version, A, A.sha256);
+  const lines = activeReleaseNotice(catalog(B.version), { version: A.version }, A, A.sha256);
   expect(lines[0]).toBe("Version 3.261222.4 is already active.");
-  expect(lines.join("\n")).toContain("channel head is 3.261229.1, which is already imported");
+  expect(lines.join("\n")).toContain("channel head is 3.261229.1, which the imported catalog authorizes");
   expect(lines.join("\n")).toContain("ravi update --next");
   expect(lines.join("\n")).not.toContain("No newer release is imported");
   expect(lines.join("\n")).not.toContain("ravi-stage-from-dir.js");
@@ -69,12 +69,24 @@ test("update notice: --version equal to the active one while a newer release is 
 
 test("update notice: --version equal to the active head says no newer release is imported", async () => {
   const { activeReleaseNotice } = await import("./update.js");
-  const lines = activeReleaseNotice(catalog(A.version), A.version, A, A.sha256);
+  const lines = activeReleaseNotice(catalog(A.version), { version: A.version }, A, A.sha256);
   expect(lines[0]).toContain("No newer release is imported");
 });
 
 test("update notice: silent when the selected release is not the active one (a switch happened)", async () => {
   const { activeReleaseNotice } = await import("./update.js");
-  expect(activeReleaseNotice(catalog(B.version), undefined, B, A.sha256)).toEqual([]);
-  expect(activeReleaseNotice(catalog(B.version), undefined, B, undefined)).toEqual([]);
+  expect(activeReleaseNotice(catalog(B.version), {}, B, A.sha256)).toEqual([]);
+  expect(activeReleaseNotice(catalog(B.version), {}, B, undefined)).toEqual([]);
+});
+
+test("update notice: the reporter receives the lines for --version equal to the active release with a newer head, and nothing after a switch", async () => {
+  const { logActiveReleaseNotice } = await import("./update.js");
+  const said: string[] = [];
+  const reporter = { log: (line: string) => void said.push(line) };
+  logActiveReleaseNotice(reporter, catalog(B.version), { version: A.version }, A, A.sha256);
+  expect(said[0]).toBe("Version 3.261222.4 is already active.");
+  expect(said.join("\n")).toContain("ravi update --next");
+  said.length = 0;
+  logActiveReleaseNotice(reporter, catalog(B.version), {}, B, A.sha256);
+  expect(said).toEqual([]);
 });

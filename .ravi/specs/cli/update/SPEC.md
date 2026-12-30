@@ -168,7 +168,7 @@ CLI that run installed.
 - On a signed GitHub release, when the selected release is already the active
   one, `ravi update` MUST say so in English before "Active release:". A
   channel selection (no `--version`) says that no newer release is imported,
-  points to the attestation and sha256 checks of `docs/start/install.mdx`
+  points to the attestation and sha256 checks of the "Install" section of `docs/start/install.mdx`
   and prints the import step. `--version` equal to the active release says
   that version is already active and, when the channel head of the imported
   catalog is a different release, names it with the command that activates it;
