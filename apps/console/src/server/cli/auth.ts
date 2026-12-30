@@ -953,10 +953,16 @@ async function refuseCliWithoutLineage(lineageId: string | null | undefined, req
   throw cliApiError(401, "AUTH_EXPIRED", CLI_LINEAGE_REFUSED_MESSAGE);
 }
 
+/**
+ * Total time a CLI exchange or refresh may spend on the lineage (its own IdP renewal, or waiting for another renewer),
+ * below the CLI's 30 s client deadline: past it the CLI gets an answer (503 with its token unrotated) and can retry.
+ */
+export const CLI_LINEAGE_BUDGET_MS = 25_000;
+
 /** Confirms the login lineage of a CLI credential before issuing one, mapping a refusal to the CLI error contract. */
 async function confirmCliLineage(lineageId: string, requestId: string, action: string, actorId?: string, targetId?: string) {
   try {
-    return await confirmLoginLineage(lineageId, getOidcConfig());
+    return await confirmLoginLineage(lineageId, getOidcConfig(), new Date(), { budgetMs: CLI_LINEAGE_BUDGET_MS });
   } catch (error) {
     if (!(error instanceof OidcLineageRefusedError)) throw error;
     await auditCliDenial({ action, requestId, reason: `lineage_${error.reason}`, ...(actorId ? { actorId } : {}),

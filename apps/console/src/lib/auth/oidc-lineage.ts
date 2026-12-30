@@ -122,12 +122,18 @@ export async function readUsableLineageDeadline(lineageId: string, now = new Dat
  * never presents the refresh token again. A new deadline counts from the instant the IdP request was sent. Throws
  * `OidcLineageRefusedError` when the lineage is revoked, refused by the IdP, or not confirmed in time.
  */
-export async function confirmLoginLineage(lineageId: string, config: OidcConfig, now = new Date()): Promise<Date> {
+export async function confirmLoginLineage(lineageId: string, config: OidcConfig, now = new Date(),
+  options: { budgetMs?: number } = {}): Promise<Date> {
+  // `budgetMs` bounds the whole call (the renewer's IdP calls or the wait for another renewer) for a caller with its own
+  // client deadline; at the budget it answers from what is stored instead of waiting longer.
+  const giveUpAt = options.budgetMs === undefined ? Number.POSITIVE_INFINITY : Date.now() + options.budgetMs;
   const row = await readLineageRow(db, lineageId);
   if (row.revokedAt) throw new OidcLineageRefusedError("revoked");
   const checkedAt = Math.max(now.getTime(), Date.now());
   if (row.verifiedUntil.getTime() - checkedAt >= LINEAGE_REFRESH_WINDOW_SECONDS * 1000) return row.verifiedUntil;
 
+  // No room left in the budget for a whole IdP renewal: do not claim; answer from what is stored.
+  if (Date.now() + LINEAGE_RENEWAL_IDP_BUDGET_MS > giveUpAt) return storedDeadline(lineageId);
   // The claim is stamped on the database clock and identified by its own id: only its holder writes the outcome.
   const claimId = randomUUID();
   const [claimed] = await db.update(schema.oidcLoginLineages).set({
@@ -137,7 +143,7 @@ export async function confirmLoginLineage(lineageId: string, config: OidcConfig,
     isNull(schema.oidcLoginLineages.revokedAt),
     or(isNull(schema.oidcLoginLineages.renewalClaimedUntil), lt(schema.oidcLoginLineages.renewalClaimedUntil, sql`now()`))))
     .returning({ remainingMs: sql<number>`extract(epoch from (${schema.oidcLoginLineages.renewalClaimedUntil} - now())) * 1000`.mapWith(Number) });
-  if (!claimed) return awaitOtherRenewal(lineageId, row.version);
+  if (!claimed) return awaitOtherRenewal(lineageId, row.version, giveUpAt);
   const claimedAt = Date.now();
   const mine = and(eq(schema.oidcLoginLineages.id, lineageId), eq(schema.oidcLoginLineages.version, row.version),
     eq(schema.oidcLoginLineages.renewalClaimId, claimId), isNull(schema.oidcLoginLineages.revokedAt));
@@ -178,8 +184,8 @@ export async function confirmLoginLineage(lineageId: string, config: OidcConfig,
 }
 
 /** Waits, without holding a lock, for the renewal another caller claimed, then answers from what it stored. */
-async function awaitOtherRenewal(lineageId: string, version: number): Promise<Date> {
-  const giveUpAt = Date.now() + (LINEAGE_RENEWAL_CLAIM_SECONDS + 1) * 1000;
+async function awaitOtherRenewal(lineageId: string, version: number, budgetEndsAt: number): Promise<Date> {
+  const giveUpAt = Math.min(Date.now() + (LINEAGE_RENEWAL_CLAIM_SECONDS + 1) * 1000, budgetEndsAt);
   for (;;) {
     const current = await readLineageRow(db, lineageId);
     if (current.revokedAt) throw new OidcLineageRefusedError("revoked");

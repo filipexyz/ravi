@@ -100,7 +100,9 @@ request":
   as unreachable), and the token is presented only while the claim outlasts
   both. Only the claim holder writes the outcome (new deadline, revocation on
   refusal); other callers wait for that renewal and never present the refresh
-  token again. A revocation written during the IdP call wins.
+  token again. A revocation written during the IdP call wins. A CLI exchange or
+  refresh spends at most 25 seconds on the lineage (renewing or waiting), below
+  the CLI's 30-second client deadline, then answers from what is stored.
 
 In OIDC mode every person's credential carries a lineage. A CLI device
 approval, a CLI session, a Pages claim code or a person's Pages session without

@@ -531,4 +531,31 @@ describeDb("OIDC login lineage: every credential of a sign-in ends within 300 s 
     expect((await lineageRow(lineageId)).verifiedUntil.getTime()).toBeGreaterThan(before);
     expect(refreshCalls.length).toBe(1);
   });
+
+  test("P18: a caller with a budget (the CLI, below its 30 s client deadline) stops waiting at the budget: the stored deadline while it holds, expired after", async () => {
+    const lineageId = await lineageOf(await signIn(member));
+    await setDeadline(lineageId, 30);
+    // Another renewer holds the claim and stalls (crashed or slow IdP).
+    await db.update(schema.oidcLoginLineages)
+      .set({ renewalClaimId: randomUUID(), renewalClaimedUntil: new Date(Date.now() + 60_000) })
+      .where(eq(schema.oidcLoginLineages.id, lineageId));
+    useRefresher(() => ({ kind: "unreachable" }));
+    let startedAt = Date.now();
+    const held = await confirmLoginLineage(lineageId, config(), new Date(), { budgetMs: 1500 });
+    expect(Date.now() - startedAt).toBeLessThan(4000);
+    expect(held.getTime()).toBe((await lineageRow(lineageId)).verifiedUntil.getTime());
+
+    await setDeadline(lineageId, -1);
+    startedAt = Date.now();
+    await expect(confirmLoginLineage(lineageId, config(), new Date(), { budgetMs: 1500 })).rejects.toBeInstanceOf(OidcLineageRefusedError);
+    expect(Date.now() - startedAt).toBeLessThan(4000);
+
+    // A budget too short for a whole IdP renewal claims nothing and never presents the token.
+    await db.update(schema.oidcLoginLineages).set({ renewalClaimId: null, renewalClaimedUntil: null })
+      .where(eq(schema.oidcLoginLineages.id, lineageId));
+    await setDeadline(lineageId, 30);
+    await confirmLoginLineage(lineageId, config(), new Date(), { budgetMs: 1500 });
+    expect(refreshCalls).toEqual([]);
+    expect((await lineageRow(lineageId)).renewalClaimId).toBeNull();
+  });
 });
