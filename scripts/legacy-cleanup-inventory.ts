@@ -25,12 +25,9 @@ function git(...args: string[]): string {
   return result.stdout;
 }
 
-function show(tag: string, path: string): string | null {
-  const result = spawnSync("git", ["-C", root, "show", `${tag}:${path}`], {
-    encoding: "utf8",
-    maxBuffer: 64 * 1024 * 1024,
-  });
-  return result.status === 0 ? result.stdout : null;
+// The path came from `git ls-tree` of the same tag, so a failed read is an error, never an empty file.
+function show(tag: string, path: string): string {
+  return git("show", `${tag}:${path}`);
 }
 
 // The legacy updater's own files: the only code that deletes during an update.
@@ -44,7 +41,8 @@ const DELETION = /\b(rmSync|unlinkSync|rmdirSync|rm|unlink|rmdir)\s*\(/g;
 
 function classify(tag: string): LegacyCleanupClass {
   const files = updaterFiles(tag);
-  const sources = files.map((path) => ({ path, text: show(tag, path) ?? "" }));
+  if (files.length === 0) throw new Error(`${tag}: no updater source found under src/`);
+  const sources = files.map((path) => ({ path, text: show(tag, path) }));
   for (const { path, text } of sources)
     if (/["'`/]distribution["'`/]/.test(text)) throw new Error(`${tag}: ${path} mentions distribution/`);
   const snapshot = sources.find((s) => s.path === "src/update-snapshot.ts");

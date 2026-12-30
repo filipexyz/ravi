@@ -7,6 +7,7 @@ import {
   firstHopRefusal,
   foreignOwned,
   hostEligibilityProbe,
+  linkDirectoryGuard,
   pm2DaemonAlive,
   type EligibilityProbe,
 } from "./first-hop-eligibility.js";
@@ -323,6 +324,45 @@ describe("root (30/12): accepted as its own account, with its home, one owner an
         }),
       ),
     ).toBeNull();
+  });
+
+  test("as root, every directory on the way to the PATH link, as written and as resolved, must be unswappable", () => {
+    type Entry = { uid: number; mode: number; link?: boolean };
+    const reader = (tree: Record<string, Entry>, real: Record<string, string> = {}) => ({
+      lstat: (path: string) => {
+        const entry = tree[path];
+        if (!entry) throw new Error(`ENOENT ${path}`);
+        return { uid: entry.uid, mode: entry.mode, isSymbolicLink: () => Boolean(entry.link) };
+      },
+      realpath: (path: string) => real[path] ?? path,
+    });
+    const rootDir = { uid: 0, mode: 0o40755 };
+    const base = { "/": rootDir, "/srv": rootDir, "/srv/shared": rootDir, "/srv/shared/root-bin": rootDir };
+    expect(linkDirectoryGuard("/srv/shared/root-bin", reader(base))).toEqual({ uid: 0, openToOthers: false });
+    // A root-owned, world-writable, non-sticky ancestor: another account can rename root-bin and put its own there.
+    const worldWritable = { ...base, "/srv/shared": { uid: 0, mode: 0o40777 } };
+    expect(linkDirectoryGuard("/srv/shared/root-bin", reader(worldWritable))).toEqual({ uid: 0, openToOthers: true });
+    // With the sticky bit, others cannot rename root's entries: the ancestor is accepted.
+    const sticky = { ...base, "/srv/shared": { uid: 0, mode: 0o41777 } };
+    expect(linkDirectoryGuard("/srv/shared/root-bin", reader(sticky))).toEqual({ uid: 0, openToOthers: false });
+    // The link's own directory gets no sticky exception.
+    const stickyLast = { ...base, "/srv/shared/root-bin": { uid: 0, mode: 0o41777 } };
+    expect(linkDirectoryGuard("/srv/shared/root-bin", reader(stickyLast))).toEqual({ uid: 0, openToOthers: true });
+    // An ancestor another account owns.
+    const foreign = { ...base, "/srv": { uid: 1003, mode: 0o40755 } };
+    expect(linkDirectoryGuard("/srv/shared/root-bin", reader(foreign))).toEqual({ uid: 1003, openToOthers: false });
+    // As written the path is clean, but it resolves through a world-writable directory.
+    const viaLink = {
+      ...base,
+      "/srv/shared/root-bin": { uid: 0, mode: 0o120777, link: true },
+      "/opt": { uid: 0, mode: 0o40777 },
+      "/opt/bin": rootDir,
+    };
+    expect(linkDirectoryGuard("/srv/shared/root-bin", reader(viaLink, { "/srv/shared/root-bin": "/opt/bin" }))).toEqual(
+      { uid: 0, openToOthers: true },
+    );
+    // Unreadable: null, which the eligibility refuses for root.
+    expect(linkDirectoryGuard("/srv/missing", reader(base))).toBeNull();
   });
 
   test("the running daemon has IS_SANDBOX=1 and this shell does not: refused, with the value to set", () => {

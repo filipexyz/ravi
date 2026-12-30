@@ -119,6 +119,43 @@ export function hostEligibilityProbe(
   };
 }
 
+type PathStat = { uid: number; mode: number; isSymbolicLink(): boolean };
+type PathReader = { lstat: (path: string) => PathStat; realpath: (path: string) => string };
+const hostPath: PathReader = { lstat: (path) => lstatSync(path), realpath: (path) => safeRealpathSync(path) };
+
+function prefixes(path: string): string[] {
+  const parts = resolve(path).split("/").filter(Boolean);
+  return ["/", ...parts.map((_, i) => `/${parts.slice(0, i + 1).join("/")}`)];
+}
+
+/**
+ * Reads only: whether every directory on the way to the PATH link's directory, both as written and as resolved, is
+ * root's and cannot be swapped by another account. The link's own directory must be closed to the group and others;
+ * an ancestor may be group- or world-writable only with the sticky bit (others cannot rename root's entries there).
+ * Links on the way are judged by their parent and their target. Anything unreadable answers null.
+ */
+export function linkDirectoryGuard(
+  dir: string,
+  fs: PathReader = hostPath,
+): { uid: number; openToOthers: boolean } | null {
+  try {
+    let uid = 0;
+    let openToOthers = false;
+    for (const walk of [prefixes(dir), prefixes(fs.realpath(dir))])
+      walk.forEach((path, index) => {
+        const info = fs.lstat(path);
+        if (info.isSymbolicLink()) return;
+        if (info.uid !== 0) uid = info.uid;
+        const last = index === walk.length - 1;
+        if (info.mode & 0o022 && (last || !(info.mode & 0o1000))) openToOthers = true;
+      });
+    return { uid, openToOthers };
+  } catch {
+    // no-cause: an unreadable path is refused for root by the eligibility itself.
+    return null;
+  }
+}
+
 export type StateEntryProblem = { path: string; reason: "owner" | "writable" | "unreadable" };
 
 type TreeReader = {

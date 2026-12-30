@@ -30,6 +30,7 @@ import { choose, currentId, ReleaseStore } from "../src/distribution/releases.js
 import {
   firstHopRefusal,
   hostEligibilityProbe,
+  linkDirectoryGuard,
   pm2DaemonAlive,
   stateEnvFileSets,
 } from "../src/distribution/first-hop-eligibility.js";
@@ -415,14 +416,7 @@ if (import.meta.main) {
             // no-cause: a directory the user cannot write is reported by the refusal itself.
             writable = false;
           }
-          let dir: { uid: number; openToOthers: boolean } | null = null;
-          try {
-            const info = statSync(dirname(found.link));
-            dir = { uid: info.uid, openToOthers: Boolean(info.mode & 0o022) };
-          } catch {
-            // no-cause: an unreadable directory is refused for root by the eligibility itself.
-          }
-          return { resolved: found.resolved, writable, dir };
+          return { resolved: found.resolved, writable, dir: linkDirectoryGuard(dirname(found.link)) };
         },
         accountHome,
       ),
