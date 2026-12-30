@@ -447,6 +447,8 @@ function projectOperationalControls(details: unknown, op: string): Record<string
     const value = read(key);
     if (typeof value === "string" && /^[a-f0-9]{40}$/.test(value)) controls[key] = value;
   }
+  const identityRole = read("identityRole");
+  if (identityRole === "author" || identityRole === "committer") controls.identityRole = identityRole;
   const objectType = read("objectType");
   if (objectType === "blob" || objectType === "tree" || objectType === "commit") controls.objectType = objectType;
   const runtimeUpdate = projectRuntimeUpdateControl(read("runtimeUpdate"));

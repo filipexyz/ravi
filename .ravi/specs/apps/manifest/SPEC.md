@@ -44,8 +44,9 @@ Define the machine-readable contract that lets Ravi discover, reason about, and
 operate apps as first-class ecosystem units.
 
 The manifest binds one CLI implementation to Ravi OS. It declares the app id,
-CLI, operations, caller permissions, child-context ceiling, optional semantic
-UI, storage, events, artifacts, skills, health checks, and versioning rules. It
+CLI, operations, caller permissions, child-context ceiling, the credential
+providers its CLI uses, the Ravi versions it supports, optional semantic UI,
+storage, events, artifacts, skills, health checks, and versioning rules. It
 does not grant permissions and does not execute code by itself.
 
 Canonical manifest file name: `ravi.app.json`.
@@ -85,6 +86,12 @@ Canonical manifest schema: `ravi.app/v1`.
 - A manifest MAY declare `permissions.provider` for app-owned domain
   authorization. Provider declarations MUST satisfy `apps/permission-providers`
   and remain decision hooks, not grants.
+- A manifest MAY declare `credentials`: for each credential provider its CLI
+  resolves through the credential broker, the flag that picks the connection,
+  the health operation and the provider actions each operation performs. The
+  block declares and never grants (see "Credential Rules").
+- A manifest MAY declare `engines.ravi`, the range of Ravi versions it supports
+  (see "Engine Rules").
 - A manifest MUST NOT contain secrets, bearer tokens, raw context keys, private
   API keys, or user-specific credentials.
 - A manifest SHOULD declare storage ownership when the app persists state. This
@@ -102,7 +109,8 @@ Canonical manifest schema: `ravi.app/v1`.
   operation through the App Router.
 - A manifest MAY declare operations with `interface: "builtin"` for
   router-owned allowlisted operations such as app help, manifest show, or
-  manifest check.
+  manifest check, and with `interface: "script"` for JavaScript the router runs
+  in its sandbox (see `apps/router`).
 - App UI declarations MUST satisfy `apps/ui`. They MUST NOT include raw CSS,
   HTML, JavaScript, React components, class names, Tailwind classes, or frontend
   bundles in `ravi.app/v1`.
@@ -229,6 +237,16 @@ The initial manifest contract is:
       "failClosed": true
     }
   },
+  "credentials": {
+    "spotify": {
+      "connection": { "flag": "--connection", "default": "default" },
+      "actions": {
+        "music.library.list": ["library.list"],
+        "music.library.sync": ["library.list", "playlists.update"]
+      }
+    }
+  },
+  "engines": { "ravi": ">=3.261" },
   "storage": {
     "sqlite": [
       {
@@ -321,7 +339,7 @@ merely because a manifest was generated.
 - `operations` MAY declare named app operations used by any caller surface.
 - Operation ids SHOULD be fully qualified dot ids such as `apps.list` or
   `music.library.sync`.
-- Each operation MUST declare `interface` as `builtin` or `cli`.
+- Each operation MUST declare `interface` as `builtin`, `cli` or `script`.
 - Builtin operations MUST declare an allowlisted router `handler`.
 - CLI operations MUST declare `command` and SHOULD support `--json`.
 - `{args}` MAY appear once in a CLI operation command, only as a complete argv
@@ -446,6 +464,49 @@ the router, with its own child context (spec `apps/router`, "Composition").
 - Apps MUST use `ravi context ...` and public `ravi ...` commands to consume the
   delegated capability.
 
+## Credential Rules
+
+- `credentials` is an object keyed by credential provider id, the id the
+  credential broker knows and the one used in
+  `use:credential:<provider>:<connection>`. Provider ids follow the broker's
+  identifier rule, as connection ids do: lowercase letters, numbers, dot,
+  underscore or dash (`^[a-z0-9][a-z0-9._-]*$`), so `google_ads` and
+  `my.provider` are provider ids. It has one entry per provider the app's CLI
+  resolves through the broker.
+- An entry has only `connection`, `health` and `actions`; each is optional.
+- `connection.flag` is the long flag the app's CLI reads to pick the broker
+  connection (`--connection`); `connection.default` is the connection the CLI
+  uses without the flag, written as a broker connection id
+  (`^[a-z0-9][a-z0-9._-]*$`). Connection ids belong to each installation: the
+  default is a suggestion, and the installer picks another connection with the
+  flag.
+- `health` names a declared, non-mutating operation that reports the state of
+  the connection (configured, active), such as `youtube.health`.
+- `actions` maps a declared operation id to the provider actions that
+  operation passes to the broker, spelled as the broker receives them, including
+  the reads a write performs before or after it. An operation that resolves no
+  credential is left out. An operation MAY appear under several providers.
+- The block declares and MUST NOT grant. The caller still needs
+  `use:credential:<provider>:<connection>` and `execute:<provider>:<action>`;
+  the broker alone decides whether an action is a read (provider integrations
+  register their reads in code), and a sensitive action still fails in an
+  agent turn as `approval_required` (`credentials/broker`).
+- The block holds provider ids, operation ids, action names, a flag and a
+  default connection name. It MUST NOT hold a secret, a secret path, a token or
+  a connection id that only one installation uses.
+- The store derives `grants.connections` from the provider ids (spec
+  `apps/store`); connection ids never reach the index.
+
+## Engine Rules
+
+- `engines.ravi` is a version range such as `>=3.261` or `^3.261.0`, read by
+  the same strict parser as `requires` (one to three comparators).
+- The index copies it into the version entry. Installs and updates from the
+  official index pick only a version whose range the running Ravi satisfies,
+  and an install from a folder refuses a range the running Ravi does not
+  satisfy (`APP_ENGINE_MISMATCH`, spec `apps/store`).
+- The router does not check `engines` when it runs an operation.
+
 ## CLI Process Rules
 
 - App input is argv plus any stdin explicitly documented by the app CLI.
@@ -506,6 +567,23 @@ the router, with its own child context (spec `apps/router`, "Composition").
 - Apps MUST NOT require agents or UIs to scrape stdout for state transitions
   that should be observable as events.
 
+## Versioning Rules
+
+- `versioning` is optional. When present it SHOULD be an object; `apps check`
+  warns when it is not and does not fail.
+- `versioning.compatibility` names the version policy the app follows; the
+  scaffold writes `"semver"`. Ravi does not interpret this field: the store
+  identifies an installed version by its exact `version` and tree hash, and
+  `update` and `rollback` move between exact versions.
+- `versioning.migrations` is an array the app owns: identifiers or notes of the
+  schema or data migrations between its versions, for reviewers and operators.
+  Ravi does not read or run entries of this array. The migrations a declared
+  database needs live where `storage.sqlite[].migrations` points, and the
+  app runs them, for example through its own CLI; the scaffold, discovery, `apps check` and the store
+  never run migrations.
+- A `version` change without an entry in `versioning.migrations` is valid; the
+  array documents the app's upgrade path, it is not a trigger.
+
 ## Validation Rules
 
 - Manifest validation MUST fail on invalid id, missing required fields, unknown
@@ -520,8 +598,8 @@ the router, with its own child context (spec `apps/router`, "Composition").
 - Manifest validation MUST fail when CLI commands require shell evaluation,
   contain an embedded placeholder, contain more than one dynamic placeholder,
   or cannot be parsed into an executable plus argv.
-- Manifest validation MUST fail when an operation interface is not `builtin` or
-  `cli`.
+- Manifest validation MUST fail when an operation interface is not `builtin`,
+  `cli` or `script`.
 - Manifest validation MUST fail when `interfaces.cli` is missing or its command
   resolves to the same dynamic app alias. It MUST accept a textually identical
   registered static command only when static resolution prevents router
@@ -545,6 +623,15 @@ the router, with its own child context (spec `apps/router`, "Composition").
   not an exact `x.y.z`, when an offered operation is undeclared, duplicated or
   the permission provider operation, when a range cannot be read, when an app
   requires its own service, and when `requires` forms a cycle.
+- Manifest validation MUST fail when `credentials` is not an object, a provider
+  key is not a provider id, an entry is not an object or has a key other than
+  `connection`, `health` and `actions`, `connection` is not an object with only
+  a long `flag` and a connection-id `default`, `health` is not a declared
+  non-mutating operation, `actions` is not an object, an `actions` key is not a
+  declared operation, or an action list is not a non-empty array of action
+  names. It SHOULD warn when a provider declares no actions.
+- Manifest validation MUST fail when `engines` is not an object or
+  `engines.ravi` is not a version range.
 - Manifest validation SHOULD warn on missing health checks, missing skill for
   agent-operated apps, missing storage ownership for stateful apps, missing
   event declarations for eventful apps, and human-only CLI interfaces.
@@ -595,6 +682,12 @@ the router, with its own child context (spec `apps/router`, "Composition").
   consumer grows with every provider upgrade and its manifest never shows it.
 - Making a missing provider invalidate the consumer's manifest, which forces an
   install order on the ecosystem instead of holding the run back.
+- Writing one installation's connection id into `credentials`, so every other
+  installation inherits a connection that is not theirs.
+- Declaring only the write of an operation that also reads (an update that
+  reads the current item first), so the operator grants less than the
+  operation asks the broker for.
+- Reading a declared action list as an approval or a grant: the broker decides.
 
 ## Restricted Turn Calls
 
@@ -602,6 +695,6 @@ the router, with its own child context (spec `apps/router`, "Composition").
 - Only the local operator terminal writes trust directly (`ravi apps trust <id> --execute`). `trust` previews without `--execute`. `untrust` revokes immediately without a confirmation brake; it only takes power away, so it is a gateway and SDK command and a turn runs it directly.
 - `trust` is a gateway and SDK command. From a turn (gateway, tool, agent) it never writes trust and is never sent to a terminal: `ravi apps trust <id> --execute` records a plan pinned to the manifest path, its SHA-256 and the SHA-256 trusted before (if any), and offers it to the owner on whatever channel reaches them. Only the owner (a `permission-owner` contact with admin) approves, once, within 10 minutes; an agent never does. If the manifest moved or changed before the approval, nothing is trusted and the request reads `failed` with the reason. The turn gets `pending` with the request id.
 - Trust pins the manifest path and SHA-256 bytes in private host state. Missing, invalid, changed or removed manifests MUST NOT be callable through this exception. Untrust and uninstall revoke the record. IDs use the same normalization as manifest lookup. Mutations for one app MUST NOT rewrite or restore another app's trust; a concurrent trust operation cannot undo revocation of a different app.
-- A held turn may take only one literal `ravi apps run|show <id>` app command outside the sandbox, with the host's exact Ravi executable (the other exception, a literal non-`apps` Ravi CLI call, is defined in `runtime/providers/codex`). Assignment prefixes, operators, redirects, expansions, subshells, alternate executables and dynamic aliases MUST NOT qualify. Quoted literal arguments remain data.
+- A held turn that has the shell (spec `permissions/agent-identity`) may take only one literal `ravi apps run|show <id>` app command outside the sandbox, with the host's exact Ravi executable (the other exception, a literal non-`apps` Ravi CLI call, is defined in `runtime/providers/codex`); a turn without shell is not shown the shell and runs an app through the native `apps_run` tool (spec `runtime/native-tools`), which keeps this trust gate: a held turn runs only an app callable from restricted turns and trusted by the operator (`heldTurnAppRunDenial`). Assignment prefixes, operators, redirects, expansions, subshells, alternate executables and dynamic aliases MUST NOT qualify. Quoted literal arguments remain data.
 - The matcher MUST require the live turn's `use app:<id>` and store exposure, and recheck trust for every approval. Trust never grants app access, child capabilities or executable power. Human-bridge turns keep their own protocol.
 - The call keeps the held turn's credential. The existing router remains responsible for operation authorization, least-privilege child issuance, closed environment and shell-free argv. Protected executors still require their verified human and conversation authority.

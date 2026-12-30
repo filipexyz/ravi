@@ -441,6 +441,7 @@ describe("Pi tool permission bridge", () => {
       },
       requestUserInput: async () => ({ approved: true, answers: {} }),
       listDynamicTools: () => [],
+      listNativeDynamicTools: () => [],
       executeDynamicTool: async () => ({ success: true, contentItems: [] }),
     };
     const approve = createPiApprovalHandler(hostServices);

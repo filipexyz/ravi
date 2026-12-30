@@ -1,0 +1,14 @@
+# Copy to terraform.tfvars (ignored by git) only when a default does not fit.
+
+# aws_profile  = "ravi-standalone"
+# aws_region   = "us-east-2"
+
+# The machine you run terraform from is allowed automatically (detect_operator_ip).
+# Add more addresses here, for example an office or a teammate:
+# admin_cidrs = ["203.0.113.7/32"]
+
+# Use only admin_cidrs, no detection:
+# detect_operator_ip = false
+
+# Another key than ~/.ssh/ravi_standalone_ed25519.pub:
+# ssh_public_key_path = "~/.ssh/id_ed25519.pub"

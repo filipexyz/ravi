@@ -5,8 +5,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeFifo, probeInChild } from "../fs/fifo-probe.js";
 import { createIsolatedRaviState, cleanupIsolatedRaviState } from "../test/ravi-state.js";
-import { dbCreateAgent, dbCreateContext, dbUpdateAgent, type ContextRecord } from "../router/router-db.js";
 import {
+  dbCreateAgent,
+  dbCreateContext,
+  dbUpdateContextCapabilities,
+  dbUpdateAgent,
+  type ContextRecord,
+} from "../router/router-db.js";
+import {
+  heldTurnAppRunDenial,
   appLivesInHeldWorkspace,
   authorizeRestrictedAppCommand,
   authorizeRestrictedRaviCommand,
@@ -116,7 +123,6 @@ describe("restricted app sandbox exception", () => {
     // A held turn with its own key can always ask for the literal Ravi CLI exception.
     expect(restrictedCodexApprovalPolicy(true, env, dir)).toBe("on-request");
     trustApp(record(), env);
-    expect(call().approved).toBe(true);
     expect(call("ravi apps show sample --json").approved).toBe(true);
     expect(call("ravi apps run sample read -- 'a; b | c'").approved).toBe(true);
     expect(hasCallableRestrictedApp(context, { cwd: join(dir, "workspace"), env })).toBe(true);
@@ -440,6 +446,25 @@ describe("app inside the held turn's writable workspace (#1089 B2)", () => {
     expect(result.errorCode).toBe("APP_IN_HELD_WORKSPACE");
   });
 
+  it("the native apps_run handler looks the app up in the turn's workspace, the one its trust gate read", async () => {
+    // The daemon's own directory has no such app: a lookup there would answer not_found, a different manifest at
+    // worst. The turn's workspace (turnCwd, set by the host) holds the app inside the held workspace, so the router
+    // refuses it by that lookup. `cwd` points elsewhere: it is not what the lookup reads.
+    dbUpdateAgent("held-app", { cwd: dir });
+    const elsewhere = mkdtempSync(join(tmpdir(), "ravi-daemon-cwd-"));
+    process.chdir(elsewhere);
+    try {
+      const run = runWithContext(
+        { agentId: "held-app", context, cwd: elsewhere, turnCwd: dir, suppressCliOutput: true, transport: "tool" },
+        () => new AppsCommands().run("sample", "read", [], true),
+      );
+      await expect(run).rejects.toMatchObject({ code: "APP_IN_HELD_WORKSPACE" });
+    } finally {
+      process.chdir(dir);
+      rmSync(elsewhere, { recursive: true, force: true });
+    }
+  });
+
   it("fails closed when the workspace cannot be resolved, and expands ~", () => {
     dbUpdateAgent("held-app", { cwd: join(dir, "does-not-exist") });
     expect(appLivesInHeldWorkspace(record(), context)).toBe(true);
@@ -508,7 +533,30 @@ function hookDecision(result: Record<string, unknown> | undefined): string | und
   return (result?.hookSpecificOutput as { permissionDecision?: string } | undefined)?.permissionDecision;
 }
 
-it("Bash hook makes only the exact trusted call usable without granting Bash", async () => {
+it("a held turn's native apps_run runs only an app trusted for restricted turns", () => {
+  const options = { cwd: join(dir, "workspace"), env };
+  expect(heldTurnAppRunDenial("sample", context, options)).toContain("trusted for restricted turns");
+  trustApp(record(), env);
+  expect(heldTurnAppRunDenial("sample", context, options)).toBeUndefined();
+  expect(heldTurnAppRunDenial("missing-app", context, options)).toContain("trusted for restricted turns");
+  expect(heldTurnAppRunDenial(undefined, context, options)).toContain("trusted for restricted turns");
+  untrustApp("sample", env);
+  expect(heldTurnAppRunDenial("sample", context, options)).toContain("trusted for restricted turns");
+});
+
+it("a held human-bridge turn's native apps_run gets no trusted-app exception, as through Bash", () => {
+  const options = { cwd: join(dir, "workspace"), env };
+  trustApp(record(), env);
+  const bridge = { ...context, metadata: { ...context.metadata, bridgeTurnId: "bridge_turn_fixture" } };
+  expect(heldTurnAppRunDenial("sample", context, options)).toBeUndefined();
+  expect(heldTurnAppRunDenial("sample", bridge, options)).toContain("human-bridge turn");
+  expect(call().approved).toBe(true);
+  expect(
+    authorizeRestrictedAppCommand("ravi apps run sample read --json", bridge, { ...options, raviBin }).approved,
+  ).toBe(false);
+});
+
+it("Bash hook gives a person without shell no exception, a trusted app call included", async () => {
   trustApp(record(), env);
   process.env.PATH = env.PATH;
   const hook = createToolPermissionHook({ getAgentId: () => "held-app" }).hooks[0]!;
@@ -520,19 +568,18 @@ it("Bash hook makes only the exact trusted call usable without granting Bash", a
       const shell = await bash(input, null, { signal: new AbortController().signal });
       return [tool, shell];
     });
-  expect(await check("ravi apps show sample")).toEqual([{}, {}]);
-  for (const command of ["ravi apps show sample; id", "ravi apps show other", "ravi sessions list"]) {
-    expect(hookDecision((await check(command))[0])).toBe("deny");
+  // The trusted app runs through the native apps_run tool (spec runtime/native-tools), never through Bash.
+  for (const command of ["ravi apps show sample", "ravi apps show sample; id", "ravi sessions list"]) {
+    expect(hookDecision((await check(command))[0]), command).toBe("deny");
   }
-  expect(hookDecision((await check("ravi apps show sample", "Write"))[0])).toBe("deny");
   untrustApp("sample", env);
-  expect(hookDecision((await check("ravi apps show sample"))[0])).toBe("deny");
 });
 
-it("a person with no shell keeps the held turn's escalations: a trusted app call and one literal host Ravi CLI call", () => {
+it("a person with no shell has no shell exception: no trusted app call and no literal host Ravi CLI call", () => {
   trustApp(record(), env);
   process.env.PATH = env.PATH;
-  // The held person's shell decision (Claude's Bash hook and Codex's command hook share it).
+  // The held person's shell decision (Claude's Bash hook and Codex's command hook share it). The provider does not
+  // show the shell to this turn (RAVI_TURN_NO_SHELL); the native tools carry Ravi (spec runtime/native-tools).
   const ctx = {
     agentId: "held-app",
     context,
@@ -540,17 +587,14 @@ it("a person with no shell keeps the held turn's escalations: a trusted app call
     metadata: context.metadata,
     cwd: join(dir, "workspace"),
   };
-  expect(evaluateBashPermission("ravi apps show sample", ctx).allowed).toBe(true);
-  expect(evaluateBashPermission("ravi apps run sample read --json", ctx).allowed).toBe(true);
-  // A client agent asks the host's CLI by path; the daemon authorizes the command as the person.
-  expect(evaluateBashPermission(`${raviBin} pages published --json`, ctx).allowed).toBe(true);
-  expect(evaluateBashPermission(`${raviBin} sessions list`, ctx).allowed).toBe(true);
-  // Anything else is the shell, refused with the reason in Portuguese.
   for (const command of [
+    "ravi apps show sample",
+    "ravi apps run sample read --json",
+    `${raviBin} pages published --json`,
+    `${raviBin} sessions list`,
     "cat notes.txt",
     "ravi apps show sample; id",
     `${raviBin} sessions list | cat`,
-    `${raviBin} sessions read $HOME`,
     "ls",
   ]) {
     const decision = evaluateBashPermission(command, ctx);
@@ -558,10 +602,15 @@ it("a person with no shell keeps the held turn's escalations: a trusted app call
     expect(decision.reason, command).toContain("não roda comandos de shell");
   }
   untrustApp("sample", env);
-  expect(evaluateBashPermission("ravi apps show sample", ctx).allowed).toBe(false);
 });
 
 it("Codex transport approves once, keeps read-only, and refuses unrelated requests even with a permissive fallback", async () => {
+  // Only a held turn that has the shell may take an exception out of the sandbox (spec apps/manifest); a turn
+  // without shell is refused before the matcher (native-tools.test.ts, "refuses the escalation…").
+  dbUpdateContextCapabilities(context.contextId, [
+    ...caps,
+    { permission: "use", objectType: "tool", objectId: "Bash" },
+  ]);
   trustApp(record(), env);
   // The held turn's login shell resolves a bare `ravi` to the host's CLI.
   const loginShell = join(dir, "login-sh");

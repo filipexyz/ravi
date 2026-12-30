@@ -6,6 +6,7 @@
 import { isAbsolute } from "node:path";
 import { getAppManifest } from "./service.js";
 import {
+  diffConnections,
   type PreparedChange,
   planRollback,
   prepareLocalInstall,
@@ -168,6 +169,7 @@ export function buildAppInstallPlan(
   const prepared = prepareLocalInstall(input.sourceDir, { allowCode: input.allowCode }, { env });
   const installed = readReceipt(prepared.plan.id, env);
   const diff = describeGrantsDiff(prepared.plan.grantsDiff);
+  const dropped = exposureDropped(prepared, env);
   return {
     profile: "app-install",
     appId: prepared.plan.id,
@@ -181,6 +183,8 @@ export function buildAppInstallPlan(
     from: installed ? { version: installed.version, treeHash: installed.treeHash } : null,
     grantsAdded: diff.added,
     grantsRemoved: diff.removed,
+    ...credentialProvidersOf(diffConnections(installed?.grants ?? null, prepared.plan.grants)),
+    ...(dropped.length > 0 ? { exposureDropped: dropped } : {}),
     allowAgents,
     trust: input.trust,
   };
@@ -199,6 +203,14 @@ function allowAgentsOf(input: readonly string[]): string[] {
     assertAgentExists(agent);
   }
   return allowAgents;
+}
+
+/** The credential providers a change adds or drops, on the plan only when there is one: the card names every one. */
+function credentialProvidersOf(providers: {
+  added: string[];
+  removed: string[];
+}): Pick<AppInstallGrantPlan, "credentialProviders"> {
+  return providers.added.length > 0 || providers.removed.length > 0 ? { credentialProviders: providers } : {};
 }
 
 /** The agents that see the app now and would stop seeing it with this change. */
@@ -291,6 +303,7 @@ export async function buildOfficialAppPlan(
     from: installed ? { version: installed.version, treeHash: installed.treeHash } : null,
     grantsAdded: diff.added,
     grantsRemoved: diff.removed,
+    ...credentialProvidersOf(diffConnections(installed?.grants ?? null, prepared.plan.grants)),
     ...(dropped.length > 0 ? { exposureDropped: dropped } : {}),
     ...(installed && input.skipCooldown === true ? { skipCooldown: true } : {}),
     allowAgents,
@@ -317,6 +330,7 @@ export function buildAppRollbackPlan(id: string, ctx: StoreOperationContext = {}
     from: rollback.from,
     grantsAdded: diff.added,
     grantsRemoved: diff.removed,
+    ...credentialProvidersOf(diffConnections(readReceipt(rollback.id, env)?.grants ?? null, rollback.grants)),
     ...(dropped.length > 0 ? { exposureDropped: dropped } : {}),
     allowAgents: [],
     trust: false,

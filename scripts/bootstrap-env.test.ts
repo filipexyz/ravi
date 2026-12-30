@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { DEFAULT_INSTALLATION_NATS_URL, NATS_REFUSAL, recoveryBroker, recoveryNatsUrl } from "./bootstrap-env.js";
 import { ANCHOR_RECOVERY_WARNING, anchorNotice } from "../src/distribution/anchor-notice.js";
 import { resolveAccountHome } from "../src/utils/account-home.js";
+import { hostPlatform, trustFileNames } from "../src/distribution/artifact.js";
 
 // The account lookup by UID (read-only) that finds the trust anchor; R never redirects it by HOME (B2).
 const ACCOUNT_LOOKUP = (attempt: string) =>
@@ -14,6 +15,30 @@ const ACCOUNT_LOOKUP = (attempt: string) =>
   );
 // What R must print first on this host: read-only, the same function R uses, on the same account file.
 const hostAnchor = () => anchorNotice(resolveAccountHome());
+
+// N1 (30/12): the first hop compares HOME with the account's home from the password database, so a fixture HOME is
+// refused before the branches under test. This TEST-ONLY preload answers the account lookup (/usr/bin/getent passwd
+// <uid>) with the fixture's home, and the fixture holds a valid anchor there: R then reaches the eligibility's later
+// branches on any Linux x64 host, with or without an operator anchor. Nothing in production reads this.
+const ACCOUNT_PRELOAD = `
+import cp from "node:child_process";
+const real = cp.spawnSync;
+cp.spawnSync = function (command, args, ...rest) {
+  if (command === "/usr/bin/getent" && Array.isArray(args) && args[0] === "passwd" && args[1] === String(process.getuid()))
+    return { status: 0, stdout: "t:x:" + process.getuid() + ":" + process.getgid() + "::" + process.env.FAKE_ACCOUNT_HOME + ":/bin/sh\\n", stderr: "", output: [], pid: 0, signal: null };
+  return real.call(this, command, args, ...rest);
+};
+`;
+const linuxX64 = process.platform === "linux" && process.arch === "x64";
+/** The fixture account: the preload, and a valid anchor in `home` (mode 600) so B2 passes and the eligibility runs. */
+function fixtureAccount(home: string) {
+  const preload = join(home, "account.ts");
+  writeFileSync(preload, ACCOUNT_PRELOAD);
+  writeFileSync(join(home, trustFileNames(hostPlatform()).anchor), JSON.stringify({ publicKey: "ab".repeat(32), epoch: 1 }), {
+    mode: 0o600,
+  });
+  return preload;
+}
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -37,13 +62,19 @@ Bun.connect = function (...args) { log("bun " + JSON.stringify(args[0]?.port)); 
 const realFetch = globalThis.fetch;
 globalThis.fetch = function (...args) { log("fetch " + String(args[0])); return realFetch.apply(this, args); };
 import cp from "node:child_process";
+// node:child_process runs on Bun.spawn*: a process started through cp is logged once, not again by the Bun wrappers.
+let insideCp = 0;
 for (const name of ["spawn", "spawnSync", "execFile", "execFileSync", "exec", "execSync"]) {
   const real = cp[name];
-  cp[name] = function (...args) { log("spawn " + String(args[0])); return real.apply(this, args); };
+  cp[name] = function (...args) {
+    log("spawn " + String(args[0]));
+    insideCp++;
+    try { return real.apply(this, args); } finally { insideCp--; }
+  };
 }
 const bunSpawn = Bun.spawn, bunSpawnSync = Bun.spawnSync;
-Bun.spawn = function (...args) { log("spawn " + JSON.stringify(args[0])); return bunSpawn.apply(this, args); };
-Bun.spawnSync = function (...args) { log("spawn " + JSON.stringify(args[0])); return bunSpawnSync.apply(this, args); };
+Bun.spawn = function (...args) { if (!insideCp) log("spawn " + JSON.stringify(args[0])); return bunSpawn.apply(this, args); };
+Bun.spawnSync = function (...args) { if (!insideCp) log("spawn " + JSON.stringify(args[0])); return bunSpawnSync.apply(this, args); };
 `;
 
 function home() {
@@ -114,6 +145,44 @@ describe("first hop refused before any effect (N16)", () => {
   });
 });
 
+describe("N16 through the eligibility itself (fixture account, 30/12)", () => {
+  test("a fixture whose HOME is the account's home reaches the eligibility past HOME: refused with no effect", () => {
+    if (!linuxX64) return;
+    const { root, state, run, attempts } = home();
+    const preload = fixtureAccount(root);
+    writeFileSync(join(state, ".env"), "NATS_URL=nats://127.0.0.1:14999\n");
+    const before = readdirSync(state, { recursive: true }).sort();
+    const result = run(["--preload", preload, join(import.meta.dir, "bootstrap-github-release.ts"), "--next", "--execute"], {
+      FAKE_ACCOUNT_HOME: root,
+    });
+    expect(result.status).toBe(1);
+    // The state is not ~/.ravi of this account: the eligibility's own refusal, after the HOME comparison passed.
+    expect(result.stderr).toContain(`o estado não é o padrão ${join(root, ".ravi")}`);
+    expect(result.stderr).not.toContain("não é a pasta do usuário que está rodando");
+    expect(result.stderr).toContain("Nada foi mudado");
+    expect(attempts().filter((attempt) => !ACCOUNT_LOOKUP(attempt))).toEqual([]);
+    expect(readdirSync(state, { recursive: true }).sort()).toEqual(before);
+  });
+
+  test("a HOME that is not the account's home is refused by name, before PM2 (control: the fixture lookup is used)", () => {
+    if (!linuxX64) return;
+    const { root, state, run, attempts } = home();
+    const preload = fixtureAccount(root);
+    const other = join(root, "other-home");
+    mkdirSync(other);
+    writeFileSync(join(other, trustFileNames(hostPlatform()).anchor), JSON.stringify({ publicKey: "ab".repeat(32), epoch: 1 }), {
+      mode: 0o600,
+    });
+    writeFileSync(join(state, ".env"), "NATS_URL=nats://127.0.0.1:14999\n");
+    const result = run(["--preload", preload, join(import.meta.dir, "bootstrap-github-release.ts"), "--next", "--execute"], {
+      FAKE_ACCOUNT_HOME: other,
+    });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(`o HOME (${root}) não é a pasta do usuário que está rodando (${other})`);
+    expect(attempts().filter((attempt) => !ACCOUNT_LOOKUP(attempt))).toEqual([]);
+  });
+});
+
 describe("B24: no NATS_URL value reaches any output of R", () => {
   test("a shell list with two credentials differs from the installation's: stderr and stdout name sources only", () => {
     const { state, run } = home();
@@ -176,10 +245,16 @@ describe("B15: R reads PM2 at most ONCE before the eligibility (real executions,
     const pm2Home = join(root, ".pm2");
     mkdirSync(pm2Home);
     const daemon = spawn("bash", ["-c", `exec -a "PM2 v6.0.14: God Daemon (${pm2Home})" sleep 60`], { stdio: "ignore" });
+    const preload = fixtureAccount(root);
     const run = (withPidFile: boolean) => {
       if (withPidFile) writeFileSync(join(pm2Home, "pm2.pid"), String(daemon.pid));
-      return spawnSync(process.execPath, [join(import.meta.dir, "bootstrap-github-release.ts"), "--next", "--execute"], {
-        env: { PATH: `${join(root, "bin")}:${process.env.PATH ?? "/usr/bin:/bin"}`, HOME: root, PM2_HOME: pm2Home },
+      return spawnSync(process.execPath, ["--preload", preload, join(import.meta.dir, "bootstrap-github-release.ts"), "--next", "--execute"], {
+        env: {
+          PATH: `${join(root, "bin")}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+          HOME: root,
+          PM2_HOME: pm2Home,
+          FAKE_ACCOUNT_HOME: root,
+        },
         encoding: "utf8",
         timeout: 30_000,
       });
@@ -190,10 +265,13 @@ describe("B15: R reads PM2 at most ONCE before the eligibility (real executions,
   const ravi = (pid: number) =>
     `{"name":"ravi","pid":${pid},"pm_id":${pid},"pm2_env":{"status":"online","pm_exec_path":"/x/node_modules/ravi.bot/dist/bundle/index.js"}}`;
   test("no pid file: zero executions; an incomplete first read: one, refused; two daemons: one, refused", () => {
-    if (!hostAnchor().ok) return; // the anchor refuses first on this host (B2): no PM2 read at all.
+    if (!linuxX64) return; // elsewhere the platform refuses first, before PM2 is read.
     const absent = host(`echo '[${ravi(10)}]'`);
     try {
-      expect(absent.run(false).status).toBe(1);
+      const result = absent.run(false);
+      expect(result.status).toBe(1);
+      // Reached the PM2 branch: not the HOME refusal, not the anchor's.
+      expect(result.stderr).toContain("o PM2 deste usuário não está no ar");
       expect(absent.executions()).toBe(0);
     } finally {
       absent.stop();

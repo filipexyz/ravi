@@ -1,0 +1,47 @@
+name = "ravi-mcp"
+main = "workers/mcp/src/index.ts"
+compatibility_date = "2026-05-21"
+compatibility_flags = ["nodejs_compat"]
+# account_id comes from CLOUDFLARE_ACCOUNT_ID in the deploy environment (not stored in the repo).
+workers_dev = true
+
+routes = [
+  { pattern = "mcp.ravi.so/*", zone_name = "ravi.so" }
+]
+
+[[hyperdrive]]
+binding = "RAVI_CONSOLE_DB"
+id = "f519d0c20aa143e5a8a3371ba379b9ed"
+
+[[durable_objects.bindings]]
+name = "RAVI_MCP_RATE_LIMIT_BRIDGE"
+class_name = "BridgeRateLimitDO"
+
+[[durable_objects.bindings]]
+name = "RAVI_MCP_RATE_LIMIT_CLIENT"
+class_name = "ClientRateLimitDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["BridgeRateLimitDO", "ClientRateLimitDO"]
+
+[triggers]
+crons = ["0 3 * * *"]
+
+# Required secrets; set with:
+#   bunx wrangler secret put RAVI_MCP_WORKER_HMAC_KEY_CURRENT --config wrangler.mcp.toml
+#   bunx wrangler secret put RAVI_MCP_WORKER_HMAC_KEY_CURRENT_ID --config wrangler.mcp.toml
+#   bunx wrangler secret put RAVI_MCP_WORKER_HMAC_KEY_PREVIOUS --config wrangler.mcp.toml
+#   bunx wrangler secret put RAVI_MCP_WORKER_HMAC_KEY_PREVIOUS_ID --config wrangler.mcp.toml
+# The Console (Vercel) needs the same four values: it verifies the Worker's
+# calls to /api/internal/mcp/console/** (Console mode, /{bridge_token}/console/mcp)
+# and derives the write-confirmation signing key from them.
+
+[vars]
+RAVI_CONSOLE_BASE_URL = "https://console.ravi.bot"
+RAVI_MCP_BASE_URL = "https://mcp.ravi.so"
+RAVI_MCP_DEFAULT_BRIDGE_RATE_LIMIT_PER_MINUTE = "120"
+RAVI_MCP_DEFAULT_CLIENT_RATE_LIMIT_PER_HOUR = "600"
+
+[observability]
+enabled = true

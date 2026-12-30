@@ -1,15 +1,29 @@
 # Package update and managed runtime reconciliation / RUNBOOK
 
 1. Run `ravi update --next`, `ravi update --stable`, or
-   `ravi update --version <version>` for the intended release.
-2. The command restarts the managed siblings that were online. Allow a brief
-   native channel intake interruption during reconciliation.
+   `ravi update --version <version>` for the intended release. On an install
+   from a GitHub release the update first fetches the signed catalog of the
+   channel from GitHub and activates only what it authorizes. It needs a
+   catalog already installed: on an install that has none, import the first
+   one with `ravi-stage-from-dir.js` (`docs/start/install.mdx`, Update). The
+   catalog can be renewed while the active release stays the same. Without internet,
+   import the new release with `ravi-stage-from-dir.js` first
+   (`docs/start/install.mdx`, Update). A warning that the catalog could not be
+   fetched or was refused means nothing changed in the catalog. Only the `next`
+   channel has a signed release, so `--stable` is refused there.
+2. When the release changes, the command restarts the managed siblings that
+   were online; when the active release stays the same, nothing is restarted.
+   Allow a brief native channel intake interruption during reconciliation.
 3. Inspect `ravi daemon status --json` and `ravi channels status --json`.
    Running versions come from boot receipts; disk versions are separate.
 4. On reconciliation failure, inspect the named process and follow its
    explicit restart command. Do not infer success from package installation.
 5. A stopped runner stays stopped. When native channels are enabled, follow
    the warning with `ravi channels start` if intake should be active.
+
+The waypoint, registry and hand-rollback steps below were written for the
+update of an install from the npm package; which of them also apply to an
+install from a GitHub release has not been checked yet.
 
 A PM2 manager/client version warning on `jlist` stdout does not invalidate the
 following JSON and does not require `pm2 update` as a Ravi prerequisite.
@@ -78,22 +92,29 @@ no restart) or restart it from a login shell (`bash -lc 'ravi daemon restart -m 
   no readiness markers) must go through 3.261113.3 before a newer release. The
   update does not take that step by itself: if the target failed after it, the
   automatic rollback went back to 3.261113.3, not to the release that ran before
-  the update. It refuses with `UPDATE_WAYPOINT_REQUIRED` before anything stops,
-  in Portuguese, with the reason and the steps. On a Linux host these steps by
+  the update. It refuses with `UPDATE_WAYPOINT_REQUIRED` before anything stops;
+  the text depends on the install kind (below). On a Linux host these steps by
   hand have not been rehearsed end to end yet: the release that carries this
   refusal stays on hold for Linux customers until they have.
-- The steps, from a terminal, one at a time:
-  1. Nothing was stopped, but the installed package is already the target: do
-     not restart anything before step 2.
-  2. `ravi update --version 3.261113.3`. Wait for it to end and read its result.
-  3. `ravi daemon status`: both processes must run 3.261113.3. If the daemon is
-     not ready yet, wait for it before restarting anything: it adopts the state
-     when it starts.
-  4. `ravi update --next` (or `--version <target>`).
-  For a source checkout the refusal gives the checkout's commands instead:
-  `git -C '<checkout>' fetch --tags`, `git -C '<checkout>' switch --detach
-  v3.261113.3`, build, `ravi daemon restart -m "waypoint"`, `ravi channels
-  restart`, `ravi daemon status`, then the update.
+- What to do depends on how this Ravi was installed:
+  - A **source checkout**: the refusal comes in Portuguese with the checkout's
+    own commands, one at a time from a terminal: nothing was stopped but the
+    installed package may already be the target, so do not restart anything
+    before the waypoint; `git -C '<checkout>' fetch --tags`, `git -C
+    '<checkout>' switch --detach v3.261113.3`, build, `ravi daemon restart -m
+    "waypoint"`, `ravi channels restart`; `ravi daemon status` must show both
+    processes on 3.261113.3 (wait for the daemon to be ready: it adopts the
+    state when it starts); then `ravi update --next` (a source
+    checkout does not accept `--version`).
+  - A **bun or npm global install**: there is no waypoint step to take. `ravi
+    update` refuses first with `UPDATE_NPM_UNSUPPORTED` (Ravi is no longer
+    updated from npm), before it reads PM2, and `ravi update --version
+    3.261113.3` is refused the same way. The way forward is a signed GitHub
+    release (`docs/start/install`).
+  - A **signed GitHub release install**: the refusal is in English, with
+    `UPDATE_WAYPOINT_REQUIRED` ("This state requires a separately authorized
+    waypoint before migration. Nothing stopped.") and gives no steps. Do not
+    run anything by hand: ask the operator for the separate authorization.
 - With a CLI older than this change, give `RAVI_STATE_DIR` as an absolute path:
   a relative one reaches the update supervisor without the directory it was
   meant from.
@@ -120,28 +141,40 @@ no restart) or restart it from a login shell (`bash -lc 'ravi daemon restart -m 
   `pm2 jlist` from the home directory to see the same thing. A PM2 that never
   answers holds the command about a minute (two reads of 30 s and a pause of
   1 s) before this error.
-- `UPDATE_PREVIOUS_RELEASE_UNAVAILABLE`: the release the update would roll back
-  to is not in the registry the installer reads (or it did not answer), so the
-  update stopped nothing. The message names that registry (without any
-  credential; the credential went only to its own host). On a 401 or 403 it
-  names which credential went along: give the registry's host one the check
-  reads (`_authToken`, `_auth` or `username` with `_password` in `~/.npmrc`,
-  the token or user and password of bun's install registry, or
-  `user:password@` in the address). Then run the update again once the
-  registry has it. (`--running-release` no longer has any effect: the update
-  does not take the waypoint by itself.)
-- `UPDATE_RUNTIME_CHANGED`: PM2 started Ravi again while the update checked
-  the registry, so the update stopped nothing and took no snapshot (a process
-  started now runs the installed package). Run `ravi daemon status`, then the
-  same `ravi update` again.
+- `UPDATE_PREVIOUS_RELEASE_UNAVAILABLE`: this Ravi is a bun/npm global install,
+  and the way back from the update would reinstall the previous release from
+  npm, where Ravi is no longer published. The update stopped nothing and took
+  no snapshot. Reinstall Ravi from a signed GitHub release (see
+  `docs/start/install`) and update from there; running the same command again
+  gives the same refusal. (`--running-release` no longer has any effect: the
+  update does not take the waypoint by itself.)
+- `UPDATE_NPM_UNSUPPORTED`: from `ravi update --rollback`, the same install
+  kind (`ravi update` itself gives it too, with its own text, for a bun or
+  npm global install). The preview, the run and the supervisor's plan under the
+  update lock all refuse before any stop, restore, install or snapshot; they may
+  read PM2 (`pm2 jlist`) first, stop and restore nothing, and the snapshot is
+  untouched. Only the supervisor's own
+  refusal holds the update lock while it checks and leaves
+  `<state>/updates/supervisor-refused.json`; the preview and the run refuse in
+  the CLI and leave neither. Nothing here
+  goes back to a previous release by itself: reinstall from a signed GitHub
+  release (`docs/start/install`). An interrupted update of a signed GitHub
+  release install is recovered from its own retained releases, with no
+  registry (`ravi update --rollback` shows `recover-local`).
+- `UPDATE_RUNTIME_CHANGED`: PM2 started Ravi again between the update's first
+  read of the processes and the point before it would stop them, so the update
+  stopped nothing and took no snapshot (a process started now runs the
+  installed package). Run `ravi daemon status`, then the same `ravi update`
+  again.
 
 ## Going back by hand
 
 - `ravi update --rollback` shows the way back to the release before the last
   update: the release it leaves, the one it restores, the snapshot's time and
   where what was written since then is kept. Add `--execute` to do it, from a
-  terminal. It works only from the release that update installed, and only
-  once per snapshot.
+  terminal. It works only from the release that update installed (a recoverable signed
+  GitHub transaction may go back from either of its two retained releases),
+  and only once per snapshot.
 - With `--execute` the rollback runs in the update supervisor, which goes on
   if the terminal closes: then read `<state>/updates/supervisor-result.json`
   (and `<state>/updates/supervisor.log`) before acting.

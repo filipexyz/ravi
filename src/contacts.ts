@@ -17,6 +17,9 @@ import {
 import { dbFindTagBindings, dbGetTagDefinition } from "./tags/tag-db.js";
 import {
   assertBreakGlassStoreWrite,
+  breakGlassOnlyReasons,
+  CONTACT_AUTHORITY_REASON,
+  contactsHoldingAuthorityReasons,
   grantProfileBreakGlassReasons,
   slugBreakGlassReasons,
   warnOperatorBreakGlass,
@@ -1251,7 +1254,8 @@ function deleteCanonicalContactTagBindings(contactId: string): void {
 
 /** Tags that carry no break-glass power (a merge never carries break-glass over, like chat grants). */
 function withoutBreakGlassTags(tags: readonly string[]): string[] {
-  return tags.filter((tag) => slugBreakGlassReasons(tag, dbGetTagDefinition).length === 0);
+  // The shell is not break-glass here: a merge carries a shell tag over (review of #1565, N6).
+  return tags.filter((tag) => breakGlassOnlyReasons(slugBreakGlassReasons(tag, dbGetTagDefinition)).length === 0);
 }
 
 function moveCanonicalContactTagBindings(sourceContactId: string, targetContactId: string): void {
@@ -1281,14 +1285,26 @@ function moveCanonicalContactTagBindings(sourceContactId: string, targetContactI
 }
 
 /** Refuse new break-glass tags for a contact from an agent turn, before any write. */
-function assertContactPolicyTagsAllowed(database: Database, contactId: string | null, tags: readonly string[]): void {
-  if (tags.length === 0) return;
+function assertContactPolicyTagsAllowed(
+  database: Database,
+  contactId: string | null,
+  nextTags: readonly string[] | null | undefined,
+): void {
+  // undefined: the write leaves tags as they are. null or a list: the tags become that list.
+  if (nextTags === undefined) return;
+  const tags = nextTags ?? [];
   const spelling = (tag: string) => normalizePermissionTag(tag) ?? tag.trim().toLowerCase();
   const current = new Set((contactId ? currentContactPolicyTags(database, contactId) : []).map(spelling));
-  assertBreakGlassStoreWrite(
-    `contact policy tags on ${contactId ? `contact:${contactId}` : "a new contact"}`,
-    tags.filter((tag) => !current.has(spelling(tag))).flatMap((tag) => slugBreakGlassReasons(tag, dbGetTagDefinition)),
-  );
+  assertBreakGlassStoreWrite(`contact policy tags on ${contactId ? `contact:${contactId}` : "a new contact"}`, [
+    ...tags
+      .filter((tag) => !current.has(spelling(tag)))
+      .flatMap((tag) => slugBreakGlassReasons(tag, dbGetTagDefinition)),
+    // Round 7 of the review of #1565: adding or removing a permission tag changes the contact's authority.
+    ...(tags.some((tag) => !current.has(spelling(tag)) && isPermissionPolicyTag(tag)) ||
+    [...current].some((tag) => isPermissionPolicyTag(tag) && !tags.some((next) => spelling(next) === tag))
+      ? [CONTACT_AUTHORITY_REASON]
+      : []),
+  ]);
 }
 
 /** Break-glass a contact holds or would hold once active: its tags (both stores) and chat grants. */
@@ -1304,6 +1320,10 @@ function contactPolicyBreakGlassReasons(
       ...dbListContactChatGrants({ contactId }).flatMap((grant) =>
         grantProfileBreakGlassReasons(grant.profileSlug, dbGetTagDefinition),
       ),
+      // Round 7: activating a contact that holds any permission authority.
+      ...(tags.some(isPermissionPolicyTag) || dbListContactChatGrants({ contactId }).length > 0
+        ? [CONTACT_AUTHORITY_REASON]
+        : []),
     ]),
   ];
 }
@@ -1349,6 +1369,28 @@ function assertContactActivationAllowed(
   warnOperatorBreakGlass(`activating contact:${input.contactId}`, reasons);
 }
 
+/**
+ * The agents allowed to serve a contact decide which agent's ceiling a person's turn runs under, so for a contact that
+ * holds any authority (the shell included) changing them is the owner's write (adversarial N-B, round 8 of #1565).
+ * Judged before any write, only when the list actually changes.
+ */
+function assertContactAllowedAgentsAllowed(
+  database: Database,
+  input: { contactId: string; allowedAgents?: string[] | null },
+): void {
+  if (input.allowedAgents === undefined) return;
+  const previous = database
+    .prepare("SELECT allowed_agents_json FROM contact_policies WHERE contact_id = ?")
+    .get(input.contactId) as { allowed_agents_json: string | null } | undefined;
+  const before = [...((parseJsonArray(previous?.allowed_agents_json ?? null) as string[] | null) ?? [])].sort();
+  const after = [...(input.allowedAgents ?? [])].sort();
+  if (before.length === after.length && before.every((agent, index) => agent === after[index])) return;
+  assertBreakGlassStoreWrite(
+    `allowed agents of contact:${input.contactId}`,
+    contactsHoldingAuthorityReasons([input.contactId]),
+  );
+}
+
 /** Contact ids whose contact policy carries at least one tag (read-only; `ravi tags doctor`). */
 export function listContactIdsWithPolicyTags(): string[] {
   const rows = ensureDb()
@@ -1357,6 +1399,21 @@ export function listContactIdsWithPolicyTags(): string[] {
     )
     .all() as Array<{ id: string }>;
   return rows.map((row) => row.id);
+}
+
+/** A contact's policy tags in both stores (the contact-authority guard reads them; review of #1565). */
+export function contactPolicyTagSlugs(contactId: string): string[] {
+  if (!contactId) return [];
+  return currentContactPolicyTags(ensureDb(), contactId);
+}
+
+/** Every contact with policy tags, and those tags (both stores), for the contact-authority guard. */
+export function listContactPolicyTagSlugs(): Array<{ contactId: string; tags: string[] }> {
+  const database = ensureDb();
+  const policyRows = database
+    .prepare("SELECT contact_id, tags_json FROM contact_policies WHERE tags_json IS NOT NULL AND tags_json != '[]'")
+    .all() as Array<{ contact_id: string; tags_json: string | null }>;
+  return policyRows.map((row) => ({ contactId: row.contact_id, tags: contactTags(row.contact_id, row.tags_json) }));
 }
 
 function currentContactPolicyTags(database: Database, contactId: string): string[] {
@@ -3269,8 +3326,9 @@ function upsertCanonicalContactPolicy(
   // Sink guards (spec permissions/break-glass): tags_json is read as contact
   // policy, and status/opt-out decide whether its tags count. Both are judged
   // here, before any write, whatever code path calls this.
-  assertContactPolicyTagsAllowed(database, input.contactId, input.tags ?? []);
+  assertContactPolicyTagsAllowed(database, input.contactId, input.tags);
   assertContactActivationAllowed(database, input);
+  assertContactAllowedAgentsAllowed(database, input);
   assertContactBlockTransitionAllowed(database, input);
   database
     .prepare(
@@ -9613,6 +9671,9 @@ export function deleteContact(phone: string): boolean {
   if (!contact) return false;
   // Spec permissions/block: removing a blocked contact would drop the block and its identities with it.
   assertIdentityNotOfBlockedContact("contacts remove", contact.id, contact.status);
+  // Review of #1565, round 7: removing a contact that holds permissions (a permission tag or a chat grant) changes its
+  // authority; only the owner does it.
+  assertBreakGlassStoreWrite(`contacts remove contact:${contact.id}`, contactsHoldingAuthorityReasons([contact.id]));
   executeWrite(
     database,
     () => {
@@ -9828,7 +9889,7 @@ export function updateContact(
   const database = ensureDb();
   const contact = resolveContact(phone);
   // Judged before any field is written, so a refused tag change leaves the contact untouched.
-  if (contact && updates.tags !== undefined) assertContactPolicyTagsAllowed(database, contact.id, updates.tags ?? []);
+  if (contact && updates.tags !== undefined) assertContactPolicyTagsAllowed(database, contact.id, updates.tags);
   if (!contact) {
     throw new Error(`Contact not found: ${phone}`);
   }
@@ -10551,6 +10612,11 @@ export function unlinkContactIdentity(
       | { status: string | null }
       | undefined;
     assertIdentityNotOfBlockedContact("contacts unlink", contactId, ownerPolicy?.status ?? null);
+    // Review of #1565, round 7: an identity change of a contact that holds permissions is the owner's.
+    assertBreakGlassStoreWrite(
+      `contacts unlink from contact:${contactId}`,
+      contactsHoldingAuthorityReasons([contactId]),
+    );
   }
 
   database.prepare("DELETE FROM platform_identities WHERE id = ?").run(row.id);

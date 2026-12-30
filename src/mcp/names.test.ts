@@ -46,7 +46,10 @@ describe("MCP server name grammar", () => {
   });
 
   it("reserves ravi and every host server name from the host export", () => {
-    expect(reservedMcpServerNames()).toEqual(["ravi", ...HOST_MCP_SERVER_NAMES]);
+    // `ravi` is also the host server of the native tools: listed once.
+    expect(reservedMcpServerNames()).toEqual([...new Set(["ravi", ...HOST_MCP_SERVER_NAMES])]);
+    expect(reservedMcpServerNames().filter((name) => name === "ravi")).toHaveLength(1);
+    expect(HOST_MCP_SERVER_NAMES).toContain("ravi");
     expect(HOST_MCP_SERVER_NAMES).toContain("spec");
     for (const name of reservedMcpServerNames()) {
       expect(() => assertMcpServerName(name)).toThrow(McpServerNameError);

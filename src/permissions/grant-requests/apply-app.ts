@@ -143,8 +143,10 @@ export function applyAppTrustPlan(
  * plan replaces.
  */
 /** Tests point the apply at a signed test source; production always uses the official one. */
-let storeSourceForTest: Pick<StoreOperationContext, "source" | "fetcher" | "now"> | undefined;
-export function setAppStoreSourceForTest(source?: Pick<StoreOperationContext, "source" | "fetcher" | "now">): void {
+let storeSourceForTest: Pick<StoreOperationContext, "source" | "fetcher" | "now" | "raviVersion"> | undefined;
+export function setAppStoreSourceForTest(
+  source?: Pick<StoreOperationContext, "source" | "fetcher" | "now" | "raviVersion">,
+): void {
   storeSourceForTest = source;
 }
 

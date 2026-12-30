@@ -14,7 +14,7 @@ import {
   getAgentRuntimePermissionsConfigFromDefaults,
   type AgentRuntimePermissionsConfig,
 } from "../permissions/agent-default-capabilities-provider.js";
-import { dbGetAgent } from "../router/router-db.js";
+import { type ContextRecord, dbGetAgent } from "../router/router-db.js";
 import { logger } from "../utils/logger.js";
 import { errorDiagnostic, redactDiagnosticText } from "../utils/error-diagnostic.js";
 import { ensureCodexBashHookConfig } from "./codex-hooks.js";
@@ -100,8 +100,14 @@ import {
   hasCallableRestrictedApp,
   restrictedLiteralArgv,
 } from "../apps/restricted-turn.js";
+import { confinedShellDenial, contextCan } from "../permissions/provider-config-paths.js";
 import { resolveRuntimeContext } from "./context-registry.js";
-import { RAVI_TURN_HELD_BELOW_AGENT_ENV, RAVI_TURN_OWNER_AUTHORITY_ENV } from "../permissions/source/hold.js";
+import { filterNativeDynamicTools, nativeToolErrorText } from "./native-tools.js";
+import {
+  RAVI_TURN_HELD_BELOW_AGENT_ENV,
+  RAVI_TURN_NO_SHELL_ENV,
+  RAVI_TURN_OWNER_AUTHORITY_ENV,
+} from "../permissions/source/hold.js";
 import type { ChildProcess, ChildProcessWithoutNullStreams } from "node:child_process";
 import {
   providerUnavailableTerminalInput,
@@ -314,13 +320,29 @@ export function isConfinedCodexTurn(env: Record<string, string | undefined> | un
 }
 
 export function confinedCodexToolConfig(env: Record<string, string | undefined> | undefined): Record<string, unknown> {
-  if (!isConfinedCodexTurn(env)) return {};
+  // The shell follows the turn's shell permission, not the held mark: a contact narrowed to chat grants that run every
+  // executable but without `use:tool:Bash` is not held, and still does not see the shell (spec runtime/native-tools).
+  const noShell = codexNoShellToolConfig(env);
+  if (!isConfinedCodexTurn(env)) return noShell;
   // Every native feature that outlives the turn or acts outside the host's checks is off: goals, memories, subagents,
   // plugins, apps, automations, browser and computer use... (`CONFINED_CODEX_FEATURES_OFF`).
   return {
     "tools.view_image": false,
     ...Object.fromEntries(CONFINED_CODEX_FEATURES_OFF.map((feature) => [`features.${feature}`, false])),
+    ...noShell,
   };
+}
+
+/** Codex's shell tools, not shown to a turn the daemon marked without shell (`RAVI_TURN_NO_SHELL_ENV`). */
+export const CODEX_SHELL_FEATURES: readonly string[] = ["shell_tool", "unified_exec"];
+
+/**
+ * A turn without shell does not see Codex's shell at all, held or not: it reaches Ravi through the native tools the turn
+ * may use (spec runtime/native-tools). A change of the mark respawns the app-server (`RAVI_*` is in the env signature).
+ */
+export function codexNoShellToolConfig(env: Record<string, string | undefined> | undefined): Record<string, unknown> {
+  if (env?.[RAVI_TURN_NO_SHELL_ENV] !== "1") return {};
+  return Object.fromEntries(CODEX_SHELL_FEATURES.map((feature) => [`features.${feature}`, false]));
 }
 
 /**
@@ -485,7 +507,9 @@ export function createCodexRuntimeProvider(options: CreateCodexRuntimeProviderOp
           operations: CODEX_RUNTIME_CONTROL_OPERATIONS,
         },
         dynamicTools: {
-          mode: "none",
+          // Only the short native set (spec runtime/native-tools): the whole CLI would fill the context.
+          mode: "host",
+          set: "native",
         },
         execution: {
           mode: "subprocess-rpc",
@@ -516,6 +540,8 @@ export function createCodexRuntimeProvider(options: CreateCodexRuntimeProviderOp
           protocols: ["openai-responses"],
           principalIsolation: "none",
         },
+        // A held turn always opens a fresh, confined thread (see bootstrap), so its history must come from the host.
+        resumesHeldTurns: false,
         supportsSessionResume: true,
         supportsSessionFork: true,
         supportsPartialText: true,
@@ -946,6 +972,9 @@ async function* normalizeCodexEvents(
         continue;
       }
 
+      // The host refreshed the turn's context before yielding it: read the list for this turn.
+      const turnDynamicTools = readCodexTurnDynamicTools(input);
+
       const turn = transport.startTurn({
         cwd: input.cwd,
         security: resolveCodexTurnSecurity(input.env, input.agentId),
@@ -967,8 +996,9 @@ async function* normalizeCodexEvents(
         allowedSkills: input.allowedSkills,
         ...(input.hiddenSkills?.length ? { hiddenSkills: input.hiddenSkills } : {}),
         approveRuntimeRequest: input.approveRuntimeRequest,
-        dynamicTools: undefined,
-        handleRuntimeToolCall: undefined,
+        // The turn's own list: a session can change speakers between turns.
+        dynamicTools: turnDynamicTools,
+        handleRuntimeToolCall: turnDynamicTools.length > 0 ? input.handleRuntimeToolCall : undefined,
       });
 
       state.activeTurn = turn;
@@ -1559,6 +1589,8 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
   let activeSpawnEnvSignature: string | null = null;
   let activeHookConfigSignature: string | null = null;
   let activeMcpIsolationSignature: string | null = null;
+  // The Ravi native tools the open thread was started with (spec runtime/native-tools).
+  let activeDynamicToolsSignature: string | null = null;
   let intentionalChildRestart = false;
   let closePromise: Promise<void> | null = null;
   let resumedThreadResponse: Record<string, unknown> | null = null;
@@ -1683,6 +1715,7 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
     activeSpawnEnvSignature = null;
     activeHookConfigSignature = null;
     activeMcpIsolationSignature = null;
+    activeDynamicToolsSignature = null;
   };
 
   const spawnChild = async (input: CodexCliTurnRequest, mcpIsolation: CodexMcpIsolationPlan): Promise<void> => {
@@ -1890,19 +1923,23 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
         const sameCwd = params.cwd === undefined || params.cwd === activeTurn.cwd;
         const shell = restrictedCodexApprovalShell(params.command);
         const options = { cwd: activeTurn.cwd, env: activeTurn.heldEnv, ...(shell ? { shell } : {}) };
+        // Only a held turn that has the shell may take an exception out of the sandbox (spec apps/manifest).
+        const shellDenial = heldCodexEscalationShellDenial(context);
         const appResult =
-          sameTurn && sameCwd && request.kind === "command_execution" && command
+          !shellDenial && sameTurn && sameCwd && request.kind === "command_execution" && command
             ? authorizeRestrictedAppCommand(command, context, options)
             : null;
         // A literal Ravi CLI call is the other exception: the daemon still authorizes it as the held person.
-        approvalResult = !appResult
-          ? {
-              approved: false,
-              reason: "Only a trusted app command or a literal Ravi CLI call may leave a restricted turn's sandbox.",
-            }
-          : appResult.approved
-            ? appResult
-            : authorizeRestrictedRaviCommand(command!, context, options);
+        approvalResult = shellDenial
+          ? { approved: false, reason: shellDenial }
+          : !appResult
+            ? {
+                approved: false,
+                reason: "Only a trusted app command or a literal Ravi CLI call may leave a restricted turn's sandbox.",
+              }
+            : appResult.approved
+              ? appResult
+              : authorizeRestrictedRaviCommand(command!, context, options);
       } else if (!activeTurn?.approveRuntimeRequest) {
         approvalResult = {
           approved: false,
@@ -1945,11 +1982,20 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
   }
 
   async function handleDynamicToolCall(id: string | number, params: Record<string, unknown>): Promise<void> {
-    const request = buildRuntimeDynamicToolCallRequest(params, activeTurn, currentThreadId);
-    activeTurn?.queue.push(buildDynamicToolTraceEvent("item.started", request));
+    // The call belongs to the turn and the transport it arrived on. A native call can outlive its turn (an interrupt
+    // while the handler awaits): its completion then goes nowhere, never into the next turn's queue nor through a
+    // transport that was replaced or closed meanwhile.
+    const ownerTurn = activeTurn;
+    const ownerTransport = transport;
+    const ownerStillCurrent = (): boolean =>
+      transport === ownerTransport &&
+      !closed &&
+      (ownerTurn === null || (!ownerTurn.settled && activeTurn === ownerTurn));
+    const request = buildRuntimeDynamicToolCallRequest(params, ownerTurn, currentThreadId);
+    ownerTurn?.queue.push(buildDynamicToolTraceEvent("item.started", request));
 
     let result: RuntimeDynamicToolCallResult;
-    if (!activeTurn?.handleRuntimeToolCall) {
+    if (!ownerTurn?.handleRuntimeToolCall) {
       result = {
         success: false,
         contentItems: [
@@ -1958,31 +2004,38 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
       };
     } else {
       try {
-        result = await activeTurn.handleRuntimeToolCall(request);
+        result = await ownerTurn.handleRuntimeToolCall(request);
       } catch (error) {
-        result = {
-          success: false,
-          contentItems: [{ type: "inputText", text: error instanceof Error ? error.message : String(error) }],
-        };
+        result = codexDynamicToolErrorResult(request.toolName, error);
       }
     }
 
     const response = buildCodexDynamicToolCallResponse(result);
     const toolSucceeded = result.success === true;
     const toolItemId = request.callId ?? `${request.toolName}-unknown`;
+    if (!ownerStillCurrent()) {
+      log.warn("Codex native tool call finished after its turn ended; its result is not delivered", {
+        toolName: request.toolName,
+        callId: request.callId,
+        success: toolSucceeded,
+      });
+      return;
+    }
     // Emit a synthetic item.completed event BEFORE writing the response. Codex's
     // app-server has a race where TurnComplete fires `abort_pending_server_requests`
     // which silently drops our reply ("could not find callback for String(...)" WARN).
     // Pushing the trace event up front keeps the agent's tool lifecycle moving even
     // when codex's native item/completed never arrives.
-    activeTurn?.queue.push(
+    ownerTurn?.queue.push(
       buildDynamicToolTraceEvent("item.completed", request, {
         success: toolSucceeded,
         contentItems: response.contentItems,
       }),
     );
     await writeJsonRpc({ jsonrpc: "2.0", id, result: response });
-    activeTurn?.queue.push({ type: "tool.result_delivered", toolCallId: toolItemId });
+    // Releases the owner's delivery barrier; a turn that settled during the write has no queue to release.
+    if (ownerTurn && !ownerTurn.settled)
+      ownerTurn.queue.push({ type: "tool.result_delivered", toolCallId: toolItemId });
   }
 
   const requestTurnInterrupt = async (turn: AppServerTurnState) => {
@@ -2704,7 +2757,7 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
             config,
             baseInstructions: null,
             developerInstructions: input.systemPromptAppend || null,
-            dynamicTools: null,
+            dynamicTools: codexThreadDynamicTools(input.dynamicTools),
             personality: null,
             persistExtendedHistory: false,
           })
@@ -2718,7 +2771,7 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
             serviceName: null,
             baseInstructions: null,
             developerInstructions: input.systemPromptAppend || null,
-            dynamicTools: null,
+            dynamicTools: codexThreadDynamicTools(input.dynamicTools),
             personality: null,
             ephemeral: false,
             experimentalRawEvents: false,
@@ -2726,6 +2779,7 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
           });
 
     currentGoalStatus = undefined;
+    activeDynamicToolsSignature = codexThreadOpenedToolsSignature(input.dynamicTools, Boolean(forkThreadId));
     resumedThreadResponse = resumeThreadId && !forkThreadId ? threadResponse : null;
 
     const nextThreadId = firstString(asRecord(threadResponse.thread)?.id);
@@ -2777,23 +2831,32 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
       hookResult !== null && activeHookConfigSignature !== null && hookResult.signature !== activeHookConfigSignature;
     const mcpIsolationChanged =
       activeMcpIsolationSignature !== null && activeMcpIsolationSignature !== mcpIsolation.signature;
+    // Codex keeps the tools a thread was opened with: a turn whose Ravi native tools differ
+    // (someone else is asking) reopens the thread with its own list.
+    const dynamicToolsChanged =
+      !controlOnly &&
+      activeDynamicToolsSignature !== null &&
+      activeDynamicToolsSignature !== codexDynamicToolsSignature(input.dynamicTools);
     if (
       !closed &&
       child &&
       !bootstrapPromise &&
-      (activeSpawnEnvSignature !== nextEnvSignature || hookChanged || mcpIsolationChanged)
+      (activeSpawnEnvSignature !== nextEnvSignature || hookChanged || mcpIsolationChanged || dynamicToolsChanged)
     ) {
       log.info(
         hookChanged
           ? "codex hooks changed; respawning app-server"
           : mcpIsolationChanged
             ? "codex MCP configuration changed; respawning app-server"
-            : "codex env changed; respawning app-server",
+            : dynamicToolsChanged
+              ? "codex native tools changed; respawning app-server"
+              : "codex env changed; respawning app-server",
         {
           pid: child.pid,
           envKeys: listCodexAppServerEnvSignatureKeys(input.env),
           hookChanged,
           mcpIsolationChanged,
+          dynamicToolsChanged,
         },
       );
       intentionalChildRestart = true;
@@ -4195,6 +4258,80 @@ function isCodexApprovalRequestMethod(method: string): boolean {
     method === "item/permissions/requestApproval" ||
     method === "item/tool/requestUserInput"
   );
+}
+
+/**
+ * The Ravi native tools of the turn being started (spec runtime/native-tools).
+ * A list that cannot be read advertises no tool: the turn goes on without them.
+ */
+export function readCodexTurnDynamicTools(
+  input: Pick<RuntimeStartRequest, "dynamicTools" | "listDynamicTools">,
+): RuntimeDynamicToolSpec[] {
+  // Only the native set ever reaches Codex, whatever the caller lists (spec runtime/native-tools).
+  if (!input.listDynamicTools) return filterNativeDynamicTools(input.dynamicTools ?? []);
+  try {
+    return filterNativeDynamicTools(input.listDynamicTools());
+  } catch (error) {
+    log.warn("codex native tool list failed; the turn advertises none", {
+      errorType: error instanceof Error ? error.name : typeof error,
+    });
+    return [];
+  }
+}
+
+/**
+ * The result the model gets for a dynamic tool call that threw: the same
+ * sentence Claude's `ravi` server answers, never the error's own text.
+ */
+export function codexDynamicToolErrorResult(toolName: string, error: unknown): RuntimeDynamicToolCallResult {
+  log.warn("codex dynamic tool call failed", {
+    toolName,
+    errorType: error instanceof Error ? error.name : typeof error,
+  });
+  return { success: false, contentItems: [{ type: "inputText", text: nativeToolErrorText(toolName, error) }] };
+}
+
+/**
+ * Whether a held turn's command may leave the sandbox at all: only a turn that
+ * has the shell (spec `apps/manifest`). A turn without shell, or one whose
+ * context cannot be read, is refused before any exception is considered.
+ */
+export function heldCodexEscalationShellDenial(context: ContextRecord | null | undefined): string | undefined {
+  if (!context) return "This held turn's context cannot be read, so nothing may leave its sandbox.";
+  return confinedShellDenial({ can: contextCan(context) });
+}
+
+/** The tools a Codex thread is opened with, or null when the turn has none. */
+export function codexThreadDynamicTools(
+  tools: readonly RuntimeDynamicToolSpec[] | undefined,
+): RuntimeDynamicToolSpec[] | null {
+  if (!tools || tools.length === 0) return null;
+  return tools.map((tool) => ({
+    name: tool.name,
+    description: tool.description,
+    inputSchema: tool.inputSchema,
+    ...(tool.deferLoading ? { deferLoading: true } : {}),
+  }));
+}
+
+/** The names of a tool list, sorted: the thread is reopened when they change. */
+export function codexDynamicToolsSignature(tools: readonly RuntimeDynamicToolSpec[] | undefined): string {
+  return JSON.stringify((tools ?? []).map((tool) => tool.name).sort());
+}
+
+/**
+ * Stands for the tools of a forked thread. `thread/fork` declares no tool list, so the
+ * forked thread's tools are not known; no list's signature equals this one, and the
+ * next turn reopens the thread with its own declared list.
+ */
+export const CODEX_FORKED_THREAD_TOOLS_SIGNATURE = "fork:tools-not-declared";
+
+/** The signature recorded when a thread opens: its declared list, or the fork's unknown one. */
+export function codexThreadOpenedToolsSignature(
+  tools: readonly RuntimeDynamicToolSpec[] | undefined,
+  forked: boolean,
+): string {
+  return forked ? CODEX_FORKED_THREAD_TOOLS_SIGNATURE : codexDynamicToolsSignature(tools);
 }
 
 function buildRuntimeDynamicToolCallRequest(

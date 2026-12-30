@@ -876,8 +876,13 @@ const { DecisionError: FixtureDecisionError } = await import("../../decisions/mo
 /** A ref the fixture treats as naming a decision the parent asked on the thread (#1529). */
 const PARENT_DECISION_REF = `dec_${"a".repeat(32)}`;
 const decisionRefChecks: Array<{ sessionKey: string; ref: string | null | undefined }> = [];
+/** When set, the owner rule checked before publishing refuses with this (#1604 review B2); default: an owner exists. */
+let decisionOwnerRefusalFixture: InstanceType<typeof FixtureDecisionError> | undefined;
 mock.module("../../decisions/service.js", () => ({
   ...actualDecisionsServiceModule,
+  assertDecisionWaitOwner: () => {
+    if (decisionOwnerRefusalFixture) throw decisionOwnerRefusalFixture;
+  },
   resolveDecisionWaitRef: (sessionKey: string, ref: string | null | undefined) => {
     decisionRefChecks.push({ sessionKey, ref });
     if (ref === PARENT_DECISION_REF)
@@ -4481,6 +4486,100 @@ describe("SessionCommands attach hints", () => {
     expect(String(bothErrors.handoffError)).toContain(fallbackConcurrentId);
     expect(bothErrors.handoff).toBeUndefined();
     expect(listOpenHandoffs(parentKey).map((h) => h.id)).toEqual([fallbackConcurrentId]);
+    for (const open of listOpenHandoffs()) await acknowledgeHandoffById(open.id, "test reset");
+
+    // 2d. The owner rule refuses before publishing (#1604 review B2): nothing is published, the open decision wait D and
+    // its decision stay as they were.
+    const previousD = openHandoff({
+      childSessionKey: childKey,
+      parentSessionKey: parentKey,
+      kind: "decision",
+      note: "Pergunta D?",
+      decisionId: `dec_${"d".repeat(32)}`,
+      now: Date.now(),
+    }).handoff;
+    const publishedBefore = reportedSlackThreads.length;
+    decisionOwnerRefusalFixture = new FixtureDecisionError(
+      "DECISION_OWNER_AMBIGUOUS",
+      "This installation has more than one owner and the person asking is none of them.",
+      { exitCode: 2 },
+    );
+    try {
+      await expect(
+        new SessionCommands().report(
+          "R com dono ambíguo",
+          undefined,
+          true,
+          "decision",
+          undefined,
+          undefined,
+          "Pergunta E?",
+        ),
+      ).rejects.toMatchObject({ code: "DECISION_OWNER_AMBIGUOUS", exitCode: 2 });
+    } finally {
+      decisionOwnerRefusalFixture = undefined;
+    }
+    expect(reportedSlackThreads.length).toBe(publishedBefore);
+    expect(listOpenHandoffs(parentKey).map((h) => [h.id, h.decisionId])).toEqual([
+      [previousD.id, previousD.decisionId],
+    ]);
+
+    // 2e. The owner rule refuses only at the write (it passed before publishing): the report is out, no wait replaces D.
+    recordDecisionWaitFixture = async () => {
+      throw new FixtureDecisionError("DECISION_OWNER_UNREADABLE", "The installation's owners could not be read.", {
+        exitCode: 1,
+      });
+    };
+    let ownerRefusedAtWrite: Record<string, any>;
+    try {
+      ownerRefusedAtWrite = (await new SessionCommands().report(
+        "R com donos ilegíveis na escrita",
+        undefined,
+        true,
+        "decision",
+        undefined,
+        undefined,
+        "Pergunta F?",
+      )) as Record<string, any>;
+    } finally {
+      recordDecisionWaitFixture = undefined;
+    }
+    expect(reportedSlackThreads.length).toBe(publishedBefore + 1);
+    expect(ownerRefusedAtWrite.handoff).toBeUndefined();
+    expect(String(ownerRefusedAtWrite.decisionError)).toContain("could not be read");
+    expect(String(ownerRefusedAtWrite.handoffError)).toContain("no owner");
+    expect(listOpenHandoffs(parentKey).map((h) => [h.id, h.decisionId])).toEqual([
+      [previousD.id, previousD.decisionId],
+    ]);
+    // 2e, text output (#1604 review N2): the prefix is printed once and no "ordinary wait" is claimed, since none opened.
+    recordDecisionWaitFixture = async () => {
+      throw new FixtureDecisionError("DECISION_OWNER_UNREADABLE", "The installation's owners could not be read.", {
+        exitCode: 1,
+      });
+    };
+    let ownerRefusedText: string;
+    try {
+      ownerRefusedText = await captureLogsAsync(() =>
+        new SessionCommands().report(
+          "R com donos ilegíveis, saída em texto",
+          undefined,
+          false,
+          "decision",
+          undefined,
+          undefined,
+          "Pergunta G?",
+        ),
+      );
+    } finally {
+      recordDecisionWaitFixture = undefined;
+    }
+    expect(ownerRefusedText.split("The wait was not recorded").length - 1).toBe(1);
+    expect(ownerRefusedText).toContain("The wait was not recorded: the decision has no owner to go to.");
+    expect(ownerRefusedText).toContain("The decision was not recorded: The installation's owners could not be read.");
+    expect(ownerRefusedText).not.toContain("ordinary wait");
+    expect(listOpenHandoffs(parentKey).map((h) => [h.id, h.decisionId])).toEqual([
+      [previousD.id, previousD.decisionId],
+    ]);
     for (const open of listOpenHandoffs()) await acknowledgeHandoffById(open.id, "test reset");
 
     // 3. handoffs --json shows the decision a wait recorded; handoff-ack --redundant-with goes through its guards.

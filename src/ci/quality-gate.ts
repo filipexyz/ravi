@@ -268,7 +268,11 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/distribution/legacy-proof.test.ts",
     "src/distribution/legacy-path.test.ts",
     "src/distribution/first-hop-eligibility.test.ts",
+    "src/distribution/legacy-cleanup.test.ts",
+    "src/distribution/legacy-sandbox.test.ts",
     "src/distribution/legacy-references.test.ts",
+    // `ravi update` fetches the signed catalog: every refusal leaves the installed catalog unchanged.
+    "src/distribution/catalog-fetch.test.ts",
     "src/cli/commands/github-distribution.test.ts",
     "scripts/bootstrap-env.test.ts",
   ],
@@ -466,6 +470,7 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // A trigger fire through the real turn start: its session, where it answers, and what Bases decides.
     "src/runtime/runtime-request-builder.trigger-owner.test.ts",
     "src/runtime/runtime-request-builder.handoff-freshness.test.ts",
+    "src/runtime/runtime-request-builder.held-turn-history.test.ts",
     "src/runtime/runtime-session-continuity.test.ts",
     "src/runtime/runtime-selection.test.ts",
     // Agent default vs last-used runtime_provider rematerialize.
@@ -493,6 +498,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // Chat presentation of runtime tools, MCP tools as server and tool.
     "src/runtime/tool-presentation.test.ts",
     "src/runtime/codex-provider.test.ts",
+    // Ravi native tools in Claude and Codex: the short set, filtered by the turn's authority.
+    "src/runtime/native-tools.test.ts",
     // Codex hooks.json: the Bash permission hook command (minimal entry, Bun guard) and its inspection.
     "src/runtime/codex-hooks.test.ts",
     "src/runtime/grok-provider.test.ts",
@@ -537,6 +544,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/runtime/host-services.approval.test.ts",
     // A confined person's file tools through the runtime host services (Codex, Pi, Grok).
     "src/runtime/host-services.confined-files.test.ts",
+    // Native tool time limit per tool (apps_run 120 s, others 60 s) and the timeout message.
+    "src/runtime/host-services.dynamic-timeout.test.ts",
     // Codex features a confined person does not get, reviewed against the installed Codex.
     "src/runtime/codex-confined-features.test.ts",
     // Empty-join mash split: initials such as "R.M." stay inside one reply.

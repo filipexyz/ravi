@@ -83,7 +83,9 @@ left to a separate change.
 - An agent turn or a Console invocation MUST NOT confer break-glass power by
   tagging (`contacts tag`, `contacts set tags`, `tags attach`), in any spelling of
   the slug, even when it holds `admin:system:*` itself. Removing such a tag is
-  not refused by this rule.
+  the owner's write too: an agent turn that is not the owner is refused, the
+  owner's own turn and the operator terminal remove it
+  (`permissions/agent-identity`, writes to a contact's authority).
 - The local operator terminal keeps one bootstrap path: tagging a contact
   `permission-owner|admin|superadmin`, so a fresh install can have an owner.
 - An agent turn or a Console invocation MUST NOT make an identity resolve to a
@@ -184,8 +186,10 @@ was: three agents and a person tried for about four hours.
   that access, never a retry step: the text says to ask first and run the revoke
   only if they want the power removed, and warns when the grant is the last
   contact grant governing its chat (revoking it widens access there; the origin
-  carries `widensChatAccess`). Keeping the power is for the operator at the host
-  terminal. The free text never carries the owner's name or id; the structured
+  carries `widensChatAccess`). The revoke itself is the owner's write (from the
+  owner's own turn or the operator terminal; another agent turn is refused,
+  `permissions/agent-identity`), and the text says so. Keeping the power is for
+  the operator at the host terminal. The free text never carries the owner's name or id; the structured
   `details.refusal` carries `ownerContacts` (ids only), `revokeNeedsDecision` and
   the same `origins` list. What is refused does not change: the reasons are the
   union of the origins, read as before.

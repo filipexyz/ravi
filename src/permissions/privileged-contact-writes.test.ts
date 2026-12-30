@@ -128,11 +128,15 @@ describe("break-glass power is never conferred by an agent tag write", () => {
     expect(getContact(target.id)?.tags ?? []).not.toContain("permission-legacy-root");
   });
 
-  it("keeps the operator terminal owner bootstrap and lets an admin agent remove an admin tag", () => {
+  it("keeps the operator terminal owner bootstrap; removing a permission tag is the owner's too (review of #1565, round 7)", () => {
     const target = seedContact("5511900001742", "Owner");
     new ContactsCommands().tag(target.id, "permission-owner", true);
     expect(materializeContactPolicyCapabilities(target.id).map((c) => c.permission)).toEqual(["admin"]);
-    runWithContext(ADMIN, () => new ContactsCommands().untag(target.id, "permission-owner", true));
+    expectBreakGlassDenied(() =>
+      runWithContext(ADMIN, () => new ContactsCommands().untag(target.id, "permission-owner", true)),
+    );
+    expect(materializeContactPolicyCapabilities(target.id).map((c) => c.permission)).toEqual(["admin"]);
+    new ContactsCommands().untag(target.id, "permission-owner", true);
     expect(materializeContactPolicyCapabilities(target.id)).toEqual([]);
   });
 
@@ -259,7 +263,7 @@ describe("permission tags need admin authority", () => {
     expect(materializeContactPolicyCapabilities(owner.id).map((c) => c.permission)).toEqual(["admin"]);
   });
 
-  it("lets an admin principal tag a contact with a narrow permission tag", () => {
+  it("refuses an admin agent tagging a contact with a narrow permission tag; the terminal writes it (review of #1565, round 7)", () => {
     const target = seedContact("5511900001719", "Target");
     dbCreateTagDefinition({
       slug: "permission-reader",
@@ -268,7 +272,15 @@ describe("permission tags need admin authority", () => {
       source: "permissions",
       metadata: { permissions: { capabilities: ["read:skills:show"] } },
     });
-    runWithContext(ADMIN, () => new ContactsCommands().tag(target.id, "permission-reader", true));
+    let code: unknown;
+    try {
+      runWithContext(ADMIN, () => new ContactsCommands().tag(target.id, "permission-reader", true));
+    } catch (error) {
+      code = (error as { code?: unknown }).code;
+    }
+    expect(code).toBe("FULL_ACCESS_APPROVAL_REQUIRED");
+    expect(getContact(target.id)?.tags ?? []).not.toContain("permission-reader");
+    new ContactsCommands().tag(target.id, "permission-reader", true);
     expect(getContact(target.id)?.tags).toContain("permission-reader");
   });
 

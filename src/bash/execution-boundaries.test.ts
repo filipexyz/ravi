@@ -108,9 +108,9 @@ describe("Bash execution authority boundaries", () => {
     const decision = await host(context).authorizeCommandExecution({ command: "printf ok | xargs sh -c id" });
 
     expect(decision.approved).toBe(false);
-    // A held relay and a person narrowed to chat grants have no shell at all; the others are refused by the command.
-    const confined = metadata.relayNarrowing === true || metadata.actorAuthorizationMode === "user-overlay";
-    expect(decision.reason).toContain(confined ? "não roda comandos de shell" : "launch the interpreter sh");
+    // Every narrowed turn here holds the shell permission (`restricted`), so each is refused by the command itself,
+    // a held relay and a person narrowed to chat grants included.
+    expect(decision.reason).toContain("launch the interpreter sh");
   });
 
   it("retains native denial provenance without creating an executable grant request", async () => {
@@ -158,19 +158,21 @@ describe("Bash execution authority boundaries", () => {
     { actorResolution: "resolved", actorBreakGlassWithheld: ["use:tool:Bash"] },
   ])("refuses a confined person's shell at once and asks nobody: %j", async (metadata) => {
     dbUpdateAgent(agentId, { defaults: { runtimePermissions: { profile: "full-access" } } });
-    // A held turn carries the withheld denies in its capabilities, as turn-power issues it.
+    // A confined person without the shell permission: a held turn carries the withheld denies in its capabilities (the
+    // named shell entry dropped, as turn-power issues it); chat grants without the shell grant it nowhere.
     const held = "actorBreakGlassWithheld" in metadata;
+    const withoutShell = restricted.filter((capability) => capability.objectId !== "Bash");
     const context = createRuntimeContext({
       kind: "turn-runtime",
       agentId,
       capabilities: held
         ? [
-            ...restricted,
+            ...withoutShell,
             { permission: "deny_admin", objectType: "system", objectId: "*" },
             { permission: "deny_execute", objectType: "executable", objectId: "*" },
             { permission: "deny_use", objectType: "tool", objectId: "Bash" },
           ]
-        : restricted,
+        : withoutShell,
       metadata: { authorityMode: "agent-identity", ...metadata },
     });
     const authorize = spyOn(approvalService, "authorizeRuntimeContext");

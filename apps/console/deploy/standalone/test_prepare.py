@@ -10,6 +10,8 @@ from pathlib import Path
 
 import prepare
 
+HERE = Path(__file__).resolve().parent
+
 REPO = Path(__file__).resolve().parents[2]
 
 
@@ -125,6 +127,14 @@ class InstallationTest(unittest.TestCase):
         self.assertEqual(bootstrap["organization"]["id"], console["RAVI_SINGLE_TENANT_ORGANIZATION_ID"])
         self.assertEqual(bootstrap["organization"]["name"], "Acme")
         self.assertEqual([user["role"] for user in bootstrap["users"]], ["owner"])
+
+    def test_no_workos_variable_in_the_env_files(self):
+        # The standalone path is OIDC with the local IdP: none of the env files generated for the basic installation (no
+        # Pages domain) names WorkOS. The end-to-end run also checks the live Console container.
+        names = sorted(path.stem for path in (self.root / "secrets").glob("*.env"))
+        self.assertIn("console", names)
+        for name in names:
+            self.assertEqual([key for key in self.env(name) if "WORKOS" in key.upper()], [], name)
 
     def test_realm_and_bootstrap_name_the_same_owner(self):
         realm = json.loads(self.read("secrets/realm.json"))
@@ -594,6 +604,173 @@ class RealPagesCertificateTest(RealCertificateTest):
         der = subprocess.run(["openssl", "pkey", "-pubin", "-outform", "der"], input=key.encode(), capture_output=True, check=True).stdout
         import hashlib
         self.assertEqual(pin, base64.b64encode(hashlib.sha256(der).digest()).decode())
+
+
+class HostLockCopyTest(unittest.TestCase):
+    """renew-tls.sh also runs as a single copied file, so it carries host-lock.sh's functions: the two stay the same."""
+
+    def test_renew_tls_carries_the_same_host_lock(self):
+        lib = (HERE / "host-lock.sh").read_text()
+        renew = (HERE / "renew-tls.sh").read_text()
+        body = lib[lib.index("# open_host_lock:"):].rstrip("\n") + "\n"
+        copy = renew[renew.index("# open_host_lock:"):renew.index("# --- end host-lock ---")]
+        self.assertEqual(copy, body)
+        for name in ("RAVI_RUN_DIR=", "RAVI_LOCK=", "RAVI_STATE_BASE=", "RAVI_UPGRADES="):
+            line = next(l for l in lib.splitlines() if l.startswith(name))
+            self.assertIn(line + "\n", renew)
+
+
+class ReadmeBlocksTest(unittest.TestCase):
+    """The README's blocks for an attempt take the host lock before they read the attempt's state."""
+
+    def test_every_block_that_reads_the_state_locks_first(self):
+        text = (HERE / "README.md").read_text()
+        blocks = re.findall(r"^### ([^\n]+)\n.*?^```\n(.*?)^```$", text, flags=re.S | re.M)
+        checked = 0
+        for heading, body in blocks:
+            if '"$A/state"' not in body:
+                continue
+            checked += 1
+            self.assertIn("flock -n 9", body, heading)
+            self.assertLess(body.index("flock -n 9"), body.index('"$A/state"'), heading)
+        self.assertGreaterEqual(checked, 4)
+
+
+class ModesWithoutUmaskTest(unittest.TestCase):
+    """Under a directory with a default ACL the umask is ignored: every mode must come from prepare itself."""
+
+    PUBLIC = {"installation.json": 0o644, "secrets/tls/ca.crt": 0o444, "secrets/tls/server.crt": 0o444}
+
+    def test_nothing_is_open_to_others_when_the_umask_does_not_apply(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        source = tmp / "source"
+        shutil.copytree(REPO / "modules", source / "modules")
+        old = os.umask(0)
+        self.addCleanup(os.umask, old)
+        real_umask = prepare.os.umask
+        prepare.os.umask = lambda mask: 0
+        self.addCleanup(setattr, prepare.os, "umask", real_umask)
+
+        def openssl_writing_0666(args):
+            fake_openssl(args)
+            if "-CAcreateserial" in args:
+                (Path(args[args.index("-out") + 1]).parent / "ca.srl").write_text("01\n")
+
+        root = tmp / "install"
+        prepare.prepare(root, "203.0.113.10", source, "ravi-console:a", "boss@example.com", "Acme", tls_run=openssl_writing_0666,
+                        pages_domain="pages.example.test", pages_image="ravi-pages:a")
+        for path in [root, *root.rglob("*")]:
+            rel = path.relative_to(root).as_posix() if path != root else "."
+            mode = path.stat().st_mode & 0o7777
+            if path.is_dir():
+                self.assertEqual(mode, 0o700, rel)
+            elif rel in self.PUBLIC:
+                self.assertEqual(mode, self.PUBLIC[rel], rel)
+            elif rel.startswith("config/"):
+                self.assertEqual(mode & 0o022, 0, rel)
+            else:
+                self.assertEqual(mode & 0o077, 0, rel)
+
+
+class UpgradePlanTest(unittest.TestCase):
+    """An upgrade asks the new bundle what it would change; any change but the images of the Console and Pages is refused."""
+
+    def install(self, **pages):
+        root = self.tmp / "install"
+        prepare.prepare(root, "203.0.113.10", self.source, "ravi-console:a", "boss@example.com", "Acme", tls_run=fake_openssl, **pages)
+        shutil.copyfile(root / "installation.json", root / "installed.json")
+        return root
+
+    def plan(self, root, console="ravi-console:b", **extra):
+        scratch = self.tmp / f"scratch-{len(list(self.tmp.iterdir()))}"
+        return prepare.upgrade_plan(root, scratch, self.source, console, tls_run=fake_openssl, **extra)
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.source = self.tmp / "source"
+        shutil.copytree(REPO / "modules", self.source / "modules")
+        self.root = self.install()
+
+    def test_the_same_bundle_with_a_new_image_changes_only_the_images(self):
+        plan = self.plan(self.root)
+        self.assertEqual(plan["differences"], [])
+        current = json.loads((self.root / "compose.json").read_text())
+        self.assertEqual(plan["compose"]["services"]["console"]["image"], "ravi-console:b")
+        self.assertEqual(plan["compose"]["services"]["scheduler"]["image"], "ravi-console:b")
+        for name in ("postgres", "keycloak", "proxy"):
+            self.assertEqual(plan["compose"]["services"][name], current["services"][name])
+        self.assertEqual(plan["manifest"]["consoleImage"], "ravi-console:b")
+        self.assertEqual(plan["manifest"]["organization"], json.loads((self.root / "installed.json").read_text())["organization"])
+
+    def test_an_installation_without_logs_like_one_put_back_from_a_backup_is_not_refused(self):
+        shutil.rmtree(self.root / "logs")
+        self.assertEqual(self.plan(self.root)["differences"], [])
+
+    def test_a_job_whose_route_changed_is_refused(self):
+        manifest_path = next(self.source.glob("modules/*/module.json"))
+        for path in self.source.glob("modules/*/module.json"):
+            manifest = json.loads(path.read_text())
+            if any("path" in job for job in manifest.get("jobs", [])):
+                manifest_path = path
+                break
+        manifest = json.loads(manifest_path.read_text())
+        for job in manifest["jobs"]:
+            if "path" in job:
+                job["path"] = job["path"] + "-v2"
+                break
+        manifest_path.write_text(json.dumps(manifest))
+        self.assertIn("config/jobs.json: this bundle derives other contents", self.plan(self.root)["differences"])
+
+    def test_another_third_party_image_is_refused(self):
+        original = dict(prepare.IMAGES)
+        self.addCleanup(prepare.IMAGES.update, original)
+        prepare.IMAGES["keycloak"] = "quay.io/keycloak/keycloak@sha256:" + "0" * 64
+        self.assertIn("compose.json: service keycloak differs (its image or its settings)", self.plan(self.root)["differences"])
+
+    def test_a_key_this_bundle_needs_and_the_installation_lacks_is_refused(self):
+        env = self.root / "secrets/console.env"
+        env.write_text("".join(line + "\n" for line in env.read_text().splitlines() if not line.startswith("RAVI_BASES_CURSOR_SECRET=")))
+        self.assertIn("secrets/console.env: this bundle needs RAVI_BASES_CURSOR_SECRET", self.plan(self.root)["differences"])
+
+    def test_keys_the_installation_added_are_kept_and_not_a_difference(self):
+        env = self.root / "secrets/console.env"
+        env.write_text(env.read_text() + 'LOCAL_SETTING="1"\n')
+        self.assertEqual(self.plan(self.root)["differences"], [])
+
+    def test_a_file_with_another_mode_is_refused(self):
+        (self.root / "config/Caddyfile").chmod(0o644)
+        self.assertIn("config/Caddyfile: mode 444 in this bundle, 644 in the installation", self.plan(self.root)["differences"])
+
+    def test_a_file_this_bundle_needs_and_the_installation_lacks_is_refused(self):
+        (self.root / "config/postgres-init.sh").unlink()
+        self.assertIn("config/postgres-init.sh: this bundle needs it and the installation has none", self.plan(self.root)["differences"])
+
+    def test_two_manifests_that_disagree_are_refused(self):
+        installed = json.loads((self.root / "installed.json").read_text())
+        installed["consoleImage"] = "ravi-console:other"
+        (self.root / "installed.json").write_text(json.dumps(installed))
+        self.assertIn("installed.json and installation.json differ", self.plan(self.root)["differences"])
+
+    def test_the_plan_does_not_change_the_installation(self):
+        before = {p.relative_to(self.root).as_posix(): p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+        self.plan(self.root)
+        after = {p.relative_to(self.root).as_posix(): p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+        self.assertEqual(before, after)
+
+    def test_the_pages_profile_must_match(self):
+        with self.assertRaises(prepare.PrepareError):
+            self.plan(self.root, pages_image="ravi-pages:b")
+        shutil.rmtree(self.root)
+        root = self.install(pages_domain="pages.acme.internal", pages_image="ravi-pages:a")
+        with self.assertRaises(prepare.PrepareError):
+            self.plan(root)
+        plan = self.plan(root, pages_image="ravi-pages:b")
+        self.assertEqual(plan["differences"], [])
+        self.assertEqual(plan["compose"]["services"]["pages"]["image"], "ravi-pages:b")
+        self.assertEqual(plan["compose"]["services"]["capture"]["image"], "ravi-pages:b")
+        self.assertEqual(plan["manifest"]["pages"]["image"], "ravi-pages:b")
 
 
 @unittest.skipUnless(openssl_is_3(), "needs OpenSSL 3 (the installer's target); LibreSSL differs")

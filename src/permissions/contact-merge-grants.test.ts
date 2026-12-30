@@ -137,6 +137,25 @@ describe("chat grants follow a contact merge", () => {
     expect(grantsOf(target.id)).toEqual(["permission-chat-reader@chat_room"]);
   });
 
+  it("moves a shell grant and tag like any other: the shell is not break-glass for a merge (review of #1565, N6)", () => {
+    dbCreateTagDefinition({
+      slug: "permission-merge-shell",
+      label: "shell",
+      kind: "system",
+      source: "permissions",
+      metadata: { permissions: { capabilities: ["use:tool:Bash"] } },
+    });
+    expect(profileCarriesBreakGlass("permission-merge-shell")).toBe(false);
+    const target = createContact({ phone: "5511900000011", name: "Target" });
+    const source = createContact({ phone: "5511900000012", name: "Source", tags: ["permission-merge-shell"] });
+    grant(source.id, "permission-merge-shell");
+
+    mergeContacts(target.id, source.id);
+
+    expect(grantsOf(target.id)).toEqual(["permission-merge-shell@chat_room"]);
+    expect(getContact(target.id)?.tags ?? []).toContain("permission-merge-shell");
+  });
+
   it("keeps a grant the target already had once", () => {
     const target = createContact({ phone: "5511900000003" });
     const source = createContact({ phone: "5511900000004" });

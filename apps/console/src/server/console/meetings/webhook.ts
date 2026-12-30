@@ -4,7 +4,7 @@
 
 import type { JsonRecord } from "@/server/db/schema";
 
-import { AGENT_INBOX_TARGET_LOCAL_INSTALLATION } from "@/server/console/agent-inbox";
+import { AGENT_INBOX_TARGET_LOCAL_INSTALLATION, AGENT_INBOX_TARGET_USER } from "@/server/console/agent-inbox";
 import { isKnowledgeEnabledForOrganization } from "@/server/console/knowledge/enabled";
 import { enqueueMeetingKnowledgeCapture } from "@/server/console/knowledge/producers/meeting";
 import { scheduleKnowledgeDrain } from "@/server/console/knowledge/schedule";
@@ -277,14 +277,24 @@ async function recordingFacts(row: MeetingBotRow, recall: RecallClient | null): 
   return facts;
 }
 
-/** Goes only to the local installation that asked for the bot; ids and states, no transcript text. */
+/**
+ * A ready recording goes only to the installation that asked for the bot; a failure goes to that installation or, with
+ * none, to the member who requested the bot. Ids and states, no transcript text.
+ */
 export function buildMeetingRecordingInboxItem(
   row: MeetingBotRow,
   kind: "ready" | "failed",
   requestId: string,
 ): MeetingInboxItem | null {
-  if (!row.localInstallationId) return null;
   const ready = kind === "ready";
+  // A failure leaves an item for someone. A bot no installation asked for (calendar auto-join, Console UI) leaves it
+  // for the member who requested it; a ready recording still goes only to the installation that will fetch it.
+  const target = row.localInstallationId
+    ? { targetType: AGENT_INBOX_TARGET_LOCAL_INSTALLATION, targetId: row.localInstallationId }
+    : !ready && row.requestedByUserId
+      ? { targetType: AGENT_INBOX_TARGET_USER, targetId: row.requestedByUserId }
+      : null;
+  if (!target) return null;
   const label = row.title ?? row.meetingCode ?? "meeting";
   const payloadJson: JsonRecord = {
     meetingId: row.id,
@@ -317,8 +327,7 @@ export function buildMeetingRecordingInboxItem(
     summary: ready
       ? `The recording of ${label} is ready to fetch.`
       : `The bot for ${label} ended without a recording (${row.failureReason ?? row.statusSubCode ?? "unknown"}).`,
-    targetId: row.localInstallationId,
-    targetType: AGENT_INBOX_TARGET_LOCAL_INSTALLATION,
+    ...target,
     title: ready ? "Meeting recording ready" : "Meeting recording failed",
     occurredAt: row.doneAt ?? row.endedAt ?? new Date(),
   };

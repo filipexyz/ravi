@@ -42,10 +42,12 @@ export const BASELINE_BASES_READ_ACTIONS = [
 /**
  * Executables every bootstrap agent holds for its own work. `node` sits next
  * to `bun`: both run arbitrary JavaScript, so allowing one and refusing the
- * other protects nothing. A person's turn does not reach them: the shell tool
- * is withheld from it like break-glass unless the person holds it
- * (`SHELL_TOOL_CAPABILITY`, spec permissions/agent-identity), so a script a
- * contact's turn used to run (Convit, 29/11) needs the owner to grant it.
+ * other protects nothing. A person's turn reaches them only with the shell:
+ * it is withheld unless the person holds it (`SHELL_TOOL_CAPABILITY`, spec
+ * permissions/agent-identity), and granting the shell to a contact needs the
+ * owner, like break-glass (`shellGrantReasons`), because with it the person
+ * runs these executables. A script a contact's turn used to run (Convit,
+ * 29/11) needs the owner to grant the shell.
  */
 export const SAFE_EXECUTABLES: readonly string[] = [
   "bun",

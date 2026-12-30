@@ -47,6 +47,7 @@ function createNoopHostServices(): RuntimeHostServices {
     authorizeToolUse: async () => ({ approved: true }),
     requestUserInput: async () => ({ approved: true, answers: {} }),
     listDynamicTools: () => [],
+    listNativeDynamicTools: () => [],
     executeDynamicTool: async () => ({ success: true, contentItems: [] }),
   };
 }
@@ -87,6 +88,15 @@ describe("runtime provider contract", () => {
     { providerId: "grok", createProvider: createGrokRuntimeProvider },
     { providerId: "pi", createProvider: createPiRuntimeProvider },
   ] as const;
+
+  it("declares which built-in providers start a held turn without the session's conversation", () => {
+    // Codex opens a fresh, confined thread for every held turn, so the host must send it the session's history.
+    // The others resume held turns like any other turn and must not get that history injected on top.
+    const notResuming = builtInProviders
+      .filter(({ createProvider }) => createProvider().getCapabilities().resumesHeldTurns === false)
+      .map(({ providerId }) => providerId);
+    expect(notResuming).toEqual(["codex"]);
+  });
 
   it("keeps built-in providers behind the shared runtime contract", () => {
     for (const { providerId, createProvider } of builtInProviders) {
@@ -130,7 +140,8 @@ describe("runtime provider contract", () => {
         operations: [],
       },
       dynamicTools: {
-        mode: "none",
+        mode: "host",
+        set: "native",
       },
       execution: {
         mode: "sdk",
@@ -183,7 +194,8 @@ describe("runtime provider contract", () => {
         ],
       },
       dynamicTools: {
-        mode: "none",
+        mode: "host",
+        set: "native",
       },
       execution: {
         mode: "subprocess-rpc",

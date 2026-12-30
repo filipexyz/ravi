@@ -13,6 +13,7 @@ import {
 } from "./chat-room";
 import { chatDockSnippet, containsRaviChatTag, replaceRaviChatTags } from "./chat-panel";
 import { pagesAiEnabled } from "./ai-policy";
+import { consoleEndpoint } from "./console-endpoint";
 
 export { PageChatSession } from "./page-chat";
 export { PageChatRoom } from "./chat-room";
@@ -1145,7 +1146,7 @@ async function resolvePagesRoute(
   let endpoint: URL;
 
   try {
-    endpoint = new URL(env.RAVI_PAGES_RESOLVE_PATH ?? DEFAULT_RESOLVE_PATH, env.RAVI_CONSOLE_API_URL);
+    endpoint = consoleEndpoint(env.RAVI_PAGES_RESOLVE_PATH ?? DEFAULT_RESOLVE_PATH, env.RAVI_CONSOLE_API_URL);
   } catch {
     return {
       kind: "response",
@@ -1418,7 +1419,7 @@ async function handlePagesPasswordChallenge(
 
   let endpoint: URL;
   try {
-    endpoint = new URL(env.RAVI_PAGES_PASSWORD_VERIFY_PATH ?? DEFAULT_PASSWORD_VERIFY_PATH, env.RAVI_CONSOLE_API_URL);
+    endpoint = consoleEndpoint(env.RAVI_PAGES_PASSWORD_VERIFY_PATH ?? DEFAULT_PASSWORD_VERIFY_PATH, env.RAVI_CONSOLE_API_URL);
   } catch {
     return serviceUnavailable("pages_password_misconfigured");
   }
@@ -1896,7 +1897,7 @@ async function updatePagesOperatorVisibility(
 
   let endpoint: URL;
   try {
-    endpoint = new URL(env.RAVI_PAGES_OPERATOR_VISIBILITY_PATH ?? DEFAULT_OPERATOR_VISIBILITY_PATH, env.RAVI_CONSOLE_API_URL);
+    endpoint = consoleEndpoint(env.RAVI_PAGES_OPERATOR_VISIBILITY_PATH ?? DEFAULT_OPERATOR_VISIBILITY_PATH, env.RAVI_CONSOLE_API_URL);
   } catch {
     return serviceUnavailable("pages_operator_misconfigured");
   }
@@ -1975,7 +1976,7 @@ async function handlePagesOperatorPassword(
 
   let endpoint: URL;
   try {
-    endpoint = new URL(env.RAVI_PAGES_OPERATOR_PASSWORD_PATH ?? DEFAULT_OPERATOR_PASSWORD_PATH, env.RAVI_CONSOLE_API_URL);
+    endpoint = consoleEndpoint(env.RAVI_PAGES_OPERATOR_PASSWORD_PATH ?? DEFAULT_OPERATOR_PASSWORD_PATH, env.RAVI_CONSOLE_API_URL);
   } catch {
     return serviceUnavailable("pages_operator_misconfigured");
   }
@@ -2027,7 +2028,7 @@ async function handlePagesOperatorComments(
 
   let endpoint: URL;
   try {
-    endpoint = new URL(env.RAVI_PAGES_OPERATOR_COMMENTS_PATH ?? DEFAULT_OPERATOR_COMMENTS_PATH, env.RAVI_CONSOLE_API_URL);
+    endpoint = consoleEndpoint(env.RAVI_PAGES_OPERATOR_COMMENTS_PATH ?? DEFAULT_OPERATOR_COMMENTS_PATH, env.RAVI_CONSOLE_API_URL);
   } catch {
     return serviceUnavailable("pages_operator_misconfigured");
   }
@@ -2130,7 +2131,7 @@ async function handlePagesOperatorReleases(
 
   let endpoint: URL;
   try {
-    endpoint = new URL(env.RAVI_PAGES_OPERATOR_RELEASES_PATH ?? DEFAULT_OPERATOR_RELEASES_PATH, env.RAVI_CONSOLE_API_URL);
+    endpoint = consoleEndpoint(env.RAVI_PAGES_OPERATOR_RELEASES_PATH ?? DEFAULT_OPERATOR_RELEASES_PATH, env.RAVI_CONSOLE_API_URL);
   } catch {
     return serviceUnavailable("pages_operator_misconfigured");
   }
@@ -2186,7 +2187,7 @@ async function handlePagesConnectorsCatalog(
 
   let endpoint: URL;
   try {
-    endpoint = new URL(env.RAVI_PAGES_CONNECTORS_CATALOG_PATH ?? DEFAULT_CONNECTORS_CATALOG_PATH, env.RAVI_CONSOLE_API_URL);
+    endpoint = consoleEndpoint(env.RAVI_PAGES_CONNECTORS_CATALOG_PATH ?? DEFAULT_CONNECTORS_CATALOG_PATH, env.RAVI_CONSOLE_API_URL);
   } catch {
     return connectorsJson({ error: "connector_unavailable" }, { status: 503, requestId });
   }
@@ -2255,7 +2256,7 @@ async function handlePagesConnectorsExec(
 
   let endpoint: URL;
   try {
-    endpoint = new URL(env.RAVI_PAGES_CONNECTORS_EXEC_PATH ?? DEFAULT_CONNECTORS_EXEC_PATH, env.RAVI_CONSOLE_API_URL);
+    endpoint = consoleEndpoint(env.RAVI_PAGES_CONNECTORS_EXEC_PATH ?? DEFAULT_CONNECTORS_EXEC_PATH, env.RAVI_CONSOLE_API_URL);
   } catch {
     return connectorsJson({ error: "connector_unavailable" }, { status: 503, requestId });
   }
@@ -2320,7 +2321,7 @@ async function handleSalasMediaConnect(
   }
   let response: Response;
   try {
-    response = await fetch(new URL(DEFAULT_SALAS_CONNECT_PATH, env.RAVI_CONSOLE_API_URL).toString(), {
+    response = await fetch(consoleEndpoint(DEFAULT_SALAS_CONNECT_PATH, env.RAVI_CONSOLE_API_URL).toString(), {
       method: "POST",
       headers: {
         accept: "application/json",
@@ -2386,7 +2387,7 @@ async function claimPagesSession(env: PagesWorkerEnv, url: URL): Promise<Respons
 
   let endpoint: URL;
   try {
-    endpoint = new URL(env.RAVI_PAGES_AUTH_CLAIM_PATH ?? DEFAULT_AUTH_CLAIM_PATH, env.RAVI_CONSOLE_API_URL);
+    endpoint = consoleEndpoint(env.RAVI_PAGES_AUTH_CLAIM_PATH ?? DEFAULT_AUTH_CLAIM_PATH, env.RAVI_CONSOLE_API_URL);
   } catch {
     return serviceUnavailable("pages_auth_misconfigured");
   }
@@ -2465,7 +2466,7 @@ function redirectToPagesAuth(
 ): Response {
   let endpoint: URL;
   try {
-    endpoint = new URL(env.RAVI_PAGES_AUTH_START_PATH ?? DEFAULT_AUTH_START_PATH, env.RAVI_CONSOLE_API_URL);
+    endpoint = consoleEndpoint(env.RAVI_PAGES_AUTH_START_PATH ?? DEFAULT_AUTH_START_PATH, env.RAVI_CONSOLE_API_URL);
   } catch {
     return serviceUnavailable("pages_auth_misconfigured");
   }
@@ -2488,7 +2489,7 @@ function redirectToPagesAuth(
 function redirectToOptionalPagesAuth(env: PagesWorkerEnv, url: URL): Response {
   let endpoint: URL;
   try {
-    endpoint = new URL(env.RAVI_PAGES_AUTH_OPTIONAL_PATH ?? DEFAULT_AUTH_OPTIONAL_PATH, env.RAVI_CONSOLE_API_URL);
+    endpoint = consoleEndpoint(env.RAVI_PAGES_AUTH_OPTIONAL_PATH ?? DEFAULT_AUTH_OPTIONAL_PATH, env.RAVI_CONSOLE_API_URL);
   } catch {
     return serviceUnavailable("pages_auth_misconfigured");
   }
@@ -2886,7 +2887,7 @@ async function servePagePreview(
 
   let endpoint: URL;
   try {
-    endpoint = new URL(env.RAVI_PAGES_PREVIEW_PATH ?? DEFAULT_PREVIEW_PATH, env.RAVI_CONSOLE_API_URL);
+    endpoint = consoleEndpoint(env.RAVI_PAGES_PREVIEW_PATH ?? DEFAULT_PREVIEW_PATH, env.RAVI_CONSOLE_API_URL);
   } catch {
     return serviceUnavailable("pages_control_plane_misconfigured");
   }
@@ -3214,7 +3215,7 @@ async function sendUsageEvents(env: PagesWorkerEnv, events: PagesUsageEvent[]): 
 
   let endpoint: URL;
   try {
-    endpoint = new URL(env.RAVI_PAGES_USAGE_PATH ?? DEFAULT_USAGE_PATH, env.RAVI_CONSOLE_API_URL);
+    endpoint = consoleEndpoint(env.RAVI_PAGES_USAGE_PATH ?? DEFAULT_USAGE_PATH, env.RAVI_CONSOLE_API_URL);
   } catch {
     throw new UsageDeliveryError("usage_endpoint_invalid");
   }
@@ -6080,7 +6081,7 @@ function pagesToolbarSnippet(env: PagesWorkerEnv, resolved: ResolveOkResponse) {
 
 function consolePageUrl(env: PagesWorkerEnv, projectId: string, siteId: string) {
   try {
-    return new URL(`/p/${encodeURIComponent(projectId)}/pages/${encodeURIComponent(siteId)}`, env.RAVI_CONSOLE_API_URL).toString();
+    return consoleEndpoint(`/p/${encodeURIComponent(projectId)}/pages/${encodeURIComponent(siteId)}`, env.RAVI_CONSOLE_API_URL).toString();
   } catch {
     return "https://console.ravi.bot/projects";
   }

@@ -25,6 +25,10 @@ import { currentConsoleInvocation } from "../sdk/gateway/console-context.js";
 import type { TagDefinition } from "../tags/types.js";
 import { contactSandboxModeOfValue } from "./contact-sandbox-mode.js";
 import { normalizePermissionTag } from "./permission-tags.js";
+import { callerIsOwnerSide } from "./source/block-policy.js";
+import { confinedToSessionWorkspace } from "./source/hold.js";
+import { ownerContactOfTurn, personContactOfTurn } from "./source/issued-marks.js";
+import { capabilitiesReachShell } from "./source/shell-reach.js";
 
 export interface CapabilityLike {
   permission: string;
@@ -146,6 +150,157 @@ export function isBreakGlassCapability(capability: CapabilityLike): boolean {
   return permission === "execute" && objectType === "executable" && objectId === "*";
 }
 
+/**
+ * A person's shell runs on the agent's operating-system user, with the executables the agent names (`bun`, `node`,
+ * `cat`...): granting a contact the shell tool reaches what break-glass reaches. So a grant to a contact that reaches
+ * `use:tool:Bash` (the exact tool, `use:tool:*`, a tool group holding it) is reported as a reason at grant time. Since
+ * round 7 of #1565 any write to a contact's authority needs the owner (`contactAuthorityWriteRefused`): the owner's own
+ * turn, the operator terminal or an owner-approved grant writes it; the shell is not break-glass there. Once granted, the
+ * person keeps the shell (rule of the operator, 28/12). An agent's own ceiling is not judged here.
+ */
+export function shellGrantReasons(capabilities: readonly CapabilityLike[]): string[] {
+  // Break-glass reaches the shell too and is reported on its own; only what reaches the shell without it counts here.
+  const asGranted = capabilities
+    .filter((capability) => !isBreakGlassCapability(capability))
+    .map((capability) => ({
+      permission: capability.permission.trim().toLowerCase(),
+      objectType: capability.objectType.trim().toLowerCase(),
+      objectId: capability.objectId.trim(),
+      source: "grant",
+    }));
+  return capabilitiesReachShell(asGranted) ? [SHELL_GRANT_REASON] : [];
+}
+
+export const SHELL_GRANT_REASON = "use:tool:Bash (the shell)";
+
+/**
+ * A write that changes a contact's authority (review of #1565, round 7): a contact's permission tags or chat grants
+ * (added or removed), a chat tag that scopes chat grants, a permission profile some contact holds, a contact's
+ * activation, merge or identity. No content analysis: from a turn that is not the verified owner's, every such write is
+ * refused, whatever it gives or takes.
+ */
+export const CONTACT_AUTHORITY_REASON = "a contact's permissions";
+
+/**
+ * A write to an agent's runtime ceiling (`permissions allow --to agent:*`, the executor ceiling of a grant, `resolve`).
+ * In a chat no grant governs, a person who holds the shell runs the executables the agent names, so the ceiling is
+ * part of that person's shell; it is refused without the owner like a contact's permissions (security N5, round 7),
+ * without computing who inherits it.
+ */
+export const AGENT_CEILING_REASON = "an agent's runtime ceiling";
+
+/** The reasons that are break-glass power proper (the shell and plain contact authority left out). */
+export function breakGlassOnlyReasons(reasons: readonly string[]): string[] {
+  return reasons.filter(
+    (reason) => reason !== SHELL_GRANT_REASON && reason !== CONTACT_AUTHORITY_REASON && reason !== AGENT_CEILING_REASON,
+  );
+}
+
+/**
+ * THE decision on a write that changes a contact's authority (review of #1565). Every writer asks it: the storage
+ * sinks (contact tag bindings and policy tags, chat grants, chat bindings of grant scope tags, profile definitions a
+ * contact holds) and the command guards that give the good error first. Refused from an agent turn or a Console
+ * invocation, outside an owner-approved grant. The operator terminal is never refused. A contact's authority (the
+ * shell included) may also be written from the verified owner's own turn; break-glass never is. Pinned by
+ * `contact-authority-writers.test.ts`.
+ */
+export function contactAuthorityWriteRefused(
+  reasons: readonly string[],
+  options: { honorApproval?: boolean } = {},
+): boolean {
+  // The approved scope opens only the storage sinks an approved request writes through; the command guards of
+  // `contacts tag` and contact changes never honored it (correction N4 of round 6), so they pass honorApproval: false.
+  if (reasons.length === 0 || !callerIsAgentOrRemote()) return false;
+  if ((options.honorApproval ?? true) && approvalOpen()) return false;
+  return !(breakGlassOnlyReasons(reasons).length === 0 && turnActsAsVerifiedOwner());
+}
+
+/**
+ * The turn is the verified owner's own: the issuer's owner mark on the owner's own unheld turn, or the installation
+ * owner's direct human turn as the block policy judges it (`callerIsOwnerSide`, the same owner who blocks and unblocks).
+ */
+function turnActsAsVerifiedOwner(): boolean {
+  if (currentConsoleInvocation()) return false;
+  const { getContext } = require("../cli/context.js") as typeof import("../cli/context.js");
+  const context = getContext()?.context;
+  // A turn held below the agent, or narrowed to a chat's grants, is never the owner's for this, in either branch
+  // (correction N2 of round 7).
+  if (confinedToSessionWorkspace(context)) return false;
+  if (callerIsOwnerSide()) return true;
+  const owner = ownerContactOfTurn(context?.metadata);
+  return Boolean(owner) && owner === personContactOfTurn(context?.metadata);
+}
+
+/** A definition's capabilities when it is a permission profile; null when it is absent or not a profile. */
+function profileCapabilitiesOf(definition: TagDefinition | null | undefined): CapabilityLike[] | null {
+  return definition && isPermissionProfileDefinition(definition) ? definitionCapabilities(definition) : null;
+}
+
+function capabilityKeys(capabilities: readonly CapabilityLike[]): string {
+  return [
+    ...new Set(
+      capabilities.map(
+        // Same normalization as the provider and the matcher: trim only, case kept.
+        (capability) => `${capability.permission.trim()}:${capability.objectType.trim()}:${capability.objectId.trim()}`,
+      ),
+    ),
+  ]
+    .sort()
+    .join("\n");
+}
+
+/** Whether a profile write changes what the profile confers (its capabilities, or being a profile at all). */
+export function profileDefinitionChanges(
+  before: readonly CapabilityLike[] | null,
+  after: readonly CapabilityLike[] | null,
+): boolean {
+  if (before === null || after === null) return before !== after;
+  return capabilityKeys(before) !== capabilityKeys(after);
+}
+
+function holders(): typeof import("./source/contact-authority-holders.js") {
+  return require("./source/contact-authority-holders.js") as typeof import("./source/contact-authority-holders.js");
+}
+
+/** Contacts holding a profile in any scope and spelling (the ones a change of its definition reaches). */
+export function profileHolderContacts(slug: string): string[] {
+  return holders().profileHolders(slug);
+}
+
+/** `[CONTACT_AUTHORITY_REASON]` when any of these contacts holds a permission tag or a chat grant. */
+export function contactsHoldingAuthorityReasons(contactIds: readonly string[]): string[] {
+  return contactIds.some((contactId) => holders().contactHoldsAuthority(contactId)) ? [CONTACT_AUTHORITY_REASON] : [];
+}
+
+/** `[CONTACT_AUTHORITY_REASON]` when a chat tag scopes some contact's chat grant. */
+export function chatTagScopeAuthorityReasons(slug: string): string[] {
+  return holders().chatTagGrantHolders(slug).length > 0 ? [CONTACT_AUTHORITY_REASON] : [];
+}
+
+/** A write to a profile definition that changes what it confers, while some contact holds it. */
+export function profileWriteAuthorityReasons(
+  slug: string,
+  before: readonly CapabilityLike[] | null,
+  after: readonly CapabilityLike[] | null,
+): string[] {
+  if (!profileDefinitionChanges(before, after)) return [];
+  return profileHolderContacts(slug).length > 0 ? [CONTACT_AUTHORITY_REASON] : [];
+}
+
+/** `profileWriteAuthorityReasons` over two stored definitions (the storage sink of `tag_definitions`). */
+export function definitionWriteAuthorityReasons(
+  slug: string,
+  before: TagDefinition | null | undefined,
+  after: TagDefinition | null | undefined,
+): string[] {
+  return profileWriteAuthorityReasons(slug, profileCapabilitiesOf(before), profileCapabilitiesOf(after));
+}
+
+/** A profile's capabilities as the provider reads them, for the command guard. */
+export function permissionProfileCapabilities(definition: TagDefinition | null | undefined): CapabilityLike[] | null {
+  return profileCapabilitiesOf(definition);
+}
+
 export function breakGlassCapabilities(capabilities: readonly CapabilityLike[]): string[] {
   return capabilities
     .filter(isBreakGlassCapability)
@@ -171,7 +326,9 @@ export function profileBreakGlassReasons(slug: string, capabilities: readonly Ca
 /** Break-glass power a stored permission tag confers (admin name or its capabilities). */
 export function tagDefinitionBreakGlassReasons(slug: string, definition: TagDefinition | null | undefined): string[] {
   const isPermissionDefinition = isPermissionProfileDefinition(definition);
-  return profileBreakGlassReasons(slug, isPermissionDefinition && definition ? definitionCapabilities(definition) : []);
+  const capabilities = isPermissionDefinition && definition ? definitionCapabilities(definition) : [];
+  // A tag binds a contact, so the shell counts here too.
+  return [...new Set([...profileBreakGlassReasons(slug, capabilities), ...shellGrantReasons(capabilities)])];
 }
 
 /** A permission profile definition, judged after the casing the tag store applies. */
@@ -393,9 +550,11 @@ function runApprovedScope<T>(
  * becoming effective, or a contact holding break-glass being activated.
  */
 export function warnOperatorBreakGlass(action: string, reasons: readonly string[]): void {
-  if (reasons.length === 0 || approvalOpen() || callerIsAgentOrRemote()) return;
+  // Only break-glass proper is named here: the shell and plain contact authority are not break-glass (review of #1565, N1).
+  const breakGlass = breakGlassOnlyReasons(reasons);
+  if (breakGlass.length === 0 || approvalOpen() || callerIsAgentOrRemote()) return;
   process.stderr.write(
-    `warning: ${action} gives break-glass power (${[...new Set(reasons)].join(", ")}). Undo it if that was not intended.\n`,
+    `warning: ${action} gives break-glass power (${[...new Set(breakGlass)].join(", ")}). Undo it if that was not intended.\n`,
   );
 }
 
@@ -407,9 +566,15 @@ export function warnOperatorBreakGlass(action: string, reasons: readonly string[
  * Command guards give the good error first; this one is what holds.
  */
 export function assertBreakGlassStoreWrite(action: string, reasons: readonly string[]): void {
-  if (reasons.length === 0) return;
-  if (approvalOpen()) return;
-  if (!callerIsAgentOrRemote()) return;
+  if (!contactAuthorityWriteRefused(reasons)) return;
+  if (breakGlassOnlyReasons(reasons).length === 0) {
+    throw new CliExpectedError(
+      `${action}: this write changes ${reasons.includes(AGENT_CEILING_REASON) ? "an agent's runtime ceiling" : "a contact's permissions"}; only the owner writes it.`,
+      "FULL_ACCESS_APPROVAL_REQUIRED",
+      3,
+      "Nothing was written. The owner runs the same command from their own turn (their verified DM) or from the operator terminal; no other agent turn can.",
+    );
+  }
   throw new CliExpectedError(
     `${action}: writing ${[...new Set(reasons)].join(", ")} confers break-glass power; only an approved request or the operator terminal writes it.`,
     "FULL_ACCESS_APPROVAL_REQUIRED",
@@ -445,5 +610,6 @@ export function grantProfileBreakGlassReasons(
   const definition = lookup(slug);
   const capabilities =
     isPermissionProfileDefinition(definition) && definition ? definitionCapabilities(definition) : [];
-  return [...new Set([...reasons, ...breakGlassCapabilities(capabilities)])];
+  // A chat grant is a contact's, so the shell counts here too.
+  return [...new Set([...reasons, ...breakGlassCapabilities(capabilities), ...shellGrantReasons(capabilities)])];
 }

@@ -169,6 +169,25 @@ export function interruptedContactAtClose(key: string, epoch: string, id?: strin
   return metadata?.activeHumanTurn === true && metadata.automationChildRunId === run.id;
 }
 
+/**
+ * A native task outcome names the automation execution that ran when the task started (B2 of #1500). The
+ * check is on the origin's key, separately from the destination: the origin must still hold that very
+ * execution (a pruned or replaced run fences the outcome), and an origin with no execution (`null`) must not
+ * have gained one since. The destination keeps its own rules; a wake without origin keeps the old ones.
+ */
+function nativeTaskOriginHolds(key: string, prompt: Partial<RuntimeLaunchPrompt> | undefined, run: Run | null) {
+  const wake = prompt?._backgroundTask;
+  // A start whose execution could not be read proves nothing; it is never taken for a record that predates this rule.
+  if (wake?.originUnresolved) return false;
+  if (!wake || wake.originAutomationRunId === undefined) return true;
+  const originKey = wake.originSessionKey ?? key;
+  const originRun = originKey === key ? run : runAtKey(originKey);
+  const origin = wake.originAutomationRunId;
+  if (origin === null) return !originRun;
+  // A producer field naming another execution is refused by the destination's own rule below.
+  return typeof origin === "string" && originRun?.id === origin;
+}
+
 export function acceptsRunInput(key: string, prompt?: Partial<RuntimeLaunchPrompt>): boolean {
   const run = runAtKey(key);
   if (prompt?.[restartContact] && restartContactConsumed(prompt, key)) return false;
@@ -187,6 +206,7 @@ export function acceptsRunInput(key: string, prompt?: Partial<RuntimeLaunchPromp
   )
     return false;
   const jobId = prompt?._jobOutcome?.jobId;
+  if (!nativeTaskOriginHolds(key, prompt, run)) return false;
   const expected =
     prompt?._automationChildRunId === undefined && typeof jobId === "string"
       ? dbJobExecutionId(jobId)

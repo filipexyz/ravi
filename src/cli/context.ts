@@ -33,6 +33,11 @@ export interface ToolContext {
   agentId?: string;
   /** Caller working directory for resolving relative file arguments. */
   cwd?: string;
+  /**
+   * The session workspace the runtime host recorded for this turn (runtime-request-context.ts). Only the host sets it;
+   * the gateway never does, so a caller's x-ravi-cwd (which lands in `cwd`) cannot stand in for it.
+   */
+  turnCwd?: string;
   /** Channel info for response routing */
   source?: {
     channel: string;

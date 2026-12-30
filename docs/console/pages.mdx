@@ -162,6 +162,8 @@ ravi invites revoke <invite-id>
 
 Roles are `viewer` (default), `developer`, `admin`, `billing` and `owner`. Only an owner or admin invites, and only an owner invites an owner.
 
+On a standalone installation with OIDC sign-in, invites and sharing with an email that has no account are refused (`invites_managed_by_operator`, `members_managed_by_operator`): the operator adds people, as the [standalone README](https://github.com/filipexyz/ravi/blob/dev/apps/console/deploy/standalone/README.md#adding-people) describes.
+
 When a page answers that you have no access, ask its managers:
 
 ```bash

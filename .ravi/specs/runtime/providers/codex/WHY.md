@@ -6,11 +6,11 @@ The app-server transport gives Ravi structured thread, turn, item, approval, and
 
 ## Why Ravi Commands Stay In The CLI Path
 
-Ravi CLI registry commands are the operational interface for agents. Codex MUST NOT receive them as native dynamic tools, because that creates a second execution surface with different delivery, context, and reporting behavior.
+Ravi CLI registry commands are the operational interface for agents. Codex does not receive the registry as native dynamic tools, because the whole registry (about a thousand commands) would be a second execution surface with different delivery, context, and reporting behavior. The exception is the short native set of spec `runtime/native-tools` (`media_send`, `pages_ship`, `apps_run`), filtered by the turn: a turn without shell has no other way to send a file, publish a Page or run an app (the operator, Slack DM, 28/12/2026).
 
 The model should call `ravi ...` or `bin/ravi ...` through the shell. The runtime must pass `RAVI_CONTEXT_KEY` into the Codex app-server process so those CLI calls resolve identity, permissions, approvals, and report routing through the same context path as every other Ravi CLI.
 
-If a CLI process launched from a Codex turn does not see `RAVI_CONTEXT_KEY`, the failure belongs at the runtime/tool boundary. Re-enabling Codex dynamic tools would hide that bug and split the contract again.
+If a CLI process launched from a Codex turn does not see `RAVI_CONTEXT_KEY`, the failure belongs at the runtime/tool boundary. Advertising the whole registry as dynamic tools would hide that bug and split the contract again; the native set does not replace the shell path for a turn that has the shell.
 
 ## Why Cwd Is Stored With Session State
 

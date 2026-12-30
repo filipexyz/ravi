@@ -5,7 +5,7 @@ import {
   summarizeTurnPermissionDecision,
   type TurnPermissionDecisionSummary,
 } from "../permissions/source/turn-decision-trace.js";
-import { getRecentHistory } from "../db.js";
+import { getRecentHistory, type Message } from "../db.js";
 import { captureRestartTurnAuthority, RESTART_TURN_AUTHORITY_METADATA_KEY } from "./daemon-restart-resume.js";
 import { RESTART_RESUME_ATTEMPT_METADATA_KEY } from "./restart-turn-recovery.js";
 import { reopenThreadsForDeliveredInstructions } from "../channels/slack/thread-instruction-delivery.js";
@@ -92,6 +92,7 @@ import {
 import { describeRuntimeCredentialOutage, RuntimeCredentialUnavailableError } from "./credential-unavailable.js";
 import { buildRuntimeHostAttachments } from "./runtime-host-attachments.js";
 import { resolveObservationAllowedTools } from "./observation-plane.js";
+import { guardNativeToolCalls, readInitialNativeDynamicTools } from "./native-tools.js";
 import { prepareRuntimeProviderBootstrap } from "./runtime-provider-bootstrap.js";
 import {
   buildRuntimeRequestContext,
@@ -139,6 +140,7 @@ import { resolveRuntimeCredentialUpstreamProvider } from "./credential-upstream.
 export { buildRuntimeCredentialProfileEnv, formatRuntimeCredentialResolutionFailure };
 export { resolveRuntimeCredentialUpstreamProvider };
 import { logger } from "../utils/logger.js";
+import { RAVI_TURN_HELD_BELOW_AGENT_ENV } from "../permissions/source/hold.js";
 import type {
   RuntimeAppHookCallOptions,
   RuntimeApprovalResult,
@@ -857,7 +859,19 @@ async function buildRuntimeStartRequestInternal(
     resolvedAllowedSkills.hasConfiguration && resolvedAllowedSkills.allowlist.length > 0
       ? resolvedAllowedSkills.allowlist
       : undefined;
-  const hostDynamicTools = runtimeCapabilities.dynamicTools.mode === "host" ? hostServices.listDynamicTools() : [];
+  const hostDynamicToolsMode = runtimeCapabilities.dynamicTools.mode === "host";
+  const nativeDynamicToolSet = hostDynamicToolsMode && runtimeCapabilities.dynamicTools.set === "native";
+  // The tool list of the current turn: the native set reads the turn's record on every call.
+  const listTurnDynamicTools = nativeDynamicToolSet
+    ? () => hostServices.listNativeDynamicTools()
+    : () => hostServices.listDynamicTools();
+  // A native list that cannot be read starts the turn with none, as every later read does; the
+  // provider reads the list again for each turn.
+  const hostDynamicTools = !hostDynamicToolsMode
+    ? []
+    : nativeDynamicToolSet
+      ? readInitialNativeDynamicTools(listTurnDynamicTools)
+      : listTurnDynamicTools();
   const observationAllowedTools = resolveObservationAllowedTools(prompt._observation?.permissionGrants);
   const canResumeSkillSession = isStoredSkillVisibilityCompatible(
     storedRuntimeSessionParams,
@@ -873,8 +887,13 @@ async function buildRuntimeStartRequestInternal(
   // so a matching earlier row belongs to a different delivery.
   // A stateless observer delivery starts with no earlier deliveries: no recovered history either.
   const statelessObservation = prompt._observation?.memory === "none";
+  // A provider that never resumes the session's conversation on a held turn (a contact's turn) still gets the stored
+  // session id, so the session's own thread is kept for later turns, but the held turn itself starts fresh: send it
+  // the session's durable history, as on a cold start. Only this session's history is read.
+  const heldTurnStartsFresh =
+    raviEnv[RAVI_TURN_HELD_BELOW_AGENT_ENV] === "1" && runtimeCapabilities.resumesHeldTurns === false;
   const history =
-    canResumeCredentialSession || statelessObservation
+    (canResumeCredentialSession && !heldTurnStartsFresh) || statelessObservation
       ? []
       : getRecentHistory(sessionName, 48).filter((message) => message.id > (session.historyResetAfterId ?? 0));
   const lastMessage = history.at(-1);
@@ -905,6 +924,9 @@ async function buildRuntimeStartRequestInternal(
         isSkillAuthorizedForAgent(agent.id, skillId, { capabilities: runtimeContext.capabilities }),
       ),
   });
+  // The launch recovery is the usual cold-start recovery and only reaches a turn that is not held. A held turn on a
+  // provider that does not resume it builds its own history when it is delivered (applySignalsToTurnPrompt), from the
+  // chat and the inputs of that turn, whichever input the queue delivers first.
   const recovery =
     !resumeProviderSessionId && history.length > 0
       ? buildRuntimeContextRecoveryPrompt({
@@ -914,6 +936,7 @@ async function buildRuntimeStartRequestInternal(
           latestUserRequest: "Use the current request after the recovered context below.",
         })
       : undefined;
+  let launchRecoveryUsedByTurn = false;
   let recoveryPending = Boolean(recovery);
   let recoveryPendingIds: Set<string> | undefined;
   recordRuntimeTraceEvent({
@@ -1656,7 +1679,8 @@ async function buildRuntimeStartRequestInternal(
       }
       const { prompt, inbox } = inboxWiring.beginTurn(combinedPrompt, deliverableMessages);
       const transformed = applySignalsToTurnPrompt(prompt, deliverableMessages);
-      if (!recoveryPending) return composeInboxWithTurnPrompt(inbox, transformed);
+      // A held turn builds its own history and leaves the launch recovery for the first turn that is not held.
+      if (!recoveryPending || !launchRecoveryUsedByTurn) return composeInboxWithTurnPrompt(inbox, transformed);
       // Until handoff, cancellation must leave cold history for the first actual turn.
       const result = typeof transformed === "string" ? { prompt: transformed } : transformed;
       return composeInboxWithTurnPrompt(inbox, {
@@ -1669,6 +1693,18 @@ async function buildRuntimeStartRequestInternal(
     },
     traceTurnStart,
   });
+
+  function buildHeldTurnRecoveryPrompt(deliverableMessages: RuntimeUserMessage[]): string | undefined {
+    return buildHeldTurnHistoryRecovery({
+      resumesHeldTurns: runtimeCapabilities.resumesHeldTurns,
+      heldTurn: runtimeEnv[RAVI_TURN_HELD_BELOW_AGENT_ENV] === "1",
+      statelessObservation: prompt._observation?.memory === "none",
+      sessionName,
+      historyResetAfterId: session.historyResetAfterId,
+      currentInputs: heldTurnCurrentInputs(deliverableMessages),
+      chatId: streamingSession.currentSource?.chatId,
+    });
+  }
 
   function applySignalsToTurnPrompt(
     combinedPrompt: string,
@@ -1684,13 +1720,22 @@ async function buildRuntimeStartRequestInternal(
       );
     // Capacity rejection did not consume the recovered context. Keep it on
     // retries of that logical input, without adding it to a successor.
-    if (recovery && (recoveryPending || retriesRecoveredCapacityRequest)) {
+    // The held mark of the turn being delivered decides, not the launch input's: a contact's turn never receives the
+    // launch recovery, which reads every chat of the session and the agent's commentary.
+    const turnHeldStartsFresh =
+      runtimeEnv[RAVI_TURN_HELD_BELOW_AGENT_ENV] === "1" && runtimeCapabilities.resumesHeldTurns === false;
+    launchRecoveryUsedByTurn = false;
+    if (!turnHeldStartsFresh && recovery && (recoveryPending || retriesRecoveredCapacityRequest)) {
+      launchRecoveryUsedByTurn = true;
       if (recoveryPending) {
         recoveryPendingIds = new Set(
           deliverableMessages.flatMap((message) => (message.pendingId ? [message.pendingId] : [])),
         );
       }
       combinedPrompt = `${recovery.prompt}\n\n# Current Request\n${combinedPrompt}`;
+    } else {
+      const heldRecovery = buildHeldTurnRecoveryPrompt(deliverableMessages);
+      if (heldRecovery) combinedPrompt = `${heldRecovery}\n\n# Current Request\n${combinedPrompt}`;
     }
     turnSignals = null;
     try {
@@ -1745,12 +1790,24 @@ async function buildRuntimeStartRequestInternal(
         : {}),
       ...(forkFromProviderSessionId ? { forkSession: true } : {}),
       abortController: streamingSession.abortController,
-      ...(hostDynamicTools.length > 0
+      ...(nativeDynamicToolSet
         ? {
+            // A later turn may be someone else's: the provider reads the list again per turn,
+            // and a call to a tool outside the current turn's list is refused before the host.
             dynamicTools: hostDynamicTools,
-            handleRuntimeToolCall: (request: RuntimeDynamicToolCallRequest) => hostServices.executeDynamicTool(request),
+            listDynamicTools: listTurnDynamicTools,
+            handleRuntimeToolCall: guardNativeToolCalls(
+              listTurnDynamicTools,
+              (request: RuntimeDynamicToolCallRequest) => hostServices.executeDynamicTool(request),
+            ),
           }
-        : {}),
+        : hostDynamicTools.length > 0
+          ? {
+              dynamicTools: hostDynamicTools,
+              handleRuntimeToolCall: (request: RuntimeDynamicToolCallRequest) =>
+                hostServices.executeDynamicTool(request),
+            }
+          : {}),
       permissionOptions: {
         permissionMode: "bypassPermissions",
       },
@@ -1896,4 +1953,97 @@ function assertModelBrokerAttemptBinding(binding: RuntimeCredentialAttemptBindin
   ) {
     throw new Error("Refusing a model-broker attempt that contains local credential material.");
   }
+}
+
+/**
+ * The history a held turn may see: only rows of its own chat (the platform chat id the rows were saved with), and of
+ * the agent's rows only the final replies, never commentary. A session can have several chats attached; a contact
+ * does not see what was said in another one. This is stricter than a resumed session on purpose. A turn with no chat,
+ * or a legacy row with no chat id, gets nothing.
+ */
+export function heldTurnVisibleHistory(messages: readonly Message[], chatId: string | null | undefined): Message[] {
+  if (!chatId) return [];
+  return messages.filter(
+    (message) =>
+      message.chat_id === chatId && (message.role === "user" || (message.utterance_class ?? "final") === "final"),
+  );
+}
+
+/** One input of a held turn as its history row may hold it: the platform message id, and the texts it may carry. */
+export interface HeldTurnCurrentInput {
+  id?: string;
+  texts: readonly string[];
+}
+
+/**
+ * Each input of a held turn, folded parts included, as its history row may hold it. The id follows the precedence
+ * used when the row is saved (the source message id, then the context message id). History stores the persisted
+ * text of the launch prompt, while the delivered content can carry a preamble (a Knowledge block, a surface hint), so
+ * both texts are kept. An input bound to the bootstrap is not saved as a row and is left out.
+ */
+export function heldTurnCurrentInputs(messages: readonly HeldTurnInput[]): HeldTurnCurrentInput[] {
+  return heldTurnInputParts(messages)
+    .filter((message) => !message.launchPrompt?.[bootstrapBinding])
+    .map((message) => {
+      const launch = message.launchPrompt;
+      const id = launch?.source?.sourceMessageId ?? launch?.context?.messageId;
+      return {
+        ...(id ? { id } : {}),
+        texts: [message.message.content, ...(launch ? [resolvePersistedUserText(launch)] : [])],
+      };
+    });
+}
+
+type HeldTurnInput = Pick<RuntimeUserMessage, "message" | "launchPrompt" | "foldedFrom">;
+
+/** Each input of the turn and every part folded into it: a folded part was saved as its own history row. */
+function heldTurnInputParts(messages: readonly HeldTurnInput[]): HeldTurnInput[] {
+  return messages.flatMap((message) => [message, ...(message.foldedFrom ?? [])]);
+}
+
+/**
+ * A held turn on a provider that never resumes the session's conversation for it (Codex opens a fresh, confined thread
+ * for every such turn) gets this session's durable history again on every held turn, not only the first; the launch
+ * turn is covered by the builder's own recovery. Only this session's own messages of the turn's chat are read (see
+ * `heldTurnVisibleHistory`), and the turn's own input is left out of the history: it is the current request.
+ */
+export function buildHeldTurnHistoryRecovery(input: {
+  resumesHeldTurns: boolean | undefined;
+  heldTurn: boolean;
+  statelessObservation: boolean;
+  sessionName: string;
+  historyResetAfterId: number | undefined;
+  currentInputs: readonly HeldTurnCurrentInput[];
+  chatId: string | null | undefined;
+}): string | undefined {
+  if (input.resumesHeldTurns !== false || !input.heldTurn || input.statelessObservation) return undefined;
+  const byId = new Set(input.currentInputs.flatMap((current) => (current.id ? [current.id] : [])));
+  const matchedIds = new Set<string>();
+  // A reply saved after a queued input leaves that input behind it, so the turn's own rows go by id first, wherever
+  // they sit.
+  const turnHistory = heldTurnVisibleHistory(
+    getRecentHistory(input.sessionName, 48).filter((message) => message.id > (input.historyResetAfterId ?? 0)),
+    input.chatId,
+  ).filter((message) => {
+    if (message.role !== "user" || !message.source_message_id || !byId.has(message.source_message_id)) return true;
+    matchedIds.add(message.source_message_id);
+    return false;
+  });
+  // The text match only covers trailing rows saved with no id, at most one row per input no id matched, so an older
+  // row with the same text and its own id stays.
+  const unmatched = input.currentInputs.filter((current) => !current.id || !matchedIds.has(current.id));
+  for (let last = turnHistory.at(-1); last?.role === "user" && !last.source_message_id; last = turnHistory.at(-1)) {
+    const text = last.content;
+    const index = unmatched.findIndex((current) => current.texts.includes(text));
+    if (index < 0) break;
+    unmatched.splice(index, 1);
+    turnHistory.pop();
+  }
+  if (turnHistory.length === 0) return undefined;
+  return buildRuntimeContextRecoveryPrompt({
+    sessionName: input.sessionName,
+    history: turnHistory,
+    recoveryKind: "held_turn",
+    latestUserRequest: "Use the current request after the recovered context below.",
+  }).prompt;
 }

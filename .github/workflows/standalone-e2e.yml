@@ -5,8 +5,13 @@ name: Standalone E2E
 # containers cut off from the internet: image -> installer -> health -> no egress -> sign-in with a forced password change ->
 # `ravi login` approved in the browser -> `ravi pages ship` -> the site answers on its own host, private -> `ravi pages read`.
 #
-# The Ravi CLI is the one of this checkout (`bun src/cli/index.ts`), not a release from npm: the installer runs with
-# --skip-ravi, so this run does not prove the daemon bring-up (the private repository's run of the same installer does).
+# The machine gets a Ravi CLI from a signed GitHub release (pinned below, its trust anchor compared with main's) before the
+# installer runs, and the installer starts the Ravi daemon of the runner user with it: the `daemon` step checks that the
+# daemon is ready under PM2 with NATS on the loopback only, and that the systemd unit brings it back after PM2 is killed;
+# the `daemon-offline` step then cuts the daemon's direct connections out of the default route's interface and checks
+# that it is the same ready process at two reads and that a new process becomes ready after a restart.
+# No model credential is configured here, so no agent answers a turn in this run. The CLI the later steps use for login,
+# Pages and Bases is the one of this checkout (`bun src/cli/index.ts`), with its own state directory.
 #
 # The address is 203.0.113.10 (TEST-NET-3): it is not on any interface of the runner, which is the situation of an EC2
 # instance behind its public IP. The installer must make it answer locally. Sites live under pages.ravi.internal, a private
@@ -14,7 +19,9 @@ name: Standalone E2E
 #
 # What "offline" covers here: after the install, DOCKER-USER drops every packet the containers send out of the runner's
 # external interface, and the run proves it from inside the Console and the Pages containers. The runner itself keeps its
-# network (it reports to GitHub), so the CLI on the host is not network-isolated; it talks only to the address.
+# network (it reports to GitHub), so the CLI on the host is not network-isolated; it talks only to the address. The daemon's
+# direct connections are cut too: OUTPUT rules drop what the cgroup of its PM2 unit sends out of that interface; the
+# host's resolver and IPv6 are not covered there (e2e/daemon-offline.sh).
 
 # ci.yml calls it (and its Quality Gate waits for it) when a change touches what the install depends on; see the
 # `standalone` output of its `changes` job. It can also be started by hand.
@@ -31,9 +38,18 @@ permissions:
 
 env:
   ADDRESS: 203.0.113.10
-  ROOT: /opt/ravi-standalone
+  # Not the default root: the scripts and the README blocks must take the root they are given or recorded.
+  ROOT: /opt/ravi-standalone-e2e
   OWNER_EMAIL: owner@example.com
   PAGES_DOMAIN: pages.ravi.internal
+  # The signed release whose Ravi the installer starts as the daemon (docs/start/install.mdx): a `next` pre-release, not
+  # the stable channel. The version and the sha256 of its two tools and of its linux-x64-gnu manifest are pinned, so a new
+  # or replaced release does not change what this run proves; e2e/ravi-release.sh checks them before running anything
+  # from the release. Bump the four together when a newer release is published (its catalog expires 2027-03-22).
+  RAVI_RELEASE: 3.261222.4
+  RAVI_RELEASE_BOOTSTRAP_SHA256: 9b1990816fbce5ea26bd9a9ae2a73fc8cd35240cbac0531746054e16508be4ff
+  RAVI_RELEASE_STAGE_SHA256: 27d24d2680061239a0731ea981acdd711592e005484732a29b4538611d064e49
+  RAVI_RELEASE_MANIFEST_SHA256: 86a1c1c273ec4076f7f3fb61758595e6000c083a72d9d9b4cc774d182f4e5c54
 
 jobs:
   checks:
@@ -47,15 +63,18 @@ jobs:
         run: python3 -m unittest discover -s deploy/standalone -p 'test_*.py' -v
       - name: Node checks
         working-directory: apps/console
-        run: node --test deploy/standalone/scheduler.check.mjs
+        run: node --test deploy/standalone/scheduler.check.mjs deploy/standalone/e2e/daemon-state.check.mjs
       - name: Shell checks
         working-directory: apps/console
-        run: shellcheck -x deploy/standalone/install.sh deploy/standalone/bundle.sh
+        run: shellcheck -x deploy/standalone/install.sh deploy/standalone/bundle.sh deploy/standalone/renew-tls.sh deploy/standalone/backup.sh deploy/standalone/upgrade.sh deploy/standalone/e2e/backup.sh deploy/standalone/e2e/upgrade.sh deploy/standalone/e2e/ravi-release.sh deploy/standalone/e2e/daemon.sh deploy/standalone/e2e/daemon-offline.sh
+      - name: The installer asks for a Ravi from a signed release
+        working-directory: apps/console
+        run: sudo bash deploy/standalone/e2e/ravi-required.sh
 
   e2e:
     name: Standalone E2E with Pages
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
 
@@ -109,18 +128,45 @@ jobs:
           tar -xzf "$RUNNER_TEMP/ravi-standalone.tar.gz" -C "$MACHINE"
           ls -la "$RUNNER_TEMP"/*.tar.gz
 
+      - name: Ravi from a signed release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Bun runs the release tools, the daemon and PM2; the later steps use the same Bun for the CLI of this checkout.
+          curl -fsSL https://bun.sh/install | bash -s "bun-v1.3.11" >/dev/null
+          echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.bun/bin:$PATH"
+          bash apps/console/deploy/standalone/e2e/ravi-release.sh "$RAVI_RELEASE" "$RUNNER_TEMP/ravi-release"
+
       - name: install
         run: |
           set -euo pipefail
+          # The root is given with trailing slashes on purpose: the installer records it as $ROOT, which is what
+          # renew-tls.sh compares with.
           sudo "$MACHINE/deploy/standalone/install.sh" \
-            --address "$ADDRESS" --image-tar "$RUNNER_TEMP/console.tar.gz" --root "$ROOT" --owner-email "$OWNER_EMAIL" \
-            --pages-domain "$PAGES_DOMAIN" --pages-image-tar "$RUNNER_TEMP/pages.tar.gz" --skip-ravi 2>&1 \
+            --address "$ADDRESS" --image-tar "$RUNNER_TEMP/console.tar.gz" --root "$ROOT//" --owner-email "$OWNER_EMAIL" \
+            --pages-domain "$PAGES_DOMAIN" --pages-image-tar "$RUNNER_TEMP/pages.tar.gz" 2>&1 \
             | tee "$RUNNER_TEMP/install.raw" | sed -E 's/^(  Password  ).*$/\1***/'
           owner_password="$(sudo cat "$ROOT/secrets/owner-password")"
           echo "::add-mask::$owner_password"
           grep -q "Pages runs here: each site is https://<site>.${PAGES_DOMAIN}/" "$RUNNER_TEMP/install.raw"
           rm -f "$RUNNER_TEMP/install.raw"
           sudo cat "$ROOT/installation.json" | jq -e --arg d "$PAGES_DOMAIN" '.pages.domain == $d and (.pages.storage | endswith(":9443"))'
+          test "$(cat /etc/ravi-standalone-root)" = "$ROOT"
+          # The installer's secrets and data are root's own: nobody else may list or open them.
+          # A default ACL on /opt (the runner has one) makes the umask not apply: the installer sets every mode itself.
+          getfacl -p /opt 2>/dev/null || true
+          sudo stat -c '%a %U %n' "$ROOT" "$ROOT/secrets" "$ROOT/secrets/tls" "$ROOT/data" "$ROOT/secrets/tls/openssl.cnf"
+          for path in "$ROOT/secrets" "$ROOT/secrets/tls" "$ROOT/data"; do test "$(sudo stat -c '%a' "$path")" = 700; done
+          test "$(sudo stat -c '%a' "$ROOT/secrets/tls/openssl.cnf")" = 600
+
+      - name: daemon
+        id: daemon
+        run: |
+          set -euo pipefail
+          bash apps/console/deploy/standalone/e2e/daemon.sh "$RAVI_RELEASE" /usr/local/share/ca-certificates/ravi-standalone.crt \
+            | tee "$RUNNER_TEMP/evidence-daemon.txt"
 
       - name: health
         run: |
@@ -135,6 +181,10 @@ jobs:
           compose ps --format '{{.Service}} {{.State}} {{.Health}}' | tee /dev/stderr | awk '
             { services++; if ($2 != "running" || $3 == "unhealthy") bad = 1 }
             END { exit (bad || services != 9) }'
+          # The Console that boots here, and that onboarding-ui signs in to, has no WorkOS variable at all (names only).
+          workos="$(compose exec -T console node -e "console.log(Object.keys(process.env).filter((k) => /WORKOS/i.test(k)).join(' '))")"
+          echo "console WorkOS variables: ${workos:-none}"
+          test -z "$workos"
 
       - name: pages-health
         run: |
@@ -225,11 +275,15 @@ jobs:
             case "$out" in "blocked "*) ;; *) echo "$service still reaches the internet"; exit 1 ;; esac
           done
 
+      - name: daemon-offline
+        run: |
+          set -euo pipefail
+          # The daemon's direct way out is cut for the rest of the job; see the script's header for what is and is not proven.
+          bash apps/console/deploy/standalone/e2e/daemon-offline.sh "$RAVI_RELEASE" | tee "$RUNNER_TEMP/evidence-daemon-offline.txt"
+
       - name: Tools for the CLI and the browser
         run: |
           set -euo pipefail
-          curl -fsSL https://bun.sh/install | bash -s "bun-v1.3.11" >/dev/null
-          echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
           export PATH="$HOME/.bun/bin:$PATH"
           bun install --frozen-lockfile
           mkdir -p "$RUNNER_TEMP/pw"
@@ -338,6 +392,196 @@ jobs:
           ' | tee "$RUNNER_TEMP/evidence/pages-capture.json"
           jq -e '(.capture.status == "ready") and ((.capture.images // []) | length >= 1)' "$RUNNER_TEMP/evidence/pages-capture.json"
 
+      - name: bases
+        run: |
+          set -euo pipefail
+          export NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/ravi-standalone.crt
+          export RAVI_STATE_DIR="$RUNNER_TEMP/ravi-state"
+          ravi() { bun "$GITHUB_WORKSPACE/src/cli/index.ts" "$@"; }
+          console="https://$ADDRESS"
+          # The owner creates a base, writes a row and reads it back, on the local Postgres, through the CLI already logged in.
+          printf '%s\n' '[{"key":"titulo","name":"Tarefa","type":"text","required":true},{"key":"horas","name":"Horas","type":"number"}]' \
+            >"$RUNNER_TEMP/base-schema.json"
+          ravi bases create "E2E" --slug e2e --project standalone --console "$console" --schema "@$RUNNER_TEMP/base-schema.json" \
+            --idempotency-key e2e-base --json | tee "$RUNNER_TEMP/evidence/bases-create.json"
+          marker="ravi-standalone-bases-$(openssl rand -hex 6)"
+          ravi bases rows add e2e --project standalone --console "$console" --set "titulo=$marker" --set 'horas:=3' \
+            --idempotency-key e2e-row-0001 --json | tee "$RUNNER_TEMP/evidence/bases-row.json"
+          ravi bases rows query e2e --project standalone --console "$console" --json | tee "$RUNNER_TEMP/evidence/bases-query.json"
+          grep -q "$marker" "$RUNNER_TEMP/evidence/bases-query.json"
+          echo "BASE_MARKER=$marker" >> "$GITHUB_ENV"
+          # The scheduler, not a person, runs the Bases job against this Console: --run exits 0 only on a 2xx.
+          sudo docker compose -p ravi-standalone -f "$ROOT/compose.json" exec -T scheduler \
+            node /opt/standalone/scheduler.mjs --run bases.tick | tee "$RUNNER_TEMP/evidence/bases-tick.json"
+
+      - name: tls-renew
+        run: |
+          set -euo pipefail
+          export NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/ravi-standalone.crt
+          export RAVI_STATE_DIR="$RUNNER_TEMP/ravi-state"
+          ravi() { bun "$GITHUB_WORKSPACE/src/cli/index.ts" "$@"; }
+          ca="$NODE_EXTRA_CA_CERTS"
+          served() { openssl s_client -connect "$ADDRESS:443" -CAfile "$ca" </dev/null 2>/dev/null | openssl x509 -noout "$@"; }
+          before_serial="$(served -serial)"
+          before_key="$(served -pubkey | openssl pkey -pubin -outform der | sha256sum)"
+          sudo cp -p "$ROOT/secrets/tls/server.crt" "$RUNNER_TEMP/server.crt.before-force"
+          record=/etc/ravi-standalone-root
+          set_record() { printf '%s\n' "$1" | sudo tee "$record" >/dev/null; }
+          # A fresh certificate has about 397 days left: a run without --force changes nothing. The root may be given
+          # with a trailing slash.
+          sudo "$MACHINE/deploy/standalone/renew-tls.sh" --root "$ROOT/" | tee "$RUNNER_TEMP/renew-noop.txt"
+          grep -q 'nothing to do' "$RUNNER_TEMP/renew-noop.txt"
+          test "$(served -serial)" = "$before_serial"
+          # A host record written with trailing slashes (an installer from before it recorded the canonical form) names
+          # the same installation, with or without a slash in --root.
+          set_record "$ROOT//"
+          sudo "$MACHINE/deploy/standalone/renew-tls.sh" --root "$ROOT" | grep -q 'nothing to do'
+          # This job installs at a root other than the default, so a run without --root names another directory.
+          if sudo "$MACHINE/deploy/standalone/renew-tls.sh" >"$RUNNER_TEMP/renew-default.txt" 2>&1; then
+            cat "$RUNNER_TEMP/renew-default.txt"; echo "renew-tls.sh without --root renewed an installation at another root"; exit 1
+          fi
+          # A record for another directory is still refused, before anything changes.
+          set_record /opt/another-ravi
+          if sudo "$MACHINE/deploy/standalone/renew-tls.sh" --root "$ROOT" --force 2>"$RUNNER_TEMP/renew-other-root.txt"; then
+            echo "renew-tls.sh renewed an installation the host record does not name"; exit 1
+          fi
+          grep -q "this host's installation is /opt/another-ravi" "$RUNNER_TEMP/renew-other-root.txt"
+          test "$(served -serial)" = "$before_serial"
+          set_record "$ROOT/"
+          # Forced, with a trailing slash: a new certificate, same key and names, served by the proxy after its restart.
+          sudo "$MACHINE/deploy/standalone/renew-tls.sh" --root "$ROOT/" --force
+          set_record "$ROOT"
+          test "$(served -serial)" != "$before_serial"
+          test "$(served -pubkey | openssl pkey -pubin -outform der | sha256sum)" = "$before_key"
+          served -ext subjectAltName | grep -q "IP Address:$ADDRESS"
+          # The threshold a scheduled run uses: a fresh certificate (397 days) is renewed inside a 400-day window and left
+          # alone inside a 30-day one.
+          forced_serial="$(served -serial)"
+          sudo "$MACHINE/deploy/standalone/renew-tls.sh" --root "$ROOT" --within-days 400 | tee "$RUNNER_TEMP/renew-window.txt"
+          grep -q '^==> renewed' "$RUNNER_TEMP/renew-window.txt"
+          test "$(served -serial)" != "$forced_serial"
+          window_serial="$(served -serial)"
+          sudo "$MACHINE/deploy/standalone/renew-tls.sh" --root "$ROOT" --within-days 30 | tee "$RUNNER_TEMP/renew-window-noop.txt"
+          grep -q 'nothing to do' "$RUNNER_TEMP/renew-window-noop.txt"
+          test "$(served -serial)" = "$window_serial"
+          # Clients that trust the CA keep working: the Console, and the owner's CLI reading the private page.
+          code="$(curl -sS -o /dev/null -w '%{http_code}' --cacert "$ca" "https://$ADDRESS/login")"
+          case "$code" in 200 | 302 | 303 | 307 | 308) ;; *) echo "console /login -> $code"; exit 1 ;; esac
+          ravi pages read "$PAGE_URL" --custom-domain --console "https://$ADDRESS" --json | grep -q "$PAGE_MARKER"
+          # The checks before the swap and the rollback after it: each failing run must leave the certificate on disk
+          # and the one the proxy serves exactly as they were, and no server.crt.previous behind, except where a rollback
+          # that fails too keeps it for the next run (keep_previous=1).
+          renew="$MACHINE/deploy/standalone/renew-tls.sh"
+          tls="$ROOT/secrets/tls"
+          crt_sha() { sudo sha256sum "$tls/server.crt" | cut -d' ' -f1; }
+          # keep_previous=1: the rollback restart fails too, so server.crt.previous must stay for the next run.
+          keep_previous=0
+          refused() {
+            local want="$1" sha0 serial0
+            shift
+            sha0="$(crt_sha)"
+            serial0="$(served -serial)"
+            if "$@" >"$RUNNER_TEMP/renew-refused.txt" 2>&1; then cat "$RUNNER_TEMP/renew-refused.txt"; echo "expected a failure: $want"; exit 1; fi
+            grep -q "$want" "$RUNNER_TEMP/renew-refused.txt" || { cat "$RUNNER_TEMP/renew-refused.txt"; echo "expected: $want"; exit 1; }
+            test "$(crt_sha)" = "$sha0"
+            if [ "$keep_previous" -eq 1 ]; then
+              sudo cmp "$tls/server.crt.previous" "$tls/server.crt"
+            else
+              sudo test ! -e "$tls/server.crt.previous"
+            fi
+            test "$(served -serial)" = "$serial0"
+          }
+          # Other names: the installer's openssl.cnf without the Pages wildcard.
+          sudo cp -p "$tls/openssl.cnf" "$RUNNER_TEMP/openssl.cnf.keep"
+          sudo sed -i "s/^subjectAltName=.*/subjectAltName=IP:$ADDRESS/" "$tls/openssl.cnf"
+          refused 'other names than the current one' sudo "$renew" --root "$ROOT" --force
+          sudo cp -p "$RUNNER_TEMP/openssl.cnf.keep" "$tls/openssl.cnf"
+          # Another key: a new server.key signs a certificate the capture browser pin would reject.
+          sudo cp -p "$tls/server.key" "$RUNNER_TEMP/server.key.keep"
+          sudo openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$tls/server.key"
+          refused 'has another key' sudo "$renew" --root "$ROOT" --force
+          sudo cp -p "$RUNNER_TEMP/server.key.keep" "$tls/server.key"
+          # Does not verify: a ca.crt with the same key but CA:FALSE still signs, and the chain check must refuse it.
+          sudo cp -p "$tls/ca.crt" "$RUNNER_TEMP/ca.crt.keep"
+          printf '[req]\ndistinguished_name=dn\nx509_extensions=v3\nprompt=no\n[dn]\nO=not a CA\n[v3]\nbasicConstraints=critical,CA:FALSE\n' >"$RUNNER_TEMP/notca.cnf"
+          sudo openssl req -x509 -new -key "$tls/ca.key" -config "$RUNNER_TEMP/notca.cnf" -days 30 -out "$tls/ca.crt"
+          refused 'does not verify against the CA' sudo "$renew" --root "$ROOT" --force
+          sudo cp -p "$RUNNER_TEMP/ca.crt.keep" "$tls/ca.crt"
+          # Rollback: a docker whose restart fails, then one whose restart does nothing (the proxy keeps the old one).
+          mkdir -p "$RUNNER_TEMP/fakebin-fail" "$RUNNER_TEMP/fakebin-noop"
+          real_docker="$(command -v docker)"
+          printf '#!/bin/sh\nfor a in "$@"; do [ "$a" = restart ] && exit 1; done\nexec %s "$@"\n' "$real_docker" >"$RUNNER_TEMP/fakebin-fail/docker"
+          printf '#!/bin/sh\nfor a in "$@"; do [ "$a" = restart ] && exit 0; done\nexec %s "$@"\n' "$real_docker" >"$RUNNER_TEMP/fakebin-noop/docker"
+          chmod +x "$RUNNER_TEMP/fakebin-fail/docker" "$RUNNER_TEMP/fakebin-noop/docker"
+          keep_previous=1
+          refused 'did not restart with the new certificate' sudo env PATH="$RUNNER_TEMP/fakebin-fail:$PATH" "$renew" --root "$ROOT" --force
+          keep_previous=0
+          # The marker it kept is consumed by the next run with a working docker.
+          sudo "$renew" --root "$ROOT" | tee "$RUNNER_TEMP/renew-after-fail.txt"
+          grep -q 'did not finish' "$RUNNER_TEMP/renew-after-fail.txt"
+          sudo test ! -e "$tls/server.crt.previous"
+          refused 'does not serve the new certificate' sudo env PATH="$RUNNER_TEMP/fakebin-noop:$PATH" "$renew" --root "$ROOT" --force
+          # Nothing served and nothing readable is not "served": a restart that empties server.crt and stops the proxy must
+          # be refused (empty never equals empty), keep the marker, and be cured by the next run.
+          mkdir -p "$RUNNER_TEMP/fakebin-empty"
+          printf '#!/bin/sh\nfor a in "$@"; do if [ "$a" = restart ]; then : >%s; exec %s compose -p ravi-standalone -f %s stop proxy; fi; done\nexec %s "$@"\n' \
+            "$tls/server.crt" "$real_docker" "$ROOT/compose.json" "$real_docker" >"$RUNNER_TEMP/fakebin-empty/docker"
+          chmod +x "$RUNNER_TEMP/fakebin-empty/docker"
+          sha0="$(crt_sha)"
+          serial0="$(served -serial)"
+          if sudo env PATH="$RUNNER_TEMP/fakebin-empty:$PATH" "$renew" --root "$ROOT" --force >"$RUNNER_TEMP/renew-empty.txt" 2>&1; then
+            cat "$RUNNER_TEMP/renew-empty.txt"; echo "expected a failure with an empty certificate and a stopped proxy"; exit 1
+          fi
+          grep -q 'does not serve the new certificate' "$RUNNER_TEMP/renew-empty.txt"
+          sudo test -s "$tls/server.crt.previous"
+          sudo "$renew" --root "$ROOT" | tee "$RUNNER_TEMP/renew-after-empty.txt"
+          grep -q 'did not finish' "$RUNNER_TEMP/renew-after-empty.txt"
+          sudo test ! -e "$tls/server.crt.previous"
+          test "$(crt_sha)" = "$sha0"
+          test "$(served -serial)" = "$serial0"
+          # A run killed after the swap leaves server.crt.previous: the next run puts it back and restarts the proxy.
+          # The marker holds the certificate from before the forced run, so the proxy must change what it serves.
+          sudo cp -p "$RUNNER_TEMP/server.crt.before-force" "$tls/server.crt.previous"
+          sudo "$renew" --root "$ROOT" | tee "$RUNNER_TEMP/renew-recover.txt"
+          grep -q 'did not finish' "$RUNNER_TEMP/renew-recover.txt"
+          sudo test ! -e "$tls/server.crt.previous"
+          test "$(served -serial)" = "$before_serial"
+          code="$(curl -sS -o /dev/null -w '%{http_code}' --cacert "$ca" "https://$ADDRESS/login")"
+          case "$code" in 200 | 302 | 303 | 307 | 308) ;; *) echo "console /login after the refused runs -> $code"; exit 1 ;; esac
+
+      - name: backup
+        run: |
+          set -euo pipefail
+          export NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/ravi-standalone.crt
+          export RAVI_STATE_DIR="$RUNNER_TEMP/ravi-state"
+          ravi() { bun "$GITHUB_WORKSPACE/src/cli/index.ts" "$@"; }
+          # A verified backup, the refusals e2e/backup.sh lists before anything stops, the host lock, archives that do not
+          # match their backup.json refused and not kept, a stopped service left stopped, a good archive kept when the
+          # services do not come back, and a directory swapped above the destination: deploy/standalone/e2e/backup.sh.
+          sudo bash "$GITHUB_WORKSPACE/apps/console/deploy/standalone/e2e/backup.sh" \
+            "$MACHINE/deploy/standalone" "$ROOT" "$RUNNER_TEMP/backup" | tee "$RUNNER_TEMP/evidence/backup.txt"
+          # The services are back after the backups, and the page published before them still opens.
+          ravi pages read "$PAGE_URL" --custom-domain --console "https://$ADDRESS" --json | tee "$RUNNER_TEMP/evidence/pages-read-after-backup.json"
+          grep -q "$PAGE_MARKER" "$RUNNER_TEMP/evidence/pages-read-after-backup.json"
+
+      - name: upgrade
+        run: |
+          set -euo pipefail
+          export NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/ravi-standalone.crt
+          export RAVI_STATE_DIR="$RUNNER_TEMP/ravi-state"
+          ravi() { bun "$GITHUB_WORKSPACE/src/cli/index.ts" "$@"; }
+          console="https://$ADDRESS"
+          # A refusal that leaves the installation as it was, a migration that fails after the stop, the README's
+          # "Going back by hand" run as written, then the upgrade to a derived Console image with one more migration:
+          # deploy/standalone/e2e/upgrade.sh.
+          sudo bash "$GITHUB_WORKSPACE/apps/console/deploy/standalone/e2e/upgrade.sh" \
+            "$MACHINE/deploy/standalone" "$ROOT" "$RUNNER_TEMP/upgrade" | tee "$RUNNER_TEMP/evidence/upgrade.txt"
+          # The page and the base written before the upgrade read back on the new version, with the owner's same login.
+          ravi pages read "$PAGE_URL" --custom-domain --console "$console" --json | tee "$RUNNER_TEMP/evidence/pages-read-after-upgrade.json"
+          grep -q "$PAGE_MARKER" "$RUNNER_TEMP/evidence/pages-read-after-upgrade.json"
+          ravi bases rows query e2e --project standalone --console "$console" --json | tee "$RUNNER_TEMP/evidence/bases-query-after-upgrade.json"
+          grep -q "$BASE_MARKER" "$RUNNER_TEMP/evidence/bases-query-after-upgrade.json"
+
       - name: Collect evidence
         if: always()
         run: |
@@ -349,7 +593,23 @@ jobs:
           done
           sudo cp -r "$ROOT/logs/." "$RUNNER_TEMP/evidence/logs/" 2>/dev/null || true
           sudo cp "$ROOT/installation.json" "$RUNNER_TEMP/evidence/" 2>/dev/null || true
+          export PATH="$HOME/.ravi/distribution/current/bin:$HOME/.bun/bin:$PATH"
+          cp "$RUNNER_TEMP/evidence-daemon.txt" "$RUNNER_TEMP/evidence/" 2>/dev/null || true
+          cp "$RUNNER_TEMP/evidence-daemon-offline.txt" "$RUNNER_TEMP/evidence/" 2>/dev/null || true
+          pm2 jlist 2>/dev/null | jq '[.[] | {name, pid, status: .pm2_env.status, restarts: .pm2_env.restart_time}]' >"$RUNNER_TEMP/evidence/pm2.json" 2>&1 || true
+          # logs/ravi-daemon.log is the installer's log of its daemon step; the daemon's own log goes next to it, under
+          # a name of its own. If the daemon step passed, this log must be here.
+          # `--json` carries PM2's exit status: an error printed by PM2 is not a collected log.
+          missing=0
+          if ravi daemon logs --tail 200 --json >"$RUNNER_TEMP/evidence/ravi-daemon-runtime.json" 2>/dev/null \
+            && jq -e '.pm2Status == 0 and (.records | length) > 0' "$RUNNER_TEMP/evidence/ravi-daemon-runtime.json" >/dev/null; then
+            jq -r '.records[].line' "$RUNNER_TEMP/evidence/ravi-daemon-runtime.json" >"$RUNNER_TEMP/evidence/ravi-daemon-runtime.log"
+          else
+            echo "::warning::the daemon log was not collected"
+            if [ "${{ steps.daemon.outcome }}" = success ]; then missing=1; fi
+          fi
           sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/evidence" || true
+          exit "$missing"
 
       - name: Upload evidence
         if: always()

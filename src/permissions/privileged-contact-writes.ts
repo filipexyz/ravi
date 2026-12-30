@@ -17,7 +17,10 @@ import { readPermissionTagCapabilities } from "./authorization-guidance.js";
 import {
   BREAK_GLASS_REQUEST_COMMAND,
   breakGlassCapabilities,
-  callerIsAgentOrRemote,
+  breakGlassOnlyReasons,
+  CONTACT_AUTHORITY_REASON,
+  contactAuthorityWriteRefused,
+  contactsHoldingAuthorityReasons,
   isPermissionProfileDefinition,
   tagDefinitionBreakGlassReasons,
 } from "./break-glass.js";
@@ -25,6 +28,9 @@ import { dbListContactChatGrants, dbListContactChatGrantsCoveringChat } from "./
 import { contactPermissionPolicyTags } from "./contact-policy-permissions-provider.js";
 import { isPermissionPolicyTag, normalizePermissionTag } from "./permission-tags.js";
 import "./source/owner-check.js";
+
+/** Command guards never honor an approved scope (only the storage sinks do). */
+const COMMAND_GUARD = { honorApproval: false } as const;
 import { getScopeContext, isScopeEnforced } from "./scope.js";
 import { logger } from "../utils/logger.js";
 
@@ -100,16 +106,33 @@ function breakGlassDenied(message: string): CliExpectedError {
  * Refuse giving break-glass power by tagging, from an agent turn or a Console
  * invocation (spec permissions/break-glass). Holding admin does not lift this.
  * The local operator terminal keeps the owner bootstrap (`ravi contacts tag
- * <contact> permission-owner`). Removing a tag is never refused here.
+ * <contact> permission-owner`). Removing a tag is judged at the storage sink.
  */
 export function assertBreakGlassTagWriteAllowed(action: string, addedSlugs: readonly string[]): void {
-  if (!callerIsAgentOrRemote()) return;
   const reasons = addedSlugs.flatMap((raw) => {
     // Same spelling the contact-policy provider reads (`permission.owner` = `permission-owner`).
     const slug = normalizePermissionTag(raw);
     return slug ? tagDefinitionBreakGlassReasons(slug, dbGetTagDefinition(slug)) : [];
   });
-  if (reasons.length === 0) return;
+  if (!contactAuthorityWriteRefused(reasons, COMMAND_GUARD)) {
+    // Round 7 of the review of #1565: any permission tag on a contact is the contact's authority; only the owner adds it.
+    const authority = addedSlugs.some(isPermissionPolicyTag) ? [CONTACT_AUTHORITY_REASON] : [];
+    if (!contactAuthorityWriteRefused(authority, COMMAND_GUARD)) return;
+    throw new CliExpectedError(
+      `${action}: a permission tag on a contact is that contact's permissions; only the owner adds it.`,
+      "FULL_ACCESS_APPROVAL_REQUIRED",
+      3,
+      "Nothing was written. The owner runs the same command from their own turn (their verified DM) or from the operator terminal; no other agent turn can.",
+    );
+  }
+  if (breakGlassOnlyReasons(reasons).length === 0) {
+    throw new CliExpectedError(
+      `${action}: a permission tag on a contact is that contact's permissions; only the owner adds it.`,
+      "FULL_ACCESS_APPROVAL_REQUIRED",
+      3,
+      "Nothing was written. The owner runs the same command from their own turn (their verified DM) or from the operator terminal; no other agent turn can.",
+    );
+  }
   throw breakGlassDenied(
     `${action}: ${[...new Set(reasons)].join(", ")} confers break-glass power; an agent never grants it by tagging.`,
   );
@@ -246,15 +269,26 @@ const OPERATOR_TEXT = "the operator of this installation, at a terminal on the h
  * not lift this. The operator terminal is not refused.
  *
  * The refusal names every origin of the power (tag, or grant id + scope +
- * profile) and the two ways out: revoke the origin (a reduction, which any
- * caller allowed to revoke may run), or have the operator run the same command
+ * profile) and the two ways out: revoke the origin (the owner's write: from the owner's own turn or the
+ * operator terminal, never another agent turn, round 7 of #1565), or have the operator run the same command
  * from the host terminal to keep the power.
  */
 export function assertNoBreakGlassContactChange(action: string, contactIds: readonly string[]): void {
-  if (!callerIsAgentOrRemote()) return;
   const origins = contactIds.flatMap(contactBreakGlassOrigins);
   const reasons = [...new Set(origins.flatMap((origin) => origin.reasons))];
-  if (reasons.length === 0) return;
+  if (breakGlassOnlyReasons(reasons).length === 0) {
+    // Round 7 of the review of #1565: changing the identity, activation or merge of a contact that holds any
+    // permission authority (the shell included) changes that authority; only the owner does it.
+    const authority = [...reasons, ...contactsHoldingAuthorityReasons(contactIds)];
+    if (!contactAuthorityWriteRefused(authority, COMMAND_GUARD)) return;
+    throw new CliExpectedError(
+      `${action}: the contact holds permissions; only the owner changes its identity, activation or merge.`,
+      "FULL_ACCESS_APPROVAL_REQUIRED",
+      3,
+      "Nothing was written. The owner runs the same command from their own turn (their verified DM) or from the operator terminal; no other agent turn can.",
+    );
+  }
+  if (!contactAuthorityWriteRefused(reasons, COMMAND_GUARD)) return;
   const revokeCommands = [...new Set(origins.map((origin) => origin.revokeCommand))];
   const widening = origins.filter((origin) => origin.widensChatAccess).map((origin) => origin.scope);
   const owners = ownerContactRefs();
@@ -264,7 +298,7 @@ export function assertNoBreakGlassContactChange(action: string, contactIds: read
     "FULL_ACCESS_APPROVAL_REQUIRED",
     3,
     "Do not revoke this on your own to get past the refusal: removing a person's power is a decision for the person responsible for this access (the operator or whoever asked). " +
-      `Ask them first. Only if they explicitly want that power removed, run exactly: ${revokeCommands.join(" ; ")}; then retry. ` +
+      `Ask them first. Only if they explicitly want that power removed, the owner runs exactly (from their own turn or the operator terminal; another agent turn is refused): ${revokeCommands.join(" ; ")}; then retry. ` +
       (widening.length > 0
         ? `Warning: that is the last contact grant in ${widening.join(", ")}; revoking it makes that scope ungoverned, so turns there use the agent identity, which WIDENS access there. `
         : "") +

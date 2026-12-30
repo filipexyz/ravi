@@ -37,7 +37,7 @@ without moving commercial hosting rules into open-source Ravi.
 
 ## Boundary
 
-Ravi Pages is proprietary Ravi Cloud product surface.
+Ravi Pages is a Ravi Cloud product surface.
 
 The Console owns:
 

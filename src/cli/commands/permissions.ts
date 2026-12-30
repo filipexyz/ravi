@@ -49,7 +49,13 @@ import {
 } from "../../router/router-db.js";
 import { revokeLiveRuntimeContextsForContactGrant } from "../../runtime/context-registry.js";
 import { canonicalAssetIdsForTag, canonicalTagSlugsForAsset, tryNormalizeTagSlug } from "../../tags/index.js";
-import { CONTRACT_EXIT_POLICY, CONTRACT_EXIT_USAGE, contractDryRun, contractFail } from "../agent-contract.js";
+import {
+  CONTRACT_EXIT_ERROR,
+  CONTRACT_EXIT_POLICY,
+  CONTRACT_EXIT_USAGE,
+  contractDryRun,
+  contractFail,
+} from "../agent-contract.js";
 import { getContext } from "../context.js";
 import { resolveContactPolicyActor } from "../contact-policy-actor.js";
 import { buildCliOffsetPagination, paginateCliItems } from "../pagination.js";
@@ -118,10 +124,16 @@ import { agentContactSandboxOf, agentRuntimeProfileOf } from "../../permissions/
 import { canWithCapabilities } from "../../permissions/capability-snapshot.js";
 import {
   BREAK_GLASS_REQUEST_COMMAND,
+  contactAuthorityWriteRefused,
+  AGENT_CEILING_REASON,
+  CONTACT_AUTHORITY_REASON,
+  permissionProfileCapabilities,
+  profileWriteAuthorityReasons,
   isAdminProfileSlug,
   profileBreakGlassReasons,
   tagDefinitionBreakGlassReasons,
 } from "../../permissions/break-glass.js";
+import { confinedToSessionWorkspace } from "../../permissions/source/hold.js";
 import { authorizePermission, materializeSubjectCapabilities } from "../../permissions/provider-runtime.js";
 
 function printJson(payload: unknown): void {
@@ -1266,6 +1278,21 @@ function buildPermissionAllowPlan(input: PermissionAllowInput): PermissionAllowP
   const force = input.force === true;
 
   ensureSupportedTargets(targets);
+  // A person's turn held below the agent (or narrowed to chat grants) never grants a permission, to itself or anyone:
+  // the agent's admin shortcut would otherwise let it write what the owner did not give (review of #1565, B1).
+  if (input.apply && confinedToSessionWorkspace(getContext()?.context)) {
+    const message =
+      "Permissão negada: um turno limitado abaixo do agente não concede permissões, nem a si mesmo nem a outra pessoa; quem concede é o dono.";
+    contractFail(op, "PERMISSION_DENIED", message, {
+      asJson: input.asJson,
+      exitCode: CONTRACT_EXIT_ERROR,
+      diagnostic: errorDiagnostic(message, { operation: op }),
+      details: {
+        suggestedAction:
+          "Nothing was written. Ask the owner to run the same command from their own turn or from the operator terminal.",
+      },
+    });
+  }
   // Every agent the plan touches exists before anything is planned or written, so neither a preview nor a partial
   // apply reaches an agent that is not there.
   for (const agentId of dedupeStrings([
@@ -1307,6 +1334,31 @@ function buildPermissionAllowPlan(input: PermissionAllowInput): PermissionAllowP
         suggestedAction:
           `Break-glass: ${breakGlass.join(", ")}. Preview without --apply. To get full access approved by the operator, run: ` +
           `${BREAK_GLASS_REQUEST_COMMAND} (from any turn).`,
+      },
+    });
+  }
+  // Round 7 of the review of #1565: a grant to a contact, or a change to a profile some contact holds, is that
+  // contact's authority; from a turn that is not the verified owner's it is refused. The storage sinks refuse it too;
+  // this gives the good error first.
+  const shellGrant = [
+    ...new Set([
+      ...(contacts.length > 0 ? [CONTACT_AUTHORITY_REASON] : []),
+      // Security N5 of round 7: an agent's runtime ceiling is part of the shell of whoever holds Bash where no grant
+      // governs; writing it is the owner's too.
+      ...(targets.some((target) => target.type === "agent") || agentCeilings.length > 0 ? [AGENT_CEILING_REASON] : []),
+      ...profileWriteAuthorityReasons(tagSlug, permissionProfileCapabilities(existingTag), capabilities),
+    ]),
+  ];
+  if (input.apply && breakGlass.length === 0 && contactAuthorityWriteRefused(shellGrant)) {
+    const message =
+      "Not written: this changes a contact's permissions (a grant to a contact, or a profile a contact holds) or an agent's runtime ceiling; only the owner writes them.";
+    contractFail(op, "FULL_ACCESS_APPROVAL_REQUIRED", message, {
+      asJson: input.asJson,
+      exitCode: CONTRACT_EXIT_POLICY,
+      diagnostic: errorDiagnostic(message, { operation: op }),
+      details: {
+        suggestedAction:
+          "Preview without --apply. The owner runs the same command from their own turn (their verified DM) or from the operator terminal; no other agent turn can.",
       },
     });
   }

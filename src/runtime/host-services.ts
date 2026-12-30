@@ -11,6 +11,14 @@ import {
   runAppToolBeforeChain,
 } from "../apps/hooks/tool-before.js";
 import { evaluateHeavyDiskCommand } from "./disk-guard.js";
+import { withDynamicToolTimeout } from "./dynamic-tool-timeout.js";
+import { heldTurnAppRunDenial } from "../apps/restricted-turn.js";
+import {
+  filterNativeDynamicTools,
+  isRaviNativeToolName,
+  nativeToolArgumentsRefusal,
+  nativeToolSpec,
+} from "./native-tools.js";
 
 const log = logger.child("runtime:host-services");
 import {
@@ -148,6 +156,36 @@ function getRuntimeDynamicToolSpecsForContext(context: ContextRecord): RuntimeDy
   return getRuntimeDynamicToolSpecs().filter((tool) => allowedToolNames.has(tool.name));
 }
 
+/** The schema a native tool is listed with: each positional that takes several values is a list of strings. */
+function listedNativeToolSpec(spec: RuntimeDynamicToolSpec, definitions: Map<string, ExportedTool>) {
+  return nativeToolSpec(
+    spec,
+    (definitions.get(spec.name)?.metadata.args ?? []).filter((arg) => arg.variadic === true).map((arg) => arg.name),
+  );
+}
+
+/** The native set of the turn, each positional that takes several values listed as a list of strings. */
+function listNativeDynamicToolsForContext(context: ContextRecord): RuntimeDynamicToolSpec[] {
+  const definitions = new Map(getRuntimeDynamicToolDefinitions().map((tool) => [tool.name, tool]));
+  return filterNativeDynamicTools(getRuntimeDynamicToolSpecsForContext(context)).map((spec) =>
+    listedNativeToolSpec(spec, definitions),
+  );
+}
+
+/**
+ * Why a native call's input an app hook replaced cannot run, or null when it passes the same shape check the
+ * provider's input passed (`nativeToolArgumentsRefusal`). An input that is not an object, or a native tool whose
+ * listed schema cannot be found, is refused too: the call never runs with an input nobody checked.
+ */
+export function hookChangedNativeArgumentsReason(toolName: string, input: unknown): string | null {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return `${toolName} input is not an object.`;
+  const definitions = new Map(getRuntimeDynamicToolDefinitions().map((tool) => [tool.name, tool]));
+  const spec = getRuntimeDynamicToolSpecs().find((candidate) => candidate.name === toolName);
+  if (!spec) return `${toolName} has no listed schema to check the new input against.`;
+  const refusal = nativeToolArgumentsRefusal(listedNativeToolSpec(spec, definitions), input);
+  return refusal ? (refusal.reason ?? `${toolName} input has the wrong shape.`) : null;
+}
+
 function canAdvertiseRuntimeDynamicTool(context: ContextRecord, tool: ExportedTool): boolean {
   if (!canWithCapabilityContext(context, "use", "tool", tool.name)) {
     return false;
@@ -279,6 +317,8 @@ export function createRuntimeHostServices(options: RuntimeHostServicesOptions): 
     authorizeToolUse: (request) => authorizeToolUseWithAppHooks(options, request),
     requestUserInput: (request) => requestRuntimeUserInput(options, request),
     listDynamicTools: () => getRuntimeDynamicToolSpecsForContext(options.context),
+    // Read on every call: `options.context` is the turn's record, refreshed in place before each turn.
+    listNativeDynamicTools: () => listNativeDynamicToolsForContext(options.context),
     executeDynamicTool: (request, executionOptions) => executeRuntimeDynamicTool(options, request, executionOptions),
   };
 }
@@ -297,14 +337,35 @@ async function authorizeRuntimeCapability(
   });
 }
 
+type DynamicToolCallOptions = Pick<
+  RuntimeHostServicesOptions,
+  "context" | "agentId" | "sessionName" | "toolContext" | "onSkillGatePersisted"
+>;
+
+/**
+ * The authority one call runs with, copied when the call starts. The turn's
+ * record and tool context are rewritten in place when the next turn starts
+ * (`refreshRuntimeRequestContextForTurn`), and a call can still be running
+ * then (a host timeout does not cancel it, an interrupted turn does not wait
+ * for it). Every check and the handler read this copy, so a call keeps the
+ * authority, actor and origin of the turn that made it.
+ */
+export function snapshotDynamicToolCallOptions<T extends DynamicToolCallOptions>(options: T): T {
+  const context = structuredClone(options.context);
+  const toolContext: Record<string, unknown> = { ...options.toolContext };
+  if (toolContext.context === options.context) toolContext.context = context;
+  if (toolContext.source && typeof toolContext.source === "object") {
+    toolContext.source = structuredClone(toolContext.source);
+  }
+  return { ...options, context, toolContext };
+}
+
 async function executeRuntimeDynamicTool(
-  options: Pick<
-    RuntimeHostServicesOptions,
-    "context" | "agentId" | "sessionName" | "toolContext" | "onSkillGatePersisted"
-  >,
+  liveOptions: DynamicToolCallOptions,
   request: RuntimeDynamicToolCallRequest,
   executionOptions?: RuntimeDynamicToolExecutionOptions,
 ): Promise<RuntimeDynamicToolCallResult> {
+  const options = snapshotDynamicToolCallOptions(liveOptions);
   const tool = getRuntimeDynamicToolDefinitions().find((candidate) => candidate.name === request.toolName);
   if (!tool) {
     return {
@@ -343,7 +404,24 @@ async function executeRuntimeDynamicTool(
       });
       return { success: true, contentItems: [{ type: "inputText", text }] };
     }
-    if (chain.kind === "continue") dynamicArguments = chain.input;
+    if (chain.kind === "continue") {
+      // A native tool's input was checked before the hooks ran (guardNativeToolCalls); an input an app replaced gets
+      // the same check again here, before anything runs (spec apps/hooks: a changed input passes every check again).
+      if (chain.modifiedBy.length > 0 && isRaviNativeToolName(tool.name)) {
+        const shape = hookChangedNativeArgumentsReason(tool.name, chain.input);
+        if (shape) {
+          const reason = appChangedInputRefusal(chain.modifiedBy, shape, tool.name);
+          recordAppHookDenial(options, {
+            toolName: tool.name,
+            appId: chain.modifiedBy.at(-1) ?? "unknown",
+            reason,
+            blockType: "app_hook_changed_input_denied",
+          });
+          return { success: false, reason, contentItems: [{ type: "inputText", text: reason }] };
+        }
+      }
+      dynamicArguments = chain.input;
+    }
   }
 
   const authorization = await authorizeRuntimeDynamicToolCall(options, tool, executionOptions?.eventData);
@@ -379,21 +457,33 @@ async function executeRuntimeDynamicTool(
   }
 
   const args = normalizeDynamicToolArguments(dynamicArguments);
-  const DYNAMIC_TOOL_TIMEOUT_MS = 60_000;
-  let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-  const timeoutError = new Promise<never>((_, reject) => {
-    timeoutHandle = setTimeout(
-      () => reject(new Error(`Dynamic tool ${tool.name} timed out after ${DYNAMIC_TOOL_TIMEOUT_MS}ms`)),
-      DYNAMIC_TOOL_TIMEOUT_MS,
-    );
-  });
-  try {
-    const result = await Promise.race([runWithContext(options.toolContext, () => tool.handler(args)), timeoutError]);
-    return buildRuntimeDynamicToolResult(result);
-  } finally {
-    clearTimeout(timeoutHandle);
+  if (tool.name === "apps_run") {
+    // A held turn runs only an app the operator trusted for restricted turns, as it did through Bash.
+    // The same workspace apps_run looks the app up in (apps.ts): the one the host recorded for the turn.
+    const callerCwd = options.toolContext.turnCwd;
+    const heldDenial = heldTurnAppRunDenial(args.id, options.context, {
+      cwd: typeof callerCwd === "string" ? callerCwd : undefined,
+      env: process.env,
+    });
+    if (heldDenial) {
+      return { success: false, reason: heldDenial, contentItems: [{ type: "inputText", text: heldDenial }] };
+    }
   }
+  const result = await withDynamicToolTimeout(tool.name, () =>
+    runWithContext(options.toolContext, () => tool.handler(args)),
+  );
+  return buildRuntimeDynamicToolResult(result);
 }
+
+export {
+  DYNAMIC_TOOL_DEFAULT_TIMEOUT_MS,
+  DYNAMIC_TOOL_MAX_TIMEOUT_MS,
+  DYNAMIC_TOOL_TIMEOUT_MS_BY_NAME,
+  DynamicToolTimeoutError,
+  type DynamicToolTimers,
+  dynamicToolTimeoutMs,
+  withDynamicToolTimeout,
+} from "./dynamic-tool-timeout.js";
 
 async function authorizeRuntimeDynamicToolCall(
   options: Pick<RuntimeHostServicesOptions, "context" | "agentId" | "sessionName">,
@@ -578,7 +668,7 @@ async function authorizeRuntimeCommandExecution(
     (preliminary.denialType === "env_spoofing" ||
       preliminary.denialType === "shell_syntax" ||
       preliminary.denialType === "terminal_only" ||
-      // A confined person has no shell: no executable grant would change that, so nobody is asked.
+      // A confined person without the shell permission has no shell: no executable grant would change that, so nobody is asked.
       preliminary.blockType === "bash_confined_person_shell")
   ) {
     emitBashDeniedAudit(command, preliminary, options.agentId, buildBashContext());

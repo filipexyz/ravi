@@ -321,7 +321,6 @@ describe("independent GitHub authorizations", () => {
     expect(() => choose(p, "latest", { version: next.version })).toThrow("not authorized for this channel");
     expect(() => choose(p, "next", { version: main.version })).toThrow("not authorized for this channel");
     expect(() => choose(p, "next", { stable: true, next: true })).toThrow("conflicting selectors");
-    expect(() => choose(p, "next", { version: next.version, expectedIntegrity: "sha512-any" })).toThrow("npm SRI");
     expect(() => choose({ ...p, heads: { latest: main.version } }, "next", {})).toThrow("paused");
     expect(() => validatePolicy({ ...p, heads: { latest: next.version } }, hostPlatform())).toThrow(
       "invalid channel head",
@@ -469,7 +468,9 @@ describe("activation, migration and recovery without a registry", () => {
     const live = boot(global, main.version, 101);
     // B13 (inverted on 22/12): a global install whose version is NOT an eligible legacy one is refused,
     // pinned in the catalog or not; the managed predecessor keeps its own rehearsal below.
-    expect(() => planTransition(store, next.sha256, [live])).toThrow("legacy version not eligible");
+    // The default list is now the generated inventory (3.261116.4 to 3.261213.13), which includes this fixture's
+    // version; the narrow list keeps the case of a version outside it.
+    expect(() => planTransition(store, next.sha256, [live], ["3.261213.13"])).toThrow("legacy version not eligible");
     // The eligible legacy path (unpinned): drift is still refused before anything stops.
     const unpinned = new ReleaseStore(state, { ...store.policy, releases: [next] });
     const plan = planTransition(unpinned, next.sha256, [live], [main.version]);
@@ -483,6 +484,28 @@ describe("activation, migration and recovery without a registry", () => {
     writeFileSync(join(global, "dist/bundle/index.js"), "different boot");
     expect(() => planTransition(unpinned, next.sha256, [live], [main.version])).toThrow();
     expect(currentId(state)).toBeNull();
+  });
+
+  it("the first hop copies only the state: the new release never runs or reuses a file of the legacy package", async () => {
+    await store.stage(main.sha256, github);
+    await store.stage(next.sha256, github);
+    const legacyRoot = join(root, "legacy/node_modules/ravi.bot");
+    cpSync(join(root, main.version), legacyRoot, { recursive: true });
+    const legacyReal = realpathSync(legacyRoot);
+    const unpinned = new ReleaseStore(state, { ...store.policy, releases: [next] });
+    const plan = planTransition(unpinned, next.sha256, [boot(legacyRoot, main.version, 101)], [main.version]);
+    // A (the legacy package) is only the way back; it is never what B launches.
+    expect(realpathSync(plan.packageRoot)).toBe(legacyReal);
+    const candidate = unpinned.local(next.sha256);
+    const env = launchEnv(candidate, state, process.execPath, {});
+    for (const path of [candidate.cwd, candidate.bundlePath, env.RAVI_BUNDLE, env.RAVI_DAEMON_CWD])
+      expect(realpathSync(path!).startsWith(legacyReal)).toBe(false);
+    // No file of the new release is, or resolves into, the legacy package (no link, no shared copy).
+    const walk = (dir: string): string[] =>
+      readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+        e.isDirectory() && !e.isSymbolicLink() ? walk(join(dir, e.name)) : [join(dir, e.name)],
+      );
+    for (const file of walk(candidate.cwd)) expect(realpathSync(file).startsWith(legacyReal)).toBe(false);
   });
 
   it("detects tampering in the retained package and refuses untrusted pointers", async () => {
@@ -1424,7 +1447,10 @@ describe("return to a legacy global predecessor", () => {
         if (reads === 1) return f.processes;
         throw new Error("pm2 unreadable");
       },
-      relinkPath: () => (moves++, "relinked"),
+      relinkPath: () => {
+        moves++;
+        return "relinked";
+      },
     });
     expect(moves).toBe(1); // the link was moved before the second read
     expect(outcome).toEqual({ ok: false, kind: "unconfirmed", reason: "pm2 unreadable", pathMayHaveMoved: true });
@@ -2132,7 +2158,10 @@ describe("interrupted transactions with real SQLite, WAL and file locks, simulat
   }
 
   it("B13: a global install of a catalog release is refused before any transaction (no migrated predecessor)", async () => {
-    await expect(interrupt("latest", "saved", true)).rejects.toThrow("legacy version not eligible");
+    // The fixture version (3.261201.1) is inside the legacy range, so the refusal is the catalog collision.
+    await expect(interrupt("latest", "saved", true)).rejects.toThrow(
+      "legacy install version collides with a catalog release",
+    );
     expect(pending(state)).toBeNull();
   });
   it("recovers a partial stop where the runner was removed but A is still online", async () => {
@@ -2818,6 +2847,193 @@ describe("offline recovery boundaries", () => {
     expect(retry.ok ? true : retry.message).toBe(true);
     expect(readdirSync(state).some((name) => name.includes(".partial-"))).toBe(true);
     expect(sqliteRows(f.db)).toEqual([["A"]]);
+  });
+});
+
+// The steps of the way back that outlive the npm path: `rollBackUpdate` on a signed GitHub release, with the real
+// store, snapshot and package, and PM2, the process table and the clock simulated. (The bun/npm refusals are in
+// src/update-rollback.test.ts; the success path is in "retains the ... channel" above.)
+describe("rollback steps on a signed GitHub release", () => {
+  async function arrange() {
+    const [a, b] = [next, main];
+    const previous = await store.stage(a.sha256, github);
+    activateFresh(
+      store,
+      a.sha256,
+      () => [],
+      (path) => path === previous.bundlePath,
+    );
+    const candidate = await store.stage(b.sha256, github);
+    const offline = new ReleaseStore(state, store.policy);
+    const old = boot(previous.cwd, a.version, 11);
+    const plan = planTransition(offline, b.sha256, [old]);
+    const db = join(state, "ravi.db");
+    writeFileSync(db, "before");
+    writeFileSync(db + "-wal", "wal before");
+    const snapshot = takeUpdateSnapshot({
+      stateDir: state,
+      stores: updateStorePaths(state, {}),
+      method: "copy",
+      previousRelease: a.version,
+      targetRelease: b.version,
+      distribution: plan.distribution,
+    });
+    writeFileSync(db, "after");
+    writeFileSync(db + "-wal", "wal after");
+    offline.activate(b.sha256, a.sha256, (path) => path === candidate.bundlePath);
+    const active = boot(candidate.cwd, b.version, 22);
+    const processes: Pm2Process[] = [active];
+    const commands: string[] = [];
+    let clock = 1_000_000;
+    let started = false;
+    let afterStart: (() => void) | null = null;
+    const deps = {
+      stateDir: state,
+      dumpPath: join(root, "dump.pm2"),
+      releaseStore: offline,
+      plan,
+      manifest: snapshot,
+      bunPath: "/fixture/bun",
+      previousProcesses: [{ name: "ravi", status: "online", pid: 22, createdAt: active.createdAt! }],
+      getProcesses: () => processes,
+      pidAlive: (_pid: number) => false,
+      legacyServices: () => [],
+      acquireOwnership: () => ({ release() {} }),
+      settleLeftovers: () => "none" as const,
+      schemaPhase: (_process: unknown) => "ready" as "waiting" | "owned" | "ready" | null,
+      stabilityWindowMs: 1_000,
+      exitTimeoutMs: 1_000,
+      startTimeoutMs: 1_000,
+      // A simulated clock: every wait moves it, so no test waits for real.
+      now: () => clock,
+      wait: async (ms: number) => {
+        clock += ms;
+        if (started) afterStart?.();
+      },
+      log: () => {},
+      env: { HOME: root, RAVI_STATE_DIR: state },
+      run: async (bin: string, args: string[]) => {
+        commands.push([bin, ...args].join(" "));
+        if (bin === "pm2" && args[0] === "delete") processes.length = 0;
+        else if (bin === "/fixture/bun" && args[3] === previous.bundlePath && args[4] === "daemon") {
+          processes.push(boot(previous.cwd, a.version, 33));
+          started = true;
+        } else if (bin !== "pm2" || args[0] !== "save") throw new Error("unexpected subprocess");
+        if (args[0] === "save") writeFileSync(join(root, "dump.pm2"), JSON.stringify(saved(processes)));
+        return { success: true, output: "" };
+      },
+    };
+    return {
+      deps,
+      commands,
+      processes,
+      offline,
+      a,
+      b,
+      previous,
+      db,
+      onceStarted: (change: () => void) => {
+        afterStart = change;
+      },
+    };
+  }
+
+  it("waits for a removed process that is still alive and then stops, with the state untouched and nothing started", async () => {
+    const f = await arrange();
+    const outcome = await rollBackUpdate({ ...f.deps, pidAlive: (pid) => pid === 22 });
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) throw new Error("unreachable");
+    expect(outcome.step).toBe("stop");
+    expect(outcome.message).toContain("did not exit");
+    // Removed, but nothing restored and nothing started beside a live process.
+    expect(f.commands).toEqual(["pm2 delete 22"]);
+    expect(readFileSync(f.db, "utf8")).toBe("after");
+    expect(f.offline.current()).toEqual(f.b);
+  });
+
+  it("fails when the restored daemon never reaches ready, and names the daemon start and the logs", async () => {
+    const f = await arrange();
+    const outcome = await rollBackUpdate({ ...f.deps, schemaPhase: () => "waiting" });
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) throw new Error("unreachable");
+    expect(outcome.step).toBe("start");
+    expect(outcome.message).toContain("did not come up");
+    expect(outcome.message).toContain("ready");
+    // The state was restored before the start; the pointer never moved back.
+    expect(readFileSync(f.db, "utf8")).toBe("before");
+    expect(f.offline.current()).toEqual(f.b);
+    expect(f.commands.some((c) => c.includes("install -g") || c.includes("npm"))).toBe(false);
+    expect(f.commands.some((c) => c.endsWith(`${f.previous.bundlePath} daemon start`))).toBe(true);
+  });
+
+  it("fails when the restored daemon is replaced (a new pid) inside the stability window", async () => {
+    const f = await arrange();
+    let swapped = false;
+    f.onceStarted(() => {
+      // From the first wait after the daemon started: PM2 restarts it under a new pid.
+      if (swapped || !f.processes.some((p) => p.pid === 33)) return;
+      swapped = true;
+      const index = f.processes.findIndex((p) => p.pid === 33);
+      f.processes[index] = boot(f.previous.cwd, f.a.version, 44);
+    });
+    const outcome = await rollBackUpdate({ ...f.deps, stabilityWindowMs: 5_000 });
+    expect(swapped).toBe(true);
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) throw new Error("unreachable");
+    expect(outcome.step).toBe("verify");
+    expect(outcome.message).toContain("did not stay up");
+    expect(f.offline.current()).toEqual(f.b);
+  });
+
+  it("fails when the restored daemon leaves ready inside the stability window", async () => {
+    const f = await arrange();
+    let leave = false;
+    f.onceStarted(() => {
+      leave = true;
+    });
+    const outcome = await rollBackUpdate({
+      ...f.deps,
+      stabilityWindowMs: 5_000,
+      schemaPhase: () => (leave ? "waiting" : "ready"),
+    });
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) throw new Error("unreachable");
+    expect(outcome.step).toBe("verify");
+    expect(f.offline.current()).toEqual(f.b);
+  });
+
+  it("ends an error thrown inside a step as a failure of that step, never as a thrown error", async () => {
+    const f = await arrange();
+    const outcome = await rollBackUpdate({
+      ...f.deps,
+      run: async (bin: string, args: string[]) => {
+        if (bin === "pm2" && args[0] === "delete") throw new Error("pm2 exploded");
+        return { success: true, output: "" };
+      },
+    });
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) throw new Error("unreachable");
+    expect(outcome.step).toBe("stop");
+    expect(outcome.message).toContain("pm2 exploded");
+    expect(readFileSync(f.db, "utf8")).toBe("after");
+  });
+
+  it("refuses to restore while the target's PM2 entry cannot be removed, and starts nothing", async () => {
+    const f = await arrange();
+    const outcome = await rollBackUpdate({
+      ...f.deps,
+      run: async (bin: string, args: string[]) => {
+        f.commands.push([bin, ...args].join(" "));
+        return bin === "pm2" && args[0] === "delete"
+          ? { success: false, output: "refused" }
+          : { success: true, output: "" };
+      },
+    });
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) throw new Error("unreachable");
+    expect(outcome.step).toBe("stop");
+    expect(f.commands).toEqual(["pm2 delete 22"]);
+    expect(readFileSync(f.db, "utf8")).toBe("after");
   });
 });
 

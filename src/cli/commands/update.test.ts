@@ -43,7 +43,7 @@ import {
   parseGlobalInstallListing,
   resolveUpdatedManagedRuntimeTarget,
   resolveUpdateChannel,
-  validateExpectedIntegrity,
+  runUpdate,
 } from "./update.js";
 
 const MANAGED_RUNTIME_REBIND_ENV = "RAVI_INTERNAL_UPDATE_RUNTIME_REBIND";
@@ -281,6 +281,10 @@ function pm2Process(
   };
 }
 
+/** The text `buildSourceUpdateOutcome` gives for a bun/npm global install of Ravi: npm no longer serves it. */
+const STALE_GLOBAL_INSTALL_FIX =
+  "Ravi is no longer updated from npm: reinstall from a signed GitHub release (docs/start/install), or remove that install";
+
 describe("update command helpers", () => {
   it("resolves explicit channel flags before persisted config", () => {
     expect(resolveUpdateChannel({ next: true }, { updateChannel: "latest" })).toBe("next");
@@ -303,11 +307,65 @@ describe("update command helpers", () => {
     expect(() => packageTagForVersion("3.260811.2 || latest")).toThrow("exact version");
   });
 
-  it("accepts only sha512 SRI values for release verification", () => {
-    const integrity = `sha512-${"A".repeat(86)}==`;
-    expect(validateExpectedIntegrity(integrity)).toBe(integrity);
-    expect(() => validateExpectedIntegrity("sha256-not-enough")).toThrow("sha512");
-    expect(() => validateExpectedIntegrity("sha512-A")).toThrow("sha512");
+  // The npm sha512 SRI could only authorize a package from the npm registry, and Ravi is distributed as signed GitHub
+  // releases: a signed release refuses it (choose() in releases.ts), so the option is gone from `ravi update` and from the
+  // `ravi daemon update` that a turn uses. This boots the complete CLI in a child process.
+  it("does not offer the npm integrity option any more", () => {
+    const stateDir = join(tmpdir(), `ravi-update-help-${process.pid}`);
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      RAVI_STATE_DIR: stateDir,
+      RAVI_SUPPRESS_AUDIT_EVENTS: "1",
+    };
+    delete env.RAVI_CONTEXT_KEY;
+    delete env.RAVI_SESSION_KEY;
+    const result = spawnSync("bun", ["src/cli/index.ts", "update", "--help"], {
+      cwd: process.cwd(),
+      encoding: "utf8",
+      env,
+      timeout: 15_000,
+    });
+    rmSync(stateDir, { recursive: true, force: true });
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("--version <version>");
+    expect(result.stdout).not.toContain("expected-integrity");
+    expect(result.stdout).not.toContain("SRI");
+  }, 20_000);
+
+  it("refuses to update a bun or npm global install, pointing at a signed GitHub release", async () => {
+    for (const installMethod of ["bun", "npm"]) {
+      const stateDir = mkdtempSync(join(tmpdir(), "ravi-update-npm-refused-"));
+      const previousState = process.env.RAVI_STATE_DIR;
+      const noise = [
+        spyOn(console, "log").mockImplementation(() => {}),
+        spyOn(console, "error").mockImplementation(() => {}),
+      ];
+      try {
+        process.env.RAVI_STATE_DIR = stateDir;
+        const saved = `${JSON.stringify({ installMethod })}\n`;
+        writeFileSync(join(stateDir, "update.json"), saved);
+        const failure = await runUpdate(
+          { next: true, json: true },
+          { env: { ...process.env, RAVI_STATE_DIR: stateDir }, insideDaemonTree: () => false },
+        ).then(
+          () => null,
+          (error: { code?: string; message?: string; exitCode?: number }) => error,
+        );
+        expect(failure?.code).toBe("UPDATE_NPM_UNSUPPORTED");
+        expect(failure?.exitCode).toBe(1);
+        expect(failure?.message).toContain("signed GitHub release");
+        expect(failure?.message).toContain("nothing was changed");
+        // Nothing was installed or rewritten: the saved settings are exactly what the test wrote.
+        expect(readFileSync(join(stateDir, "update.json"), "utf8")).toBe(saved);
+        expect(readdirSync(stateDir)).toEqual(["update.json"]);
+      } finally {
+        for (const spy of noise) spy.mockRestore();
+        if (previousState === undefined) delete process.env.RAVI_STATE_DIR;
+        else process.env.RAVI_STATE_DIR = previousState;
+        rmSync(stateDir, { recursive: true, force: true });
+      }
+    }
   });
 
   // This smoke check boots the complete CLI in a child process.
@@ -414,7 +472,7 @@ describe("update command helpers", () => {
     expect(separate.staleInstalls).toHaveLength(1);
     expect(separate.warnings).toEqual([
       "ravi on PATH (/home/tester/.bun/bin/ravi) is a bun global install at 3.260918.1, not this checkout; " +
-        "it was not updated. Fix: ravi update --next  (or: bun install -g ravi.bot@next)",
+        `it was not updated. Fix: ravi update --next  (or: ${STALE_GLOBAL_INSTALL_FIX})`,
     ]);
   });
 
@@ -434,8 +492,8 @@ describe("update command helpers", () => {
       "ravi on PATH (/usr/local/bin/ravi) is a separate install (/opt/other-ravi) at 3.260901.2, not this checkout; " +
         "it was not updated. Fix: ravi update --stable",
       "npm global install at 3.260901.2 (/opt/homebrew/lib/node_modules/ravi.bot) was not updated. " +
-        "Fix: npm install -g ravi.bot@latest",
-      "bun global install was not updated. Fix: bun install -g ravi.bot@latest",
+        `Fix: ${STALE_GLOBAL_INSTALL_FIX}.`,
+      `bun global install was not updated. Fix: ${STALE_GLOBAL_INSTALL_FIX}.`,
     ]);
 
     expect(
@@ -476,7 +534,7 @@ describe("update command helpers", () => {
       expect(result.stderr).toContain("Not updated by this run:");
       expect(result.stderr).toContain(
         `ravi on PATH (${scenario.pathRavi}) is a bun global install at ${OLD_VERSION}, not this checkout; ` +
-          "it was not updated. Fix: ravi update --next  (or: bun install -g ravi.bot@next)",
+          `it was not updated. Fix: ravi update --next  (or: ${STALE_GLOBAL_INSTALL_FIX})`,
       );
       expect(result.stdout).toContain("No managed Ravi processes in PM2; nothing to rebind.");
       expect(readFileSync(join(scenario.globalRoot, "package.json"), "utf8")).toContain(OLD_VERSION);
@@ -509,7 +567,7 @@ describe("update command helpers", () => {
         runtime: { managed: false, rebound: false, bundlePath: null, cwd: null, version: null },
         warnings: [
           `ravi on PATH (${scenario.pathRavi}) is a bun global install at ${OLD_VERSION}, not this checkout; ` +
-            "it was not updated. Fix: ravi update --next  (or: bun install -g ravi.bot@next)",
+            `it was not updated. Fix: ravi update --next  (or: ${STALE_GLOBAL_INSTALL_FIX})`,
         ],
       });
     } finally {
@@ -528,7 +586,7 @@ describe("update command helpers", () => {
         pathCli: { path: scenario.pathRavi, packageRoot: scenario.checkout, version: NEW_VERSION, updated: true },
         staleInstalls: [{ method: "bun", version: OLD_VERSION, packageRoot: scenario.globalRoot }],
         warnings: [
-          `bun global install at ${OLD_VERSION} (${scenario.globalRoot}) was not updated. Fix: bun install -g ravi.bot@next`,
+          `bun global install at ${OLD_VERSION} (${scenario.globalRoot}) was not updated. Fix: ${STALE_GLOBAL_INSTALL_FIX}.`,
         ],
       });
     } finally {

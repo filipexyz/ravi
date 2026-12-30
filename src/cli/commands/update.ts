@@ -1,13 +1,24 @@
 import { migratedPredecessor, pending, recoverable, requireIdle } from "../../distribution/journal.js";
 import { recoveryId, recoveryPlan } from "../../distribution/recovery.js";
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
-import { channelName, check } from "../../distribution/artifact.js";
+import {
+  channelName,
+  check,
+  hostPlatform,
+  operatorPolicy,
+  type Pin,
+  type Platform,
+  type Policy,
+  REPOSITORY,
+  type Channel,
+} from "../../distribution/artifact.js";
 import { choose, currentId, releaseId, ReleaseStore } from "../../distribution/releases.js";
+import { activeReleaseChannel, CatalogFetchError, fetchSignedCatalog } from "../../distribution/catalog-fetch.js";
 import { legacyHopRollbackRefusal, UPDATE_INTERRUPTED } from "../../distribution/legacy-transaction.js";
 import { getRuntimeBootObservation } from "../../runtime-process-identity.js";
 import { BOOTSTRAP, activateFresh, planTransition, predecessor, verifiedCli } from "../../distribution/lifecycle.js";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import {
@@ -35,8 +46,10 @@ import {
   planOperatorRollback,
   isRaviRelease,
   UPDATE_LEGACY_SERVICE,
+  UPDATE_NPM_UNSUPPORTED,
   UPDATE_ROLLBACK_UNAVAILABLE,
   UpdateLegacyServiceError,
+  UpdateNpmUnsupportedError,
   UpdateRollbackUnavailableError,
   type OperatorRollbackPlan,
 } from "../../update-rollback.js";
@@ -76,7 +89,6 @@ export interface RaviUpdateOptions {
   next?: boolean;
   stable?: boolean;
   version?: string;
-  expectedIntegrity?: string;
   json?: boolean;
   /** Back to the release before the last update, with its state (preview unless `execute`). */
   rollback?: boolean;
@@ -217,7 +229,7 @@ interface CommandOptions {
   stream?: boolean;
 }
 
-interface UpdateReporter {
+export interface UpdateReporter {
   readonly json: boolean;
   line(message?: string): void;
   log(message: string): void;
@@ -228,7 +240,6 @@ interface UpdateReporter {
 const PACKAGE_NAME = "ravi.bot";
 const LOCAL_BIN = join(homedir(), ".local", "bin");
 const EXACT_VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?$/;
-const SRI_PATTERN = /^sha512-[A-Za-z0-9+/]+={0,2}$/;
 
 export { findRaviPackageRoot as findPackageRoot };
 
@@ -271,7 +282,13 @@ function updateConfigPath(stateDir: string = getRaviStateDir()): string {
 }
 
 function readUpdateConfig(stateDir: string = getRaviStateDir()): RaviUpdateConfig {
-  if (currentId(stateDir)) return { updateChannel: new ReleaseStore(stateDir).current()!.channel };
+  // The channel comes from the active release's own manifest, not from the catalog: an expired catalog must not stop
+  // the update that would renew it. The update itself re-reads the catalog in full before activating anything.
+  if (currentId(stateDir)) {
+    const channel = activeReleaseChannel(stateDir);
+    if (!channel) throw new UpdateFailure("Could not read the channel of the active release.", "UPDATE_FAILED", 1);
+    return { updateChannel: channel };
+  }
   try {
     const config = JSON.parse(readFileSync(updateConfigPath(stateDir), "utf8")) as RaviUpdateConfig;
     check(config.updateChannel === undefined || channelName(config.updateChannel), "invalid saved channel");
@@ -411,15 +428,6 @@ export function packageTagForVersion(version: string): string {
   return `${PACKAGE_NAME}@${normalizeExactVersion(version)}`;
 }
 
-export function validateExpectedIntegrity(value: string): string {
-  const integrity = value.trim();
-  const digest = integrity.slice("sha512-".length);
-  if (!SRI_PATTERN.test(integrity) || Buffer.from(digest, "base64").byteLength !== 64) {
-    fail("Expected integrity must be a valid sha512 SRI.", "USAGE_ERROR", CONTRACT_EXIT_USAGE);
-  }
-  return integrity;
-}
-
 function whichRavi(): string | null {
   const which = runCommandSilent("which", ["ravi"]);
   if (!which.success) return null;
@@ -485,9 +493,9 @@ function sameRuntimePath(left: string | null | undefined, right: string | null |
   return normalizedLeft !== null && normalizedLeft === normalizeRuntimePath(right);
 }
 
-function globalInstallCommand(method: GlobalInstallMethod, packageTag: string): string {
-  return method === "bun" ? `bun install -g ${packageTag}` : `npm install -g ${packageTag}`;
-}
+/** What to do with a bun/npm global install of Ravi: it cannot be updated from npm any more. */
+const STALE_GLOBAL_INSTALL_FIX =
+  "Ravi is no longer updated from npm: reinstall from a signed GitHub release (docs/start/install), or remove that install";
 
 function channelFlag(channel: UpdateChannel): string {
   return channel === "next" ? "--next" : "--stable";
@@ -506,7 +514,6 @@ export function buildSourceUpdateOutcome(input: SourceUpdateOutcomeInput): Sourc
     (install) => !sameRuntimePath(install.packageRoot, input.sourceRoot),
   );
 
-  const packageTag = packageTagForChannel(input.channel);
   const warnings: string[] = [];
   if (pathCli && !pathCli.updated) {
     const install = staleInstalls.find((candidate) => sameRuntimePath(candidate.packageRoot, pathCli.packageRoot));
@@ -514,7 +521,7 @@ export function buildSourceUpdateOutcome(input: SourceUpdateOutcomeInput): Sourc
     const location = install
       ? `a ${install.method} global install`
       : `a separate install (${pathCli.packageRoot ?? pathCli.path})`;
-    const alternative = install ? `  (or: ${globalInstallCommand(install.method, packageTag)})` : "";
+    const alternative = install ? `  (or: ${STALE_GLOBAL_INSTALL_FIX})` : "";
     warnings.push(
       `ravi on PATH (${pathCli.path}) is ${location}${version}, not this checkout; it was not updated. ` +
         `Fix: ravi update ${channelFlag(input.channel)}${alternative}`,
@@ -525,7 +532,7 @@ export function buildSourceUpdateOutcome(input: SourceUpdateOutcomeInput): Sourc
     const version = install.version ? ` at ${install.version}` : "";
     const location = install.packageRoot ? ` (${install.packageRoot})` : "";
     warnings.push(
-      `${install.method} global install${version}${location} was not updated. Fix: ${globalInstallCommand(install.method, packageTag)}`,
+      `${install.method} global install${version}${location} was not updated. Fix: ${STALE_GLOBAL_INSTALL_FIX}.`,
     );
   }
 
@@ -553,29 +560,6 @@ function readManagedProcesses(): Pm2Process[] {
       1,
       { cause },
     );
-  }
-}
-
-async function verifyRegistryIntegrity(version: string, expectedIntegrity: string): Promise<void> {
-  let response: Response;
-  try {
-    response = await fetch(`https://registry.npmjs.org/${PACKAGE_NAME}/${encodeURIComponent(version)}`, {
-      signal: AbortSignal.timeout(15_000),
-    });
-  } catch {
-    fail("The requested version could not be verified with the npm registry.", "REGISTRY_UNAVAILABLE");
-  }
-  if (!response.ok) {
-    fail(
-      response.status === 404
-        ? `Version ${version} does not exist in the npm registry.`
-        : "The requested version could not be verified with the npm registry.",
-      response.status === 404 ? "VERSION_NOT_FOUND" : "REGISTRY_UNAVAILABLE",
-    );
-  }
-  const metadata = (await response.json()) as { dist?: { integrity?: unknown } };
-  if (metadata.dist?.integrity !== expectedIntegrity) {
-    fail("Published integrity does not match the authorized release.", "INTEGRITY_MISMATCH");
   }
 }
 
@@ -762,30 +746,6 @@ function reportManagedRuntimeWarnings(target: ManagedRuntimeTarget, reporter: Up
   return warnings;
 }
 
-async function updateViaBun(packageTag: string, label: string, reporter: UpdateReporter): Promise<boolean> {
-  try {
-    unlinkSync(join(homedir(), ".bun", "install", "global", "bun.lock"));
-  } catch {
-    // Lockfile may not exist.
-  }
-
-  reporter.log(`Updating via bun (${packageTag})`);
-  const result = await runCommand("bun", ["install", "-g", "--force", "--no-cache", packageTag], {
-    stream: !reporter.json,
-  });
-  if (!result.success) return false;
-  reporter.ok(`Updated via bun (${label})`);
-  return true;
-}
-
-async function updateViaNpm(packageTag: string, label: string, reporter: UpdateReporter): Promise<boolean> {
-  reporter.log(`Updating via npm (${packageTag})`);
-  const result = await runCommand("npm", ["install", "-g", packageTag], { stream: !reporter.json });
-  if (!result.success) return false;
-  reporter.ok(`Updated via npm (${label})`);
-  return true;
-}
-
 export function detectGlobalInstalls(): Set<GlobalInstallMethod> {
   return new Set(describeGlobalInstalls().map((install) => install.method));
 }
@@ -836,7 +796,7 @@ function reportSourceUpdate(
 }
 
 function assertUpdateSelectors(options: RaviUpdateOptions): void {
-  if (options.rollback && (options.next || options.stable || options.version || options.expectedIntegrity)) {
+  if (options.rollback && (options.next || options.stable || options.version)) {
     fail(
       "--rollback goes back to the release before the last update; it takes no release selector.",
       "USAGE_ERROR",
@@ -863,18 +823,13 @@ function assertUpdateSelectors(options: RaviUpdateOptions): void {
   if (selectorCount > 1) {
     fail("Use only one update selector: --version, --next, or --stable.", "USAGE_ERROR", CONTRACT_EXIT_USAGE);
   }
-  if (options.expectedIntegrity && !options.version) {
-    fail("--expected-integrity requires --version.", "USAGE_ERROR", CONTRACT_EXIT_USAGE);
-  }
   if (options.version) normalizeExactVersion(options.version);
-  if (options.expectedIntegrity) validateExpectedIntegrity(options.expectedIntegrity);
 }
 
 /** The same request, for the detached worker. Always JSON: the worker's output is the run log. */
 export function updateCommandArgs(options: RaviUpdateOptions): string[] {
   const args = ["update"];
   if (options.version) args.push("--version", options.version);
-  if (options.expectedIntegrity) args.push("--expected-integrity", options.expectedIntegrity);
   if (options.next) args.push("--next");
   if (options.stable) args.push("--stable");
   if (options.runningRelease) args.push("--running-release", options.runningRelease);
@@ -886,7 +841,6 @@ export function updateCommandArgs(options: RaviUpdateOptions): string[] {
 export function daemonUpdateArgs(options: RaviUpdateOptions): string[] {
   const args: string[] = [];
   if (options.version) args.push("--version", options.version);
-  if (options.expectedIntegrity) args.push("--expected-integrity", options.expectedIntegrity);
   if (options.next) args.push("--next");
   if (options.stable) args.push("--stable");
   if (options.runningRelease) args.push("--running-release", options.runningRelease);
@@ -895,8 +849,11 @@ export function daemonUpdateArgs(options: RaviUpdateOptions): string[] {
 }
 
 /** `stateDir` is the directory the run will use: the saved channel is read from there, not from the caller's cwd. */
-function describeRequested(options: RaviUpdateOptions, stateDir?: string): string {
+export function describeRequested(options: RaviUpdateOptions, stateDir?: string): string {
   if (options.version) return normalizeExactVersion(options.version);
+  // An explicit selector needs no saved setting: nothing is read before the worker runs.
+  if (options.next) return "next";
+  if (options.stable) return "latest";
   return resolveUpdateChannel(options, readUpdateConfig(stateDir));
 }
 
@@ -1104,12 +1061,237 @@ async function reparentUpdate(deps: UpdateExecutionDeps): Promise<never> {
   return exit(0);
 }
 
-async function updateGitHub(
+/**
+ * Brings the signed catalog of the channel from the public GitHub releases before choosing the release.
+ * The downloaded catalog is accepted only by installCatalog (key of the local anchor, generation, expiry).
+ * Any failure, of the network or of the check, changes nothing: the update goes on with the catalog already
+ * imported, so a machine without internet (or a lab with its own test key) keeps the manual import. The failure
+ * is said, never silent. Returns whether the catalog in the home is the one GitHub publishes now.
+ */
+async function refreshSignedCatalog(
+  options: RaviUpdateOptions,
+  reporter: UpdateReporter,
+  stateDir: string,
+): Promise<{ fetched: boolean; warning: string | null }> {
+  const channel: Channel | null = options.next ? "next" : options.stable ? "latest" : activeReleaseChannel(stateDir);
+  if (!channel)
+    return { fetched: false, warning: "Não sei o canal da release ativa; sigo com o catálogo já importado." };
+  try {
+    const fetched = await fetchSignedCatalog(channel, { version: options.version });
+    reporter.log(
+      fetched.changed
+        ? `Catálogo assinado atualizado do GitHub: geração ${fetched.epoch} (${fetched.tag}).`
+        : `Catálogo assinado conferido no GitHub: geração ${fetched.epoch} (${fetched.tag}), já importado.`,
+    );
+    return { fetched: true, warning: null };
+  } catch (cause) {
+    if (!(cause instanceof CatalogFetchError)) throw cause;
+    const next =
+      cause.kind === "durability"
+        ? "Sigo com o catálogo novo, que está no disco."
+        : "Sigo com o catálogo já importado.";
+    return { fetched: cause.kind === "durability", warning: `${cause.message} ${next}` };
+  }
+}
+
+/**
+ * The catalog is fetched only by the active release, after its own identity check, and under update.lock: a CLI that
+ * is not the active release, or an update while another one holds the lock, is refused before anything is
+ * downloaded or written. The active release is read again once the lock is held, so an update that activated another
+ * release in between makes this one refuse before any request. The identity check reads the installed catalog without judging its expiry (it confirms a
+ * release this install already activated and authorizes nothing new), so an expired catalog can still be renewed.
+ * Activation later re-reads the catalog in full, expiry included. A catalog installed here stays installed even if
+ * the update is refused afterwards; it can only be replaced by a newer generation.
+ */
+export async function refreshAsActiveRelease(
   options: RaviUpdateOptions,
   reporter: UpdateReporter,
   stateDir: string,
   callerId: string | null,
+  deps: {
+    current?: () => string | null;
+    verify?: (callerId: string) => void;
+    acquire?: () => { release(): void };
+    refresh?: () => Promise<{ fetched: boolean; warning: string | null }>;
+  } = {},
+): Promise<{ fetched: boolean; warning: string | null }> {
+  const current = deps.current ?? (() => currentId(stateDir));
+  check(callerId && current() === callerId, "use the active release or the authenticated bootstrap");
+  const verify =
+    deps.verify ??
+    ((id: string) =>
+      verifiedCli(
+        new ReleaseStore(stateDir, undefined, () => activeIdentityPolicy()),
+        id,
+        process.argv[1],
+        getRuntimeBootObservation(),
+      ));
+  verify(callerId);
+  return refreshWhileStillActive(callerId, {
+    acquire: deps.acquire ?? (() => acquireUpdateSupervisorLock(stateDir)),
+    current,
+    refresh: deps.refresh ?? (() => refreshSignedCatalog(options, reporter, stateDir)),
+  });
+}
+
+/**
+ * The policy the identity check of the running CLI reads: the installed catalog, signature, generation and manifest
+ * checked, its expiry not judged (clock 0). It confirms a release this install already activated and authorizes
+ * nothing new, so an expired catalog does not stop its own renewal.
+ */
+export function activeIdentityPolicy(platform: Platform = hostPlatform(), home?: string): Policy {
+  return operatorPolicy(platform, 0, home);
+}
+
+/** The first hop from npm (bootstrap) imports its catalog by hand: only a normal update fetches it. */
+export function refreshesCatalog(argv: readonly string[]): boolean {
+  return argv[2] !== BOOTSTRAP;
+}
+
+/**
+ * Runs `refresh` under update.lock only if `callerId` is still the active release once the lock is held. Another
+ * update may activate a different release between the caller's identity check and the lock: re-reading the active
+ * release here, before any request, keeps a CLI that is no longer active from fetching or writing the catalog.
+ */
+export async function refreshWhileStillActive<T>(
+  callerId: string,
+  hooks: { acquire: () => { release(): void }; current: () => string | null; refresh: () => Promise<T> },
+): Promise<T> {
+  const lock = hooks.acquire();
+  try {
+    check(hooks.current() === callerId, "use the active release or the authenticated bootstrap");
+    return await hooks.refresh();
+  } finally {
+    lock.release();
+  }
+}
+
+/**
+ * What `ravi update` says when the selected release is already the active one. Local state only: it reads the
+ * imported catalog and prints a public URL, nothing is fetched and no trust is added.
+ * - A channel selection (no --version) selects the channel head, so "active" means no newer release is imported.
+ * - An explicit --version says nothing about newer imports: the head may be a different, already imported release.
+ * - `fetched` means the signed catalog of the channel was just fetched from GitHub and accepted: a channel selection
+ *   then names that catalog as the source, never the release listing, and drops the manual import step.
+ */
+export function activeReleaseNotice(
+  policy: Policy,
+  options: { version?: string },
+  selected: Pin,
+  activeSha: string | undefined,
+  fetched = false,
+): string[] {
+  if (activeSha !== selected.sha256) return [];
+  const flag = selected.channel === "next" ? "next" : "stable";
+  const head = policy.heads[selected.channel];
+  if (options.version && head && head !== selected.version) {
+    return [
+      `Version ${selected.version} is already active.`,
+      `The ${selected.channel} channel head is ${head}, which the imported catalog authorizes. Activate it with: ravi update --${flag}`,
+    ];
+  }
+  if (fetched && options.version)
+    return [`Version ${selected.version} is already active. To look for a newer release, run: ravi update --${flag}`];
+  if (fetched)
+    return [
+      `No newer release: the signed catalog of the ${selected.channel} channel, fetched from GitHub, names the active release ${selected.version} as the channel head.`,
+    ];
+  return [
+    `No newer release is imported; the active release is ${selected.version} (channel ${selected.channel}).`,
+    `To update, download the new release files from https://github.com/${REPOSITORY}/releases and check them first (the attestation and sha256 checks in docs/start/install.mdx, section "Install"), then import:`,
+    "  bun --no-install --no-env-file --config=/dev/null ravi-stage-from-dir.js <directory> --version <version>",
+    `Then run again: ravi update --${flag}`,
+  ];
+}
+
+/** Prints the notice through the update reporter; kept apart so a test can drive it with a fake reporter. */
+export function logActiveReleaseNotice(
+  reporter: Pick<UpdateReporter, "log">,
+  policy: Policy,
+  options: { version?: string },
+  selected: Pin,
+  activeSha: string | undefined,
+  fetched = false,
+): void {
+  for (const line of activeReleaseNotice(policy, options, selected, activeSha, fetched)) reporter.log(line);
+}
+
+/** What the catalog fetch hands to the rest of `ravi update`: whether GitHub's catalog is the one in the home, and the warning to say. */
+export type CatalogRefresh = { fetched: boolean; warning: string | null };
+
+/** What activating the selected release leaves for the closing lines of `ravi update`. */
+export interface GitHubActivation {
+  policy: Policy;
+  pin: Pin;
+  activeSha: string | undefined;
+  previousVersion: string | null;
+  restarted: boolean;
+  runtime: ManagedRuntimeState;
+  path: PathCliSnapshot | null;
+  cliUpdated: boolean;
+  /** Warnings of the activation itself (PATH, channel runner), without the warning of the catalog fetch. */
+  warnings: string[];
+}
+
+/**
+ * Seams of `updateGitHub`, for tests only: production passes none. `refresh` is the catalog fetch of the active
+ * release, `activate` everything after it (choose, identity check, stage, activation), `argv` the process argv.
+ */
+export interface UpdateGitHubDeps {
+  argv?: readonly string[];
+  refresh?: typeof refreshAsActiveRelease;
+  activate?: (
+    options: RaviUpdateOptions,
+    reporter: UpdateReporter,
+    stateDir: string,
+    callerId: string | null,
+  ) => Promise<GitHubActivation>;
+}
+
+export async function updateGitHub(
+  options: RaviUpdateOptions,
+  reporter: UpdateReporter,
+  stateDir: string,
+  callerId: string | null,
+  deps: UpdateGitHubDeps = {},
 ): Promise<RaviUpdateResult> {
+  // The first hop from npm (bootstrap) imports its catalog by hand: out of this path.
+  const refreshed: CatalogRefresh = refreshesCatalog(deps.argv ?? process.argv)
+    ? await (deps.refresh ?? refreshAsActiveRelease)(options, reporter, stateDir, callerId)
+    : { fetched: false, warning: null };
+  if (refreshed.warning) reporter.warn(refreshed.warning);
+  const activation = await (deps.activate ?? activateGitHubRelease)(options, reporter, stateDir, callerId);
+  const { pin } = activation;
+  const warnings = [...activation.warnings];
+  if (refreshed.warning) warnings.unshift(refreshed.warning);
+  for (const message of warnings) if (message !== refreshed.warning) reporter.warn(message);
+  logActiveReleaseNotice(reporter, activation.policy, options, pin, activation.activeSha, refreshed.fetched);
+  reporter.ok(`Active release: ${pin.channel} · Ravi ${pin.version}`);
+  return {
+    success: true,
+    package: PACKAGE_NAME,
+    requested: options.version ?? pin.channel,
+    channel: pin.channel,
+    previousVersion: activation.previousVersion,
+    currentVersion: pin.version,
+    installMethod: "github",
+    restarted: activation.restarted,
+    integrityVerified: true,
+    updated: { kind: "github", commit: pin.commit, platform: pin.platform, manifest: pin.sha256 },
+    cliUpdated: activation.cliUpdated,
+    pathCli: activation.path ? { ...activation.path, updated: activation.cliUpdated } : null,
+    staleInstalls: [],
+    runtime: activation.runtime,
+    warnings,
+  };
+}
+
+async function activateGitHubRelease(
+  options: RaviUpdateOptions,
+  reporter: UpdateReporter,
+  stateDir: string,
+  callerId: string | null,
+): Promise<GitHubActivation> {
   const store = new ReleaseStore(stateDir);
   const active = store.current();
   const pin = choose(store.policy, active?.channel, options);
@@ -1177,26 +1359,25 @@ async function updateGitHub(
     const runnerWarning = await readNativeChannelRunnerUpdateWarning(processes);
     if (runnerWarning) warnings.push(runnerWarning);
   }
-  for (const message of warnings) reporter.warn(message);
-  reporter.ok(`Active release: ${pin.channel} · Ravi ${pin.version}`);
   return {
-    success: true,
-    package: PACKAGE_NAME,
-    requested: options.version ?? pin.channel,
-    channel: pin.channel,
+    policy: store.policy,
+    pin,
+    activeSha: active?.sha256,
     previousVersion: previous?.version ?? null,
-    currentVersion: pin.version,
-    installMethod: "github",
     restarted,
-    integrityVerified: true,
-    updated: { kind: "github", commit: pin.commit, platform: pin.platform, manifest: pin.sha256 },
-    cliUpdated,
-    pathCli: path ? { ...path, updated: cliUpdated } : null,
-    staleInstalls: [],
     runtime,
+    path,
+    cliUpdated,
     warnings,
   };
 }
+
+/** Code of the refusal for an install that would update from the npm registry, which Ravi no longer uses. */
+const NPM_UPDATE_UNSUPPORTED = UPDATE_NPM_UNSUPPORTED;
+const NPM_UPDATE_UNSUPPORTED_MESSAGE =
+  "Ravi is no longer updated from npm. This install is a bun/npm global install (or none was found), so nothing " +
+  "was changed. Reinstall Ravi from a signed GitHub release (see docs/start/install); after that, `ravi update` " +
+  "follows the signed releases.";
 
 async function performUpdate(options: RaviUpdateOptions, reporter: UpdateReporter): Promise<RaviUpdateResult> {
   assertUpdateSelectors(options);
@@ -1219,16 +1400,15 @@ async function performUpdate(options: RaviUpdateOptions, reporter: UpdateReporte
   }
 
   const exactVersion = options.version ? normalizeExactVersion(options.version) : null;
-  const expectedIntegrity = options.expectedIntegrity ? validateExpectedIntegrity(options.expectedIntegrity) : null;
   const channel = exactVersion ? null : resolveUpdateChannel(options);
   const requested = exactVersion ?? (channel as UpdateChannel);
-  const packageTag = exactVersion ? packageTagForVersion(exactVersion) : packageTagForChannel(channel as UpdateChannel);
-  const label = exactVersion ?? (channel as UpdateChannel);
 
-  if (exactVersion && expectedIntegrity) await verifyRegistryIntegrity(exactVersion, expectedIntegrity);
+  // Ravi is not published to npm any more: a bun/npm global install (or none at all) has no registry to update
+  // from, and the old registry path had no integrity check left. Refuse before reading or touching anything.
+  const installType = detectInstallationType();
+  if (installType !== "source") fail(NPM_UPDATE_UNSUPPORTED_MESSAGE, NPM_UPDATE_UNSUPPORTED, 1);
 
   const previousProcesses = readManagedProcesses();
-  const installType = detectInstallationType();
   const sourceRoot = installType === "source" ? resolveSourceRoot() : null;
   // A source update rewrites the checkout, so "previous" must be the checkout's
   // own version rather than whatever `ravi` on PATH happens to report.
@@ -1238,120 +1418,31 @@ async function performUpdate(options: RaviUpdateOptions, reporter: UpdateReporte
   reporter.line("-----------");
   reporter.line(
     exactVersion
-      ? `Version: ${exactVersion}${expectedIntegrity ? " (integrity verified)" : ""}`
+      ? `Version: ${exactVersion}`
       : `Channel: ${channel}${channel === "next" ? " (dev builds)" : " (stable)"}`,
   );
   reporter.line(`Install: ${installType}${sourceRoot ? ` (${sourceRoot})` : ""}\n`);
 
-  if (installType === "unknown") {
-    fail(`No Ravi installation found. Install with: bun install -g ${packageTag}`);
-  }
-
-  if (installType === "source") {
-    if (exactVersion) {
-      fail(
-        "Source checkout updates do not accept --version; use --next or --stable.",
-        "USAGE_ERROR",
-        CONTRACT_EXIT_USAGE,
-      );
-    }
-    if (!sourceRoot) fail("Could not resolve Ravi source checkout. Set RAVI_REPO or use a global install.");
-
-    const branch = await updateSource(sourceRoot, channel as UpdateChannel, reporter);
-    const target = resolveUpdatedManagedRuntimeTarget(sourceRoot);
-    if (!target) fail("Source checkout updated, but its runnable bundle could not be resolved.");
-
-    const outcome = buildSourceUpdateOutcome({
-      sourceRoot: target.cwd,
-      channel: channel as UpdateChannel,
-      pathCli: describePathCli(whichRavi()),
-      globalInstalls: describeGlobalInstalls(),
-    });
-    reportSourceUpdate(outcome, target, branch, previousVersion, reporter);
-
-    const { restarted, runtime } = await reconcileManagedRuntime(
-      previousProcesses,
-      target,
-      reporter,
-      options.runningRelease ?? null,
+  if (exactVersion) {
+    fail(
+      "Source checkout updates do not accept --version; use --next or --stable.",
+      "USAGE_ERROR",
+      CONTRACT_EXIT_USAGE,
     );
-    if (runtime.rebound && outcome.pathCli && !outcome.pathCli.updated) {
-      reporter.line("  The daemon now runs from this checkout; `ravi daemon status` from the PATH install reports");
-      reporter.line("  drift until that install is updated too.");
-    }
-    if (options.next || options.stable) persistUpdateChannel(channel as UpdateChannel);
-    outcome.warnings.push(...reportManagedRuntimeWarnings(target, reporter));
-    const runnerWarning = await readNativeChannelRunnerUpdateWarning(previousProcesses);
-    if (runnerWarning) {
-      outcome.warnings.push(runnerWarning);
-      reporter.warn(`Warning: ${runnerWarning}`);
-    }
-    return {
-      success: true,
-      package: PACKAGE_NAME,
-      requested,
-      channel,
-      previousVersion,
-      currentVersion: target.version,
-      installMethod: installType,
-      restarted,
-      integrityVerified: false,
-      updated: { kind: "source", sourceRoot: target.cwd, branch },
-      cliUpdated: outcome.cliUpdated,
-      pathCli: outcome.pathCli,
-      staleInstalls: outcome.staleInstalls,
-      runtime,
-      warnings: outcome.warnings,
-    };
   }
+  if (!sourceRoot) fail("Could not resolve Ravi source checkout. Set RAVI_REPO to a Ravi source checkout.");
 
-  const warnings: string[] = [];
-  const primary = installType as GlobalInstallMethod;
-  const updated =
-    primary === "bun"
-      ? await updateViaBun(packageTag, label, reporter)
-      : await updateViaNpm(packageTag, label, reporter);
-  if (!updated) fail(`Failed to update via ${primary}`);
-  const methods: GlobalInstallMethod[] = [primary];
+  const branch = await updateSource(sourceRoot, channel as UpdateChannel, reporter);
+  const target = resolveUpdatedManagedRuntimeTarget(sourceRoot);
+  if (!target) fail("Source checkout updated, but its runnable bundle could not be resolved.");
 
-  const secondary = primary === "bun" ? "npm" : "bun";
-  if (detectGlobalInstalls().has(secondary)) {
-    reporter.line();
-    reporter.log(`Also updating ${secondary} global install`);
-    const secondaryUpdated =
-      secondary === "bun"
-        ? await updateViaBun(packageTag, label, reporter)
-        : await updateViaNpm(packageTag, label, reporter);
-    if (secondaryUpdated) {
-      methods.push(secondary);
-    } else {
-      const warning = `secondary ${secondary} update failed`;
-      warnings.push(warning);
-      reporter.warn(`Warning: ${warning}`);
-    }
-  }
-
-  const currentVersion = detectInstalledVersion();
-  if (exactVersion && currentVersion !== exactVersion) {
-    fail(`The installation resolved to ${currentVersion ?? "an unknown version"}, not ${exactVersion}.`);
-  }
-  const target = resolveUpdatedManagedRuntimeTarget();
-  if (!target) fail("Ravi updated, but its runnable bundle could not be resolved.");
-  if (currentVersion && target.version !== currentVersion) {
-    fail(`The updated CLI reports ${currentVersion}, but its runtime bundle reports ${target.version}.`);
-  }
-
-  const pathCliSnapshot = describePathCli(whichRavi());
-  const pathCli: UpdatedPathCli | null = pathCliSnapshot
-    ? { ...pathCliSnapshot, updated: pathCliSnapshot.version === target.version }
-    : null;
-  reporter.line();
-  reporter.ok(`Ravi CLI updated to ${target.version} (${primary} global install)`);
-  if (pathCli && !pathCli.updated) {
-    const warning = `ravi on PATH (${pathCli.path}) reports ${pathCli.version ?? "an unknown version"}, not the updated ${target.version}.`;
-    warnings.push(warning);
-    reporter.warn(`Warning: ${warning}`);
-  }
+  const outcome = buildSourceUpdateOutcome({
+    sourceRoot: target.cwd,
+    channel: channel as UpdateChannel,
+    pathCli: describePathCli(whichRavi()),
+    globalInstalls: describeGlobalInstalls(),
+  });
+  reportSourceUpdate(outcome, target, branch, previousVersion, reporter);
 
   const { restarted, runtime } = await reconcileManagedRuntime(
     previousProcesses,
@@ -1359,11 +1450,15 @@ async function performUpdate(options: RaviUpdateOptions, reporter: UpdateReporte
     reporter,
     options.runningRelease ?? null,
   );
-  if (!exactVersion && (options.next || options.stable)) persistUpdateChannel(channel as UpdateChannel);
-  warnings.push(...reportManagedRuntimeWarnings(target, reporter));
+  if (runtime.rebound && outcome.pathCli && !outcome.pathCli.updated) {
+    reporter.line("  The daemon now runs from this checkout; `ravi daemon status` from the PATH install reports");
+    reporter.line("  drift until that install is updated too.");
+  }
+  if (options.next || options.stable) persistUpdateChannel(channel as UpdateChannel);
+  outcome.warnings.push(...reportManagedRuntimeWarnings(target, reporter));
   const runnerWarning = await readNativeChannelRunnerUpdateWarning(previousProcesses);
   if (runnerWarning) {
-    warnings.push(runnerWarning);
+    outcome.warnings.push(runnerWarning);
     reporter.warn(`Warning: ${runnerWarning}`);
   }
   return {
@@ -1373,15 +1468,15 @@ async function performUpdate(options: RaviUpdateOptions, reporter: UpdateReporte
     channel,
     previousVersion,
     currentVersion: target.version,
-    installMethod: primary,
+    installMethod: installType,
     restarted,
-    integrityVerified: Boolean(expectedIntegrity),
-    updated: { kind: "global", methods },
-    cliUpdated: pathCli?.updated ?? false,
-    pathCli,
-    staleInstalls: [],
+    integrityVerified: false,
+    updated: { kind: "source", sourceRoot: target.cwd, branch },
+    cliUpdated: outcome.cliUpdated,
+    pathCli: outcome.pathCli,
+    staleInstalls: outcome.staleInstalls,
     runtime,
-    warnings,
+    warnings: outcome.warnings,
   };
 }
 
@@ -1427,7 +1522,9 @@ function failUpdate(options: RaviUpdateOptions, error: unknown): never {
         suggestedAction:
           error.code === "UPDATE_DETACH_FAILED"
             ? "Run ravi update from a terminal."
-            : "Verify the requested release and retry.",
+            : error.code === NPM_UPDATE_UNSUPPORTED
+              ? "Reinstall Ravi from a signed GitHub release (docs/start/install)."
+              : "Verify the requested release and retry.",
       },
     },
     diagnostic: errorDiagnostic(error, { operation: "ravi update" }),
@@ -1593,6 +1690,8 @@ async function runOperatorRollback(
       legacyServices: deps.rollbackRuntime?.legacyServices,
     });
   } catch (cause) {
+    if (cause instanceof UpdateNpmUnsupportedError)
+      throw new UpdateFailure(cause.message, UPDATE_NPM_UNSUPPORTED, 1, { cause });
     if (cause instanceof UpdateRollbackUnavailableError)
       throw new UpdateFailure(cause.message, UPDATE_ROLLBACK_UNAVAILABLE, 1, { cause });
     // The refusal's own code reaches the contract (an unconverted error would come out as UNHANDLED_ERROR).
@@ -1634,10 +1733,7 @@ async function runOperatorRollback(
         discarded:
           `What Ravi ${manifest.targetRelease} wrote since ${manifest.createdAt} leaves the live state; its files ` +
           `are kept in ${candidateDir}.`,
-        install:
-          plan.method === "github"
-            ? { source: "local", manifest: plan.distribution?.from }
-            : `${plan.method} install -g ravi.bot@${plan.previousRelease}`,
+        install: { source: "local", manifest: plan.distribution?.from },
         processes: rollback.previousProcesses
           .filter((process) => process.status === "online")
           .map((process) => process.name),
