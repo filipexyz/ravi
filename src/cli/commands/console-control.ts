@@ -14,6 +14,7 @@ import {
 } from "../../console-control/credential.js";
 import { operatorTerminalIsInteractive } from "../../permissions/break-glass.js";
 import { readCloudCredentials } from "../../cloud-auth/storage.js";
+import { dbGetContext } from "../../router/router-db.js";
 
 const OP = "console control";
 
@@ -112,8 +113,9 @@ export class ConsoleControlCommands {
           {
             console: login.consoleUrl,
             effect:
-              "The Console may run the commands allowed for Console control (no authority grants, no keys or secrets, no arbitrary host execution) on this installation, through a connection this installation opens, until `ravi console control off`, a logout or another Console login. The credential lives 6 hours and the relay renews it while control is live; a daemon stopped longer lets it lapse.",
-            renewedEveryHours: CONSOLE_CONTROL_TTL_MS / 3_600_000,
+              "The Console may read this installation through the few commands allowed for Console control (read-only: no changes, no keys or secrets, no file path named by the Console), through a connection this installation opens, until `ravi console control off`, a logout or another Console login. The credential lives 6 hours; the relay renews it (when less than half is left) while control is live, and a daemon stopped longer lets it lapse.",
+            credentialHours: CONSOLE_CONTROL_TTL_MS / 3_600_000,
+            renewedWhenHoursLeft: CONSOLE_CONTROL_TTL_MS / 3_600_000 / 2,
           },
           { asJson },
         );
@@ -127,7 +129,7 @@ export class ConsoleControlCommands {
       contextId: file?.contextId ?? null,
       issuedAt: file?.issuedAt ?? null,
       issuedBy: file?.issuedBy ?? null,
-      expiresAt: live?.expiresAt ?? file?.expiresAt ?? null,
+      expiresAt: live?.expiresAt ?? (file ? (dbGetContext(file.contextId)?.expiresAt ?? file.expiresAt) : null),
       loginMatches,
       console: login?.consoleUrl ?? null,
     };

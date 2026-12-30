@@ -64,6 +64,7 @@ const REFUSAL_MESSAGES: Record<Exclude<ReturnType<typeof consoleControlRefusal>,
   "generic-dispatch": "Commands that run another command by name are not available through Console control",
   "agent-turn": "Making an agent act, now or on a schedule, is not available through Console control",
   write: "Console control is read-only for now; changes stay with the owner at the host terminal",
+  "not-demonstrated": "This read is not yet proven safe for Console control; run it at the host terminal",
   "not-available": "This command is not available through Console control",
   unclassified: "This command is not classified for Console control yet",
 };
@@ -130,7 +131,14 @@ export class ConsoleGatewayRelay {
   async step(signal: AbortSignal): Promise<RelayStep> {
     const before = this.control();
     if (!before) return "off";
-    const sameControl = () => this.control()?.contextId === before.contextId;
+    const sameControl = () => {
+      try {
+        return this.control()?.contextId === before.contextId;
+      } catch {
+        // no-cause: An unreadable login or state counts as changed: the wait is cut and the next round reads it again.
+        return false;
+      }
+    };
     // `off`, a new `on` or another login during the long poll cuts the wait itself.
     const wait = new AbortController();
     const cut = () => wait.abort();
@@ -198,14 +206,22 @@ export class ConsoleGatewayRelay {
     }
   }
 
-  /** Loop until aborted. Waits longer while off and after link errors, never busy-loops. */
-  async runForever(signal: AbortSignal, waits = { off: 10_000, error: 5_000, maxError: 120_000 }): Promise<void> {
+  /**
+   * Loop until aborted. Waits longer while off and after link errors, and never asks again sooner than `idle` after a
+   * round that came back empty, so a Console that answers at once cannot turn the poll into a busy loop.
+   */
+  async runForever(
+    signal: AbortSignal,
+    waits = { off: 10_000, error: 5_000, maxError: 120_000, idle: 1_000 },
+  ): Promise<void> {
     let errorWait = waits.error;
     while (!signal.aborted) {
+      const started = Date.now();
       try {
         const step = await this.step(signal);
         errorWait = waits.error;
         if (step === "off") await sleep(waits.off, signal);
+        else if (step !== "answered") await sleep(waits.idle - (Date.now() - started), signal);
       } catch (error) {
         if (signal.aborted) return;
         this.log("console.relay.error", { error: error instanceof Error ? error.message : String(error) });
@@ -218,7 +234,7 @@ export class ConsoleGatewayRelay {
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
-    if (signal.aborted) return resolve();
+    if (signal.aborted || ms <= 0) return resolve();
     const onAbort = () => {
       clearTimeout(timer);
       resolve();

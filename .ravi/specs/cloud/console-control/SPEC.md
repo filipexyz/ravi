@@ -18,6 +18,13 @@ applies_to:
   - src/console-control/start.ts
   - src/cli/commands/console-control.ts
   - src/daemon.ts
+  - src/cli/command-access.ts
+  - src/cli/caller-cwd.ts
+  - src/router/router-db.ts
+  - src/cloud-auth/authority-capabilities.ts
+  - src/sdk/gateway/dispatcher.ts
+  - src/cli/audit.ts
+  - src/triggers/runner.ts
 owners:
   - ravi-dev
 status: draft
@@ -57,9 +64,16 @@ wakes an agent indirectly, runs as the Console member with that member's power, 
    field, sent for the current control id, at most 120 s old, and the command is `allow` in `classification.json`.
    Everything else is answered with a refusal and never dispatched. Only JSON or text answers go back.
 8. `classification.json` has one entry per gateway command (`allow` or `refuse:<reason>`). A command missing from it is
-   refused. Only `read` commands are allowed; every command that writes is refused (`write`). Among reads, refused by
-   design: those that list, return or derive a key or secret, run another command by name (`tools invoke`), and
-   Console-only conversation routes. Under the control key no host file is read or written.
+   refused. Only `read` commands proved by an effect test through the real gateway are allowed (today: `sessions`,
+   `agents`, `chats`, `tasks`, `cron`, `triggers` and `decisions` `list`): no row changes, no state file changes, the key
+   never in the answer. Every other read is `not-demonstrated` until it has that proof; every write is `write`. Reads that
+   return a key, a bearer link (group invite, meeting link, protected page link) or raw provider transcripts are
+   `credential`. Under the control key no file path named by the caller is read or written (`assertCallerFileAccess`);
+   a command that reads host files by its own design (transcripts, skills, specs) is not on the list. The classification
+   is a judgment checked by the effect test, not by the `read` label alone; the allowlist also requires `read` in
+   production.
+12. A command run under the control key is audited with provenance `console-control`, and no trigger turns that audit
+    event into agent work.
 9. The same allowlist holds wherever the control key authenticates: the shared command authorization refuses a refused
    or unclassified command for a `console-control` context, so the key used directly on the gateway gets the same answer
    as through the relay.

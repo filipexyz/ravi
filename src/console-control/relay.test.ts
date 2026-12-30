@@ -279,7 +279,7 @@ test("what grants authority or runs arbitrary commands on the host is refused be
     link.answers.filter((a) => JSON.parse(a.answer.body).error?.code !== "CONSOLE_CONTROL_REFUSED").map((a) => a.id),
   ).toEqual([]);
   // Positive control: the same relay dispatches what the allowlist admits.
-  for (const allowed of ["/api/v1/sessions/list", "/api/v1/daemon/status", "/api/v1/contacts/list"])
+  for (const allowed of ["/api/v1/sessions/list", "/api/v1/agents/list"])
     expect([allowed, refuseRelayCall(call(allowed)("x"), lookup)]).toEqual([allowed, null]);
 });
 
@@ -439,15 +439,14 @@ test("the credential lives hours, is renewed while live, and lapses when not ren
   expect(issued.expiresAt - issued.issuedAt).toBe(CONSOLE_CONTROL_TTL_MS);
   expect(CONSOLE_CONTROL_TTL_MS).toBeLessThanOrEqual(12 * 60 * 60 * 1000);
   // More than half left: unchanged. Less than half: a full TTL from now.
-  expect(renewConsoleControl(issued, issued.issuedAt + 1000).expiresAt).toBe(issued.expiresAt);
+  expect(renewConsoleControl(issued, issued.issuedAt + 1000)?.expiresAt).toBe(issued.expiresAt);
   const late = issued.expiresAt - 1000;
-  const renewed = renewConsoleControl(issued, late);
+  const renewed = renewConsoleControl(issued, late)!;
   expect(renewed.expiresAt).toBe(late + CONSOLE_CONTROL_TTL_MS);
   expect(dbGetContext(issued.contextId)?.expiresAt).toBe(late + CONSOLE_CONTROL_TTL_MS);
-  // A revoked control is never revived.
+  // A revoked control is never revived, and a renewal that loses to `off` reports it ended.
   revokeConsoleControl();
-  const after = renewConsoleControl(renewed, renewed.expiresAt - 1000);
-  expect(after.expiresAt).toBe(renewed.expiresAt);
+  expect(renewConsoleControl(renewed, renewed.expiresAt - 1000)).toBeNull();
   expect(dbGetContext(issued.contextId)?.revokedAt).toBeDefined();
 });
 
@@ -509,3 +508,128 @@ test("on and off take one lock per installation: a change in progress refuses an
   expect(revokeConsoleControl().length).toBe(1);
   expect(dbListContexts({ kind: CONSOLE_CONTROL_KIND, includeInactive: false })).toEqual([]);
 }, 15_000);
+
+test("the technical agent has no tools, lives outside the state directory, and is deleted on off", async () => {
+  const { dbGetAgent } = await import("../router/router-db.js");
+  const { getRaviStateDir } = await import("../utils/paths.js");
+  issue();
+  const agent = dbGetAgent("console-control")!;
+  expect(agent.defaults?.runtimePermissions).toEqual({ profile: "explicit-only", capabilities: [] });
+  expect(agent.cwd.startsWith(getRaviStateDir())).toBe(false);
+  revokeConsoleControl();
+  expect(dbGetAgent("console-control")).toBeNull();
+});
+
+test("a nested access check (group and command, no canonical name) under the control key is held to the list", async () => {
+  const { runWithContext } = await import("../cli/context.js");
+  const { enforceCliCommandAccess } = await import("../cli/command-access.js");
+  const { dbGetContext } = await import("../router/router-db.js");
+  const issued = issue();
+  const record = dbGetContext(issued.contextId)!;
+  const check = (group: string, command: string, kind: "read" | "mutate") =>
+    runWithContext({ agentId: record.agentId, context: record, transport: "gateway" } as never, () => {
+      try {
+        const decision = enforceCliCommandAccess({
+          group,
+          command,
+          access: { kind, resource: "test" } as never,
+        } as never) as unknown as { allowed?: boolean } | undefined;
+        return decision?.allowed === false ? "refused" : "allowed";
+      } catch (error) {
+        return (error as { code?: string }).code ?? "refused";
+      }
+    });
+  // Real nested callers: `agents set` (from --propagate) and a group with an underscore.
+  expect(check("agents", "set", "mutate")).not.toBe("allowed");
+  expect(check("context_credentials", "list", "read")).not.toBe("allowed");
+  // Positive control: an allowed read named the same way passes.
+  expect(check("sessions", "list", "read")).toBe("allowed");
+});
+
+test("a call from the future, a non-finite time, or an answer too large is not relayed", async () => {
+  issue();
+  let dispatched = 0;
+  const link = new FakeLink([
+    call("/api/v1/sessions/list", { createdAt: Date.now() + 60_000 }),
+    call("/api/v1/sessions/list", { createdAt: Number.NaN }),
+    whoami,
+  ]);
+  const relay = new ConsoleGatewayRelay(
+    link,
+    async () => {
+      dispatched += 1;
+      return new Response("x".repeat(8 * 1024 * 1024 + 1), { headers: { "content-type": "application/json" } });
+    },
+    lookup,
+    live,
+  );
+  await step(relay);
+  await step(relay);
+  await step(relay);
+  expect(dispatched).toBe(1);
+  expect(link.answers.map((a) => [a.answer.status, JSON.parse(a.answer.body).error.code])).toEqual([
+    [410, "CALL_EXPIRED"],
+    [410, "CALL_EXPIRED"],
+    [502, "ANSWER_TOO_LARGE"],
+  ]);
+});
+
+test("a failure reading the login or the state while waiting cuts the wait; nothing is dispatched", async () => {
+  const issued = issue();
+  let reads = 0;
+  const control = () => {
+    reads += 1;
+    if (reads > 1) throw new Error("login unreadable");
+    return issued;
+  };
+  let dispatched = 0;
+  const link: ConsoleRelayLink = {
+    next: (signal) =>
+      new Promise((_resolve, reject) => signal.addEventListener("abort", () => reject(new Error("aborted")))),
+    answer: async () => {},
+  };
+  const relay = new ConsoleGatewayRelay(
+    link,
+    async (request) => {
+      dispatched += 1;
+      return dispatch(request);
+    },
+    lookup,
+    control,
+  );
+  expect(await step(relay)).toBe("cut");
+  expect(dispatched).toBe(0);
+});
+
+test("an empty round is never followed by another poll sooner than the idle floor", async () => {
+  issue();
+  const asked: number[] = [];
+  const stop = new AbortController();
+  const link: ConsoleRelayLink = {
+    next: async () => {
+      asked.push(Date.now());
+      if (asked.length >= 3) stop.abort();
+      return null;
+    },
+    answer: async () => {},
+  };
+  const relay = new ConsoleGatewayRelay(link, dispatch, lookup, live);
+  await relay.runForever(stop.signal, { off: 10_000, error: 5_000, maxError: 120_000, idle: 200 });
+  expect(asked.length).toBe(3);
+  expect(asked[1]! - asked[0]!).toBeGreaterThanOrEqual(190);
+  expect(asked[2]! - asked[1]!).toBeGreaterThanOrEqual(190);
+});
+
+test("a control file that cannot be written leaves no live root behind", async () => {
+  const { mkdirSync, writeFileSync: writeFile, rmSync: remove } = await import("node:fs");
+  const path = `${consoleControlPath()}.${process.pid}.tmp`;
+  // A non-empty directory where the temporary file goes: the write fails after the root was created.
+  mkdirSync(path, { recursive: true });
+  writeFile(`${path}/blocker`, "x");
+  try {
+    expect(() => issue()).toThrow("control stays off");
+    expect(dbListContexts({ kind: CONSOLE_CONTROL_KIND, includeInactive: false })).toHaveLength(0);
+  } finally {
+    remove(path, { recursive: true, force: true });
+  }
+});

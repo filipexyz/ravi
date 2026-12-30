@@ -109,6 +109,10 @@ export class HttpConsoleRelayLink implements ConsoleRelayLink {
     const first = await send(credentials.accessToken);
     if (first.status !== 401) return first;
     credentials = pinned(await this.refresh(credentials));
+    // The renewal took time: the login selected now must still be the consented one, not only the renewed object.
+    const current = this.credentials();
+    if (!current) throw new LoginRequiredError();
+    pinned(current);
     return send(credentials.accessToken);
   }
 }

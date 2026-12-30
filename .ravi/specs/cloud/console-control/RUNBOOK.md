@@ -24,4 +24,4 @@
 ## Something looks wrong
 
 - Run `ravi console control off` first. Then read the daemon log for `console.relay.call` and `console.relay.error`.
-- What the Console did while control was on (agents, crons, routes) stays after `off`, like any operator change.
+- Control is read-only: the Console changed nothing while it was on, so `off` leaves nothing to undo.

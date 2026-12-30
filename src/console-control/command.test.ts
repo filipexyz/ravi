@@ -58,3 +58,50 @@ test("console control: an agent turn can read the status but never turn it on or
     expect(await runWithContext(turn, () => code(() => cli.control(state, true, true)))).toBe("CONTROL_TERMINAL_ONLY");
   }
 });
+
+test("console control: `on` with a login shows the plan without --execute, and issues one bound root with it", async () => {
+  const { writeCloudCredentials, deleteCloudCredentials } = await import("../cloud-auth/storage.js");
+  const { dbListContexts } = await import("../router/router-db.js");
+  const { CONSOLE_CONTROL_KIND } = await import("./credential.js");
+  const previousBackend = process.env.RAVI_CLOUD_AUTH_BACKEND;
+  process.env.RAVI_CLOUD_AUTH_BACKEND = "file";
+  const restore = setInteractiveTerminalProbeForTests(() => true);
+  try {
+    writeCloudCredentials({
+      version: 1,
+      consoleUrl: "https://console.example.test",
+      installationId: "inst-cmd",
+      accessToken: "t",
+      refreshToken: "r",
+      accessTokenExpiresAt: null,
+      scopes: [],
+      organization: { id: "org-cmd" } as never,
+      user: { id: "user-cmd" },
+      loginId: "login-cmd",
+      createdAt: "2026-12-30T00:00:00.000Z",
+      updatedAt: "2026-12-30T00:00:00.000Z",
+    } as never);
+    const cli = new ConsoleControlCommands();
+    const live = () => dbListContexts({ kind: CONSOLE_CONTROL_KIND, includeInactive: false }).length;
+    // Without --execute: the plan only, nothing issued.
+    expect(await code(() => cli.control("on", true, false))).toBe("WRITE_REQUIRES_EXECUTE");
+    expect(readConsoleControl()).toBeNull();
+    expect(live()).toBe(0);
+    // With --execute: one root, bound to this login, issued by the terminal user.
+    expect(await code(() => cli.control("on", true, true))).toBe("ok");
+    const control = readConsoleControl();
+    expect(control?.issuedBy.startsWith("terminal:")).toBe(true);
+    expect(control?.binding).toMatchObject({
+      installationId: "inst-cmd",
+      organizationId: "org-cmd",
+      loginId: "login-cmd",
+    });
+    expect(live()).toBe(1);
+    expect(cli.control("status", true)).toMatchObject({ enabled: true, loginMatches: true });
+    deleteCloudCredentials();
+  } finally {
+    restore();
+    if (previousBackend === undefined) delete process.env.RAVI_CLOUD_AUTH_BACKEND;
+    else process.env.RAVI_CLOUD_AUTH_BACKEND = previousBackend;
+  }
+});
