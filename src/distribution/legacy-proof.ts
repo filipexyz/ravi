@@ -33,6 +33,26 @@ function sqliteHeader(path: string): boolean {
   }
 }
 
+/**
+ * The SQLite mark of one descriptor the legacy process holds. A descriptor closed meanwhile
+ * (ENOENT) is "gone". EINVAL means the kernel refuses any read of that file: tracefs and
+ * debugfs files such as `trace_marker`, which every Bun process running as root keeps open,
+ * answer that way. A file nothing can read is not a database SQLite uses, so it is not
+ * recognized by content; its name and inode are still judged like any other descriptor.
+ * Any other failure (permission, I/O) is an incomplete reading and refuses (B7).
+ */
+export function readSqliteMark(read: () => boolean): boolean | "gone" | null {
+  try {
+    return read();
+  } catch (cause) {
+    const code = (cause as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return "gone";
+    if (code === "EINVAL") return false;
+    // no-cause: an unreadable descriptor is an incomplete reading; the caller refuses with its own reason.
+    return null;
+  }
+}
+
 export function procStartTime(pid: number): string | null {
   try {
     return procStart(pid) ?? null;
@@ -86,12 +106,10 @@ export function procOpenFiles(pid: number): OpenFile[] | null {
       }
       let sqlite = false;
       if (info.isFile()) {
-        try {
-          sqlite = sqliteHeader(join(dir, fd));
-        } catch (cause) {
-          if ((cause as NodeJS.ErrnoException).code === "ENOENT") continue;
-          return null;
-        }
+        const mark = readSqliteMark(() => sqliteHeader(join(dir, fd)));
+        if (mark === "gone") continue;
+        if (mark === null) return null;
+        sqlite = mark;
       }
       files.push({ path, dev: Number(info.dev), ino: Number(info.ino), sqlite });
     }

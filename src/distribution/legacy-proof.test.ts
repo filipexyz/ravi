@@ -10,6 +10,7 @@ import {
   parseLsofRecords,
   procEnviron,
   procOpenFiles,
+  readSqliteMark,
   type OpenFile,
 } from "./legacy-proof.js";
 import { effectiveStores, storeHash } from "./stores.js";
@@ -284,5 +285,34 @@ describe("B7: databases by content, stores by identity, one process life", () =>
     } finally {
       closeSync(fd);
     }
+  });
+});
+
+describe("descriptors the kernel refuses to read (tracefs and debugfs)", () => {
+  const failing = (code: string) => () => {
+    throw Object.assign(new Error(code), { code });
+  };
+
+  test("EINVAL is not a database; ENOENT is a closed descriptor; any other error refuses", () => {
+    expect(readSqliteMark(failing("EINVAL"))).toBe(false);
+    expect(readSqliteMark(failing("ENOENT"))).toBe("gone");
+    for (const code of ["EIO", "EACCES", "EPERM", "EISDIR"]) expect(readSqliteMark(failing(code))).toBeNull();
+    expect(readSqliteMark(() => true)).toBe(true);
+    expect(readSqliteMark(() => false)).toBe(false);
+  });
+
+  test("a root Bun daemon holding trace_marker passes the proof; a stray database it holds still refuses", () => {
+    const { home, state } = fixture("");
+    const stores = effectiveStores(state, { HOME: home });
+    database(stores[0]);
+    // What procOpenFiles records for fd 5 of a Bun process running as root on a host with tracefs mounted.
+    const marker: OpenFile = { path: "/sys/kernel/debug/tracing/trace_marker", dev: 9_999_001, ino: 7, sqlite: false };
+    expect(legacyOpenStores(stores, [...held(stores[0]), marker], stores[0])).toBe(1);
+    // The same mark does not hide a database by name: a .db outside the stores is still refused.
+    const stray = database(join(home, "outra.db"));
+    const named: OpenFile = { ...held(stray)[0], sqlite: false };
+    expect(() => legacyOpenStores(stores, [...held(stores[0]), marker, named], stores[0])).toThrow(
+      "holds a database outside its stores",
+    );
   });
 });
