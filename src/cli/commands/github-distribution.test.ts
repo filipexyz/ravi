@@ -468,7 +468,9 @@ describe("activation, migration and recovery without a registry", () => {
     const live = boot(global, main.version, 101);
     // B13 (inverted on 22/12): a global install whose version is NOT an eligible legacy one is refused,
     // pinned in the catalog or not; the managed predecessor keeps its own rehearsal below.
-    expect(() => planTransition(store, next.sha256, [live])).toThrow("legacy version not eligible");
+    // The default list is now the generated inventory (3.261113.3 to 3.261213.13), which includes this fixture's
+    // version; the narrow list keeps the case of a version outside it.
+    expect(() => planTransition(store, next.sha256, [live], ["3.261213.13"])).toThrow("legacy version not eligible");
     // The eligible legacy path (unpinned): drift is still refused before anything stops.
     const unpinned = new ReleaseStore(state, { ...store.policy, releases: [next] });
     const plan = planTransition(unpinned, next.sha256, [live], [main.version]);
@@ -482,6 +484,28 @@ describe("activation, migration and recovery without a registry", () => {
     writeFileSync(join(global, "dist/bundle/index.js"), "different boot");
     expect(() => planTransition(unpinned, next.sha256, [live], [main.version])).toThrow();
     expect(currentId(state)).toBeNull();
+  });
+
+  it("the first hop copies only the state: the new release never runs or reuses a file of the legacy package", async () => {
+    await store.stage(main.sha256, github);
+    await store.stage(next.sha256, github);
+    const legacyRoot = join(root, "legacy/node_modules/ravi.bot");
+    cpSync(join(root, main.version), legacyRoot, { recursive: true });
+    const legacyReal = realpathSync(legacyRoot);
+    const unpinned = new ReleaseStore(state, { ...store.policy, releases: [next] });
+    const plan = planTransition(unpinned, next.sha256, [boot(legacyRoot, main.version, 101)], [main.version]);
+    // A (the legacy package) is only the way back; it is never what B launches.
+    expect(realpathSync(plan.packageRoot)).toBe(legacyReal);
+    const candidate = unpinned.local(next.sha256);
+    const env = launchEnv(candidate, state, process.execPath, {});
+    for (const path of [candidate.cwd, candidate.bundlePath, env.RAVI_BUNDLE, env.RAVI_DAEMON_CWD])
+      expect(realpathSync(path!).startsWith(legacyReal)).toBe(false);
+    // No file of the new release is, or resolves into, the legacy package (no link, no shared copy).
+    const walk = (dir: string): string[] =>
+      readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+        e.isDirectory() && !e.isSymbolicLink() ? walk(join(dir, e.name)) : [join(dir, e.name)],
+      );
+    for (const file of walk(candidate.cwd)) expect(realpathSync(file).startsWith(legacyReal)).toBe(false);
   });
 
   it("detects tampering in the retained package and refuses untrusted pointers", async () => {
@@ -2134,7 +2158,10 @@ describe("interrupted transactions with real SQLite, WAL and file locks, simulat
   }
 
   it("B13: a global install of a catalog release is refused before any transaction (no migrated predecessor)", async () => {
-    await expect(interrupt("latest", "saved", true)).rejects.toThrow("legacy version not eligible");
+    // The fixture version (3.261201.1) is inside the legacy range, so the refusal is the catalog collision.
+    await expect(interrupt("latest", "saved", true)).rejects.toThrow(
+      "legacy install version collides with a catalog release",
+    );
     expect(pending(state)).toBeNull();
   });
   it("recovers a partial stop where the runner was removed but A is still online", async () => {

@@ -110,6 +110,11 @@ describe("first-hop eligibility (narrow, decided 22/12)", () => {
     expect(firstHopRefusal(probe({ readVersion: () => "3.261113.2" }))).toContain('"ravi update"');
   });
 
+  test("3.261213.11, 3.261213.12 and 3.261213.13 are eligible (all inside the range)", () => {
+    for (const version of ["3.261213.11", "3.261213.12", "3.261213.13"])
+      expect(firstHopRefusal(probe({ readVersion: () => version }))).toBeNull();
+  });
+
   test("B15: PM2 is read at most once, and never for a form refused before it or when PM2 is not alive", () => {
     const counted = (change: Partial<EligibilityProbe>) => {
       let spawns = 0;

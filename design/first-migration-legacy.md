@@ -209,7 +209,8 @@ updater files (`src/update*.ts`, `src/cli/commands/update.ts`, tests excluded) m
 the three pruning literals (`SNAPSHOT_ID_PATTERN`, `CANDIDATE_PREFIX`, `STAGED_PREFIX`) must be exactly the ones above.
 No updater file in any of them names `distribution`. A tag that fits neither class fails the script, and the first hop
 accepts only the versions the file lists (`--check` rereads the tags and fails on any difference). The script reads
-code; it does not run any legacy release. 3.261213.12 has a tag but no npm package (it was unpublished).
+code; it does not run any legacy release. 3.261213.12 has a tag but no npm package (it was unpublished). Between the v3.261213.12 and v3.261213.13 tags `src/update-snapshot.ts` is
+identical and no table or index changes (read for PR #1606).
 
 The pattern is anchored and never changed since it appeared (commit dada9711c8). None of them
 touches `distribution/`. So:
