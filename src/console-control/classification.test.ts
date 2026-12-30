@@ -18,9 +18,15 @@ test("every gateway command is classified for Console control, and only gateway 
     Object.entries(classification).filter(
       ([, value]) =>
         value !== "allow" &&
-        !["authority", "credential", "host-execution", "generic-dispatch", "agent-turn", "not-available"].includes(
-          value.slice("refuse:".length),
-        ),
+        ![
+          "authority",
+          "credential",
+          "host-execution",
+          "generic-dispatch",
+          "agent-turn",
+          "write",
+          "not-available",
+        ].includes(value.slice("refuse:".length)),
     ),
   ).toEqual([]);
 });
@@ -89,4 +95,13 @@ test("nothing that grants authority, returns keys, runs another command or runs 
   expect(
     commands.filter((cmd) => allowed.includes(cmd.fullName) && (!cmd.access || cmd.scope === "superadmin")),
   ).toEqual([]);
+});
+
+test("this slice is read-only: no allowed command writes", () => {
+  const writes = commands
+    .filter((cmd) => consoleControlRefusal(cmd) === null && cmd.access?.kind !== "read")
+    .map((cmd) => cmd.fullName);
+  expect(writes).toEqual([]);
+  // And reads stay available.
+  expect(commands.some((cmd) => cmd.fullName === "sessions.list" && consoleControlRefusal(cmd) === null)).toBe(true);
 });

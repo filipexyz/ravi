@@ -3,7 +3,11 @@
  * command of the registry (`classification.json`). A command missing from it is refused at runtime and fails the test
  * that enumerates the registry, so a new command is never eligible until someone classifies it.
  *
+ * This first slice is read-only: every command that writes is refused (`write`); writing comes back in its own slice, where
+ * every effect the Console starts runs as the Console member, with that member's power, never the owner's.
+ *
  * Refused by design (the reason is recorded per command):
+ * - `write`: changes state (every `mutate` command);
  * - `authority`: grants or changes who may do what (permissions, tags, owner, invites, agent and contact authority, page
  *   and data sharing, the bridge and this switch);
  * - `credential`: lists, returns or derives a key or secret (contexts, credentials, runtime, cloud, connectors, channel
@@ -24,6 +28,7 @@ export type ConsoleControlRefusal =
   | "host-execution"
   | "generic-dispatch"
   | "agent-turn"
+  | "write"
   | "not-available"
   | "unclassified";
 

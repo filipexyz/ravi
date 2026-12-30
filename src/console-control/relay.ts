@@ -63,6 +63,7 @@ const REFUSAL_MESSAGES: Record<Exclude<ReturnType<typeof consoleControlRefusal>,
   "host-execution": "Running arbitrary commands on the host stays with the owner at the host terminal",
   "generic-dispatch": "Commands that run another command by name are not available through Console control",
   "agent-turn": "Making an agent act, now or on a schedule, is not available through Console control",
+  write: "Console control is read-only for now; changes stay with the owner at the host terminal",
   "not-available": "This command is not available through Console control",
   unclassified: "This command is not classified for Console control yet",
 };

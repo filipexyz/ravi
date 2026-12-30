@@ -15,3 +15,6 @@ gateway that already exists, and Ravi without a Console must stay complete.
   first version), so the credential has an identity of its own.
 - The allowlist is enforced in the shared command authorization as well as in the relay, so the key on disk is no
   stronger than the Console.
+- Read-only first: each review round found another write that woke an agent or kept power after `off` (task comments,
+  workflow task creation, bases with triggers, messages in routed chats). The fix belongs in the core: every effect the
+  Console starts runs as the Console member, with that member's power. Until then the Console only reads.

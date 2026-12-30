@@ -29,6 +29,10 @@ normative: true
 The Console is one more client of an installation's gateway, with no authority of its own. Ravi is complete without a
 Console, and connecting one does not give it control.
 
+This first slice is read-only: the Console reads the installation's state through the gateway (status, lists, details,
+history) and changes nothing. Writing comes back in its own slice, where every effect the Console starts, including what
+wakes an agent indirectly, runs as the Console member with that member's power, never the owner's.
+
 ## Rules
 
 1. Control is off unless the owner turns it on at the host terminal with `ravi console control on --execute`, at an
@@ -53,9 +57,9 @@ Console, and connecting one does not give it control.
    field, sent for the current control id, at most 120 s old, and the command is `allow` in `classification.json`.
    Everything else is answered with a refusal and never dispatched. Only JSON or text answers go back.
 8. `classification.json` has one entry per gateway command (`allow` or `refuse:<reason>`). A command missing from it is
-   refused. Refused by design: commands that grant or change authority; list, return or derive a key or secret; run
-   another command by name (`tools invoke`); make an agent act now or on a schedule; run arbitrary commands or code on the
-   host or drive the daemon's lifecycle; and Console-only conversation routes.
+   refused. Only `read` commands are allowed; every command that writes is refused (`write`). Among reads, refused by
+   design: those that list, return or derive a key or secret, run another command by name (`tools invoke`), and
+   Console-only conversation routes. Under the control key no host file is read or written.
 9. The same allowlist holds wherever the control key authenticates: the shared command authorization refuses a refused
    or unclassified command for a `console-control` context, so the key used directly on the gateway gets the same answer
    as through the relay.

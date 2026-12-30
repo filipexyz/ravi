@@ -279,7 +279,7 @@ test("what grants authority or runs arbitrary commands on the host is refused be
     link.answers.filter((a) => JSON.parse(a.answer.body).error?.code !== "CONSOLE_CONTROL_REFUSED").map((a) => a.id),
   ).toEqual([]);
   // Positive control: the same relay dispatches what the allowlist admits.
-  for (const allowed of ["/api/v1/sessions/list", "/api/v1/daemon/status", "/api/v1/contacts/note"])
+  for (const allowed of ["/api/v1/sessions/list", "/api/v1/daemon/status", "/api/v1/contacts/list"])
     expect([allowed, refuseRelayCall(call(allowed)("x"), lookup)]).toEqual([allowed, null]);
 });
 
@@ -489,10 +489,12 @@ test("a nested access check under the control key is held to the list: --propaga
     propagate: true,
   });
   expect(propagated?.status).not.toBe(200);
-  expect(await propagated?.text()).toContain("--propagate");
-  // Positive control: the same command without --propagate changes only the session.
+  // Read-only slice: the outer write is refused by the list first; the nested check is covered by mutant Mj.
+  expect(await propagated?.text()).toContain("Console control");
   const plain = await direct("/api/v1/sessions/set-effort", { nameOrKey: "console-control-probe", level: "low" });
-  expect([plain?.status, await plain?.text()]).toEqual([200, expect.any(String)]);
+  expect(plain?.status).toBe(403);
+  // Positive control: a read still runs with the key.
+  expect((await direct("/api/v1/sessions/list", {}))?.status).toBe(200);
 });
 
 test("on and off take one lock per installation: a change in progress refuses another, a stale lock is taken over", async () => {
