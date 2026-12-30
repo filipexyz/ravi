@@ -109,7 +109,8 @@ Canonical manifest schema: `ravi.app/v1`.
   operation through the App Router.
 - A manifest MAY declare operations with `interface: "builtin"` for
   router-owned allowlisted operations such as app help, manifest show, or
-  manifest check.
+  manifest check, and with `interface: "script"` for JavaScript the router runs
+  in its sandbox (see `apps/router`).
 - App UI declarations MUST satisfy `apps/ui`. They MUST NOT include raw CSS,
   HTML, JavaScript, React components, class names, Tailwind classes, or frontend
   bundles in `ravi.app/v1`.
@@ -338,7 +339,7 @@ merely because a manifest was generated.
 - `operations` MAY declare named app operations used by any caller surface.
 - Operation ids SHOULD be fully qualified dot ids such as `apps.list` or
   `music.library.sync`.
-- Each operation MUST declare `interface` as `builtin` or `cli`.
+- Each operation MUST declare `interface` as `builtin`, `cli` or `script`.
 - Builtin operations MUST declare an allowlisted router `handler`.
 - CLI operations MUST declare `command` and SHOULD support `--json`.
 - `{args}` MAY appear once in a CLI operation command, only as a complete argv
@@ -566,6 +567,23 @@ the router, with its own child context (spec `apps/router`, "Composition").
 - Apps MUST NOT require agents or UIs to scrape stdout for state transitions
   that should be observable as events.
 
+## Versioning Rules
+
+- `versioning` is optional. When present it SHOULD be an object; `apps check`
+  warns when it is not and does not fail.
+- `versioning.compatibility` names the version policy the app follows; the
+  scaffold writes `"semver"`. Ravi does not interpret this field: the store
+  identifies an installed version by its exact `version` and tree hash, and
+  `update` and `rollback` move between exact versions.
+- `versioning.migrations` is an array the app owns: identifiers or notes of the
+  schema or data migrations between its versions, for reviewers and operators.
+  Ravi does not read or run entries of this array. The migrations a declared
+  database needs live where `storage.sqlite[].migrations` points, and the
+  app runs them, for example through its own CLI; the scaffold, discovery, `apps check` and the store
+  never run migrations.
+- A `version` change without an entry in `versioning.migrations` is valid; the
+  array documents the app's upgrade path, it is not a trigger.
+
 ## Validation Rules
 
 - Manifest validation MUST fail on invalid id, missing required fields, unknown
@@ -580,8 +598,8 @@ the router, with its own child context (spec `apps/router`, "Composition").
 - Manifest validation MUST fail when CLI commands require shell evaluation,
   contain an embedded placeholder, contain more than one dynamic placeholder,
   or cannot be parsed into an executable plus argv.
-- Manifest validation MUST fail when an operation interface is not `builtin` or
-  `cli`.
+- Manifest validation MUST fail when an operation interface is not `builtin`,
+  `cli` or `script`.
 - Manifest validation MUST fail when `interfaces.cli` is missing or its command
   resolves to the same dynamic app alias. It MUST accept a textually identical
   registered static command only when static resolution prevents router
