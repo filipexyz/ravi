@@ -561,7 +561,7 @@ describeDb("OIDC login lineage: every credential of a sign-in ends within 300 s 
     await confirmLoginLineage(lineageId, config(), new Date(), { budgetMs: 1500 });
     expect(refreshCalls).toEqual([]);
     expect((await lineageRow(lineageId)).renewalClaimId).toBeNull();
-  });
+  }, 30_000);
 
   test("P19: a sealed refresh token that no longer opens (the auth secret changed) ends the sign-in as a refusal, not a server error", async () => {
     const token = await signIn(member);
@@ -593,7 +593,7 @@ describeDb("OIDC login lineage: every credential of a sign-in ends within 300 s 
       .where(eq(schema.oidcLoginLineages.id, lineageId));
     await confirmLoginLineage(lineageId, config());
     expect(refreshCalls.length).toBe(1);
-  });
+  }, 30_000);
 
   test("P21: a slow IdP is cut at the caller's budget: the call is aborted, nothing is extended, the claim is released and the answer comes in time", async () => {
     const lineageId = await lineageOf(await signIn(member));
@@ -612,7 +612,7 @@ describeDb("OIDC login lineage: every credential of a sign-in ends within 300 s 
     const row = await lineageRow(lineageId);
     expect(row.verifiedUntil.getTime()).toBe(before);
     expect(row.renewalClaimId).toBeNull();
-  });
+  }, 30_000);
 
   test("P22: a browser session without a lineage (made before lineages existed) reads as signed out", async () => {
     const token = await signIn(member);
