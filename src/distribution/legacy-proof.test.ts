@@ -325,9 +325,10 @@ describe("files on kernel filesystems are never read for a header", () => {
   });
 
   test("kernel interfaces are skipped; storage, tmpfs and unknown devices are read", () => {
-    for (const type of ["tracefs", "debugfs", "sysfs", "proc", "securityfs", "cgroup2", "devtmpfs"])
+    for (const type of ["tracefs", "debugfs", "sysfs", "proc", "securityfs", "cgroup2"])
       expect(isKernelFilesystem(type)).toBe(true);
-    for (const type of ["ext4", "xfs", "btrfs", "zfs", "tmpfs", "overlay", "nfs4", undefined])
+    // devtmpfs (/dev) can hold a regular file, so a database there is read and judged (review B1).
+    for (const type of ["ext4", "xfs", "btrfs", "zfs", "tmpfs", "devtmpfs", "overlay", "nfs4", undefined])
       expect(isKernelFilesystem(type)).toBe(false);
   });
 
@@ -375,6 +376,7 @@ describe("heldFileMark: what is read, and what a failed read means", () => {
   test("a regular file on storage is read; its failure refuses, a closed descriptor is gone", () => {
     expect(heldFileMark(true, "ext4", () => true)).toBe(true);
     expect(heldFileMark(true, "tmpfs", () => false)).toBe(false);
+    expect(heldFileMark(true, "devtmpfs", () => true)).toBe(true);
     expect(heldFileMark(true, undefined, () => true)).toBe(true);
     for (const code of ["EACCES", "EINVAL", "EIO"]) expect(heldFileMark(true, "ext4", failing(code))).toBeNull();
     expect(heldFileMark(true, "ext4", failing("ENOENT"))).toBe("gone");

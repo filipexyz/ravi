@@ -82,7 +82,6 @@ const KERNEL_FILESYSTEMS = new Set([
   "bpf",
   "configfs",
   "devpts",
-  "devtmpfs",
   "mqueue",
   "fusectl",
   "efivarfs",
