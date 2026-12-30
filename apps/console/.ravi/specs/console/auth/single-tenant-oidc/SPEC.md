@@ -128,6 +128,14 @@ Not part of this contract:
   own expiry, at most 300 seconds after it was issued; a Pages upload policy
   900 seconds by default; an MCP upload link at most 60 minutes. These may outlive V
   by up to their own lifetime;
+- a chat contact linked to the person with `ravi link`: the Ravi daemon acts as
+  the person through that link (`x-ravi-actor-contact`) with its own login, and
+  the link holds until the person is removed in the Console, not when they are
+  disabled at the IdP. To end it, remove the person in the Console;
+- a Pages viewer assertion, issued while the Pages session holds and valid for
+  at most 60 seconds after it was issued, which may outlive V by that much;
+- a Pages capture session (`pages.capture`), made from a CLI request while its
+  lineage holds and carrying no lineage, valid for at most 120 seconds;
 - a consumer that keeps authorization from the Console without contacting it;
 - the IdP ending a session on its own (back-channel logout, CAEP or SCIM).
 
