@@ -27,6 +27,8 @@ export const LINEAGE_RENEWAL_TAKEOVER_GRACE_SECONDS = 15;
 const LINEAGE_RENEWAL_MIN_IDP_MS = 2000;
 /** Kept out of a caller's budget for what follows the confirmation (its own writes and the response). */
 const LINEAGE_BUDGET_RESERVE_MS = 3000;
+/** Kept between the end of an IdP call and the budget, for the fenced write and the stored-state read that follow. */
+const LINEAGE_CLEANUP_RESERVE_MS = 1000;
 const LINEAGE_RENEWAL_POLL_MS = 100;
 
 /** The windows above, shortened only by tests that exercise them on a real clock. */
@@ -189,7 +191,7 @@ export async function confirmLoginLineage(lineageId: string, config: OidcConfig,
     return within(storedDeadline(lineageId));
   }
   // Every IdP call of this renewal ends by the earlier of the claim end and the caller's budget.
-  const idpEnd = Math.min(claimRequested + timing.claimSeconds * 1000, budgetEnd);
+  const idpEnd = Math.min(claimRequested + timing.claimSeconds * 1000, budgetEnd - LINEAGE_CLEANUP_RESERVE_MS);
   const refresh = await refresher(config);
   const idpMs = idpEnd - performance.now();
   if (idpMs < LINEAGE_RENEWAL_MIN_IDP_MS) {
@@ -229,14 +231,17 @@ export async function confirmLoginLineage(lineageId: string, config: OidcConfig,
 }
 
 /** `work`, or `expired` once the monotonic `end` passes (the work itself keeps running; its rejection is not lost). */
-function withinBudget<T>(work: Promise<T>, end: number): Promise<T> {
-  if (!Number.isFinite(end)) return work;
-  work.catch(() => undefined);
+function withinBudget<T>(work: PromiseLike<T>, end: number): Promise<T> {
+  // One native promise, subscribed once: a query builder runs again on every `then` (Drizzle), so observing it twice
+  // would execute the statement twice.
+  const settled = Promise.resolve(work);
+  if (!Number.isFinite(end)) return settled;
+  settled.catch(() => undefined);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new OidcLineageRefusedError("expired")), Math.max(0, end - performance.now()));
   });
-  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+  return Promise.race([settled, late]).finally(() => clearTimeout(timer));
 }
 
 /** One IdP renewal that ends within `ms`: the signal aborts the HTTP calls, and an unanswered call reads as unreachable. */

@@ -897,8 +897,15 @@ export async function defaultSessionActive(pagesSessionId: string) {
   if (!row || row.status !== "active" || row.expiresAt.getTime() <= Date.now()) return false;
   const cutoff = await pagesSessionLineageCutoff({ lineageId: row.lineageId,
     issuedFromClaimCodeId: row.issuedFromClaimCodeId, metadataJson: (row.metadataJson ?? {}) as Record<string, unknown> });
-  // Both deadlines hold at the end of the read: the session's own expiry may pass while the lineage is confirmed.
-  return cutoff !== null && Math.min(cutoff, row.expiresAt.getTime()) > Date.now();
+  if (cutoff === null) return false;
+  // The session is read again after the lineage confirmation (which may wait for the IdP): a revocation or a new
+  // expiry committed meanwhile wins, and both deadlines hold at that moment.
+  const [after] = await db
+    .select({ status: schema.pagesSessions.status, expiresAt: schema.pagesSessions.expiresAt })
+    .from(schema.pagesSessions)
+    .where(eq(schema.pagesSessions.id, pagesSessionId))
+    .limit(1);
+  return Boolean(after && after.status === "active" && Math.min(cutoff, after.expiresAt.getTime()) > Date.now());
 }
 
 const defaultAskRavi: AskRaviDeps = {

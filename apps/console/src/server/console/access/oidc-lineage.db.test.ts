@@ -101,6 +101,12 @@ async function lineageRow(id: string) {
   const [row] = await db.select().from(schema.oidcLoginLineages).where(eq(schema.oidcLoginLineages.id, id));
   return row!;
 }
+/** Ends a renewal claim left by an unanswered renewal past the takeover grace, standing in for the passage of time. */
+async function pastTakeoverGrace(id: string) {
+  await db.update(schema.oidcLoginLineages)
+    .set({ renewalClaimedUntil: new Date(Date.now() - (LINEAGE_RENEWAL_TAKEOVER_GRACE_SECONDS + 1) * 1000) })
+    .where(eq(schema.oidcLoginLineages.id, id));
+}
 /** Moves the lineage deadline, standing in for the passage of time. */
 async function setDeadline(id: string, secondsFromNow: number) {
   await db.update(schema.oidcLoginLineages).set({ verifiedUntil: new Date(Date.now() + secondsFromNow * 1000) })
@@ -230,10 +236,13 @@ describeDb("OIDC login lineage: every credential of a sign-in ends within 300 s 
     useRefresher(() => ({ kind: "unreachable" }));
     expect((await readOidcBrowserSession(token, config()))?.userId).toBe(member.id);
     expect((await lineageRow(lineageId)).verifiedUntil.getTime()).toBe(before.getTime());
+    // The unanswered renewal ended its claim; the next attempt comes after the takeover grace (P23 covers the grace).
+    await pastTakeoverGrace(lineageId);
     await setDeadline(lineageId, -1);
     expect(await readOidcBrowserSession(token, config())).toBeNull();
     const row = await lineageRow(lineageId);
     expect(row.revokedAt).toBeNull();
+    await pastTakeoverGrace(lineageId);
     // A later successful confirmation moves the deadline legitimately.
     useRefresher(() => ({ kind: "confirmed", refreshToken: `${IDP_REFRESH}-r2`, subject: member.subject }));
     expect((await readOidcBrowserSession(token, config()))?.userId).toBe(member.id);
@@ -283,6 +292,7 @@ describeDb("OIDC login lineage: every credential of a sign-in ends within 300 s 
     useRefresher(() => ({ kind: "unreachable" }));
     expect(await refusal(refreshCliAuth({ body: { refreshToken: credentials.refreshToken }, requestId: "req-lineage-idp-down" }))).toBe("SERVER_UNAVAILABLE");
     expect((await lineageRow(lineageId)).revokedAt).toBeNull();
+    await pastTakeoverGrace(lineageId);
     useRefresher(() => ({ kind: "confirmed", refreshToken: `${IDP_REFRESH}-back`, subject: member.subject }));
     const renewed = await refreshCliAuth({ body: { refreshToken: credentials.refreshToken }, requestId: "req-lineage-idp-back" });
     expect("accessToken" in renewed).toBe(true);
@@ -736,5 +746,19 @@ describeDb("OIDC login lineage: every credential of a sign-in ends within 300 s 
     });
     expect(await defaultSessionActive(issued.sessionId)).toBe(false);
     expect((await lineageRow(lineageId)).verifiedUntil.getTime()).toBeGreaterThan(Date.now());
+  }, 30_000);
+
+  test("P29: a Pages session revoked while its lineage is being confirmed is refused for the Page Chat (no stale status)", async () => {
+    const { lineageId, host, code } = await pagesClaimFor(member, "chat-revoked");
+    const issued = await consumePagesClaimCode({ code, host, requestId: "req-lineage-chat-revoked" });
+    if (!issued) throw new Error("the claim code issued no session");
+    await setDeadline(lineageId, 30);
+    useRefresher(async () => {
+      // A role change revokes the person's Pages sessions, not the lineage, while the IdP is being asked.
+      await db.update(schema.pagesSessions).set({ status: "revoked" }).where(eq(schema.pagesSessions.id, issued.sessionId));
+      return { kind: "confirmed", refreshToken: `${IDP_REFRESH}-chat-revoked`, subject: member.subject };
+    });
+    expect(await defaultSessionActive(issued.sessionId)).toBe(false);
+    expect((await lineageRow(lineageId)).revokedAt).toBeNull();
   }, 30_000);
 });

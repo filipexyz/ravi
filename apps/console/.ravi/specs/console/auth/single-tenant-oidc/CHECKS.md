@@ -94,6 +94,8 @@
       rotated token is still stored;
     - P28: a Page Chat operation is refused when the Pages session's own expiry passes
       while its lineage is confirmed.
+    - P29: a Pages session revoked while its lineage is confirmed is refused for the Page
+      Chat (the session is read again after the confirmation).
   - `src/lib/auth/oidc.test.ts`: a token request through the real openid-client is
     aborted by the renewal's signal (through `customFetch`), well before its own 10 s
     timeout.

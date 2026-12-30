@@ -318,6 +318,8 @@ export async function refreshCliAuth(input: {
   // The rotation commits only while the answer can still reach the CLI in time; otherwise the CLI gets 503 with its
   // refresh token unrotated. Everything the response needs is read in the same transaction.
   const rotated = await beforeCliDeadline(deadline, async (tx) => {
+    // Same lock order as revoking an installation (installation, then session): no deadlock with a revocation.
+    await tx.execute(sql`select 1 from ${schema.localInstallations} where ${schema.localInstallations.id} = ${row.localInstallation.id} for update`);
     const [session] = await tx
       .update(schema.cliSessions)
       .set({
@@ -950,6 +952,8 @@ function cleanText(value: string | undefined, maxLength: number) {
 
 const CLI_LINEAGE_UNCONFIRMED_MESSAGE =
   "The Console could not confirm this sign-in with the identity provider right now. Retry shortly; nothing was revoked.";
+const CLI_DEADLINE_UNCERTAIN_MESSAGE =
+  "The Console could not confirm in time whether your Ravi login was renewed. Try again; if it still fails, run `ravi login`.";
 const CLI_DEADLINE_MESSAGE =
   "The Console could not finish this sign-in in time; your Ravi login is unchanged. Try again.";
 const CLI_LINEAGE_REFUSED_MESSAGE =
@@ -987,6 +991,8 @@ async function beforeCliDeadline<T>(deadline: number, work: (tx: Parameters<Para
   const commitBy = deadline - CLI_COMMIT_MARGIN_MS;
   const late = () => cliApiError(503, "SERVER_UNAVAILABLE", CLI_DEADLINE_MESSAGE);
   if (commitBy - performance.now() <= 0) throw late();
+  // Once the work returned in time, the commit is in flight: a deadline after that cannot promise a rollback.
+  let committing = false;
   const run = db.transaction(async (tx) => {
     const left = Math.floor(commitBy - performance.now());
     if (left <= 0) throw new CliDeadlinePassedError();
@@ -994,6 +1000,7 @@ async function beforeCliDeadline<T>(deadline: number, work: (tx: Parameters<Para
     await tx.execute(sql.raw(`set local lock_timeout = ${left}`));
     const value = await work(tx);
     if (performance.now() >= commitBy) throw new CliDeadlinePassedError();
+    committing = true;
     return value;
   });
   run.catch(() => undefined);
@@ -1004,6 +1011,9 @@ async function beforeCliDeadline<T>(deadline: number, work: (tx: Parameters<Para
   try {
     return await Promise.race([run, timedOut]);
   } catch (error) {
+    if (error instanceof CliDeadlinePassedError && committing) {
+      throw cliApiError(503, "SERVER_UNAVAILABLE", CLI_DEADLINE_UNCERTAIN_MESSAGE);
+    }
     if (error instanceof CliDeadlinePassedError || isPostgresTimeout(error)) throw late();
     throw error;
   } finally {
