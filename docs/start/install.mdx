@@ -201,7 +201,7 @@ On an install from a GitHub release, one command updates:
 ravi update --next
 ```
 
-It fetches the signed catalog of the channel from the public GitHub releases and accepts it only if it is signed by the key of the trust anchor already in your home, unexpired, and not older than the one you have; the anchor is never changed. Then it downloads the release that catalog authorizes and checks every file against it. If the newest release is already active, it says so.
+It fetches the signed catalog of the channel from the public GitHub releases and accepts it only if it is signed by the key of the trust anchor already in your home, unexpired, and not older than the one you have; the anchor is never changed. Then it downloads the release that catalog authorizes and checks every file against it. If the release that catalog names as the newest is already active, it says so and changes nothing.
 
 If the catalog cannot be fetched (no internet, GitHub unavailable) or is refused, `ravi update` says why, leaves the catalog as it was and goes on with the one already imported. On a machine without internet, import the new release by hand first, after the same checks as in [Install the CLI](#install), then update:
 
@@ -210,7 +210,7 @@ bun --no-install --no-env-file --config=/dev/null ravi-stage-from-dir.js <direct
 ravi update --next
 ```
 
-The update needs PM2 on your `PATH` and refuses without it. A plain `ravi update` follows the channel of the active release, which is `next`. There is no signed `latest` release yet, and `ravi update --stable` is refused. `--version <version>` installs one exact release the catalog authorizes. The imported catalog is valid for 90 days from when it was signed. Every managed process that was online is restarted; stopped processes are not started. Native channel intake is interrupted while the runner restarts. Afterwards, check `ravi daemon status --json` and `ravi channels status --json`; the installed version alone does not prove what either process is running.
+If the catalog was not fetched and `ravi update --next` selects the release that is already active, it says "No newer release is imported", points to the checks in the [Install](#install) section, prints the import step above and the releases URL, and leaves the active release as it is. `ravi update --version <version>` equal to the active one says it is already active and, when the channel head is a different release that the imported catalog authorizes, names it and the command to activate it. The update needs PM2 on your `PATH` and refuses without it. A plain `ravi update` follows the channel of the active release, which is `next`. There is no signed `latest` release yet, and `ravi update --stable` is refused. `--version <version>` installs one exact release the catalog authorizes. The imported catalog is valid for 90 days from when it was signed. When the release changes, every managed process that was online is restarted; stopped processes are not started. Native channel intake is interrupted while the runner restarts. Afterwards, check `ravi daemon status --json` and `ravi channels status --json`; the installed version alone does not prove what either process is running.
 
 This section does not apply to an install that still updates from npm. To move it to the GitHub releases, see the migration paragraph in [Install the CLI](#install).
 

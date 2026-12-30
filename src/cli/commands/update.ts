@@ -6,6 +6,8 @@ import {
   check,
   hostPlatform,
   operatorPolicy,
+  type Pin,
+  type Policy,
   REPOSITORY,
   type Channel,
 } from "../../distribution/artifact.js";
@@ -1092,30 +1094,6 @@ async function refreshSignedCatalog(
 }
 
 /**
- * Said when the release chosen is the one already active, so the command never looks like it silently did nothing.
- * With `--version` the selection did not look at the channel head, so it only says the requested version is active.
- */
-export function noNewerReleaseNotice(
-  channel: string,
-  version: string,
-  fetched: boolean,
-  requestedVersion = false,
-): string[] {
-  if (requestedVersion) return [`A versão pedida (${version}) já é a ativa no canal ${channel}. Nada a fazer.`];
-  if (fetched)
-    return [
-      `Já está na versão que o catálogo assinado do canal ${channel} aponta como a mais nova (${version}). Nada a fazer.`,
-    ];
-  return [
-    `Nenhuma versão mais nova no catálogo já importado; a ativa é ${version} (canal ${channel}).`,
-    "Sem o catálogo do GitHub, importe a release nova à mão e rode de novo:",
-    `  baixe os arquivos da release em https://github.com/${REPOSITORY}/releases e confira-os`,
-    "  bun --no-install --no-env-file --config=/dev/null ravi-stage-from-dir.js <diretório> --version <versão>",
-    `  ravi update --${channel === "next" ? "next" : "stable"}`,
-  ];
-}
-
-/**
  * The catalog is fetched only by the active release, after its own identity check, and under update.lock: a CLI that
  * is not the active release, or an update while another one holds the lock, is refused before anything is
  * downloaded or written. The identity check reads the installed catalog without judging its expiry (it confirms a
@@ -1138,6 +1116,56 @@ async function refreshAsActiveRelease(
   } finally {
     lock.release();
   }
+}
+
+/**
+ * What `ravi update` says when the selected release is already the active one. Local state only: it reads the
+ * imported catalog and prints a public URL, nothing is fetched and no trust is added.
+ * - A channel selection (no --version) selects the channel head, so "active" means no newer release is imported.
+ * - An explicit --version says nothing about newer imports: the head may be a different, already imported release.
+ * - `fetched` means the signed catalog of the channel was just fetched from GitHub and accepted: a channel selection
+ *   then names that catalog as the source, never the release listing, and drops the manual import step.
+ */
+export function activeReleaseNotice(
+  policy: Policy,
+  options: { version?: string },
+  selected: Pin,
+  activeSha: string | undefined,
+  fetched = false,
+): string[] {
+  if (activeSha !== selected.sha256) return [];
+  const flag = selected.channel === "next" ? "next" : "stable";
+  const head = policy.heads[selected.channel];
+  if (options.version && head && head !== selected.version) {
+    return [
+      `Version ${selected.version} is already active.`,
+      `The ${selected.channel} channel head is ${head}, which the imported catalog authorizes. Activate it with: ravi update --${flag}`,
+    ];
+  }
+  if (fetched && options.version)
+    return [`Version ${selected.version} is already active. To look for a newer release, run: ravi update --${flag}`];
+  if (fetched)
+    return [
+      `No newer release: the signed catalog of the ${selected.channel} channel, fetched from GitHub, names the active release ${selected.version} as the channel head.`,
+    ];
+  return [
+    `No newer release is imported; the active release is ${selected.version} (channel ${selected.channel}).`,
+    `To update, download the new release files from https://github.com/${REPOSITORY}/releases and check them first (the attestation and sha256 checks in docs/start/install.mdx, section "Install"), then import:`,
+    "  bun --no-install --no-env-file --config=/dev/null ravi-stage-from-dir.js <directory> --version <version>",
+    `Then run again: ravi update --${flag}`,
+  ];
+}
+
+/** Prints the notice through the update reporter; kept apart so a test can drive it with a fake reporter. */
+export function logActiveReleaseNotice(
+  reporter: Pick<UpdateReporter, "log">,
+  policy: Policy,
+  options: { version?: string },
+  selected: Pin,
+  activeSha: string | undefined,
+  fetched = false,
+): void {
+  for (const line of activeReleaseNotice(policy, options, selected, activeSha, fetched)) reporter.log(line);
 }
 
 async function updateGitHub(
@@ -1221,9 +1249,7 @@ async function updateGitHub(
     if (runnerWarning) warnings.push(runnerWarning);
   }
   for (const message of warnings) if (message !== refreshed.warning) reporter.warn(message);
-  if (active?.sha256 === pin.sha256)
-    for (const line of noNewerReleaseNotice(pin.channel, pin.version, refreshed.fetched, Boolean(options.version)))
-      reporter.log(line);
+  logActiveReleaseNotice(reporter, store.policy, options, pin, active?.sha256, refreshed.fetched);
   reporter.ok(`Active release: ${pin.channel} · Ravi ${pin.version}`);
   return {
     success: true,

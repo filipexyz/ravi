@@ -20,7 +20,8 @@ import {
   newestCatalogTag,
   RELEASES_API,
 } from "./catalog-fetch.js";
-import { describeRequested, noNewerReleaseNotice } from "../cli/commands/update.js";
+import { activeReleaseNotice, describeRequested } from "../cli/commands/update.js";
+import type { Pin, Policy } from "./artifact.js";
 
 const platform: Platform = "linux-x64-gnu";
 const names = trustFileNames(platform);
@@ -294,16 +295,28 @@ describe("which release the listing points to (a hint only)", () => {
   });
 });
 
+const notice = {
+  pin: (v: string, sha: string): Pin => ({
+    channel: "next",
+    version: v,
+    commit: "c".repeat(40),
+    platform: "linux-x64-gnu",
+    sha256: sha,
+  }),
+  policy: (head: string): Policy => ({ repository: "filipexyz/ravi", heads: { next: head }, releases: [] }),
+};
+const ACTIVE = notice.pin("3.261230.1", "a".repeat(64));
+
 describe("what ravi update says when nothing is newer", () => {
   it("after a successful fetch: names the signed catalog as the source, not the release listing", () => {
-    expect(noNewerReleaseNotice("next", "3.261230.1", true)).toEqual([
-      "Já está na versão que o catálogo assinado do canal next aponta como a mais nova (3.261230.1). Nada a fazer.",
+    expect(activeReleaseNotice(notice.policy(ACTIVE.version), {}, ACTIVE, ACTIVE.sha256, true)).toEqual([
+      "No newer release: the signed catalog of the next channel, fetched from GitHub, names the active release 3.261230.1 as the channel head.",
     ]);
   });
 
-  it("without the fetch: names the imported catalog and the manual import step", () => {
-    const lines = noNewerReleaseNotice("next", "3.261222.4", false).join("\n");
-    expect(lines).toContain("Nenhuma versão mais nova no catálogo já importado; a ativa é 3.261222.4 (canal next).");
+  it("without the fetch: the imported catalog notice, with the manual import step", () => {
+    const lines = activeReleaseNotice(notice.policy(ACTIVE.version), {}, ACTIVE, ACTIVE.sha256, false).join("\n");
+    expect(lines).toContain("No newer release is imported; the active release is 3.261230.1 (channel next).");
     expect(lines).toContain("ravi-stage-from-dir.js");
     expect(lines).toContain("ravi update --next");
   });
@@ -433,10 +446,24 @@ describe("two writers never make the installed generation go back", () => {
 });
 
 describe("ravi update --version names the requested version, not the channel head", () => {
-  it("says the requested version is already active, with or without the fetch", () => {
-    for (const fetched of [true, false])
-      expect(noNewerReleaseNotice("next", "3.261222.4", fetched, true)).toEqual([
-        "A versão pedida (3.261222.4) já é a ativa no canal next. Nada a fazer.",
-      ]);
+  it("after a fetch: says the requested version is active and never claims it is the newest", () => {
+    expect(
+      activeReleaseNotice(notice.policy(ACTIVE.version), { version: ACTIVE.version }, ACTIVE, ACTIVE.sha256, true),
+    ).toEqual(["Version 3.261230.1 is already active. To look for a newer release, run: ravi update --next"]);
+  });
+
+  it("with a different head, fetched or not: names that head and the command that activates it", () => {
+    for (const fetched of [true, false]) {
+      const lines = activeReleaseNotice(
+        notice.policy("3.261230.2"),
+        { version: ACTIVE.version },
+        ACTIVE,
+        ACTIVE.sha256,
+        fetched,
+      );
+      expect(lines[0]).toBe("Version 3.261230.1 is already active.");
+      expect(lines.join("\n")).toContain("channel head is 3.261230.2");
+      expect(lines.join("\n")).not.toContain("No newer release");
+    }
   });
 });

@@ -168,12 +168,9 @@ before. Named tests are in `src/distribution/catalog-fetch.test.ts`.
   imported, so a machine without internet keeps the manual import
   (`ravi-stage-from-dir.js`). Not part of this contract: telling a tampered
   catalog apart from a missing network.
-- When the chosen release is already active, the command says so: after a
-  successful fetch, that it is the one the signed catalog of the channel names
-  as the newest; otherwise, that the imported catalog has nothing newer, with
-  the manual import step. With `--version`, it says only that the requested
-  version is already active. ("what ravi update says when nothing is newer",
-  "ravi update --version names the requested version".)
+- When the chosen release is already active, the command says so with the
+  notice of the already active release below (a single notice, whether the
+  catalog was fetched or imported by hand).
 - The first hop from an npm install (`ravi-bootstrap.js`) does not fetch.
 
 ## Forward update checkpoint
@@ -229,6 +226,23 @@ CLI that run installed.
   `waypointRequiredMessage`; the Portuguese steps of the real refusal
   (`waypointByHandMessage`, the branch `managed-runtime-rebind.ts` takes)
   have no test that reads them.)
+- On a signed GitHub release, when the selected release is already the active
+  one, `ravi update` MUST say so in English before "Active release:". A
+  channel selection (no `--version`) says that no newer release is imported,
+  points to the attestation and sha256 checks of the "Install" section of `docs/start/install.mdx`
+  and prints the import step. `--version` equal to the active release says
+  that version is already active and, when the channel head of the imported
+  catalog is a different release, names it with the command that activates it;
+  it MUST NOT say that nothing newer is imported then. When the signed catalog
+  of the channel was just fetched and accepted (see "Signed catalog fetch"), a
+  channel selection instead says the fetched catalog names the active release
+  as the channel head, without the manual import step, and `--version` equal
+  to that head says only that the version is already active and how to look
+  for a newer release; neither claims the release listing as the source. The
+  notice itself reads only the catalog in the home, fetches nothing, and
+  changes neither the exit code nor the result. (`update-refusal-message.test.ts`,
+  "update notice: ..."; `catalog-fetch.test.ts`, "what ravi update says when
+  nothing is newer", "ravi update --version names the requested version".)
 - A release that can roll back starts the previous release, on a rollback,
   through that release's own `ravi daemon start`, which stops and deletes a
   pre-PM2 service (`~/Library/LaunchAgents/sh.ravi.daemon.plist`,

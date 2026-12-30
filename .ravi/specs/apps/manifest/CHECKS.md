@@ -33,7 +33,7 @@
 - Operation check
   - Fail if `operations` exists and is not an object.
   - Fail if operation ids are not fully qualified dot ids.
-  - Fail if operation `interface` is not `builtin` or `cli`.
+  - Fail if operation `interface` is not `builtin`, `cli` or `script`.
   - Fail if builtin operations omit an allowlisted `handler`.
   - Fail if CLI operations omit `command` or target a different undeclared CLI.
   - Fail if a CLI operation resolves back through its own dynamic app alias.
@@ -75,6 +75,11 @@
   - Fail if storage paths use parent directory segments or operator-specific
     absolute paths instead of relative paths or approved tokens such as
     `$RAVI_STATE_DIR`.
+
+- Versioning check
+  - Warn if `versioning` exists and is not an object; do not fail.
+  - Confirm no command reads `versioning.compatibility` or runs entries of
+    `versioning.migrations`; migrations stay app-owned.
 
 - Event check
   - Fail if `events` exists and is not an object.
