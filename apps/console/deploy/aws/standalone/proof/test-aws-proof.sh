@@ -324,9 +324,10 @@ hold_lock() { # a process that holds the lock, as a terraform still applying aft
 
 # --- what is proven is named, and only what can be named exactly
 new_case "no --console"; run run --ravi release:3.261229.1; expect_rc 2; expect_not_called terraform
-new_case "no --ravi"; run run --console "sha:$FEATURE"; expect_rc 2; expect_not_called terraform
-new_case "short sha"; run run --console "sha:${FEATURE:0:12}" --ravi release:3.261229.1 --pr filipexyz/ravi#7; expect_rc 2; expect_not_called terraform
-new_case "channel instead of version"; run run --console "sha:$FEATURE" --ravi release:next --pr filipexyz/ravi#7; expect_rc 2; expect_not_called terraform
+# These refusals come before anything is fetched or asked of GitHub: no gh call at all, not only no terraform.
+new_case "no --ravi"; run run --console "sha:$FEATURE" --pr filipexyz/ravi#7; expect_rc 2; expect_not_called "gh "; expect_not_called terraform
+new_case "short sha"; run run --console "sha:${DEV:0:12}" --ravi release:3.261229.1; expect_rc 2; expect_not_called "gh "; expect_not_called terraform
+new_case "channel instead of version"; run run --console "sha:$FEATURE" --ravi release:next --pr filipexyz/ravi#7; expect_rc 2; expect_not_called "gh "; expect_not_called terraform
 new_case "ravi from a commit"; run run --console "sha:$FEATURE" --ravi "sha:$FEATURE"; expect_rc 2; expect_not_called terraform
 new_case "unknown scenario"; ok_run --scenarios ravi-os-c1; expect_rc 2; expect_not_called terraform
 new_case "an option is given twice"; ok_run --ravi release:3.261229.2; expect_rc 2; expect_not_called terraform
@@ -465,6 +466,30 @@ for private in "$ACCOUNT_ID" "$HOST_IP" sk-ant-oat01-abc; do
   ok_run; expect_rc 1; expect_no_leak
   if grep -q -- "$private" "$(round)/receipts.jsonl"; then fail "private value in the receipts"; fi
 done
+
+new_case "a private value inside a code of a valid shape"
+printf 'RESULT install.exit pass zero\nRESULT console.revision pass %s%s\nRESULT console.running_image pass %s\nRESULT daemon.status pass ready\n' \
+  "$ACCOUNT_ID" "$(printf 'a%.0s' $(seq 1 28))" "$IMAGE" >"$FAKE/vm_install"
+ok_run; expect_rc 1; expect_no_leak
+expect_receipt '"check":"console.revision","result":"inconclusive","code":"redacted"'
+
+# The report on its own: a round whose every check passed is "pass" only if the executor also ended with 0.
+report_pass_case() { # name executor-exit expected-status
+  new_case "report: $1"
+  local d="$FAKE/round" c code sha40 img
+  mkdir -p "$d"; sha40="$FEATURE"; img="$IMAGE"
+  printf '{"schema":2,"requested":{"console":"sha:%s","ravi":"release:3.261229.1"},"tested":{"console":{"sha":"%s","tree":"t","archive_sha256":"%s","bundle_sha256":"%s"},"ravi":{"kind":"release","version":"3.261229.1","sha":"%s","release_sha256":"%s"}},"executor":{"sha":"%s"},"install_mode":"fresh","not_covered":[]}\n' \
+    "$sha40" "$sha40" "$(printf 'c%.0s' $(seq 1 64))" "$(printf 'c%.0s' $(seq 1 64))" "$(printf 'b%.0s' $(seq 1 40))" "$(printf 'c%.0s' $(seq 1 64))" "$DEV" >"$d/meta.json"
+  : >"$d/receipts.jsonl"
+  for c in $(python3 -c 'import ast,sys; t=ast.parse(open(sys.argv[1]).read()); print(" ".join(next(n.value for n in t.body if isinstance(n, ast.Assign) and n.targets[0].id=="REQUIRED").elts[i].value for i in range(len(next(n.value for n in t.body if isinstance(n, ast.Assign) and n.targets[0].id=="REQUIRED").elts))))' "$SRC/report.py"); do
+    case "$c" in console.revision) code="$sha40" ;; console.image | console.running_image) code="$img" ;; ravi.version) code=3.261229.1 ;; *) code=ok ;; esac
+    printf '{"phase":"proof","check":"%s","result":"pass","code":"%s","at":"x"}\n' "$c" "$code" >>"$d/receipts.jsonl"
+  done
+  RC=0; python3 -I "$SRC/report.py" "$d" "$HOST_IP" "$ACCOUNT_ID" 0 "$2" >/dev/null 2>&1 || RC=$?; OUT=""
+  python3 -c 'import json,sys; s=json.load(open(sys.argv[1]))["status"]; sys.exit(0 if s==sys.argv[2] else 1)' "$d/result.json" "$3" || fail "status is not $3"
+}
+report_pass_case "every check passed and the executor ended with 0" 0 pass
+report_pass_case "every check passed but the executor did not end cleanly" 1 incomplete
 
 # The report is the second barrier: given receipts that carry a private value, it writes neither file's content.
 report_case() { # name receipt-code

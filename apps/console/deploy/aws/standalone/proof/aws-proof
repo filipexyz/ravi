@@ -74,7 +74,7 @@ cap() { if [ "$1" -lt "$2" ]; then echo "$1"; else echo "$2"; fi; }
 # the group gets SIGTERM, then SIGKILL. stdout and stderr are appended to the files given.
 bounded() { # seconds out err command...
   local secs="$1" out="$2" err="$3"; shift 3
-  [ "$secs" -gt 0 ] || return 124
+  [ "$secs" -gt 0 ] || return 124 # guard:time-limit
   perl -e '
     my $secs = shift;
     my $pid = fork; exit 125 unless defined $pid;
@@ -188,7 +188,7 @@ vm() { # phase step [argument]
   checks="$(step_checks "$step")" || return 1
   [ -z "$arg" ] || [[ "$arg" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
   if [ "$phase" = cleanup ]; then secs="$(cap "$(cleanup_left)" 120)"; else secs="$(cap "$(remaining)" 1800)"; fi
-  if [ "$secs" -le 0 ]; then receipt "$phase" "vm.$step" fail deadline; return 124; fi # guard:deadline
+  # No time left: bounded refuses to start and returns 124, recorded below as "deadline".
   out="$EXEC_DIR/vm-$step.out"
   err="$EXEC_DIR/vm-$step.err"
   rm -f "$out" "$err"

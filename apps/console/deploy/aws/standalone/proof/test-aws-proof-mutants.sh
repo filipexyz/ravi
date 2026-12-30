@@ -31,7 +31,7 @@ MUTANTS=(
   'no-destroy|aws-proof|destroy|s/ destroy -auto-approve/ version/'
   'no-balance|aws-proof|balance|s/^.*$/:/'
   'one-read-only|aws-proof|balance-again|s/^.*$/:/'
-  'no-deadline|aws-proof|deadline|s/^.*$/:/'
+  'no-time-limit|aws-proof|time-limit|s/^.*$/:/'
   'no-transport-check|aws-proof|transport|s/"\$rc" -ne 0/0 -ne 0/'
   'any-check-name|aws-proof|check-list|s/if .*; then/if true; then/'
   'no-output-limit|aws-proof|vm-output-limit|s/ulimit -f "\$VM_OUTPUT_KIB" && //'
