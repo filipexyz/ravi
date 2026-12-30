@@ -24,6 +24,8 @@ export const ORGANIZATION_ACTIONS = Object.freeze([
   "organization.invites.manage",
   /** Local Ravi installations: see and revoke all of them (CLI, connectors, billing). */
   "organization.installations.manage",
+  /** Drive a Ravi installation whose owner turned Console control on (`ravi console control on`). */
+  "organization.installations.control",
   /** Organization connector installations and connect flows. */
   "organization.connectors.manage",
   /** Channel hosts and WhatsApp instances. */

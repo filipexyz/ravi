@@ -28,7 +28,7 @@ function expectedActions(scope: string, key: string): string[] {
  * migration"): the owner role holds them because it holds the whole catalog, and every other role holds them only
  * once an organization adds them to it. They are named here one by one, so the catalog cannot grow without this file.
  */
-const ACTIONS_ADDED_AFTER_THE_CUT = ["console.salas.access"] as const;
+const ACTIONS_ADDED_AFTER_THE_CUT = ["console.salas.access", "organization.installations.control"] as const;
 
 function known(action: string) {
   return (ALL_ACTIONS as readonly string[]).includes(action);

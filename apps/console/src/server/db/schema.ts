@@ -3387,6 +3387,48 @@ export const localInstallations = pgTable(
   ],
 );
 
+/**
+ * Console control relay (`ravi console control`). The installation polls for calls with the control id of the credential
+ * its owner issued; a call is only queued while that poll is live, and only for that control id.
+ */
+export const installationGatewayLinks = pgTable("installation_gateway_links", {
+  localInstallationId: uuid("local_installation_id")
+    .primaryKey()
+    .references(() => localInstallations.id, { onDelete: "cascade" }),
+  organizationId: uuid("organization_id")
+    .notNull()
+    .references(() => organizations.id, { onDelete: "cascade" }),
+  controlId: text("control_id").notNull(),
+  lastPollAt: timestamp("last_poll_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const installationGatewayCalls = pgTable(
+  "installation_gateway_calls",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    localInstallationId: uuid("local_installation_id")
+      .notNull()
+      .references(() => localInstallations.id, { onDelete: "cascade" }),
+    controlId: text("control_id").notNull(),
+    memberUserId: uuid("member_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    method: text("method").$type<"GET" | "POST">().notNull(),
+    path: text("path").notNull(),
+    body: text("body"),
+    status: text("status").$type<"queued" | "delivered" | "answered" | "expired">().default("queued").notNull(),
+    answerStatus: integer("answer_status"),
+    answerBody: text("answer_body"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    deliveredAt: timestamp("delivered_at", { withTimezone: true }),
+    answeredAt: timestamp("answered_at", { withTimezone: true }),
+  },
+  (t) => [index("installation_gateway_calls_queue").on(t.localInstallationId, t.status, t.createdAt)],
+);
+
 export const installationBootstrapTokens = pgTable(
   "installation_bootstrap_tokens",
   {
