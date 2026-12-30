@@ -88,6 +88,100 @@ order, and how to record each check with its time and command.
 
 The browser warns until it trusts the installer's local CA. That is expected.
 
+## Prove it without anyone at the keyboard: `proof/aws-proof`
+
+`proof/aws-proof` runs PROOF.md steps 1 to 6 by itself on a throwaway machine and destroys it, so a change to the
+installer or to the standalone Console can be proven before it is reviewed. It runs on the computer that holds the
+`ravi-standalone` AWS profile, from a checkout of `origin/dev` (it refuses any other checkout), one round at a time.
+
+```sh
+# From a clean checkout of origin/dev, with terraform, aws, gh, ssh, perl and python3 on the PATH.
+apps/console/deploy/aws/standalone/proof/aws-proof run \
+  --console sha:<the full 40-character commit> --ravi release:<exact version, for example 3.261229.1> \
+  [--pr filipexyz/ravi#<n>] [--max-minutes 60]
+apps/console/deploy/aws/standalone/proof/aws-proof status    # free, busy <round> or stale <round>
+apps/console/deploy/aws/standalone/proof/aws-proof sweep     # destroy, from their own state, rounds that did not finish
+```
+
+Both `--console` and `--ravi` are required: there is no default commit and no default release, and a channel name
+(`next`) is refused, so a round never proves something other than what was asked. With `--pr` the commit must be the
+head of that pull request when the round starts, on a branch of this repository (forks are refused); a head that moves
+during the round makes it `stale_head`. A Ravi built from a commit (`--ravi sha:`) is not in this version.
+
+What a round does, in order: checks the release as `docs/start/install` steps 2 to 4 say (the anchor against `main`,
+`gh attestation verify` of both tools, the one run that published it, its approval and the `tool-sha256` lines);
+archives the Console commit (`git archive`, nothing of it runs here); plans with a new state, refuses a plan that is
+not exactly the module's 9 creations, applies that plan and checks that a second plan has no changes; then, over SSH
+with a key made for the round, builds the image on the machine, installs Ravi with `--fresh`, runs `install.sh`,
+checks the five answers of PROOF.md step 5 and the issuer, and runs the owner's first sign-in, `ravi login`,
+`ravi projects create` and `ravi bases list` with `flows.mjs`. The new password is drawn on the machine and never
+leaves it, nor does the temporary one.
+
+The machine is destroyed from the round's own Terraform state on every exit of the script, then the account is
+checked for anything left with the round's tag (instance, address, security group, key pair). A round that this
+computer did not finish (a restart of the Ravi daemon, a reboot, a kill) is destroyed from its saved state by the
+next `run`, before that round plans anything, or by `sweep`. A state that holds anything not tagged for its round is
+never destroyed.
+
+| Exit | Meaning |
+|---|---|
+| 0 | every check passed, the machine is gone |
+| 1 | a check failed, the round is incomplete, the machine installed something other than what was asked, or the pull request moved; the machine is gone |
+| 2 | the round did not start and nothing was created in AWS |
+| 3 | the cleanup is not proven: run `aws-proof sweep`, then the commands under "If a round is left behind" |
+
+Everything goes to `~/ravi-standalone-proof/runs/<round>/` (mode 0700). stdout has only `<check> <result> <code>`
+lines and `result <round>`. `result.json` records what was asked (`requested`), what was archived and what the
+machine reports it installed (`tested`: commit, tree, image digest, Ravi version and the hash of each release file),
+the executor commit, the pull request heads at start and end, `install_mode` and `not_covered`. `summary.md` is the
+table to paste into the pull request; it opens with "Coverage: fresh install only. An update from an earlier version
+was not tested." Neither file is written if it would carry the machine's address, the account or anything shaped like
+a credential.
+
+From a Ravi thread, run it as a job with a deadline longer than the round: `RAVI_JOBS_DEADLINE_MS` at least
+`(--max-minutes + 20) × 60000`.
+
+Not covered by a round:
+
+- **An update.** Only a fresh install: no earlier version, no `ravi update`, no state carried over.
+- **A model turn (step 7), and the daemon after a reboot.** No model credential is read, asked for or sent: the round
+  carries no secret.
+- **Changes to the executor itself.** `aws-proof`, the Terraform module and `flows.mjs` run from `origin/dev`; a commit
+  that changes them is marked `executor_changed`.
+
+Limits that stay:
+
+- **One IAM user for every round and for the manual proof.** The `ravi-standalone` user and its policy do not tell one
+  round from another or from a machine made by hand; only the round's state and tag do, on this computer. A role per
+  round, conditioned on its tag, is a follow-up.
+- **The first SSH contact trusts the host key it sees** (a `known_hosts` of the round's own, for an address the round
+  has just created).
+- **A signal waits for the running command.** `SIGTERM` reaches the cleanup once the current step returns; a kill or
+  a restart leaves the round to the next `run` or `sweep`.
+- **If this computer is lost,** nothing destroys the machine: see below.
+
+### If a round is left behind
+
+`aws-proof sweep` first. When the computer that ran it, or its round directory, is gone, list what carries a round tag
+and remove it by hand with credentials that may (only resources with `ravi:run`, and only once `ravi:expires` is in
+the past):
+
+```sh
+P="--profile ravi-standalone --region us-east-2"
+aws ec2 describe-instances $P --filters Name=tag-key,Values=ravi:run Name=instance-state-name,Values=pending,running,stopping,stopped \
+  --query 'Reservations[].Instances[].[InstanceId, Tags[?Key==`ravi:run`]|[0].Value, Tags[?Key==`ravi:expires`]|[0].Value]' --output text
+aws ec2 describe-addresses $P --filters Name=tag-key,Values=ravi:run --query 'Addresses[].[AllocationId, AssociationId]' --output text
+aws ec2 describe-security-groups $P --filters Name=tag-key,Values=ravi:run --query 'SecurityGroups[].GroupId' --output text
+aws ec2 describe-key-pairs $P --filters Name=tag-key,Values=ravi:run --query 'KeyPairs[].KeyName' --output text
+# then, for each id listed: terminate-instances, disassociate-address and release-address,
+# delete-security-group (after the instance is gone) and delete-key-pair.
+```
+
+A forgotten machine costs about US$ 0.10 an hour (a `t3.large`, 60 GiB of gp3 and one public IPv4 address, at
+us-east-2 on-demand prices as published, not checked against the account's bill): about US$ 2.30 a day, about
+US$ 70 a month, until `sweep`, the next `run` or the commands above remove it. A round itself is at most
+`--max-minutes` plus 15 minutes of cleanup.
+
 ## The IAM policy
 
 `iam-policy.json` is what the user that runs Terraform needs, and not more. It is built from what the AWS provider
@@ -232,7 +326,7 @@ What CI runs, by what changed (pull requests and pushes to `dev`; none of these 
 |---|---|
 | the module, this README, the lock file or `test/**` | Console standalone Terraform and Terraform mutants |
 | `PROOF.md` alone | none |
-| `proof/**` or `deploy/standalone/e2e/flows.mjs` | Console standalone proof tools |
+| `proof/**` or `deploy/standalone/e2e/flows.mjs` | Console standalone proof tools (also the `aws-proof` tests and mutants) |
 | `deploy/standalone/install.sh` or `deploy/standalone/e2e/bare-ubuntu-pm2.sh` | Console standalone bare Ubuntu |
 | one of the four workflow files | that workflow |
 

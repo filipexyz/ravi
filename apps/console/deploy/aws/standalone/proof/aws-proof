@@ -1,0 +1,497 @@
+#!/usr/bin/env bash
+# aws-proof: run the standalone proof on a throwaway AWS machine from this computer, alone, and destroy it.
+#
+#   aws-proof run --console sha:<40-hex> --ravi release:<version> [--pr filipexyz/ravi#<n>] [--scenarios proof]
+#                 [--max-minutes <20-120>]
+#   aws-proof status
+#   aws-proof sweep
+#
+# What it proves is PROOF.md steps 1 to 6 on a new EC2 machine in us-east-2, for one Console commit and one signed Ravi
+# release, both named explicitly: there is no default for either. A fresh install only: no update from an earlier
+# version, no reboot, and no model turn (step 7): no model credential is read, asked for or sent.
+#
+# Trust: this script, the Terraform module, the on-machine steps and the browser flows come from the checkout this
+# script lives in, which must be exactly origin/dev of filipexyz/ravi. The commit under test only travels to the
+# machine, as an archive; none of its code runs on this computer.
+#
+# AWS: the profile ravi-standalone (AWS_PROOF_PROFILE), region us-east-2, one round at a time on this computer. The
+# machine is destroyed from the round's own Terraform state on every exit this shell sees. A round that did not finish
+# (this computer or its daemon restarted, the process was killed) is destroyed from its saved state by the next `run`,
+# before that round creates anything, or by `sweep`. Nothing is ever removed by name or by tag search.
+#
+# Output: stdout carries only typed lines ("<check> <pass|fail|inconclusive|skipped> <code>") and "result <round id>";
+# everything else goes to the round's directory (~/ravi-standalone-proof/runs/<id>, mode 0700), with result.json and
+# summary.md for the PR body.
+#
+# Exit: 0 every check passed and the machine is gone; 1 a check failed or the round is incomplete (machine gone);
+# 2 the round did not start and nothing was created; 3 the cleanup is not proven (run `aws-proof sweep`).
+set -euo pipefail
+set +x
+unset BASH_ENV ENV
+umask 077
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+MODULE="$(cd "$HERE/.." && pwd)"
+REPO="$(git -C "$HERE" rev-parse --show-toplevel)"
+APP_PREFIX="apps/console"
+ROOT="${AWS_PROOF_HOME:-$HOME/ravi-standalone-proof}"
+RUNS="$ROOT/runs"
+PROFILE="${AWS_PROOF_PROFILE:-ravi-standalone}"
+REGION=us-east-2
+# Ubuntu 24.04 amd64 in us-east-2, the image the IAM policy of this module lets the machine start from.
+AMI=ami-0be55ff1a61ce4469
+INSTANCE_TYPE=t3.large
+EXPECTED_CREATES=9
+CLEANUP_SECONDS=900
+GITHUB_REPO=filipexyz/ravi
+# Files whose change in the commit under test this round does not exercise: they run from origin/dev.
+EXECUTOR_PATHS=("$APP_PREFIX/deploy/aws/standalone" "$APP_PREFIX/deploy/standalone/e2e/flows.mjs")
+export TF_IN_AUTOMATION=1 TF_INPUT=0 TF_CLI_ARGS=-no-color
+
+say() { printf '%s\n' "$*"; }
+refuse() { say "aws-proof: $*"; exit 2; }
+
+valid_token() { [[ "$1" =~ ^[a-z0-9._-]+$ ]]; }
+
+# --------------------------------------------------------------------------------------------- the trusted tree
+trusted_tree() {
+  local url head dev
+  # The configured URL, not the one after insteadOf rewriting: that is what says which repository this is.
+  url="$(git -C "$REPO" config --get remote.origin.url 2>/dev/null || true)"
+  [[ "$url" =~ github\.com[:/]filipexyz/ravi(\.git)?$ ]] || refuse "origin is not $GITHUB_REPO"
+  git -C "$REPO" fetch -q origin '+refs/heads/*:refs/remotes/origin/*' >/dev/null 2>&1 || refuse "cannot fetch origin"
+  head="$(git -C "$REPO" rev-parse HEAD)"
+  dev="$(git -C "$REPO" rev-parse refs/remotes/origin/dev)"
+  [ "$head" = "$dev" ] || refuse "run aws-proof from a checkout of origin/dev (HEAD ${head:0:12}, origin/dev ${dev:0:12})" # guard:executor-on-dev
+  [ -z "$(git -C "$REPO" status --porcelain --untracked-files=all -- "$APP_PREFIX/deploy")" ] \
+    || refuse "the checkout has local changes under $APP_PREFIX/deploy"
+  TRUSTED_SHA="$head"
+}
+
+pr_head() { # owner/repo#n -> "<sha> <head repository>"
+  gh api "repos/$GITHUB_REPO/pulls/${1#*#}" --jq '.head.sha + " " + .head.repo.full_name' 2>/dev/null || true
+}
+
+# --------------------------------------------------------------------------------------------- the round
+now() { date -u +%s; }
+iso() { date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
+
+# A code that carries the machine's address, the account, an IPv4 address or a credential prefix is never written or
+# printed: the check becomes inconclusive with the code "redacted".
+private_code() {
+  { [ -n "${HOST:-}" ] && [[ "$1" == *"$HOST"* ]]; } || { [ -n "${ACCOUNT:-}" ] && [[ "$1" == *"$ACCOUNT"* ]]; } \
+    || [[ "$1" =~ (^|[^0-9.])[0-9]{1,3}(\.[0-9]{1,3}){3}([^0-9.]|$) ]] || [[ "$1" =~ sk-ant-|gh[pousr]_|xox[abpr]-|akia ]]
+}
+
+receipt() { # phase check result code
+  local result="$3" code="$4"
+  if ! { valid_token "$1" && valid_token "$2" && valid_token "$code"; }; then say "aws-proof: internal: bad receipt"; return 1; fi
+  case "$result" in pass | fail | inconclusive | skipped) ;; *) say "aws-proof: internal: bad result"; return 1 ;; esac
+  if private_code "$code"; then result=inconclusive code=redacted; fi # guard:redact
+  printf '{"phase":"%s","check":"%s","result":"%s","code":"%s","at":"%s"}\n' "$1" "$2" "$result" "$code" "$(iso "$(now)")" >>"$RUN_DIR/receipts.jsonl"
+  say "$2 $result $code"
+  [ "$result" = pass ] || [ "$result" = skipped ] || FAILED=1
+}
+
+remaining() { echo $((DEADLINE - $(now))); }
+
+# Run a command with a time limit, its output in the round's log. SIGALRM survives exec, so the limit holds.
+limited() { # seconds logname command...
+  local secs="$1" name="$2"; shift 2
+  [ "$secs" -gt 0 ] || return 124
+  perl -e 'alarm shift @ARGV; exec @ARGV or exit 127' "$secs" "$@" >>"$RUN_DIR/logs/$name.log" 2>&1
+}
+
+tf() { # logname seconds terraform-args...
+  local name="$1" secs="$2"; shift 2
+  limited "$secs" "$name" terraform -chdir="$RUN_DIR/private/tf" "$@"
+}
+
+ssh_opts() {
+  printf '%s\n' -i "$RUN_DIR/private/id_ed25519" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
+    -o "UserKnownHostsFile=$RUN_DIR/private/known_hosts" -o LogLevel=ERROR -o ConnectTimeout=15 -o ServerAliveInterval=15
+}
+
+vm() { # phase step [argument]
+  local phase="$1" step="$2" arg="${3:-}" secs out rc=0 line seen=0
+  valid_token "$step" || return 1
+  [ -z "$arg" ] || [[ "$arg" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+  secs="$(remaining)"
+  [ "$secs" -gt 1800 ] && secs=1800
+  if [ "$phase" = cleanup ]; then [ "$secs" -ge 120 ] || secs=120
+  elif [ "$secs" -le 0 ]; then receipt "$phase" "vm.$step" fail deadline; return 124 # guard:deadline
+  fi
+  out="$RUN_DIR/private/vm-$step.out"
+  # shellcheck disable=SC2046
+  perl -e 'alarm shift @ARGV; exec @ARGV or exit 127' "$secs" ssh $(ssh_opts) "ubuntu@$HOST" "bash ~/vm-steps.sh $step $arg" \
+    >"$out" 2>>"$RUN_DIR/logs/vm-$step.log" || rc=$?
+  # Only lines of the fixed form are read back; anything else the machine printed stays in the private file.
+  while IFS= read -r line; do
+    if [[ "$line" =~ ^RESULT\ ([a-z0-9._-]+)\ (pass|fail|inconclusive)\ ([a-z0-9._-]+)$ ]]; then # guard:receipt-shape
+      receipt "$phase" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
+      seen=1
+    fi
+  done <"$out"
+  [ "$seen" -eq 1 ] || receipt "$phase" "vm.$step" fail "$( [ "$rc" -eq 142 ] && echo deadline || echo no_result )"
+  return "$rc"
+}
+
+copy_to_vm() { # logname files...
+  local name="$1"; shift
+  # shellcheck disable=SC2046
+  limited "$(remaining)" "$name" scp -q -r $(ssh_opts) "$@" "ubuntu@$HOST:"
+}
+
+# --------------------------------------------------------------------------------------------- the release
+verify_release() {
+  local dir="$RUN_DIR/private/release" log=release tool run_id runs hash
+  mkdir -p "$dir"
+  if ! limited 600 "$log" gh release download "v$RAVI_VERSION" -R "$GITHUB_REPO" -D "$dir" \
+    -p ravi-trust-anchor.json -p ravi-bootstrap.js -p ravi-stage-from-dir.js \
+    -p "ravi-next-$RAVI_VERSION-linux-x64-gnu.bin.gz" -p "ravi-next-$RAVI_VERSION-linux-x64-gnu.json" \
+    -p ravi-next-catalog-linux-x64-gnu.json; then
+    receipt release release.download fail download_failed; return 1
+  fi
+  receipt release release.download pass ok
+  if git -C "$REPO" show refs/remotes/origin/main:release/trust-anchor.json >"$RUN_DIR/private/anchor-main.json" 2>>"$RUN_DIR/logs/$log.log" \
+    && cmp -s "$dir/ravi-trust-anchor.json" "$RUN_DIR/private/anchor-main.json"; then
+    receipt release release.anchor pass matches_main
+  else
+    receipt release release.anchor fail differs_from_main; return 1 # guard:anchor
+  fi
+  for tool in ravi-bootstrap.js ravi-stage-from-dir.js; do
+    if limited 120 "$log" gh attestation verify "$dir/$tool" --repo "$GITHUB_REPO" \
+      --signer-workflow "$GITHUB_REPO/.github/workflows/release-signed.yml" --source-ref refs/heads/main --deny-self-hosted-runners; then
+      receipt release "attestation.${tool%.js}" pass verified
+    else
+      receipt release "attestation.${tool%.js}" fail not_verified; return 1 # guard:attestation
+    fi
+  done
+  # The run that published the release: exactly one run, one attempt, with an approval and the tool hashes in its log.
+  runs="$(gh run list --repo "$GITHUB_REPO" --workflow release-signed.yml --limit 100 --json databaseId,displayTitle,attempt,conclusion \
+    --jq "[.[] | select(.displayTitle | startswith(\"Release $RAVI_VERSION \"))]" 2>>"$RUN_DIR/logs/$log.log" || echo '[]')"
+  run_id="$(printf '%s' "$runs" | python3 -I -c 'import json,sys
+r=json.load(sys.stdin)
+ok=[x for x in r if x.get("conclusion")=="success"]
+print(ok[0]["databaseId"] if len(r)==1 and len(ok)==1 and ok[0].get("attempt")==1 else "")')"
+  [ -n "$run_id" ] || { receipt release release.run fail ambiguous_or_missing; return 1; }
+  if [ "$(gh api "repos/$GITHUB_REPO/actions/runs/$run_id/approvals" --jq length 2>>"$RUN_DIR/logs/$log.log" || echo 0)" -ge 1 ]; then
+    receipt release release.approval pass approved
+  else
+    receipt release release.approval fail no_approval; return 1 # guard:approval
+  fi
+  limited 300 "$log-run" gh run view "$run_id" --repo "$GITHUB_REPO" --attempt 1 --log || true
+  for tool in ravi-bootstrap.js ravi-stage-from-dir.js; do
+    hash="$(shasum -a 256 "$dir/$tool" | cut -d' ' -f1)"
+    if grep -Eq "tool-sha256 $tool $hash( |$)" "$RUN_DIR/logs/$log-run.log"; then
+      receipt release "toolhash.${tool%.js}" pass matches_prepare
+    else
+      receipt release "toolhash.${tool%.js}" fail no_match; return 1 # guard:toolhash
+    fi
+  done
+  (cd "$dir" && shasum -a 256 -- *) >"$RUN_DIR/private/release.sha256"
+}
+
+# --------------------------------------------------------------------------------------------- what goes to the machine
+pack_commit() {
+  local work="$RUN_DIR/private/pack"
+  rm -rf "$work" && mkdir -p "$work/bundle"
+  # The installer bundle, as deploy/standalone/bundle.sh makes it, but for CONSOLE_SHA and without running its code here.
+  git -C "$REPO" archive --format=tar "$CONSOLE_SHA:$APP_PREFIX" -- deploy/standalone 'modules/*/module.json' | tar -x -C "$work/bundle"
+  rm -rf "$work/bundle/deploy/standalone/e2e"
+  printf '%s\n' "$CONSOLE_SHA" >"$work/bundle/SOURCE_REVISION" # guard:bundle-revision
+  tar -czf "$work/bundle.tar.gz" -C "$work/bundle" .
+  git -C "$REPO" archive --format=tar.gz -o "$work/console-src.tar.gz" "$CONSOLE_SHA:$APP_PREFIX" # guard:console-source
+  # The browser flows and the tools to run them come from the trusted tree, not from the commit under test.
+  cp "$MODULE/../../standalone/e2e/flows.mjs" "$MODULE/proof/browser-tools.sh" "$HERE/vm-steps.sh" "$work/"
+  chmod 700 "$work/browser-tools.sh" "$work/vm-steps.sh"
+}
+
+write_meta() { # the requested and tested artifacts, and what this round does not cover
+  local base changed=0 tree
+  base="$(git -C "$REPO" merge-base refs/remotes/origin/dev "$CONSOLE_SHA" 2>/dev/null || echo "")"
+  if [ -z "$base" ] || [ -n "$(git -C "$REPO" diff --name-only "$base" "$CONSOLE_SHA" -- "${EXECUTOR_PATHS[@]}")" ]; then changed=1; fi
+  tree="$(git -C "$REPO" rev-parse "$CONSOLE_SHA:$APP_PREFIX")"
+  python3 -I -c 'import json,sys
+(out, req_console, req_ravi, sha, tree, version, executor, pr, head_start, changed, sums) = sys.argv[1:]
+assets = {}
+try:
+    for line in open(sums):
+        h, name = line.split(None, 1)
+        assets[name.strip()] = h
+except FileNotFoundError:
+    pass
+not_covered = ["update_from_previous", "reboot", "agent_turn"]
+if changed == "1":
+    not_covered.append("executor_changed")
+meta = {
+    "schema": 1,
+    "requested": {"console": req_console, "ravi": req_ravi},
+    "tested": {"console": {"sha": sha, "tree": tree}, "ravi": {"kind": "release", "version": version, "assets": assets}},
+    "executor": {"sha": executor},
+    "install_mode": "fresh",
+    "not_covered": not_covered,
+}
+if pr:
+    meta["pr"] = {"ref": pr, "head_at_start": head_start}
+json.dump(meta, open(out, "w"), indent=2)' \
+    "$RUN_DIR/meta.json" "$REQ_CONSOLE" "$REQ_RAVI" "$CONSOLE_SHA" "$tree" "$RAVI_VERSION" "$TRUSTED_SHA" "$PR_REF" \
+    "${PR_HEAD_START:-}" "$changed" "$RUN_DIR/private/release.sha256"
+}
+
+# --------------------------------------------------------------------------------------------- cleanup
+# What is left in the account for a round, by its tag: instances not terminated, addresses, groups and key pairs.
+leftovers() { # run-id log -> a number, or "unknown"
+  local id="$1" log="$2" n total=0 q
+  for q in \
+    "describe-instances --filters Name=tag:ravi:run,Values=$id Name=instance-state-name,Values=pending,running,shutting-down,stopping,stopped --query length(Reservations[].Instances[])" \
+    "describe-addresses --filters Name=tag:ravi:run,Values=$id --query length(Addresses)" \
+    "describe-security-groups --filters Name=tag:ravi:run,Values=$id --query length(SecurityGroups)" \
+    "describe-key-pairs --filters Name=tag:ravi:run,Values=$id --query length(KeyPairs)"; do
+    # shellcheck disable=SC2086
+    n="$(aws ec2 $q --profile "$PROFILE" --region "$REGION" --output text 2>>"$log" || echo unknown)"
+    [[ "$n" =~ ^[0-9]+$ ]] || { echo unknown; return 0; }
+    total=$((total + n))
+  done
+  echo "$total"
+}
+
+destroy_round() { # dir -> 0 when nothing of the round is left
+  local dir="$1" tfdir rc=0 left id
+  id="$(cat "$dir/private/run-id")"
+  [ -f "$dir/private/tf/terraform.tfstate" ] || { [ -f "$dir/private/APPLY_STARTED" ] || return 0; }
+  tfdir="$(mktemp -d)"
+  cp "$MODULE"/main.tf "$MODULE"/outputs.tf "$MODULE"/variables.tf "$MODULE"/versions.tf "$MODULE"/cloud-init.yaml.tftpl \
+    "$MODULE"/.terraform.lock.hcl "$tfdir/"
+  [ -f "$dir/private/tf/terraform.tfstate" ] && cp "$dir/private/tf/terraform.tfstate" "$tfdir/"
+  # Every resource in the state must carry this round's tag before anything is destroyed from it.
+  if [ -f "$tfdir/terraform.tfstate" ] && ! python3 -I "$HERE/state-owner.py" "$tfdir/terraform.tfstate" "$id"; then
+    rm -rf "$tfdir"; return 3
+  fi
+  perl -e 'alarm shift @ARGV; exec @ARGV or exit 127' "$CLEANUP_SECONDS" terraform -chdir="$tfdir" init -input=false \
+    >>"$dir/logs/destroy.log" 2>&1 || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    perl -e 'alarm shift @ARGV; exec @ARGV or exit 127' "$CLEANUP_SECONDS" terraform -chdir="$tfdir" destroy -auto-approve -input=false -var-file="$dir/private/run.tfvars.json" >>"$dir/logs/destroy.log" 2>&1 || rc=$? # guard:destroy
+  fi
+  [ -f "$tfdir/terraform.tfstate" ] && cp "$tfdir/terraform.tfstate" "$dir/private/tf/terraform.tfstate"
+  rm -rf "$tfdir"
+  left="$(leftovers "$id" "$dir/logs/destroy.log")"
+  if [ "$rc" -eq 0 ] && [ "$left" = 0 ]; then # guard:balance
+    : >"$dir/private/CLEAN"; return 0
+  fi
+  return 3
+}
+
+# Rounds that did not finish: destroyed from their saved state before anything else is created.
+reconcile() { # -> 0 when every earlier round is clean
+  local dir id rc=0
+  for dir in "$RUNS"/rr-*; do
+    [ -d "$dir" ] || continue
+    id="$(basename "$dir")"
+    [ "$id" = "${RUN_ID:-}" ] && continue
+    [ -f "$dir/private/CLEAN" ] && continue
+    if destroy_round "$dir"; then say "sweep $id destroyed"; else say "sweep $id failed"; rc=3; fi
+  done
+  return "$rc"
+}
+
+finish() {
+  local code=$? cleanup=0 head_end
+  trap - EXIT INT TERM
+  if [ -n "${RUN_DIR:-}" ] && [ -d "$RUN_DIR" ]; then
+    if [ -n "${HOST:-}" ]; then vm cleanup cleanup >/dev/null 2>&1 || true; fi
+    if destroy_round "$RUN_DIR"; then
+      receipt cleanup machine.destroyed pass state_empty
+    else
+      receipt cleanup machine.destroyed fail run_sweep || true
+      cleanup=1
+    fi
+    # A PR that moved during the round: the round proves a commit that is no longer its head.
+    if [ -n "${PR_REF:-}" ] && [ -f "$RUN_DIR/meta.json" ]; then
+      head_end="$(pr_head "$PR_REF")"
+      head_end="${head_end%% *}"
+      python3 -I -c 'import json,sys; p=sys.argv[1]; m=json.load(open(p)); m["pr"]["head_at_end"]=sys.argv[2]; json.dump(m,open(p,"w"),indent=2)' \
+        "$RUN_DIR/meta.json" "$head_end"
+    fi
+    if [ -f "$RUN_DIR/meta.json" ]; then
+      python3 -I "$HERE/report.py" "$RUN_DIR" "${HOST:-}" "${ACCOUNT:-}" "$cleanup" >>"$RUN_DIR/logs/report.log" 2>&1 || { say "report fail see_result"; FAILED=1; } # guard:report
+    fi
+    rm -rf "$RUN_DIR/private/pack" "$RUN_DIR/private/release"
+    [ -f "$RUNS/.lock/run-id" ] && [ "$(cat "$RUNS/.lock/run-id")" = "$RUN_ID" ] && rm -rf "$RUNS/.lock"
+    say "result $RUN_ID"
+  fi
+  if [ "$cleanup" -eq 1 ]; then exit 3; fi # guard:cleanup-first
+  if [ "$code" -eq 2 ] && [ ! -f "${RUN_DIR:-/nonexistent}/private/APPLY_STARTED" ]; then exit 2; fi
+  if [ "${FAILED:-0}" -eq 1 ] || [ "$code" -ne 0 ]; then exit 1; fi
+  exit 0
+}
+
+# --------------------------------------------------------------------------------------------- commands
+lock_owner_alive() {
+  local pid; pid="$(cat "$RUNS/.lock/pid" 2>/dev/null || echo 0)"
+  [[ "$pid" =~ ^[0-9]+$ ]] && [ "$pid" -gt 0 ] && kill -0 "$pid" 2>/dev/null
+}
+
+take_lock() { # id
+  mkdir -p "$RUNS"
+  chmod 700 "$ROOT" "$RUNS"
+  if ! mkdir "$RUNS/.lock" 2>/dev/null; then
+    lock_owner_alive && refuse "another round is running ($(cat "$RUNS/.lock/run-id" 2>/dev/null))" # guard:lock
+    rm -rf "$RUNS/.lock"
+    mkdir "$RUNS/.lock" || refuse "cannot take the lock"
+  fi
+  printf '%s\n' "$$" >"$RUNS/.lock/pid"
+  printf '%s\n' "$1" >"$RUNS/.lock/run-id"
+}
+
+cmd_run() {
+  local scenarios=proof max=60 head tool
+  REQ_CONSOLE="" REQ_RAVI="" PR_REF=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --console) REQ_CONSOLE="${2:-}"; shift 2 ;;
+      --ravi) REQ_RAVI="${2:-}"; shift 2 ;;
+      --pr) PR_REF="${2:-}"; shift 2 ;;
+      --scenarios) scenarios="${2:-}"; shift 2 ;;
+      --max-minutes) max="${2:-}"; shift 2 ;;
+      *) refuse "unknown option $1" ;;
+    esac
+  done
+  [ "$scenarios" = proof ] || refuse "only the scenario 'proof' exists in this version"
+  if ! { [[ "$max" =~ ^[0-9]+$ ]] && [ "$max" -ge 20 ] && [ "$max" -le 120 ]; }; then refuse "--max-minutes must be 20 to 120"; fi
+  # What is proven is named on the command line: no default commit and no default release.
+  [ -n "$REQ_CONSOLE" ] || refuse "--console sha:<40-hex> is required" # guard:console-required
+  [ -n "$REQ_RAVI" ] || refuse "--ravi release:<version> is required" # guard:ravi-required
+  case "$REQ_CONSOLE" in
+    sha:*) CONSOLE_SHA="${REQ_CONSOLE#sha:}" ;;
+    *) refuse "--console takes sha:<40-hex>" ;;
+  esac
+  [[ "$CONSOLE_SHA" =~ ^[0-9a-f]{40}$ ]] || refuse "the Console commit must be a full 40-character SHA" # guard:full-sha
+  case "$REQ_RAVI" in
+    release:*) RAVI_VERSION="${REQ_RAVI#release:}" ;;
+    sha:*) refuse "--ravi sha: (a test-signed Ravi built from a commit) is not in this version: give release:<version>" ;;
+    *) refuse "--ravi takes release:<version>" ;;
+  esac
+  # An exact version: a channel name (next, latest) would be resolved to whatever is newest at the time.
+  [[ "$RAVI_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || refuse "--ravi release: takes an exact version, for example 3.261229.1" # guard:exact-version
+  if [ -n "$PR_REF" ]; then
+    [[ "$PR_REF" =~ ^filipexyz/ravi#[0-9]+$ ]] || refuse "--pr takes filipexyz/ravi#<number>"
+  fi
+  for tool in terraform aws gh ssh scp ssh-keygen git perl python3 shasum; do
+    command -v "$tool" >/dev/null 2>&1 || refuse "$tool is missing"
+  done
+  trusted_tree
+  git -C "$REPO" cat-file -e "$CONSOLE_SHA^{commit}" 2>/dev/null || refuse "commit ${CONSOLE_SHA:0:12} is not known here"
+  git -C "$REPO" branch -r --contains "$CONSOLE_SHA" --format='%(refname)' 2>/dev/null | grep -q '^refs/remotes/origin/' \
+    || refuse "commit ${CONSOLE_SHA:0:12} is on no branch of $GITHUB_REPO (forks are refused)" # guard:on-a-branch
+  if [ -n "$PR_REF" ]; then
+    head="$(pr_head "$PR_REF")"
+    [ "${head#* }" = "$GITHUB_REPO" ] || refuse "the pull request is not on a branch of $GITHUB_REPO (forks are refused)"
+    PR_HEAD_START="${head%% *}"
+    [ "$PR_HEAD_START" = "$CONSOLE_SHA" ] || refuse "${CONSOLE_SHA:0:12} is not the head of $PR_REF (${PR_HEAD_START:0:12})" # guard:pr-head-start
+  fi
+
+  START="$(now)"
+  RUN_ID="rr-$(date -u +%y%m%d%H%M%S)-$$"
+  DEADLINE=$((START + max * 60))
+  FAILED=0
+  take_lock "$RUN_ID"
+  # A round that did not finish before this one (a restart, a kill) is destroyed first; if that cannot be proven,
+  # this round creates nothing.
+  if ! reconcile; then # guard:resume
+    rm -rf "$RUNS/.lock"
+    refuse "an earlier round could not be cleaned up: run aws-proof sweep, then the cleanup commands in the README"
+  fi
+  RUN_DIR="$RUNS/$RUN_ID"
+  mkdir -p "$RUN_DIR/private/tf" "$RUN_DIR/logs"
+  chmod 700 "$RUN_DIR" "$RUN_DIR/private" "$RUN_DIR/logs"
+  printf '%s\n' "$RUN_ID" >"$RUN_DIR/private/run-id"
+  exec 2>>"$RUN_DIR/logs/executor.err"
+  trap finish EXIT
+  trap 'exit 1' INT TERM
+  write_meta
+
+  ACCOUNT="$(aws sts get-caller-identity --profile "$PROFILE" --query Account --output text 2>>"$RUN_DIR/logs/preflight.log" || true)"
+  [[ "$ACCOUNT" =~ ^[0-9]{12}$ ]] || { receipt preflight aws.identity fail no_identity; exit 2; }
+  receipt preflight aws.identity pass ok
+
+  verify_release || exit 2
+  pack_commit || { receipt preflight commit.pack fail pack_failed; exit 2; }
+  receipt preflight commit.pack pass ok
+  write_meta
+
+  ssh-keygen -q -t ed25519 -N '' -C "$RUN_ID" -f "$RUN_DIR/private/id_ed25519"
+  cp "$MODULE"/main.tf "$MODULE"/outputs.tf "$MODULE"/variables.tf "$MODULE"/versions.tf "$MODULE"/cloud-init.yaml.tftpl \
+    "$MODULE"/.terraform.lock.hcl "$RUN_DIR/private/tf/"
+  python3 -I -c 'import json,sys
+profile,region,name,itype,key,ami,run,expires,out=sys.argv[1:]
+json.dump({"aws_profile":profile,"aws_region":region,"name":name,"instance_type":itype,"ssh_public_key":open(key).read().strip(),
+  "ami_id":ami,"tags":{"ravi:run":run,"ravi:expires":expires}},open(out,"w"))' \
+    "$PROFILE" "$REGION" "$RUN_ID" "$INSTANCE_TYPE" "$RUN_DIR/private/id_ed25519.pub" "$AMI" "$RUN_ID" \
+    "$(iso $((DEADLINE + 1800)))" "$RUN_DIR/private/run.tfvars.json"
+
+  # Plan, check the plan, apply that plan, and check that nothing is left to change.
+  tf init 600 init -input=false || { receipt plan terraform.init fail init_failed; exit 2; }
+  tf plan "$(remaining)" plan -input=false -var-file="$RUN_DIR/private/run.tfvars.json" -out="$RUN_DIR/private/tf/plan.bin" \
+    || { receipt plan terraform.plan fail plan_failed; exit 2; }
+  terraform -chdir="$RUN_DIR/private/tf" show -json "$RUN_DIR/private/tf/plan.bin" >"$RUN_DIR/private/plan.json" 2>>"$RUN_DIR/logs/plan.log"
+  if python3 -I "$HERE/plan-check.py" "$RUN_DIR/private/plan.json" "$EXPECTED_CREATES"; then
+    receipt plan terraform.plan pass creates_only
+  else
+    receipt plan terraform.plan fail unexpected_actions; exit 2 # guard:plan-check
+  fi
+  : >"$RUN_DIR/private/APPLY_STARTED"
+  tf apply "$(remaining)" apply -input=false "$RUN_DIR/private/tf/plan.bin" || { receipt machine terraform.apply fail apply_failed; exit 1; }
+  receipt machine terraform.apply pass applied
+  local drc=0
+  tf replan "$(remaining)" plan -input=false -detailed-exitcode -var-file="$RUN_DIR/private/run.tfvars.json" || drc=$?
+  if [ "$drc" -eq 0 ]; then receipt machine terraform.replan pass no_changes; else receipt machine terraform.replan fail "drift_$drc"; exit 1; fi # guard:replan
+  HOST="$(terraform -chdir="$RUN_DIR/private/tf" output -raw public_ip 2>>"$RUN_DIR/logs/apply.log")"
+  [[ "$HOST" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || { receipt machine machine.address fail no_address; exit 1; }
+
+  # The machine answers SSH, then the on-machine steps, in order; the first failure stops the rest.
+  local up=0
+  for _ in $(seq 1 40); do
+    # shellcheck disable=SC2046
+    if perl -e 'alarm 20; exec @ARGV' ssh $(ssh_opts) "ubuntu@$HOST" true >>"$RUN_DIR/logs/ssh-wait.log" 2>&1; then up=1; break; fi
+    [ "$(remaining)" -gt 0 ] || break
+    sleep "${AWS_PROOF_SSH_RETRY_SECONDS:-10}"
+  done
+  [ "$up" -eq 1 ] || { receipt machine machine.ssh fail unreachable; exit 1; }
+  receipt machine machine.ssh pass reachable
+  copy_to_vm send "$RUN_DIR/private/pack/vm-steps.sh" "$RUN_DIR/private/pack/browser-tools.sh" "$RUN_DIR/private/pack/flows.mjs" \
+    "$RUN_DIR/private/pack/bundle.tar.gz" "$RUN_DIR/private/pack/console-src.tar.gz" || { receipt machine machine.send fail scp_failed; exit 1; }
+  copy_to_vm send-release "$RUN_DIR/private/release" || { receipt machine machine.send fail scp_failed; exit 1; }
+  # shellcheck disable=SC2046
+  limited 60 send-release ssh $(ssh_opts) "ubuntu@$HOST" 'rm -rf ~/ravi-release && mv ~/release ~/ravi-release' \
+    || { receipt machine machine.send fail rename_failed; exit 1; }
+  receipt machine machine.send pass sent
+
+  vm proof ready && vm proof docker && vm proof build && vm proof ravi "$RAVI_VERSION" && vm proof install \
+    && vm proof curls && vm proof browser && vm proof onboarding && vm proof link || exit 1
+}
+
+cmd_status() {
+  if [ -d "$RUNS/.lock" ]; then
+    if lock_owner_alive; then say "busy $(cat "$RUNS/.lock/run-id" 2>/dev/null)"; return 0; fi
+    say "stale $(cat "$RUNS/.lock/run-id" 2>/dev/null) (aws-proof sweep cleans it up)"; return 0
+  fi
+  say "free"
+}
+
+cmd_sweep() {
+  local rc=0
+  [ -d "$RUNS" ] || { say "sweep none"; return 0; }
+  RUN_ID=""
+  take_lock sweep
+  reconcile || rc=$?
+  rm -rf "$RUNS/.lock"
+  return "$rc"
+}
+
+case "${1:-}" in
+  run) shift; cmd_run "$@" ;;
+  status) cmd_status ;;
+  sweep) cmd_sweep ;;
+  *) refuse "usage: aws-proof run|status|sweep" ;;
+esac

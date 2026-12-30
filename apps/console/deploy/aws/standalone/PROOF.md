@@ -2,6 +2,9 @@
 
 > Paths in this file are relative to `apps/console/` of the `filipexyz/ravi` repository.
 
+> Steps 1 to 6 also run by themselves, on a throwaway machine destroyed at the end: `proof/aws-proof` (README,
+> "Prove it without anyone at the keyboard"). It is a fresh install only, without step 7.
+
 The installer, on a plain Ubuntu 24.04 machine reached only by IP, gives five checks. The last column says what the
 `Standalone E2E` workflow (`.github/workflows/standalone-e2e.yml`) already proves on a clean GitHub runner:
 

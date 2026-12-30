@@ -4,6 +4,10 @@ name: Console standalone proof tools
 # browser flows of the proof. A runner already has a recent Node.js, which hides what breaks on the EC2 (the installer
 # leaves the distribution's Node.js 18, and Playwright 1.64.1 needs 20), so the check runs in a bare ubuntu:24.04:
 # first the failure, then the script, then a headless Chromium that loads a page. It needs no secret and no AWS.
+#
+# proof/aws-proof runs the proof on a throwaway EC2 from an operator's computer. Its tests replace terraform, aws, gh,
+# ssh and scp with stand-ins (proof/test-aws-proof.sh), and each mutant breaks one of its guarantees to check that the
+# tests fail (proof/test-aws-proof-mutants.sh). No secret, no AWS, no machine.
 
 on:
   pull_request:
@@ -41,3 +45,43 @@ jobs:
         run: |
           docker run --rm --shm-size=1g -v "$PWD:/repo:ro" ubuntu:24.04 \
             bash /repo/apps/console/deploy/aws/standalone/proof/test-bare-machine.sh /repo
+
+  aws-proof:
+    name: aws-proof with stand-ins
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      mutants: ${{ steps.list.outputs.mutants }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Shell checks
+        run: |
+          cd apps/console/deploy/aws/standalone/proof
+          shellcheck -x aws-proof vm-steps.sh test-aws-proof.sh test-aws-proof-mutants.sh
+
+      - name: The tests
+        run: bash apps/console/deploy/aws/standalone/proof/test-aws-proof.sh
+
+      - id: list
+        name: The mutants
+        run: |
+          list="$(apps/console/deploy/aws/standalone/proof/test-aws-proof-mutants.sh list | jq -R . | jq -sc .)"
+          echo "mutants=$list" >> "$GITHUB_OUTPUT"
+
+  aws-proof-mutant:
+    name: aws-proof mutant ${{ matrix.name }}
+    needs: aws-proof
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        name: ${{ fromJSON(needs.aws-proof.outputs.mutants) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: The tests fail on this mutant
+        env:
+          MUTANT: ${{ matrix.name }}
+        run: bash apps/console/deploy/aws/standalone/proof/test-aws-proof-mutants.sh run "$MUTANT"
