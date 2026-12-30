@@ -204,12 +204,6 @@ case "$STEP" in
     fi
     ;;
 
-  cleanup)
-    rm -f "$PRIVATE/owner-session.json" "$PRIVATE/ravi-login.out" "$PRIVATE/spki"
-    if [ -e "$PRIVATE/owner-session.json" ]; then result vm.cleanup fail session_left; exit 1; fi
-    result vm.cleanup pass session_removed
-    ;;
-
   *)
     result vm.step fail unknown_step; exit 2
     ;;

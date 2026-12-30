@@ -92,16 +92,16 @@ The browser warns until it trusts the installer's local CA. That is expected.
 
 `proof/aws-proof` runs PROOF.md steps 1 to 6 by itself on a throwaway machine and destroys it, so a change to the
 installer or to the standalone Console can be proven before it is reviewed. It runs on the computer that holds the
-`ravi-standalone` AWS profile, from a clean checkout of `origin/dev` (`run` and `sweep` refuse any other checkout),
-one round at a time.
+proof's AWS profile (named in `AWS_PROOF_PROFILE`), started from a clean checkout of `origin/dev`, one round at a time.
 
 ```sh
 # From apps/console in a clean checkout of origin/dev, with terraform, aws, gh, ssh, scp, ssh-keygen, git, perl,
 # python3 and shasum on the PATH.
+export AWS_PROOF_PROFILE=<the proof's AWS profile>
 deploy/aws/standalone/proof/aws-proof run \
   --console sha:<the full 40-character commit> --ravi release:<exact version, for example 3.261229.1> \
   [--pr filipexyz/ravi#<n>] [--max-minutes 60]
-deploy/aws/standalone/proof/aws-proof status    # free, or busy <round>
+deploy/aws/standalone/proof/aws-proof status    # free, free with an unfinished round, or busy <round>
 deploy/aws/standalone/proof/aws-proof sweep     # destroy, from their own state, rounds that did not finish
 ```
 
@@ -111,58 +111,63 @@ already be in `origin/dev`, as fetched by the round. With `--pr` it must be the 
 round starts, on a branch of this repository (forks are refused); a head that moves during the round makes it
 `stale_head`. A Ravi built from a commit (`--ravi sha:`) is not in this version.
 
+**What runs.** The command checks that it was started from a clean checkout of `origin/dev`, extracts `origin/dev`
+with `git archive` into a directory of its own (under `~/ravi-standalone-proof/exec`), and runs from that copy: the
+executor, the Terraform module, the on-machine steps and `flows.mjs`. A checkout that changes during the round does
+not change it. The commit under test is only archived, with every filter configured on this computer and the signature
+programs an export substitution could call turned off; none of its code runs here.
+
 What a round does, in order:
 
-1. **The release**, as `docs/start/install` steps 2 to 4 say: the anchor against `main`, `gh attestation verify` of
-   both tools, the commit in its manifest, the one run titled exactly `Release <version> (next)` with one attempt, an
-   approval of that run in the `release-signing` environment, and the `tool-sha256` lines read from that attempt's
-   Prepare step only. A log that cannot be read stops the round.
-2. **The commit**, archived with `git archive` with every filter this computer has configured turned off (the
-   commit's `.gitattributes` cannot make `git-lfs` or another filter run here). Nothing of it runs on this computer.
+1. **The release**, as PROOF.md and `docs/start/install` steps 2 and 4 do: the anchor against `main` and
+   `gh attestation verify` of both tools; it also reads the commit in the release manifest. The approval of the release
+   run is not checked here.
+2. **The commit**, archived; a symbolic link in its installer bundle refuses the round.
 3. **The machine**: a new state, a plan refused unless it is exactly the module's 9 creations, that plan applied, a
    second plan with no changes.
-4. **On the machine**, over SSH with a key made for the round and none of this computer's SSH configuration (no agent
-   or X11 forwarding, no shared connection): the hashes of what arrived are compared with what was sent, the image is
-   built there, Ravi is installed with `--fresh`, `install.sh` runs (the line with the temporary password is dropped
-   before its output is written anywhere), the commit it recorded is read as root and the image of the running
-   Console container is compared with the one built; then the five answers of PROOF.md step 5 (exact redirect
-   targets) and the issuer, the owner's first sign-in, `ravi login`, `ravi projects create` and `ravi bases list`
-   with `flows.mjs`. The new password is drawn on the machine and never leaves it, nor does the temporary one.
+4. **On the machine**, over SSH with a key made for the round and none of this computer's SSH configuration: the hashes
+   of what arrived are compared with what was sent, the image is built there, Ravi is installed with `--fresh`,
+   `install.sh` runs (the line with the temporary password is dropped before its output is written anywhere), the
+   commit it recorded is read as root and the image of the running Console container is compared with the one built;
+   then the five answers of PROOF.md step 5 (exact redirect targets) and the issuer, the owner's first sign-in,
+   `ravi login`, `ravi projects create` and `ravi bases list` with `flows.mjs`. The new password is drawn on the machine
+   and never leaves it, nor does the temporary one.
 
-Each machine step may print back only `RESULT` lines for the checks that step reports, once each, with a code of the
-check's shape (a commit, a version, a digest or a short word), and at most 64 KiB; anything else fails the step without
-being written. A step whose SSH connection or script does not end cleanly fails, whatever it printed before.
+Each machine step may print only `RESULT` lines, for the checks that step reports, once each, with a code from that
+check's closed list (a word, or a measured value of a fixed shape: a commit, a version, a digest), at most 64 KiB; any
+other line fails the step and is not written to the receipts or the result. A step whose SSH connection or script does
+not end cleanly fails, whatever it printed before.
 
-**Time.** The deadline counts from the start of the command. Every command runs under it, in a process group of its
-own that gets `SIGTERM` and then `SIGKILL` at its limit. The cleanup has one budget of 15 minutes, the destroy first.
+**Time.** One deadline for the round, counted from the start of the command: every command runs under it, in a process
+group of its own that gets `SIGTERM` and then `SIGKILL` at the limit. Then the cleanup, with a fixed budget of 15
+minutes, the destroy first.
 
-**Cleanup.** The machine is destroyed from the round's own Terraform state, with the round's own copy of the module,
-on every exit of the script; then the account is read twice, `AWS_PROOF_SETTLE_SECONDS` (20) apart, for anything left
+**Cleanup.** The machine is destroyed from the round's own Terraform state, with the module the round applied with, on
+every exit of the script; then the account is read twice, `AWS_PROOF_SETTLE_SECONDS` (20) apart, for anything left
 with the round's tag (instance, address, security group, key pair). The state is destroyed only if every resource in
-it is of the module's types, tagged for the round, and linked inside it (a rule to the round's group, the address
-association to the round's machine and address), and only in the account the round ran in. One kernel lock (flock),
-held by every command the round starts, keeps `run` and `sweep` apart: a `terraform apply` still running after its
-shell died keeps the lock, so nothing reconciles its round meanwhile. A round this computer did not finish (a restart
-of the Ravi daemon, a reboot, a kill) is destroyed from its saved state by the next `run`, before that round plans
-anything, or by `sweep`; if that cannot be proven, the next round creates nothing.
+it is of the module's types, tagged for the round and linked inside it, and only in the account the round ran in, read
+with the profile the round's Terraform uses. One kernel lock (flock), held by every command the round starts, keeps
+`run` and `sweep` apart. A round this computer did not finish (a restart of the Ravi daemon, a reboot, a kill) blocks
+the next `run` until `sweep` destroys it from its saved state; a round whose apply started and whose state was not
+saved stays pending for the commands under "If a round is left behind".
 
 | Exit | Meaning |
 |---|---|
 | 0 | every check passed, the machine is gone |
 | 1 | a check failed, the round is incomplete, a step ended badly, the machine installed something other than what was asked, or the pull request moved; the machine is gone |
 | 2 | the round did not start and nothing was created in AWS |
-| 3 | the cleanup is not proven, of this round or of an earlier one that had to be destroyed first (then this round created nothing): run `aws-proof sweep`, then the commands under "If a round is left behind" |
+| 3 | a cleanup is not proven, of this round or of an earlier one that blocks it: run `aws-proof sweep`, then the commands under "If a round is left behind" |
 
 Everything goes to `~/ravi-standalone-proof/runs/<round>/` (mode 0700). stdout has only `<check> <result> <code>`
 lines and `result <round>`. The logs there are private: they hold the machine's address and the account.
-`result.json` records what was asked (`requested`); what was tested (`tested`: the Console commit and tree, the sha256
-of the source archive and of the installer bundle, the commit the installer recorded, the image built and the image
-running, the Ravi version asked and the one the machine reports, the commit in the release manifest and one sha256 of
-the list of release files); the executor commit; the pull request heads at start and end; `install_mode`;
+`result.json` has only fields of a fixed list and codes of closed lists: what was asked (`requested`); what was tested
+(`tested`: the Console commit and tree, the sha256 of the source archive and of the installer bundle, the commit the
+installer recorded, the image built and the image running, the Ravi version asked and the one the machine reports, and
+the commit in the release manifest); the executor commit; the pull request heads at start and end; `install_mode`;
 `not_covered`; and the executor's exit. `summary.md` is the table to paste into the pull request; it opens with
-"Coverage: fresh install only. An update from an earlier version was not tested." Neither file is written if it would
-carry the machine's address, the account or anything shaped like a credential, and a result code that does is replaced
-by `redacted` before anything is written.
+"Coverage: fresh install only. An update from an earlier version was not tested." and the limit below. Neither file is
+written if it would carry the machine's address, the account or anything shaped like a credential, and a result code
+that does is replaced by `redacted` before anything is written.
 
 From a Ravi thread, run it as a job with a deadline longer than the round: `RAVI_JOBS_DEADLINE_MS` at least
 `(--max-minutes + 20) × 60000`.
@@ -172,6 +177,8 @@ Not covered by a round:
 - **An update.** Only a fresh install: no earlier version, no `ravi update`, no state carried over.
 - **A model turn (step 7), and the daemon after a reboot.** No model credential is read, asked for or sent: the round
   carries no secret.
+- **The approval of the release run** and a hash per release file in the result: the release is checked by its anchor
+  and attestation only.
 - **Changes to the executor itself.** `aws-proof`, the Terraform module and `flows.mjs` run from `origin/dev`; a commit
   that changes them is marked `executor_changed`.
 
@@ -180,14 +187,16 @@ Limits that stay:
 - **A commit acting against the proof.** From `install.sh` on, the machine runs the commit under test as root: it can
   print a passing line for a check it did not pass, and it can see the machine's address and the account and send
   them out. The checks after the install hold for a commit written in good faith, not against its author; the
-  redaction stops an accidental leak, not one the commit makes on purpose.
-- **One IAM user for every round and for the manual proof.** The `ravi-standalone` user and its policy do not tell one
+  redaction stops an accidental leak, not one the commit makes on purpose. `summary.md` says so.
+- **One AWS identity for every round and for the manual proof.** The proof's profile and its policy do not tell one
   round from another or from a machine made by hand; only the round's state and tag do, on this computer. A role per
   round, conditioned on its tag, is a follow-up.
-- **The first destroy can be refused on `ec2:DisassociateAddress`.** The policy fences changes by the `Project` tag,
-  and that call names no resource the condition could match. When that refusal is the only error, the round runs the
-  destroy once more (the association goes with the terminated instance) and still requires an empty state and nothing
-  left in the account; any other error fails the cleanup. The policy is not widened for it.
+- **The first destroy can be refused on `ec2:DisassociateAddress`.** In the manual proof of 30/12 the first destroy
+  terminated the instance and removed the group, and only the address association was refused; a second destroy, with
+  the instance gone, removed the association and the address. So when the first destroy exits 1, that refusal is its
+  only error and the round's instance is already gone, the round runs the destroy once more and still requires an
+  empty state and nothing left in the account. Any other error, a signal, a timeout or a live instance fails the
+  cleanup; a second refusal fails it with a pointer to the commands below. The policy is not widened for it.
 - **The first SSH contact trusts the host key it sees** (a `known_hosts` of the round's own, for an address the round
   has just created).
 - **If this computer is lost,** nothing destroys the machine: see below.
@@ -200,7 +209,7 @@ resources of one round, only once its `ravi:expires` is in the past, and only wh
 or to nothing.
 
 ```sh
-P="--profile ravi-standalone --region us-east-2"
+P="--profile $AWS_PROOF_PROFILE --region us-east-2"
 R='Tags[?Key==`ravi:run`]|[0].Value, Tags[?Key==`ravi:expires`]|[0].Value'
 aws ec2 describe-instances $P --filters Name=tag-key,Values=ravi:run Name=instance-state-name,Values=pending,running,stopping,stopped \
   --query "Reservations[].Instances[].[InstanceId, $R]" --output text

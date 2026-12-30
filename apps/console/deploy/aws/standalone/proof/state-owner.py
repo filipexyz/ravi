@@ -39,12 +39,18 @@ def main() -> int:
         if tags.get("ravi:run") != run_id:
             return 1
         tagged += 1
-        ids[kind].add(attributes.get("id"))
-        if kind == "aws_eip":
-            ids[kind].add(attributes.get("allocation_id"))
+        # Only real identifiers: a missing one must never match a missing reference.
+        for key in ("id", "allocation_id") if kind == "aws_eip" else ("id",):
+            value = attributes.get(key)
+            if isinstance(value, str) and value:  # guard:ids-non-empty
+                ids[kind].add(value)
     if tagged == 0:
         return 1
     for kind, attributes in found:
+        # An untagged resource that does carry a round tag must carry this round's.
+        tags = attributes.get("tags_all") or attributes.get("tags") or {}
+        if kind not in TAGGED and "ravi:run" in tags and tags["ravi:run"] != run_id:  # guard:untagged-own-tag
+            return 1
         if kind in RULES and attributes.get("security_group_id") not in ids["aws_security_group"]:  # guard:rule-link
             return 1
         if kind == ASSOCIATION and (  # guard:association-link

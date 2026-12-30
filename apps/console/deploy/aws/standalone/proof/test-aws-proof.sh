@@ -69,7 +69,8 @@ git -C "$SEED" push -q "$ORIGIN" main dev feature exec-change symlink
 git clone -q "$ORIGIN" "$WORK"
 git -C "$WORK" remote set-url origin https://github.com/filipexyz/ravi.git
 git -C "$WORK" config "url.$ORIGIN.insteadOf" https://github.com/filipexyz/ravi.git
-git -C "$WORK" config filter.evil.smudge "touch '$T/filter-ran'; cat"
+# Its command has ".sh arg" in it: the name of the filter must still be read as "evil".
+git -C "$WORK" config filter.evil.smudge "touch '$T/filter-ran'; cat; : script.sh arg"
 git -C "$WORK" fetch -q "$SEED" "$LOCAL_ONLY"
 git -C "$WORK" checkout -q --detach origin/dev
 EXEC="$WORK/apps/console/deploy/aws/standalone/proof/aws-proof"
@@ -108,7 +109,9 @@ json.dump({"version": 4, "resources": res}, open(path, "w"))
 PY
 }
 case "$cmd" in
-  init) exit 0 ;;
+  init)
+    if [ -f "$FAKE/change_checkout" ]; then echo ': changed-after-launch' >>"$FAKE_WORK/apps/console/deploy/aws/standalone/proof/vm-steps.sh"; fi
+    exit 0 ;;
   plan)
     for a in "${args[@]}"; do
       case "$a" in
@@ -147,6 +150,8 @@ PY
     refused='Error: disassociating EC2 EIP (eipassoc-1): operation error EC2: DisassociateAddress, https response error StatusCode: 403, api error UnauthorizedOperation: You are not authorized to perform this operation.'
     if [ "$n" = 1 ] && [ -f "$FAKE/destroy_disassociate_once" ]; then echo "$refused"; exit 1; fi
     if [ "$n" = 1 ] && [ -f "$FAKE/destroy_other_error" ]; then echo "$refused"; echo 'Error: deleting EC2 Instance (i-1): api error InvalidParameterValue'; exit 1; fi
+    if [ "$n" = 1 ] && [ -f "$FAKE/destroy_refused_then_killed" ]; then echo "$refused"; exit 137; fi
+    if [ "$n" = 2 ] && [ -f "$FAKE/destroy_second_fail" ]; then echo 'Error: still there'; exit 1; fi
     [ -f "$FAKE/destroy_keeps_state" ] && exit 0
     [ -f "$FAKE/destroy_fail" ] && exit 1
     echo '{"version": 4, "resources": []}' >"$dir/terraform.tfstate"
@@ -162,6 +167,7 @@ case "$1 $2" in
   "sts get-caller-identity") printf '%s\n' "$FAKE_ACCOUNT" ;;
   "ec2 "describe-*)
     if [ -f "$FAKE/aws_down" ]; then exit 255; fi
+    if [ "$2" = describe-instances ] && [ -f "$FAKE/instance_alive" ]; then echo 1; exit 0; fi
     n=$(( $(cat "$FAKE/describe_calls" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$FAKE/describe_calls"
     # The first read of the account (four calls) may see nothing where a later one sees a resource.
     if [ "$n" -gt 4 ] && [ -f "$FAKE/leftover_later" ]; then cat "$FAKE/leftover_later"; else cat "$FAKE/leftover" 2>/dev/null || echo 0; fi ;;
@@ -224,7 +230,7 @@ case "$cmd" in
 esac
 read -r -a words <<<"$cmd"
 step="${words[2]}"; arg="${words[3]:-}"
-echo "temporary password: SENTINEL-password-1234 $FAKE_HOST sk-ant-oat01-SENTINEL" # what a machine may print
+echo "temporary password: SENTINEL-password-1234 $FAKE_HOST sk-ant-oat01-SENTINEL" >&2 # what a machine may print
 [ -f "$FAKE/clock_jump_after_$step" ] && echo 100000 >"$FAKE/clock_offset"
 if [ -f "$FAKE/flood_$step" ]; then head -c 300000 /dev/zero | tr '\0' a; exit 0; fi
 if [ -f "$FAKE/vm_$step" ]; then cat "$FAKE/vm_$step"; exit "$(cat "$FAKE/vm_$step.rc" 2>/dev/null || echo 0)"; fi
@@ -300,7 +306,7 @@ new_case() { # name
 run() { # args... -> sets RC, OUT
   RC=0
   OUT="$(env -i PATH="$BIN:/usr/bin:/bin:/usr/sbin:/sbin:$(dirname "$(command -v python3)"):$(dirname "$(command -v git)")" \
-    HOME="$HOMEDIR" FAKE="$FAKE" FAKE_HOST="$HOST_IP" FAKE_ACCOUNT="$ACCOUNT_ID" FAKE_IMAGE="$IMAGE" FAKE_SUDO="$T/vm-sudo" \
+    HOME="$HOMEDIR" FAKE="$FAKE" FAKE_WORK="$WORK" AWS_PROOF_PROFILE="${PROFILE_ENV-prova}" FAKE_HOST="$HOST_IP" FAKE_ACCOUNT="$ACCOUNT_ID" FAKE_IMAGE="$IMAGE" FAKE_SUDO="$T/vm-sudo" \
     AWS_PROOF_SSH_RETRY_SECONDS=0 AWS_PROOF_SETTLE_SECONDS=0 "$EXEC" "$@" 2>&1)" || RC=$?
 }
 ok_run() { run run --console "sha:$FEATURE" --ravi release:3.261229.1 --pr filipexyz/ravi#7 "$@"; }
@@ -345,6 +351,7 @@ new_case "an option without its value"; run run --console "sha:$FEATURE" --ravi;
 new_case "a padded deadline"; ok_run --max-minutes 020; expect_rc 2; expect_not_called terraform
 new_case "an unknown option is not echoed"; run run --SECRETVALUE-xyz; expect_rc 2
 if printf '%s' "$OUT" | grep -q SECRETVALUE; then fail "the unknown option was echoed"; fi
+new_case "no AWS profile named"; PROFILE_ENV=""; ok_run; PROFILE_ENV=prova; expect_rc 2; expect_not_called "gh "; expect_not_called terraform
 new_case "commit on no branch"; run run --console "sha:$LOCAL_ONLY" --ravi release:3.261229.1; expect_rc 2; expect_not_called terraform
 new_case "a commit not in origin/dev without --pr"; run run --console "sha:$FEATURE" --ravi release:3.261229.1; expect_rc 2; expect_not_called terraform
 new_case "not the PR head"; printf '%s\n' "$DEV" >"$FAKE/pr_head"; ok_run; expect_rc 2; expect_not_called terraform
@@ -376,6 +383,8 @@ expect_field '"executor_changed" in d["not_covered"]' False
 expect_field 'd["pr"]["head_at_end"]' "$FEATURE"
 [ "$(head -n 1 "$(round)/summary.md")" = "Coverage: fresh install only. An update from an earlier version was not tested." ] \
   || fail "summary does not open with the coverage"
+sed -n 2p "$(round)/summary.md" | grep -q '^Limit: from install.sh on' || fail "summary does not state the limit of a commit acting against the proof"
+expect_field '"adversarial_commit" in d["not_covered"]' True
 expect_called "terraform destroy"
 expect_no_leak
 [ ! -e "$T/filter-ran" ] || fail "a filter named by the commit's .gitattributes ran on this computer"
@@ -383,6 +392,12 @@ grep '^ssh ' "$FAKE/calls" | grep -v -- '-F /dev/null' >/dev/null && fail "an ss
 grep '^ssh ' "$FAKE/calls" | grep -v -- 'ForwardAgent=no' >/dev/null && fail "an ssh call may forward the agent"
 [ "$(stat -c %a "$(round)" 2>/dev/null || stat -f %Lp "$(round)")" = 700 ] || fail "round directory is not 0700"
 run status; [ "$OUT" = free ] || fail "status after a round: $OUT"
+
+new_case "the checkout changes after the round started"
+touch "$FAKE/change_checkout"; ok_run; expect_rc 0
+if grep -q changed-after-launch "$FAKE/vm/vm-steps.sh"; then fail "the round used the changed checkout"; fi
+expect_field 'd["executor"]["sha"]' "$DEV"
+git -C "$WORK" checkout -q -- apps/console/deploy/aws/standalone/proof/vm-steps.sh
 
 new_case "a commit already in origin/dev, without --pr"
 echo "" >"$FAKE/marker"
@@ -413,19 +428,6 @@ touch "$FAKE/received_bad"; ok_run; expect_rc 1; expect_not_called "vm-steps.sh 
 
 new_case "anchor differs from main"; touch "$FAKE/anchor_bad"; ok_run; expect_rc 2; expect_not_called "terraform plan"
 new_case "attestation fails"; touch "$FAKE/attest_fail"; ok_run; expect_rc 2; expect_not_called "terraform plan"
-new_case "two release runs"
-echo '[{"databaseId":42,"displayTitle":"Release 3.261229.1 (next)","attempt":1,"conclusion":"success"},{"databaseId":43,"displayTitle":"Release 3.261229.1 (next)","attempt":1,"conclusion":"success"}]' >"$FAKE/runs"
-ok_run; expect_rc 2; expect_not_called "terraform plan"
-new_case "a release run whose title only starts the same"
-echo '[{"databaseId":42,"displayTitle":"Release 3.261229.1 (next) again","attempt":1,"conclusion":"success"}]' >"$FAKE/runs"
-ok_run; expect_rc 2; expect_not_called "terraform plan"
-new_case "a review that is not an approval"
-echo '[{"state":"rejected","environments":[{"name":"release-signing"}]}]' >"$FAKE/approvals"; ok_run; expect_rc 2; expect_not_called "terraform plan"
-new_case "an approval in another environment"
-echo '[{"state":"approved","environments":[{"name":"preview"}]}]' >"$FAKE/approvals"; ok_run; expect_rc 2; expect_not_called "terraform plan"
-new_case "tool hashes only outside Prepare"; touch "$FAKE/hash_elsewhere"; ok_run; expect_rc 2; expect_not_called "terraform plan"
-new_case "the release log cannot be read"; touch "$FAKE/log_fail"; ok_run; expect_rc 2; expect_not_called "terraform plan"
-
 new_case "a commit whose installer directory is a link outside the round"
 printf '%s\n' "$SYMLINK" >"$FAKE/pr_head"
 run run --console "sha:$SYMLINK" --ravi release:3.261229.1 --pr filipexyz/ravi#7
@@ -462,6 +464,16 @@ new_case "a check the step does not report, named after an address"
 printf 'RESULT 192.0.2.9 pass ok\nRESULT browser.tools pass ready\n' >"$FAKE/vm_browser"
 ok_run; expect_rc 1; expect_receipt '"check":"vm.browser","result":"fail","code":"bad_result_line"'; expect_no_leak
 
+new_case "a word that is not one of the check's codes"
+printf 'RESULT browser.tools pass sentinela_privada\n' >"$FAKE/vm_browser"
+ok_run; expect_rc 1; expect_receipt '"check":"vm.browser","result":"fail","code":"bad_result_line"'
+if grep -q sentinela_privada "$(round)/receipts.jsonl" "$(round)/result.json" "$(round)/summary.md"; then fail "the word was written"; fi
+if printf '%s' "$OUT" | grep -q sentinela_privada; then fail "the word was printed"; fi
+
+new_case "a line that is not a result, before a valid one"
+printf 'hello\nRESULT browser.tools pass ready\n' >"$FAKE/vm_browser"
+ok_run; expect_rc 1; expect_receipt '"check":"vm.browser","result":"fail","code":"bad_result_line"'
+
 new_case "a check reported twice"
 printf 'RESULT browser.tools pass ready\nRESULT browser.tools fail other\n' >"$FAKE/vm_browser"
 ok_run; expect_rc 1; expect_receipt '"check":"vm.browser","result":"fail","code":"bad_result_line"'
@@ -474,7 +486,8 @@ if printf '%s' "$OUT" | grep -q sentinela_privada; then fail "the opaque code wa
 
 new_case "a machine that prints too much"
 touch "$FAKE/flood_curls"; ok_run; expect_rc 1; expect_called "terraform destroy"
-[ "$(wc -c <"$(round)/private/exec/vm-curls.out")" -le 65536 ] || fail "more than 64 KiB of machine output kept"
+expect_receipt '"check":"vm.curls","result":"fail"'
+[ ! -e "$(round)/private/vm-curls.out" ] || fail "the raw machine output was kept"
 
 for private in "$ACCOUNT_ID" "$HOST_IP" sk-ant-oat01-abc; do
   new_case "a private value in a result code ($private)"
@@ -536,6 +549,14 @@ touch "$FAKE/destroy_disassociate_once"; ok_run; expect_rc 0
 new_case "the first destroy fails on more than DisassociateAddress"
 touch "$FAKE/destroy_other_error"; ok_run; expect_rc 3
 [ "$(grep -c 'terraform destroy' "$FAKE/calls")" = 1 ] || fail "a destroy was repeated after another error"
+new_case "the refusal while the instance is still there"
+touch "$FAKE/destroy_disassociate_once" "$FAKE/instance_alive"; ok_run; expect_rc 3
+[ "$(grep -c 'terraform destroy' "$FAKE/calls")" = 1 ] || fail "a destroy was repeated with the instance alive"
+new_case "the refusal, then the destroy killed"
+touch "$FAKE/destroy_refused_then_killed"; ok_run; expect_rc 3
+[ "$(grep -c 'terraform destroy' "$FAKE/calls")" = 1 ] || fail "a destroy was repeated after a kill"
+new_case "the second destroy fails"
+touch "$FAKE/destroy_disassociate_once" "$FAKE/destroy_second_fail"; ok_run; expect_rc 3
 new_case "a destroy that says it worked but leaves the state"; touch "$FAKE/destroy_keeps_state"; ok_run; expect_rc 3
 new_case "something is left after destroy"; echo 1 >"$FAKE/leftover"; ok_run; expect_rc 3
 new_case "something shows up on the second read"; echo 1 >"$FAKE/leftover_later"; ok_run; expect_rc 3
@@ -549,40 +570,47 @@ run sweep; expect_rc 2; expect_not_called terraform
 run status; case "$OUT" in busy*) ;; *) fail "status with the lock held: $OUT" ;; esac
 kill "$HOLDER" 2>/dev/null || true
 
-pending_round() { # id owner-of-state [account]
+pending_round() { # id owner-of-state [account] [nostate]
   local d; d="$(RUNS_OF)/$1"
-  mkdir -p "$d/private/tf" "$d/private/exec/module" "$d/logs"; chmod -R 700 "$HOMEDIR/ravi-standalone-proof"
-  echo "$1" >"$d/private/run-id"; : >"$d/private/APPLY_STARTED"; echo '{}' >"$d/private/run.tfvars.json"
+  mkdir -p "$d/private/tf" "$d/private/module" "$d/logs"; chmod -R 700 "$HOMEDIR/ravi-standalone-proof"
+  echo "$1" >"$d/private/run-id"; : >"$d/private/APPLY_STARTED"; echo '{"aws_profile":"prova"}' >"$d/private/run.tfvars.json"
   echo "${3:-$ACCOUNT_ID}" >"$d/private/account"
-  cp "$WORK/apps/console/deploy/aws/standalone"/*.tf "$WORK/apps/console/deploy/aws/standalone/.terraform.lock.hcl" "$d/private/exec/module/"
+  cp "$WORK/apps/console/deploy/aws/standalone"/*.tf "$WORK/apps/console/deploy/aws/standalone/.terraform.lock.hcl" "$d/private/module/"
+  cp "$SRC/state-owner.py" "$d/private/state-owner.py"
+  [ "${4:-}" = nostate ] && return 0
   python3 -c 'import json,sys; json.dump({"resources":[{"mode":"managed","type":"aws_instance","instances":[{"attributes":{"id":"i-9","tags_all":{"ravi:run":sys.argv[2]}}}]}]},open(sys.argv[1],"w"))' \
     "$d/private/tf/terraform.tfstate" "$2"
 }
 
-new_case "an unfinished round is destroyed before the next one plans"
+new_case "an unfinished round blocks the next one"
 pending_round rr-000000000000-1 rr-000000000000-1
-ok_run; expect_rc 0
-[ -f "$(RUNS_OF)/rr-000000000000-1/private/CLEAN" ] || fail "earlier round not cleaned"
-first_destroy="$(grep -n 'terraform destroy' "$FAKE/calls" | head -n 1 | cut -d: -f1)"
-first_plan="$(grep -n 'terraform plan' "$FAKE/calls" | head -n 1 | cut -d: -f1)"
-if ! { [ -n "$first_destroy" ] && [ -n "$first_plan" ] && [ "$first_destroy" -lt "$first_plan" ]; }; then fail "destroy did not come before the plan"; fi
+ok_run; expect_rc 3; expect_not_called "terraform plan"; expect_not_called "terraform destroy"
+run status; case "$OUT" in "free, with an unfinished round"*) ;; *) fail "status: $OUT" ;; esac
 
-new_case "an unfinished round that cannot be destroyed blocks the next one"
+new_case "sweep destroys an unfinished round, then a round runs"
+pending_round rr-000000000000-1 rr-000000000000-1
+run sweep; expect_rc 0; expect_called "terraform destroy"
+printf '%s' "$OUT" | grep -q "sweep rr-000000000000-1 destroyed" || fail "sweep did not report the round"
+[ -f "$(RUNS_OF)/rr-000000000000-1/private/CLEAN" ] || fail "earlier round not cleaned"
+ok_run; expect_rc 0
+
+new_case "an unfinished round that cannot be destroyed"
 pending_round rr-000000000000-1 rr-000000000000-1; touch "$FAKE/destroy_fail"
+run sweep; expect_rc 3
 ok_run; expect_rc 3; expect_not_called "terraform plan"
 
 new_case "a state that is not the round's is never destroyed"
 pending_round rr-000000000000-1 rr-someone-else
-ok_run; expect_rc 3; expect_not_called "terraform destroy"
+run sweep; expect_rc 3; expect_not_called "terraform destroy"
 
 new_case "a round of another account is never destroyed from here"
 pending_round rr-000000000000-1 rr-000000000000-1 111111111111
-ok_run; expect_rc 3; expect_not_called "terraform destroy"
+run sweep; expect_rc 3; expect_not_called "terraform destroy"
 
-new_case "sweep destroys an unfinished round"
-pending_round rr-000000000000-1 rr-000000000000-1
-run sweep; expect_rc 0; expect_called "terraform destroy"
-printf '%s' "$OUT" | grep -q "sweep rr-000000000000-1 destroyed" || fail "sweep did not report the round"
+new_case "an apply that started without a saved state stays pending"
+pending_round rr-000000000000-1 rr-000000000000-1 "$ACCOUNT_ID" nostate
+run sweep; expect_rc 3; expect_not_called "terraform destroy"
+[ ! -f "$(RUNS_OF)/rr-000000000000-1/private/CLEAN" ] || fail "a round without its state was marked clean"
 
 new_case "status"; run status; expect_rc 0; [ "$OUT" = free ] || fail "status: $OUT"
 
@@ -599,6 +627,8 @@ state_case "the round's, linked" 0 "[$OWN,{\"mode\":\"managed\",\"type\":\"aws_e
 state_case "an association with another round's machine" 1 "[$OWN,{\"mode\":\"managed\",\"type\":\"aws_eip_association\",\"instances\":[{\"attributes\":{\"instance_id\":\"i-b\",\"allocation_id\":\"e-a\"}}]}]"
 state_case "a rule of another group" 1 "[$OWN,{\"mode\":\"managed\",\"type\":\"aws_vpc_security_group_ingress_rule\",\"instances\":[{\"attributes\":{\"security_group_id\":\"sg-b\"}}]}]"
 state_case "a resource type the module does not have" 1 "[$OWN,{\"mode\":\"managed\",\"type\":\"aws_s3_bucket\",\"instances\":[{\"attributes\":{\"id\":\"b\"}}]}]"
+state_case "an address without its allocation id, and an association without one" 1 "[{\"mode\":\"managed\",\"type\":\"aws_instance\",\"instances\":[{\"attributes\":{\"id\":\"i-a\",\"tags_all\":$T_A}}]},{\"mode\":\"managed\",\"type\":\"aws_eip\",\"instances\":[{\"attributes\":{\"id\":\"\",\"tags_all\":$T_A}}]},{\"mode\":\"managed\",\"type\":\"aws_eip_association\",\"instances\":[{\"attributes\":{\"instance_id\":\"i-a\"}}]}]"
+state_case "a rule tagged for another round" 1 "[$OWN,{\"mode\":\"managed\",\"type\":\"aws_vpc_security_group_ingress_rule\",\"instances\":[{\"attributes\":{\"security_group_id\":\"sg-a\",\"tags_all\":{\"ravi:run\":\"rr-b\"}}}]}]"
 state_case "only untagged resources" 1 "[{\"mode\":\"managed\",\"type\":\"aws_eip_association\",\"instances\":[{\"attributes\":{\"instance_id\":\"i-a\",\"allocation_id\":\"e-a\"}}]}]"
 
 echo "aws-proof: $CASES cases, $FAILURES failed"

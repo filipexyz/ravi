@@ -63,6 +63,9 @@ jobs:
       - name: The tests
         run: bash apps/console/deploy/aws/standalone/proof/test-aws-proof.sh
 
+      - name: Every guard has a mutant
+        run: bash apps/console/deploy/aws/standalone/proof/test-aws-proof-mutants.sh markers
+
       - id: list
         name: The mutants
         run: |

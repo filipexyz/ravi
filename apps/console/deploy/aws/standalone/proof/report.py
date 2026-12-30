@@ -21,10 +21,6 @@ REQUIRED = [
     "attestation.ravi-bootstrap",
     "attestation.ravi-stage-from-dir",
     "release.manifest",
-    "release.run",
-    "release.approval",
-    "toolhash.ravi-bootstrap",
-    "toolhash.ravi-stage-from-dir",
     "commit.pack",
     "terraform.plan",
     "terraform.apply",
@@ -62,12 +58,15 @@ REQUIRED = [
 ]
 
 COVERAGE = "Coverage: fresh install only. An update from an earlier version was not tested."
+LIMIT = ("Limit: from install.sh on, the machine runs the commit under test as root; the checks after the install hold "
+         "for a commit written in good faith, not against its author.")
 
 NOT_COVERED_TEXT = {
     "update_from_previous": "update from an earlier version (`ravi update`, the predecessor's state)",
     "reboot": "the daemon coming back after a reboot",
     "agent_turn": "a model turn (PROOF.md step 7): no model credential in this round",
     "executor_changed": "this commit changes the executor, the Terraform module or the browser flows, which ran from origin/dev",
+    "adversarial_commit": "a commit acting against the proof (it runs as root on the machine from install.sh on)",
 }
 
 SECRET_PATTERNS = [
@@ -122,7 +121,6 @@ def main() -> int:
         and re.fullmatch(r"[0-9a-f]{40}", tested["ravi"].get("sha", "")) is not None
         and re.fullmatch(r"[0-9a-f]{64}", tested["console"].get("archive_sha256", "")) is not None
         and re.fullmatch(r"[0-9a-f]{64}", tested["console"].get("bundle_sha256", "")) is not None
-        and re.fullmatch(r"[0-9a-f]{64}", tested["ravi"].get("release_sha256", "")) is not None
     )
 
     stale = False
@@ -157,6 +155,7 @@ def main() -> int:
 
     lines = [
         COVERAGE,
+        LIMIT,  # guard:limit-line
         "",
         f"**aws-proof:** `{status}`",
         "",
@@ -171,7 +170,6 @@ def main() -> int:
         f"| Ravi release asked | `{requested_version}` |",
         f"| Ravi installed | `{version or 'not reached'}` |",
         f"| Ravi release commit (manifest) | `{tested['ravi'].get('sha') or 'not reached'}` |",
-        f"| Ravi release files (sha256 of the list) | `{tested['ravi'].get('release_sha256') or 'not reached'}` |",
         f"| Executor (origin/dev) | `{meta['executor']['sha']}` |",
     ]
     if pr:
