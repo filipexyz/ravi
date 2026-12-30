@@ -187326,6 +187326,10 @@
       "name": "connectors"
     },
     {
+      "description": "This installation's link to a Ravi Console (optional: Ravi is complete without it)",
+      "name": "console"
+    },
+    {
       "description": "Contact management",
       "name": "contacts"
     },

@@ -1,0 +1,93 @@
+/**
+ * HTTP link to the Console for the gateway relay, signed in with this installation's own Console login (`ravi login`).
+ * Two calls, both outbound: wait for the next gateway call, and return its answer. A login that expired is renewed once
+ * through the shared refresh path (the same one the inbox uses).
+ */
+import { z } from "zod";
+import { ConsoleApiClient, refreshCredentialsForStore } from "../cloud-auth/client.js";
+import { deleteCloudCredentials, readCloudCredentials, writeCloudCredentials } from "../cloud-auth/storage.js";
+import type { CloudCredentials } from "../cloud-auth/types.js";
+import type { ConsoleRelayLink, RelayAnswer, RelayCall } from "./relay.js";
+
+export const RELAY_NEXT_PATH = "/api/cli/installations/gateway/next";
+export const RELAY_ANSWER_PATH = "/api/cli/installations/gateway/answer";
+const LONG_POLL_SECONDS = 25;
+
+const callSchema = z
+  .object({
+    id: z.string().min(1).max(200),
+    controlId: z.string().min(1).max(200),
+    createdAt: z.number(),
+    method: z.enum(["GET", "POST"]),
+    path: z.string().min(1).max(4096),
+    body: z.string().optional(),
+    member: z.string().max(200).optional(),
+  })
+  .strip();
+
+export class LoginRequiredError extends Error {
+  constructor() {
+    super("No Console login on this installation (`ravi login`)");
+    this.name = "LoginRequiredError";
+  }
+}
+
+export interface HttpConsoleRelayLinkOptions {
+  credentials?: () => CloudCredentials | null;
+  fetch?: typeof fetch;
+  refresh?: (credentials: CloudCredentials) => Promise<CloudCredentials>;
+}
+
+export class HttpConsoleRelayLink implements ConsoleRelayLink {
+  private readonly credentials: () => CloudCredentials | null;
+  private readonly fetchImpl: typeof fetch;
+  private readonly refresh: (credentials: CloudCredentials) => Promise<CloudCredentials>;
+
+  constructor(options: HttpConsoleRelayLinkOptions = {}) {
+    this.credentials = options.credentials ?? (() => readCloudCredentials());
+    this.fetchImpl = options.fetch ?? fetch;
+    this.refresh =
+      options.refresh ??
+      ((credentials) =>
+        refreshCredentialsForStore({
+          client: new ConsoleApiClient({ consoleUrl: credentials.consoleUrl }),
+          credentials,
+          write: writeCloudCredentials,
+          delete: deleteCloudCredentials,
+        }));
+  }
+
+  async next(signal: AbortSignal, controlId: string): Promise<RelayCall | null> {
+    const query = `wait=${LONG_POLL_SECONDS}&control=${encodeURIComponent(controlId)}`;
+    const response = await this.call("GET", `${RELAY_NEXT_PATH}?${query}`, undefined, signal);
+    if (response.status === 204) return null;
+    if (!response.ok) throw new Error(`Console relay next failed with HTTP ${response.status}`);
+    return callSchema.parse(await response.json());
+  }
+
+  async answer(id: string, answer: RelayAnswer): Promise<void> {
+    const response = await this.call("POST", RELAY_ANSWER_PATH, JSON.stringify({ id, ...answer }));
+    if (!response.ok) throw new Error(`Console relay answer failed with HTTP ${response.status}`);
+  }
+
+  private async call(method: string, path: string, body: string | undefined, signal?: AbortSignal): Promise<Response> {
+    let credentials = this.credentials();
+    if (!credentials) throw new LoginRequiredError();
+    const send = (token: string) =>
+      this.fetchImpl(`${credentials!.consoleUrl.replace(/\/+$/, "")}${path}`, {
+        method,
+        headers: {
+          accept: "application/json",
+          authorization: `Bearer ${token}`,
+          ...(body === undefined ? {} : { "content-type": "application/json" }),
+        },
+        body,
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout((LONG_POLL_SECONDS + 10) * 1000)]) : undefined,
+        redirect: "error",
+      });
+    const first = await send(credentials.accessToken);
+    if (first.status !== 401) return first;
+    credentials = await this.refresh(credentials);
+    return send(credentials.accessToken);
+  }
+}
