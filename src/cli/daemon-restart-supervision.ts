@@ -1,4 +1,4 @@
-import { MANAGED_RUNTIME_READY_TIMEOUT_MS } from "../db/state-boundary.js";
+import { MANAGED_RUNTIME_BOOT_TIMEOUT_MS, MANAGED_RUNTIME_READY_TIMEOUT_MS } from "../db/state-boundary.js";
 import { assertRuntimeMaintenanceInactive } from "../runtime-maintenance.js";
 /**
  * Supervised daemon restart cutover.
@@ -93,6 +93,13 @@ export type SupervisedDaemonRestartDeps = {
   mustBeDetached?: boolean;
   isInsidePredecessorTree?: () => boolean;
   readyTimeoutMs?: number;
+  /**
+   * How long the supervised successor may take to go from the schema barrier to `ready`, while it stays the same
+   * live process. Defaults to `readyTimeoutMs` when that is given, else `MANAGED_RUNTIME_BOOT_TIMEOUT_MS`.
+   */
+  bootTimeoutMs?: number;
+  /** Called about every `PROGRESS_INTERVAL_MS` while the supervised successor boots, with the time waited so far. */
+  progress?: (waitedMs: number) => void;
   detachTimeoutMs?: number;
   pollMs?: number;
   confirmations?: number;
@@ -100,6 +107,7 @@ export type SupervisedDaemonRestartDeps = {
 
 type TimingDeps = Required<Pick<SupervisedDaemonRestartDeps, "wait" | "now" | "pollMs" | "confirmations">> & {
   readyTimeoutMs: number;
+  bootTimeoutMs: number;
   detachTimeoutMs: number;
 };
 
@@ -107,6 +115,8 @@ type TimingDeps = Required<Pick<SupervisedDaemonRestartDeps, "wait" | "now" | "p
 export const DEFAULT_READY_TIMEOUT_MS = MANAGED_RUNTIME_READY_TIMEOUT_MS;
 const DEFAULT_DETACH_TIMEOUT_MS = 5_000;
 const DEFAULT_POLL_MS = 200;
+/** How often a long boot wait says it is still waiting, so a slow boot does not look like a hang. */
+export const PROGRESS_INTERVAL_MS = 15_000;
 const DEFAULT_CONFIRMATIONS = 2;
 
 function timing(deps: SupervisedDaemonRestartDeps): TimingDeps {
@@ -116,6 +126,9 @@ function timing(deps: SupervisedDaemonRestartDeps): TimingDeps {
     pollMs: deps.pollMs ?? DEFAULT_POLL_MS,
     confirmations: deps.confirmations ?? DEFAULT_CONFIRMATIONS,
     readyTimeoutMs: deps.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS,
+    // The successor is already supervised when this wait starts: a crash or restart is seen at once ("lost"), so a
+    // boot that is still running gets the longer bound. An explicit readyTimeoutMs keeps its old meaning for both.
+    bootTimeoutMs: deps.bootTimeoutMs ?? deps.readyTimeoutMs ?? MANAGED_RUNTIME_BOOT_TIMEOUT_MS,
     detachTimeoutMs: deps.detachTimeoutMs ?? DEFAULT_DETACH_TIMEOUT_MS,
   };
 }
@@ -267,9 +280,14 @@ export async function performSupervisedDaemonRestart(
   const waitForReady = async (expected: ManagedDaemonProcess): Promise<"ready" | "lost" | "timeout"> => {
     const started = clock.now();
     let readyHits = 0;
-    while (clock.now() - started <= clock.readyTimeoutMs) {
+    let reported = started;
+    while (clock.now() - started <= clock.bootTimeoutMs) {
       const current = currentProcess(expected);
       if (!current) return "lost";
+      if (deps.progress && clock.now() - reported >= PROGRESS_INTERVAL_MS) {
+        reported = clock.now();
+        deps.progress(reported - started);
+      }
       readyHits = deps.schemaPhase(current) === "ready" ? readyHits + 1 : 0;
       if (readyHits >= clock.confirmations) return "ready";
       const beforeWait = clock.now();

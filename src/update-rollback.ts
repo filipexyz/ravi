@@ -24,6 +24,7 @@ import { agreedStores } from "./distribution/stores.js";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { MANAGED_RUNTIME_BOOT_TIMEOUT_MS } from "./db/state-boundary.js";
 import type { ManagedDaemonProcess } from "./cli/daemon-restart-supervision.js";
 import { readDaemonSchemaPhase } from "./db/daemon-schema-owner.js";
 import {
@@ -806,7 +807,14 @@ export type UpdateRollbackDependencies = {
   log?: (line: string) => void;
   exitTimeoutMs?: number;
   lockTimeoutMs?: number;
+  /** Bound for each channel-runner start (split across attempts); also the daemon's bound when `bootTimeoutMs` is absent. */
   startTimeoutMs?: number;
+  /**
+   * How long the previous release's daemon may take to reach `ready` after `ravi daemon start`. Defaults to
+   * `startTimeoutMs` when given, else `MANAGED_RUNTIME_BOOT_TIMEOUT_MS`: the restored state boots as slowly as the
+   * update's own target on a loaded host, and a fixed 60 s declared a healthy return failed.
+   */
+  bootTimeoutMs?: number;
   channelStartAttempts?: number;
   /** Schema phase of a daemon (`readDaemonSchemaPhase`): only a daemon that reached `ready` counts as up. */
   schemaPhase?: (process: ManagedDaemonProcess) => "waiting" | "owned" | "ready" | null;
@@ -923,10 +931,16 @@ export async function rollBackUpdate(deps: UpdateRollbackDependencies): Promise<
       candidateDir: restored?.candidateDir ?? null,
     };
   };
-  const waitFor = async (check: () => boolean, timeoutMs: number): Promise<boolean> => {
-    const deadline = now() + timeoutMs;
+  const waitFor = async (check: () => boolean, timeoutMs: number, waiting?: string): Promise<boolean> => {
+    const started = now();
+    const deadline = started + timeoutMs;
+    let reported = started;
     for (;;) {
       if (check()) return true;
+      if (waiting && now() - reported >= 15_000) {
+        reported = now();
+        log(`${waiting} (${Math.round((reported - started) / 1000)} s so far)`);
+      }
       if (now() >= deadline) return false;
       const before = now();
       await wait(250);
@@ -1030,6 +1044,13 @@ export async function rollBackUpdate(deps: UpdateRollbackDependencies): Promise<
     step = "restore";
     try {
       if (store) agreedStores(stateDir, env, pending(stateDir)?.storeHash, manifest.stores);
+      const restoreBytes = manifest.files.reduce((total, file) => total + (file.bytes ?? 0), 0);
+      // The restore prints nothing until it ends and can take minutes on a large state: say so before it starts, so
+      // nobody interrupts it halfway (30/12/2026: about 7 minutes with no output).
+      log(
+        `restoring ${manifest.files.length} state file(s), ${(restoreBytes / 1024 ** 3).toFixed(1)} GiB, from the snapshot of ` +
+          `${manifest.createdAt}; this can take several minutes. Do not interrupt it.`,
+      );
       restored = deps.restore
         ? deps.restore({ stateDir, manifest })
         : restoreUpdateSnapshot({ stateDir, manifest, resume: Boolean(store && deps.expectedLive) });
@@ -1401,6 +1422,7 @@ export async function rollBackUpdate(deps: UpdateRollbackDependencies): Promise<
       return !phaseRecorded || phase(managed) === "ready";
     };
     const startTimeoutMs = deps.startTimeoutMs ?? 60_000;
+    const bootTimeoutMs = deps.bootTimeoutMs ?? deps.startTimeoutMs ?? MANAGED_RUNTIME_BOOT_TIMEOUT_MS;
     log(`starting the daemon with Ravi ${plan.previousRelease}`);
     if (store) {
       const clean = launchEnv(target, stateDir, deps.bunPath, env);
@@ -1421,12 +1443,31 @@ export async function rollBackUpdate(deps: UpdateRollbackDependencies): Promise<
     log(daemonStart.output.trim());
     if (
       !daemonStart.success ||
-      !(await waitFor(() => member(PM2_PROCESS_NAME) && daemonReady(deps.getProcesses()), startTimeoutMs))
+      !(await waitFor(
+        () => member(PM2_PROCESS_NAME) && daemonReady(deps.getProcesses()),
+        bootTimeoutMs,
+        `waiting for the daemon with Ravi ${plan.previousRelease} to report ready`,
+      ))
     ) {
+      // The channel runner was online before the update: bring it back even when the daemon is late, so a daemon
+      // that becomes ready after this deadline is not left serving with no intake (the runner waits for it).
+      let runnerNote = "";
+      if (plan.channelsOnline && daemonStart.success && !member(CHANNELS_PM2_PROCESS_NAME)) {
+        log(`starting the channel runner with Ravi ${plan.previousRelease} while the daemon is still not ready`);
+        const channelsStart = await deps.run(deps.bunPath, [...launcher, target.bundlePath, "channels", "start"], {
+          cwd: target.cwd,
+          env,
+          stream: false,
+        });
+        log(channelsStart.output.trim());
+        runnerNote = channelsStart.success
+          ? " The channel runner was started again and waits for the daemon."
+          : " The channel runner did not start either.";
+      }
       return failed(
         "start",
         `Ravi ${plan.previousRelease} is installed and ${stateIs.toLowerCase()}, but its daemon did not come up ` +
-          "running it and ready on that state.",
+          `running it and ready on that state within ${Math.round(bootTimeoutMs / 1000)} s.${runnerNote}`,
         [...startCommands, "pm2 logs ravi --lines 200 --nostream"],
       );
     }

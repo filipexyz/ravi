@@ -31,6 +31,11 @@ function harness(input: {
     calls: string[],
   ) => "waiting" | "owned" | "ready" | null;
   onWait?: (processes: ManagedDaemonProcess[], calls: string[]) => void;
+  /** Omitted (undefined) on purpose to test the defaults; null keeps the harness's 1 s. */
+  readyTimeoutMs?: number | null;
+  bootTimeoutMs?: number;
+  now?: () => number;
+  progress?: (waitedMs: number) => void;
 }) {
   const calls: string[] = [];
   const processes = input.processes.map((process) => ({ ...process }));
@@ -85,7 +90,10 @@ function harness(input: {
           await time.wait(ms);
           input.onWait?.(processes, calls);
         },
-        readyTimeoutMs: 1_000,
+        ...(input.readyTimeoutMs === undefined ? { readyTimeoutMs: 1_000 } : {}),
+        ...(typeof input.readyTimeoutMs === "number" ? { readyTimeoutMs: input.readyTimeoutMs } : {}),
+        ...(input.bootTimeoutMs !== undefined ? { bootTimeoutMs: input.bootTimeoutMs } : {}),
+        ...(input.progress ? { progress: input.progress } : {}),
         detachTimeoutMs: 400,
         pollMs: 200,
         confirmations: 2,
@@ -360,5 +368,83 @@ describe("performSupervisedDaemonRestart", () => {
     });
     expect(result.message).toContain("replacement did not reach readiness");
     expect(test.calls.filter((call) => call === "save")).toHaveLength(1);
+  });
+});
+
+describe("boot after the schema barrier (30/12/2026: ready after ~114 s on a loaded host)", () => {
+  // Elapsed fake time, read by the phase: the successor is past the barrier at once and `ready` only later.
+  function slowBoot(readyAfterMs: number, extra: Parameters<typeof harness>[0] = { processes: [predecessor] }) {
+    let elapsed = 0;
+    const test = harness({
+      ...extra,
+      schemaPhase: () => (elapsed >= readyAfterMs ? "ready" : "owned"),
+      onWait: () => {
+        elapsed += 200;
+      },
+    });
+    return test;
+  }
+
+  it("waits past the 45 s ready window for a successor that stays the same live process, by default", async () => {
+    const test = slowBoot(114_000, { processes: [predecessor], readyTimeoutMs: null });
+    const result = await test.run();
+
+    expect(result.ok).toBe(true);
+    expect(result.successorPmId).toBe(5);
+  });
+
+  it("still gives up at the boot bound when the successor never reaches ready", async () => {
+    const test = slowBoot(10 * 60_000, { processes: [predecessor], readyTimeoutMs: null });
+    const result = await test.run();
+
+    expect(result).toMatchObject({ ok: false, code: "successor_not_ready", predecessorPreserved: false });
+  });
+
+  it("ends the boot wait at once when the successor dies, without waiting for the bound", async () => {
+    let waits = 0;
+    const test = harness({
+      processes: [predecessor],
+      readyTimeoutMs: null,
+      schemaPhase: () => "owned",
+      onWait: () => {
+        waits += 1;
+      },
+      // Alive through the cutover, dead a few polls into the boot wait.
+      killSuccessorAfterHits: 12,
+    });
+    const result = await test.run();
+
+    expect(result).toMatchObject({ ok: false, code: "successor_lost" });
+    // The boot wait stops at the death; what follows is the existing recovery search (the 45 s ready window,
+    // ~225 polls), not the 150 s boot bound (750 polls) plus it.
+    expect(waits).toBeLessThan(300);
+  });
+
+  it("keeps an explicit readyTimeoutMs as the boot bound too (the restart's RAVI_DAEMON_RESTART_READY_TIMEOUT_MS)", async () => {
+    const test = slowBoot(5_000, { processes: [predecessor], readyTimeoutMs: 1_000 });
+    const result = await test.run();
+
+    expect(result).toMatchObject({ ok: false, code: "successor_not_ready" });
+  });
+
+  it("uses an explicit bootTimeoutMs over readyTimeoutMs", async () => {
+    const test = slowBoot(5_000, { processes: [predecessor], readyTimeoutMs: 1_000, bootTimeoutMs: 10_000 });
+    const result = await test.run();
+
+    expect(result.ok).toBe(true);
+  });
+
+  it("says it is still waiting about every 15 s of a long boot, so it does not look like a hang", async () => {
+    const reports: number[] = [];
+    const test = slowBoot(50_000, {
+      processes: [predecessor],
+      readyTimeoutMs: null,
+      progress: (ms) => reports.push(ms),
+    });
+    const result = await test.run();
+
+    expect(result.ok).toBe(true);
+    expect(reports.length).toBe(3);
+    expect(reports.every((ms, i) => ms >= 15_000 * (i + 1))).toBe(true);
   });
 });

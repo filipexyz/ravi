@@ -126,9 +126,19 @@ applies_to:
   case plus boot (`MANAGED_RUNTIME_READY_TIMEOUT_MS`: the PM2 bound, 20 s, a
   parent check per attempt when PM2 has no `pm2.pid` at its default path, 30 s
   in all, and at least 15 s to boot), or they delete a successor that is only
-  waiting on a slow `pm2 jlist`. The update's automatic rollback keeps its own
-  fixed waits for the restored release (60 s for the daemon, 60 s for the
-  runner); aligning them is a follow-up. The CLI's wait for the update
+  waiting on a slow `pm2 jlist`. Once that successor is supervised (online,
+  alive and past the schema barrier), its wait for `ready` uses the boot bound
+  instead (`MANAGED_RUNTIME_BOOT_TIMEOUT_MS`, 150 s): the process is watched, so
+  its death or a restart ends the wait at once, and only a boot still running
+  gets the longer bound (a loaded host took about 114 s on 30/12/2026). The
+  update's automatic rollback waits the same boot bound for the restored
+  release's daemon and 60 s for the runner; when the daemon misses its bound
+  and the runner was online before the update, the rollback MUST still start the
+  runner before it reports the failure, so a daemon that becomes ready later is
+  not left with no intake. While those waits run, the supervisor MUST say every
+  15 s that it is still waiting, the rollback MUST say before the restore how
+  many files and bytes it puts back, and the CLI MUST echo the supervisor's log
+  lines to the terminal as they are written. The CLI's wait for the update
   supervisor (`MANAGED_RUNTIME_REBIND_TIMEOUT_MS`, 15 min) MUST stay at or above
   the phases that have a limit plus a share for the reinstall, which has none.
 - A channels runner refused by the guard under PM2 MUST pause (30 s, like the

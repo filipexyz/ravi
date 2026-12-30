@@ -24,6 +24,7 @@ import {
   isSchemaConsumer,
   isSchemaConsumerOf,
   openStateDatabase,
+  MANAGED_RUNTIME_BOOT_TIMEOUT_MS,
   MANAGED_RUNTIME_READY_TIMEOUT_MS,
   PM2_JLIST_ATTEMPT_TIMEOUTS_MS,
   PM2_PARENT_CHECK_TIMEOUT_MS,
@@ -640,12 +641,14 @@ it("keeps the outage of the attempts already made when the PM2 manager leaves be
 });
 
 it("the update supervisor's budget covers every bounded phase and leaves the reinstall a real share", () => {
-  // The first attempt uses the ready window three times: the daemon's boot receipt and its `ready`
-  // (`daemon-restart-supervision.ts`), then the runner (`managed-runtime-rebind.ts`), plus the 10 s wait for
-  // the target, the stability window and the margin the supervisor keeps before the CLI stops waiting.
-  const firstAttempt = 3 * MANAGED_RUNTIME_READY_TIMEOUT_MS + 10_000 + DEFAULT_STABILITY_WINDOW_MS;
-  // The rollback's own fixed waits (`update-rollback.ts`): 30 s exit, 30 s lock, 60 s daemon, 60 s runner, 30 s window.
-  const rollbackWaits = 30_000 + 30_000 + 60_000 + 60_000 + 30_000;
+  // The first attempt uses the ready window twice: the daemon's boot receipt (`daemon-restart-supervision.ts`) and
+  // the runner (`managed-runtime-rebind.ts`); the supervised daemon's `ready` gets the boot bound; plus the 10 s wait
+  // for the target, the stability window and the margin the supervisor keeps before the CLI stops waiting.
+  const firstAttempt =
+    2 * MANAGED_RUNTIME_READY_TIMEOUT_MS + MANAGED_RUNTIME_BOOT_TIMEOUT_MS + 10_000 + DEFAULT_STABILITY_WINDOW_MS;
+  // The rollback's own fixed waits (`update-rollback.ts`): 30 s exit, 30 s lock, the boot bound for the daemon,
+  // 60 s runner, 30 s window.
+  const rollbackWaits = 30_000 + 30_000 + MANAGED_RUNTIME_BOOT_TIMEOUT_MS + 60_000 + 30_000;
   // What the reinstall (no timeout of its own) and the PM2/snapshot commands are guaranteed at least.
   const reinstallShare = 300_000;
   expect(MANAGED_RUNTIME_REBIND_TIMEOUT_MS).toBeGreaterThanOrEqual(

@@ -30,7 +30,7 @@ import { spawnDetachedSupervisor } from "./distribution/detached.js";
 import { checkSavedProcesses, checkSavedTopology } from "./distribution/saved-processes.js";
 import { agreedStores } from "./distribution/stores.js";
 import { which } from "bun";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { isInsideDaemonProcessTree } from "./cli/daemon-process-tree.js";
 import { MANAGED_RUNTIME_READY_TIMEOUT_MS } from "./db/state-boundary.js";
@@ -1079,6 +1079,10 @@ export async function rebindManagedRuntimeProcesses(
           now: dependencies.now,
           wait: dependencies.wait,
           readyTimeoutMs: dependencies.readyTimeoutMs,
+          progress: (waitedMs) =>
+            console.error(
+              `ravi update: waiting for Ravi ${target.version}'s daemon to report ready (${Math.round(waitedMs / 1000)} s so far)`,
+            ),
         });
       } catch (error) {
         // The supervisor threw, possibly after its intake stop removed the runner (B30): the same restoration as
@@ -1937,7 +1941,7 @@ export async function runManagedRuntimeRebindSupervisor(
   // Release routing can refuse the launch before the child takes ownership of the log.
   const invocation = buildManagedRuntimeRebindSupervisorInvocation(target, processes, options.env, options);
   const log = openSupervisorLog(stateDir);
-  const converged = await superviseManagedRuntimeRebind(invocation, log?.fd);
+  const converged = await superviseManagedRuntimeRebind(invocation, log?.fd, log?.path);
   return {
     converged,
     // A refusal is recorded before any stop, so only an unconverged run can carry one.
@@ -1947,17 +1951,72 @@ export async function runManagedRuntimeRebindSupervisor(
   };
 }
 
+/**
+ * Echoes what the supervisor appends to its log while the CLI waits, so its steps (and its "waiting ... s so far"
+ * lines) reach the terminal as they happen instead of only in the file. Best effort: a read error stops the echo.
+ */
+export function followSupervisorLog(
+  path: string | undefined,
+  write: (text: string) => void = (text) => process.stderr.write(text),
+  intervalMs = 1_000,
+): () => void {
+  if (!path) return () => {};
+  let fd: number | null = null;
+  let offset = 0;
+  try {
+    fd = openSync(path, "r");
+    offset = fstatSync(fd).size;
+  } catch {
+    // no-cause: Without the log there is nothing to echo; the CLI still reports the outcome and the log path.
+    return () => {};
+  }
+  const drain = () => {
+    if (fd === null) return;
+    try {
+      const size = fstatSync(fd).size;
+      while (offset < size) {
+        const buffer = Buffer.alloc(Math.min(size - offset, 64 * 1024));
+        const read = readSync(fd, buffer, 0, buffer.length, offset);
+        if (read <= 0) break;
+        offset += read;
+        write(buffer.subarray(0, read).toString("utf8"));
+      }
+    } catch {
+      // no-cause: The echo is a convenience; the file keeps every line.
+      stop();
+    }
+  };
+  const timer = setInterval(drain, intervalMs);
+  timer.unref?.();
+  const stop = () => {
+    clearInterval(timer);
+    if (fd !== null) {
+      drain();
+      try {
+        closeSync(fd);
+      } catch {
+        // no-cause: Closing a read-only descriptor of a log has nothing to undo.
+      }
+      fd = null;
+    }
+  };
+  return stop;
+}
+
 function superviseManagedRuntimeRebind(
   invocation: ReturnType<typeof buildManagedRuntimeRebindSupervisorInvocation>,
   logFd: number | undefined,
+  logPath?: string,
 ): Promise<boolean> {
-  return new Promise((resolve) => {
+  const stopFollowing = followSupervisorLog(logPath);
+  return new Promise<boolean>((resolve) => {
     let child: ReturnType<typeof spawn>;
     try {
       child = spawnDetachedSupervisor(invocation, logFd);
     } catch (cause) {
       // no-cause: A supervisor that cannot start reaches the CLI as a run that did not converge; the update fails on that result.
       console.error(`ravi update: could not start the update supervisor: ${(cause as Error).message}`);
+      stopFollowing();
       resolve(false);
       return;
     } finally {
@@ -1971,6 +2030,7 @@ function superviseManagedRuntimeRebind(
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
+      stopFollowing();
       child.unref();
       resolve(success);
     };

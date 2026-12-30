@@ -608,6 +608,96 @@ describe("activation, migration and recovery without a registry", () => {
     });
   }
 
+  for (const readyAfterMs of [70_000, null] as const) {
+    it(`rollback waits for a slow previous daemon and brings the runner back (${readyAfterMs === null ? "never ready" : "ready after 70 s"})`, async () => {
+      const [a, b] = [next, main];
+      const previous = await store.stage(a.sha256, github);
+      activateFresh(
+        store,
+        a.sha256,
+        () => [],
+        (path) => path === previous.bundlePath,
+      );
+      const candidate = await store.stage(b.sha256, github);
+      const offline = new ReleaseStore(state, store.policy);
+      const oldDaemon = boot(previous.cwd, a.version, 11);
+      const oldRunner = boot(previous.cwd, a.version, 12, "ravi-channels");
+      const plan = planTransition(offline, b.sha256, [oldDaemon, oldRunner]);
+      expect(plan.channelsOnline).toBe(true);
+      const db = join(state, "ravi.db");
+      writeFileSync(db, "before");
+      const snapshot = takeUpdateSnapshot({
+        stateDir: state,
+        stores: updateStorePaths(state, {}),
+        method: "copy",
+        previousRelease: a.version,
+        targetRelease: b.version,
+        distribution: plan.distribution,
+      });
+      writeFileSync(db, "after");
+      offline.activate(b.sha256, a.sha256, (path) => path === candidate.bundlePath);
+      const active = boot(candidate.cwd, b.version, 22);
+      const processes: Pm2Process[] = [active];
+      const commands: string[] = [];
+      let now = 0;
+      let daemonStartedAt: number | null = null;
+      const outcome = await rollBackUpdate({
+        stateDir: state,
+        dumpPath: join(root, "dump.pm2"),
+        releaseStore: offline,
+        plan,
+        manifest: snapshot,
+        bunPath: "/fixture/bun",
+        previousProcesses: [{ name: "ravi", status: "online", pid: 22, createdAt: active.createdAt! }],
+        getProcesses: () => processes,
+        pidAlive: () => false,
+        legacyServices: () => [],
+        acquireOwnership: () => ({ release() {} }),
+        settleLeftovers: () => "none",
+        // The restored daemon boots slowly: `owned` until readyAfterMs past its start (or forever).
+        schemaPhase: (process) =>
+          process.name !== "ravi" || daemonStartedAt === null
+            ? "ready"
+            : readyAfterMs !== null && now - daemonStartedAt >= readyAfterMs
+              ? "ready"
+              : "owned",
+        stabilityWindowMs: 0,
+        log: () => {},
+        now: () => now,
+        wait: async (ms) => {
+          now += ms;
+        },
+        env: { HOME: root, RAVI_STATE_DIR: state },
+        run: async (bin, args) => {
+          commands.push([bin, ...args].join(" "));
+          if (bin === "pm2" && args[0] === "delete") processes.length = 0;
+          else if (bin === "/fixture/bun" && args[3] === previous.bundlePath && args[4] === "daemon") {
+            processes.push(boot(previous.cwd, a.version, 33));
+            daemonStartedAt = now;
+          } else if (bin === "/fixture/bun" && args[3] === previous.bundlePath && args[4] === "channels") {
+            processes.push(boot(previous.cwd, a.version, 34, "ravi-channels"));
+          } else if (bin !== "pm2" || args[0] !== "save") throw new Error("unexpected subprocess");
+          if (args[0] === "save") writeFileSync(join(root, "dump.pm2"), JSON.stringify(saved(processes)));
+          return { success: true, output: "" };
+        },
+      });
+      const runnerStart = `/fixture/bun --no-install --no-env-file --config=/dev/null ${previous.bundlePath} channels start`;
+      if (readyAfterMs !== null) {
+        // A fixed 60 s declared this return failed and left the runner down (30/12/2026).
+        expect(outcome.ok ? true : outcome.message).toBe(true);
+        expect(commands).toContain(runnerStart);
+      } else {
+        expect(outcome.ok).toBe(false);
+        expect(outcome.ok ? "" : outcome.message).toContain("did not come up running it and ready on that state");
+        expect(outcome.ok ? "" : outcome.message).toContain("The channel runner was started again");
+        // The runner comes back even though the daemon never became ready.
+        expect(commands).toContain(runnerStart);
+        expect(processes.some((p) => p.name === "ravi-channels")).toBe(true);
+      }
+      expect(readFileSync(db, "utf8")).toBe("before");
+    });
+  }
+
   for (const respawn of ["same-registration", "new-registration"] as const) {
     it(`removes a target PM2 restarts under the same registration during the rollback, and refuses a new registration (${respawn})`, async () => {
       const [a, b] = [next, main];

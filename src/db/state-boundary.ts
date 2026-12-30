@@ -128,6 +128,18 @@ export const PM2_REGISTRY_QUERY_BOUND_MS = PM2_JLIST_ATTEMPT_TIMEOUTS_MS.reduce(
  */
 export const MANAGED_RUNTIME_READY_TIMEOUT_MS = PM2_REGISTRY_QUERY_BOUND_MS + 25_000;
 
+/**
+ * How long a supervisor waits for a daemon that already showed up supervised
+ * (online, alive, past the schema barrier) to report `ready`. This is a
+ * different wait from `MANAGED_RUNTIME_READY_TIMEOUT_MS`: the process is known
+ * and watched, so a crash or a restart ends the wait at once, and only a boot
+ * that is still running is given more time. On a loaded host the boot took
+ * about 114 s (30/12/2026, load 89); a 45 s window rolled a healthy update back.
+ * 150 s keeps that boot with margin and still fits the update's fixed 15 minute
+ * wait, where it is spent twice (the target, then the rollback's daemon).
+ */
+export const MANAGED_RUNTIME_BOOT_TIMEOUT_MS = 150_000;
+
 export interface Pm2JlistResult {
   stdout: string;
   status: number | null;
