@@ -1,6 +1,7 @@
 import "reflect-metadata";
 import { afterEach, expect, test } from "bun:test";
 import { existsSync, statSync } from "node:fs";
+import { AgentsCommands } from "../cli/commands/agents.js";
 import { BridgeCommands } from "../cli/commands/bridge.js";
 import { ContactsCommands } from "../cli/commands/contacts.js";
 import { ContextCommands, ContextCredentialsCommands } from "../cli/commands/context.js";
@@ -9,7 +10,9 @@ import { JobsCommands } from "../cli/commands/jobs.js";
 import { OwnerCommands } from "../cli/commands/owner.js";
 import { PermissionsCommands } from "../cli/commands/permissions.js";
 import { RuntimeCredentialsCommands } from "../cli/commands/runtime-credentials.js";
+import { SessionCommands } from "../cli/commands/sessions.js";
 import { TagCommands } from "../cli/commands/tags.js";
+import { ToolsCommands } from "../cli/commands/tools.js";
 import { buildRegistry } from "../cli/registry-snapshot.js";
 import { createGatewayHandlerContext, handleGatewayRequest } from "../sdk/gateway/server.js";
 import { dbListContexts } from "../router/router-db.js";
@@ -35,8 +38,11 @@ import {
 
 const gateway = createGatewayHandlerContext({
   registry: buildRegistry([
+    AgentsCommands,
     ContextCommands,
     ContextCredentialsCommands,
+    SessionCommands,
+    ToolsCommands,
     BridgeCommands,
     ContactsCommands,
     DaemonCommands,
@@ -101,7 +107,7 @@ const call =
     member: "m1",
     ...fields,
   });
-const whoami = call("/api/v1/context/whoami");
+const whoami = call("/api/v1/sessions/list");
 const step = (relay: ConsoleGatewayRelay) => relay.step(new AbortController().signal);
 
 afterEach(() => {
@@ -119,17 +125,22 @@ test("on: the credential is a 0600 local file and a Console call runs in the gat
   const issued = issue();
   expect(statSync(consoleControlPath()).mode & 0o777).toBe(0o600);
   const link = new FakeLink([whoami]);
-  expect(await step(new ConsoleGatewayRelay(link, dispatch, lookup, live))).toBe("answered");
+  const seen: string[] = [];
+  const recording = async (request: Request) => {
+    seen.push(request.headers.get("authorization") ?? "");
+    return dispatch(request);
+  };
+  expect(await step(new ConsoleGatewayRelay(link, recording, lookup, live))).toBe("answered");
   expect(link.asked).toEqual([issued.contextId]);
   const [{ id, answer }] = link.answers;
   expect(id).toBe("c1");
+  // The gateway accepted the control credential (a revoked one gets 401, see below), and it was the only authority.
   expect(answer.status).toBe(200);
-  expect(answer.body).toContain(issued.contextId);
-  expect(answer.body).toContain(CONSOLE_CONTROL_KIND);
+  expect(seen).toEqual([`Bearer ${issued.contextKey}`]);
   // The key itself never goes back to the Console.
   expect(answer.body).not.toContain(issued.contextKey);
-  // A technical identity, never the local operator: break-glass and owner checks see an agent.
-  expect(dbListContexts({ kind: CONSOLE_CONTROL_KIND, includeInactive: false })[0]!.agentId).toBe("bootstrap");
+  // A technical identity of its own, never the local operator nor `bootstrap` (whose relays count as the owner's).
+  expect(dbListContexts({ kind: CONSOLE_CONTROL_KIND, includeInactive: false })[0]!.agentId).toBe("console-control");
 });
 
 test("off revokes the credential and its lineage, and the old key is refused by the gateway itself", async () => {
@@ -143,12 +154,42 @@ test("off revokes the credential and its lineage, and the old key is refused by 
   expect(link.answers[0]!.answer.status).toBe(401);
 });
 
-test("off during the Console's long poll cuts the call that arrives with it", async () => {
+test("off during the Console's long poll drops the call that arrives with it: nothing dispatched, nothing sent back", async () => {
   issue();
+  let dispatched = 0;
   const link = new FakeLink([whoami], () => revokeConsoleControl());
-  expect(await step(new ConsoleGatewayRelay(link, dispatch, lookup, live))).toBe("answered");
-  expect(link.answers[0]!.answer.status).toBe(401);
-  expect(JSON.parse(link.answers[0]!.answer.body)).toMatchObject({ error: { code: "CONSOLE_CONTROL_OFF" } });
+  const relay = new ConsoleGatewayRelay(
+    link,
+    async (request) => {
+      dispatched += 1;
+      return dispatch(request);
+    },
+    lookup,
+    live,
+  );
+  expect(await step(relay)).toBe("cut");
+  expect(dispatched).toBe(0);
+  expect(link.answers).toEqual([]);
+});
+
+test("off while the relay waits cuts the wait itself", async () => {
+  issue();
+  let aborted = false;
+  const waiting: ConsoleRelayLink = {
+    next: (signal) =>
+      new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => {
+          aborted = true;
+          reject(new Error("aborted"));
+        });
+        setTimeout(() => revokeConsoleControl(), 50);
+      }),
+    answer: async () => {
+      throw new Error("no answer may be sent");
+    },
+  };
+  expect(await step(new ConsoleGatewayRelay(waiting, dispatch, lookup, live))).toBe("cut");
+  expect(aborted).toBe(true);
 });
 
 test("a logout or a different Console login ends control; a renewal of the same login does not", () => {
@@ -178,7 +219,7 @@ test("a call sent for an earlier control, or too old, never runs", async () => {
   };
   const link = new FakeLink([
     () => whoami("ctx_earlier"),
-    call("/api/v1/context/whoami", { createdAt: Date.now() - RELAY_CALL_MAX_AGE_MS - 1 }),
+    call("/api/v1/sessions/list", { createdAt: Date.now() - RELAY_CALL_MAX_AGE_MS - 1 }),
   ]);
   const relay = new ConsoleGatewayRelay(link, counting, lookup, live);
   await step(relay);
@@ -198,31 +239,32 @@ test("issuing again keeps one credential per installation", () => {
 test("what grants authority or runs arbitrary commands on the host is refused before dispatch; the rest passes", async () => {
   issue();
   const refused = [
-    // granting authority that would outlive `off`
+    // B1: a command that runs another command by name
+    call("/api/v1/tools/invoke", { body: JSON.stringify({ name: "jobs_run", args: "{}" }) }),
+    // B2: reads that return keys
+    call("/api/v1/context/credentials/list"),
+    call("/api/v1/context/list"),
+    call("/api/v1/context/whoami"),
+    // B3 and the rest of authority that would outlive `off`
+    call("/api/v1/agents/permissions"),
+    call("/api/v1/agents/create"),
     call("/api/v1/permissions/allow"),
+    call("/api/v1/permissions/list"),
     call("/api/v1/tags/set"),
     call("/api/v1/contacts/allow"),
     call("/api/v1/contacts/link"),
+    call("/api/v1/contacts/merge"),
     call("/api/v1/owner/claim"),
     call("/api/v1/context/issue"),
-    call("/api/v1/context/revoke"),
-    call("/api/v1/context/credentials/add"),
     call("/api/v1/runtime/credentials/add"),
-    call("/api/v1/bridge/enroll"),
     // arbitrary execution on the host, and the daemon's lifecycle
     call("/api/v1/jobs/run"),
+    call("/api/v1/jobs/list"),
     call("/api/v1/daemon/init-admin-key"),
     call("/api/v1/daemon/restart"),
     call("/api/v1/daemon/stop"),
-    // not a gateway command, or not a well-formed call
-    call("/api/v1/console/control"),
-    call("/api/v1/../webhooks/x"),
-    call("/other"),
-    call("//api/v1/context/whoami"),
-    call("/api/v1/context/whoami", { method: "GET" }),
-    call("/api/v1/context/whoami", { body: "x".repeat(70_000) }),
-    call("/api/v1/context/whoami", { method: "DELETE" as never }),
   ];
+
   let dispatched = 0;
   const counting = async (request: Request) => {
     dispatched += 1;
@@ -232,16 +274,40 @@ test("what grants authority or runs arbitrary commands on the host is refused be
   const relay = new ConsoleGatewayRelay(link, counting, lookup, live);
   for (const _ of refused) await step(relay);
   expect(dispatched).toBe(0);
-  expect(link.answers.every((a) => a.answer.status >= 400)).toBe(true);
-  for (const allowed of [
-    "/api/v1/context/whoami",
-    "/api/v1/context/list",
-    "/api/v1/daemon/status",
-    "/api/v1/permissions/list",
-    "/api/v1/contacts/note",
-    "/api/v1/jobs/list",
-  ])
+  // Each refusal is the allowlist's, not a 404 or a malformed call.
+  expect(
+    link.answers.filter((a) => JSON.parse(a.answer.body).error?.code !== "CONSOLE_CONTROL_REFUSED").map((a) => a.id),
+  ).toEqual([]);
+  // Positive control: the same relay dispatches what the allowlist admits.
+  for (const allowed of ["/api/v1/sessions/list", "/api/v1/daemon/status", "/api/v1/contacts/list"])
     expect([allowed, refuseRelayCall(call(allowed)("x"), lookup)]).toEqual([allowed, null]);
+});
+
+test("malformed calls never reach the gateway", async () => {
+  issue();
+  const malformed = [
+    call("/api/v1/console/control"),
+    call("/api/v1/../webhooks/x"),
+    call("/other"),
+    call("//api/v1/sessions/list"),
+    call("/api/v1/sessions/list", { method: "GET" }),
+    call("/api/v1/sessions/list", { body: "x".repeat(70_000) }),
+    call("/api/v1/sessions/list", { method: "DELETE" as never }),
+  ];
+  let dispatched = 0;
+  const link = new FakeLink([...malformed]);
+  const relay = new ConsoleGatewayRelay(
+    link,
+    async (request) => {
+      dispatched += 1;
+      return dispatch(request);
+    },
+    lookup,
+    live,
+  );
+  for (const _ of malformed) await step(relay);
+  expect(dispatched).toBe(0);
+  expect(link.answers.map((a) => a.answer.status)).toEqual([404, 400, 400, 400, 405, 413, 405]);
 });
 
 test("a gateway failure after dispatch is reported as possibly run, never retried", async () => {
@@ -263,14 +329,183 @@ test("a gateway failure after dispatch is reported as possibly run, never retrie
   expect(JSON.parse(link.answers[0]!.answer.body)).toMatchObject({ error: { code: "EXECUTION_UNKNOWN" } });
 });
 
-test("behind the relay, the gateway itself treats the control credential as remote: owner codes refuse it", async () => {
+test("behind the allowlist, the control identity is still a remote caller: owner and operator-only guards refuse it", async () => {
+  const { runWithContext } = await import("../cli/context.js");
+  const { callerIsAgentOrRemote } = await import("../permissions/break-glass.js");
+  const { resolveCronOwnerPrincipalForCurrentTurn } = await import("../link/connector-turn.js");
+  const { dbGetContext } = await import("../router/router-db.js");
   const issued = issue();
-  const request = new Request("http://ravi.internal/api/v1/owner/claim", {
-    method: "POST",
-    headers: { authorization: `Bearer ${issued.contextKey}`, "content-type": "application/json" },
-    body: JSON.stringify({ execute: true }),
-  });
-  const response = await dispatch(request);
-  expect(response.status).not.toBe(200);
-  expect(await response.text()).toContain("OWNER_CLAIM_NEEDS_PERSON");
+  const record = dbGetContext(issued.contextId)!;
+  const seen = runWithContext({ agentId: record.agentId, context: record, transport: "gateway" } as never, () => ({
+    remote: callerIsAgentOrRemote(),
+    cronOwner: resolveCronOwnerPrincipalForCurrentTurn(),
+  }));
+  expect(seen.remote).toBe(true);
+  expect(seen.cronOwner).not.toBe("operator");
 });
+
+test("shell cron jobs and shell triggers never reach their handler with the control key", async () => {
+  const { CronCommands } = await import("../cli/commands/cron.js");
+  const { TriggersCommands } = await import("../cli/commands/triggers.js");
+  const shellGateway = createGatewayHandlerContext({ registry: buildRegistry([CronCommands, TriggersCommands]) });
+  const issued = issue();
+  for (const [path, body, code] of [
+    ["/api/v1/cron/add", { name: "x", every: "1h", shell: "true" }, "not available through Console control"],
+    ["/api/v1/triggers/add", { name: "x", topic: "ravi.test", shell: "true" }, "not available through Console control"],
+  ] as const) {
+    const response = await handleGatewayRequest(
+      new Request(`http://ravi.internal${path}`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${issued.contextKey}`, "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+      shellGateway,
+    );
+    expect([path, response?.status === 200, (await response?.text()) ?? ""]).toEqual([
+      path,
+      false,
+      expect.stringContaining(code),
+    ]);
+  }
+});
+
+test("the gateway itself holds the control key to the allowlist, without the relay", async () => {
+  const issued = issue();
+  const direct = async (path: string, body: unknown) =>
+    handleGatewayRequest(
+      new Request(`http://ravi.internal${path}`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${issued.contextKey}`, "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+      gateway,
+    );
+  for (const [path, body] of [
+    ["/api/v1/context/credentials/list", {}],
+    ["/api/v1/tools/invoke", { name: "jobs_run", args: "{}" }],
+    ["/api/v1/jobs/run", { command: ["true"] }],
+    ["/api/v1/sessions/send", { nameOrKey: "main", prompt: "x" }],
+    ["/api/v1/agents/permissions", { id: "main", profile: "explicit-only" }],
+  ] as const) {
+    const response = await direct(path, body);
+    expect([path, response?.status]).toEqual([path, 403]);
+    expect([path, (await response?.text()) ?? ""]).toEqual([path, expect.stringContaining("Console control")]);
+  }
+  // The same key still runs what the allowlist admits.
+  expect((await direct("/api/v1/sessions/list", {}))?.status).toBe(200);
+});
+
+test("off revokes every live control root and its children, without the file", async () => {
+  const { issueRuntimeContext } = await import("../runtime/context-registry.js");
+  const { dbGetContext } = await import("../router/router-db.js");
+  const issued = issue();
+  const child = issueRuntimeContext({
+    parent: dbGetContext(issued.contextId)!,
+    cliName: "child-of-control",
+    capabilities: [],
+  } as never);
+  const { rmSync } = await import("node:fs");
+  rmSync(consoleControlPath(), { force: true });
+  expect(revokeConsoleControl()).toEqual([issued.contextId]);
+  expect(dbListContexts({ kind: CONSOLE_CONTROL_KIND, includeInactive: false })).toEqual([]);
+  expect(dbGetContext(child.contextId)?.revokedAt).toBeDefined();
+});
+
+test("a call carrying a working directory, or a binary answer, is not relayed", async () => {
+  issue();
+  let dispatched = 0;
+  const link = new FakeLink([call("/api/v1/sessions/list", { body: JSON.stringify({ cwd: "/etc" }) }), whoami]);
+  const relay = new ConsoleGatewayRelay(
+    link,
+    async () => {
+      dispatched += 1;
+      return new Response(new Uint8Array([0xff, 0xfe, 0x00]), {
+        headers: { "content-type": "application/octet-stream" },
+      });
+    },
+    lookup,
+    live,
+  );
+  await step(relay);
+  await step(relay);
+  expect(dispatched).toBe(1);
+  expect(link.answers.map((a) => a.answer.status)).toEqual([400, 502]);
+});
+
+test("the credential lives hours, is renewed while live, and lapses when not renewed", async () => {
+  const { CONSOLE_CONTROL_TTL_MS, renewConsoleControl } = await import("./credential.js");
+  const { dbGetContext } = await import("../router/router-db.js");
+  const issued = issue();
+  expect(issued.expiresAt - issued.issuedAt).toBe(CONSOLE_CONTROL_TTL_MS);
+  expect(CONSOLE_CONTROL_TTL_MS).toBeLessThanOrEqual(12 * 60 * 60 * 1000);
+  // More than half left: unchanged. Less than half: a full TTL from now.
+  expect(renewConsoleControl(issued, issued.issuedAt + 1000).expiresAt).toBe(issued.expiresAt);
+  const late = issued.expiresAt - 1000;
+  const renewed = renewConsoleControl(issued, late);
+  expect(renewed.expiresAt).toBe(late + CONSOLE_CONTROL_TTL_MS);
+  expect(dbGetContext(issued.contextId)?.expiresAt).toBe(late + CONSOLE_CONTROL_TTL_MS);
+  // A revoked control is never revived.
+  revokeConsoleControl();
+  const after = renewConsoleControl(renewed, renewed.expiresAt - 1000);
+  expect(after.expiresAt).toBe(renewed.expiresAt);
+  expect(dbGetContext(issued.contextId)?.revokedAt).toBeDefined();
+});
+
+test("the control key never reads or writes a host file, its own file included", async () => {
+  const { runWithContext } = await import("../cli/context.js");
+  const { resolveCallerPath } = await import("../cli/caller-cwd.js");
+  const { dbGetContext } = await import("../router/router-db.js");
+  const issued = issue();
+  const record = dbGetContext(issued.contextId)!;
+  for (const mode of ["read", "write"] as const) {
+    const outcome = runWithContext({ agentId: record.agentId, context: record, transport: "gateway" } as never, () => {
+      try {
+        resolveCallerPath(consoleControlPath(), mode);
+        return "allowed";
+      } catch (error) {
+        return (error as { code?: string }).code ?? "error";
+      }
+    });
+    expect([mode, outcome]).toEqual([mode, "PERMISSION_DENIED"]);
+  }
+});
+
+test("a nested access check under the control key is held to the list: --propagate cannot write agent defaults", async () => {
+  const issued = issue();
+  const direct = async (path: string, body: unknown) =>
+    handleGatewayRequest(
+      new Request(`http://ravi.internal${path}`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${issued.contextKey}`, "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+      gateway,
+    );
+  const { getOrCreateSession } = await import("../router/sessions.js");
+  getOrCreateSession("agent:main:console-control-probe", "main", "/tmp", { name: "console-control-probe" });
+  const propagated = await direct("/api/v1/sessions/set-model", {
+    nameOrKey: "console-control-probe",
+    model: "gpt-6.3-astra",
+    propagate: true,
+  });
+  expect(propagated?.status).not.toBe(200);
+  // Read-only slice: the outer write is refused by the list first; the nested check is covered by mutant Mj.
+  expect(await propagated?.text()).toContain("Console control");
+  const plain = await direct("/api/v1/sessions/set-effort", { nameOrKey: "console-control-probe", level: "low" });
+  expect(plain?.status).toBe(403);
+  // Positive control: a read still runs with the key.
+  expect((await direct("/api/v1/sessions/list", {}))?.status).toBe(200);
+});
+
+test("on and off take one lock per installation: a change in progress refuses another, a stale lock is taken over", async () => {
+  const { utimesSync, writeFileSync } = await import("node:fs");
+  issue();
+  const lock = `${consoleControlPath()}.lock`;
+  writeFileSync(lock, "");
+  expect(() => revokeConsoleControl()).toThrow("Another Console control change is running");
+  expect(dbListContexts({ kind: CONSOLE_CONTROL_KIND, includeInactive: false }).length).toBe(1);
+  const old = new Date(Date.now() - 60_000);
+  utimesSync(lock, old, old);
+  expect(revokeConsoleControl().length).toBe(1);
+  expect(dbListContexts({ kind: CONSOLE_CONTROL_KIND, includeInactive: false })).toEqual([]);
+}, 15_000);

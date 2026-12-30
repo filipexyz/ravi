@@ -1,60 +1,52 @@
 /**
- * Which gateway commands the Console may run under the owner's control credential. One rule for every consumer: the
- * relay admits a call by it, and the Console's catalog (slice 2) lists commands by it.
+ * Which gateway commands the Console may run under the owner's control credential: a closed allowlist, one entry per
+ * command of the registry (`classification.json`). A command missing from it is refused at runtime and fails the test
+ * that enumerates the registry, so a new command is never eligible until someone classifies it.
  *
- * "Total" in this first slice is every Ravi command except two classes, which stay with the owner at the host terminal
- * until the owner decides otherwise:
- * - granting authority that outlives `off`: permissions, permission tags, contact authority, owner codes, runtime
- *   contexts and stored keys, model and connector credentials, the bridge and this switch;
- * - arbitrary execution on the host: `jobs run` (any command as the daemon's user) and the daemon's own lifecycle
- *   (only `daemon status` and `daemon logs` pass).
- * Shell cron jobs and shell triggers already refuse any owner that is not the operator, the Console included.
+ * This first slice is read-only: every command that writes is refused (`write`); writing comes back in its own slice, where
+ * every effect the Console starts runs as the Console member, with that member's power, never the owner's.
+ *
+ * Refused by design (the reason is recorded per command):
+ * - `write`: changes state (every `mutate` command);
+ * - `authority`: grants or changes who may do what (permissions, tags, owner, invites, agent and contact authority, page
+ *   and data sharing, the bridge and this switch);
+ * - `credential`: lists, returns or derives a key or secret (contexts, credentials, runtime, cloud, connectors, channel
+ *   instances, device pairing);
+ * - `host-execution`: runs arbitrary commands or code on the host, or drives the daemon's lifecycle;
+ * - `generic-dispatch`: runs another command named in its input (`tools invoke`), which would bypass this list;
+ * - `agent-turn`: makes an agent act now or later (send, ask, dispatch, schedule): the agent's own powers would act for the
+ *   Console, and a scheduled turn would outlive `off`;
+ * - `not-available`: Console-only conversation routes and commands without access metadata.
+ * Shell cron jobs and shell triggers stay refused for the Console by their own rule (owner must act as the operator).
  */
 import type { CommandRegistryEntry } from "../cli/registry-snapshot.js";
+import classification from "./classification.json" with { type: "json" };
 
-/** Resources whose writes grant or keep authority. Reads of them stay available. */
-const AUTHORITY_RESOURCES = new Set([
-  "permissions",
-  "tags",
-  "tag-rules",
-  "owner",
-  "context",
-  "context.credentials",
-  "runtime.credentials",
-  "credentials.connections",
-  "bridge",
-  "console",
-]);
-/** Contact writes that change who may talk to which agent, or who a contact is. */
-const CONTACT_AUTHORITY_ACTIONS = new Set([
-  "allow",
-  "approve",
-  "block",
-  "link",
-  "link-agent",
-  "merge",
-  "set",
-  "tag",
-  "untag",
-  "unlink",
-  "unlink-agent",
-]);
-const HOST_EXECUTION = new Set(["jobs.run"]);
-const DAEMON_READS = new Set(["daemon.status", "daemon.logs"]);
+export type ConsoleControlRefusal =
+  | "authority"
+  | "credential"
+  | "host-execution"
+  | "generic-dispatch"
+  | "agent-turn"
+  | "write"
+  | "not-available"
+  | "unclassified";
 
-export type ConsoleControlRefusal = "authority" | "host-execution" | "not-available";
+const TABLE = classification as Readonly<Record<string, string>>;
 
-/** Why the Console may not run this command under control, or null when it may. */
+/** The classification of every gateway command, by full name: `allow` or `refuse:<reason>`. */
+export function consoleControlClassification(): Readonly<Record<string, string>> {
+  return TABLE;
+}
+
+/** Why the Console may not run this command under control, or null when the allowlist admits it. */
 export function consoleControlRefusal(
-  cmd: Pick<CommandRegistryEntry, "fullName" | "groupPath" | "scope" | "cliOnly" | "access">,
+  cmd: Pick<CommandRegistryEntry, "fullName" | "scope" | "cliOnly" | "access">,
 ): ConsoleControlRefusal | null {
   if (cmd.cliOnly || cmd.scope === "superadmin" || !cmd.access) return "not-available";
-  const root = cmd.groupPath.split(".")[0];
-  if (root === "bridge" || root === "console") return "authority";
-  if (root === "daemon") return DAEMON_READS.has(cmd.fullName) ? null : "host-execution";
-  if (HOST_EXECUTION.has(cmd.fullName)) return "host-execution";
-  if (cmd.access.kind !== "mutate") return null;
-  if (AUTHORITY_RESOURCES.has(cmd.access.resource)) return "authority";
-  if (cmd.access.resource === "contacts" && CONTACT_AUTHORITY_ACTIONS.has(cmd.access.action)) return "authority";
-  return null;
+  const entry = TABLE[cmd.fullName];
+  if (entry === undefined) return "unclassified";
+  if (entry === "allow") return null;
+  const reason = entry.slice("refuse:".length) as ConsoleControlRefusal;
+  return reason || "not-available";
 }

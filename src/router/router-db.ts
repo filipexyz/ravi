@@ -12579,6 +12579,27 @@ export function dbRenewActiveContext(
   return result.changes > 0 ? dbGetContext(contextId) : null;
 }
 
+/**
+ * Renew the Console control credential while it is live: compare-and-set on its current expiry, never reviving a
+ * revoked or expired one, and only for that kind.
+ */
+export function dbRenewConsoleControlContext(
+  contextId: string,
+  expectedExpiresAt: number | null | undefined,
+  ttlMs: number,
+  now = Date.now(),
+): ContextRecord | null {
+  if (!expectedExpiresAt || expectedExpiresAt <= now) return null;
+  const result = getDb()
+    .prepare(`
+    UPDATE contexts SET expires_at = ?
+    WHERE context_id = ? AND kind = 'console-control' AND expires_at = ? AND expires_at > ?
+      AND (revoked_at IS NULL OR revoked_at = 0 OR revoked_at > ?)
+  `)
+    .run(now + ttlMs, contextId, expectedExpiresAt, now, now);
+  return result.changes > 0 ? dbGetContext(contextId) : null;
+}
+
 export function dbUpdateContextRuntimeState(
   contextId: string,
   input: {

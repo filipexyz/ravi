@@ -2,6 +2,9 @@ import { createGatewayHandlerContext, handleGatewayRequest } from "../sdk/gatewa
 import { HttpConsoleRelayLink } from "./console-link.js";
 import { ConsoleGatewayRelay } from "./relay.js";
 
+/** Below the daemon's 15 s shutdown budget. */
+const RELAY_STOP_LIMIT_MS = 5_000;
+
 /** Start the outbound relay in the daemon. It stays idle (and never contacts the Console) while control is off. */
 export function startConsoleRelay(log: (event: string, data: Record<string, unknown>) => void): {
   stop(): Promise<void>;
@@ -21,7 +24,14 @@ export function startConsoleRelay(log: (event: string, data: Record<string, unkn
   return {
     async stop() {
       abort.abort();
-      await loop;
+      // A call in flight may hold the loop; the daemon's own shutdown budget must still reach the bot.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const limit = new Promise<"timeout">((resolve) => {
+        timer = setTimeout(() => resolve("timeout"), RELAY_STOP_LIMIT_MS);
+      });
+      const outcome = await Promise.race([loop.then(() => "stopped" as const), limit]);
+      clearTimeout(timer);
+      if (outcome === "timeout") throw new Error("Console relay did not stop in time; a call may still be in flight");
     },
   };
 }

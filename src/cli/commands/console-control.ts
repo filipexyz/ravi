@@ -6,11 +6,13 @@ import { CONTRACT_EXIT_POLICY, CONTRACT_EXIT_USAGE, contractDryRun, contractFail
 import { hasRuntimeInvocationContext } from "../context.js";
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import {
+  CONSOLE_CONTROL_TTL_MS,
+  describeConsoleControl,
   issueConsoleControl,
-  liveConsoleControl,
   loginBinding,
   revokeConsoleControl,
 } from "../../console-control/credential.js";
+import { operatorTerminalIsInteractive } from "../../permissions/break-glass.js";
 import { readCloudCredentials } from "../../cloud-auth/storage.js";
 
 const OP = "console control";
@@ -21,6 +23,10 @@ const consoleControlReturnSchema = z.object({
   contextId: z.string().nullable(),
   issuedAt: z.number().nullable(),
   issuedBy: z.string().nullable(),
+  /** When control ends (or ended, when `enabled` is false and this is in the past). */
+  expiresAt: z.number().nullable(),
+  /** False when a logout or another Console login ended control; the relay revokes it on its next round. */
+  loginMatches: z.boolean(),
   console: z.string().nullable(),
 });
 
@@ -67,8 +73,31 @@ export class ConsoleControlCommands {
         },
       );
     }
-    const login = readCloudCredentials();
+    // Like a break-glass grant, the same power needs a person at an interactive terminal, not a script or an agent's
+    // shell that dropped its RAVI_* variables.
+    if (state === "on" && !operatorTerminalIsInteractive()) {
+      contractFail(
+        OP,
+        "CONTROL_TERMINAL_ONLY",
+        "Turning Console control on needs the owner at an interactive terminal.",
+        {
+          asJson,
+          exitCode: CONTRACT_EXIT_POLICY,
+          details: { suggestedAction: "Run `ravi console control on --execute` yourself, in a terminal on the host." },
+          diagnostic: errorDiagnostic("console control on without an interactive terminal", { operation: OP }),
+        },
+      );
+    }
+    // `off` needs nothing but the local store: a broken or missing Console login never keeps control on.
     if (state === "off") revokeConsoleControl();
+    let login: ReturnType<typeof readCloudCredentials> = null;
+    try {
+      login = readCloudCredentials();
+    } catch (error) {
+      if (state === "on") throw error;
+      // no-cause: `status` and `off` report control without a readable login; `loginMatches` is false then.
+      void error;
+    }
     if (state === "on") {
       if (!login) {
         contractFail(OP, "CONSOLE_LOGIN_REQUIRED", "This installation has no Console login. Run `ravi login` first.", {
@@ -83,20 +112,23 @@ export class ConsoleControlCommands {
           {
             console: login.consoleUrl,
             effect:
-              "The Console may run any gateway command on this installation with the operator's power, through a connection this installation opens, until `ravi console control off`.",
+              "The Console may run the commands allowed for Console control (no authority grants, no keys or secrets, no arbitrary host execution) on this installation, through a connection this installation opens, until `ravi console control off`, a logout or another Console login. The credential lives 6 hours and the relay renews it while control is live; a daemon stopped longer lets it lapse.",
+            renewedEveryHours: CONSOLE_CONTROL_TTL_MS / 3_600_000,
           },
           { asJson },
         );
       }
       issueConsoleControl(`terminal:${userInfo().username}`, loginBinding(login));
     }
-    const live = liveConsoleControl(() => login);
+    const { live, file, loginMatches } = describeConsoleControl(login);
     const payload = {
       success: true as const,
-      enabled: live !== null,
-      contextId: live?.contextId ?? null,
-      issuedAt: live?.issuedAt ?? null,
-      issuedBy: live?.issuedBy ?? null,
+      enabled: live !== null && loginMatches,
+      contextId: file?.contextId ?? null,
+      issuedAt: file?.issuedAt ?? null,
+      issuedBy: file?.issuedBy ?? null,
+      expiresAt: live?.expiresAt ?? file?.expiresAt ?? null,
+      loginMatches,
       console: login?.consoleUrl ?? null,
     };
     console.log(JSON.stringify(payload));
