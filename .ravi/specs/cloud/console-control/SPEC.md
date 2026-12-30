@@ -12,7 +12,6 @@ tags:
 applies_to:
   - src/console-control/credential.ts
   - src/console-control/eligibility.ts
-  - src/console-control/classification.json
   - src/console-control/relay.ts
   - src/console-control/console-link.ts
   - src/console-control/start.ts
@@ -36,8 +35,8 @@ normative: true
 The Console is one more client of an installation's gateway, with no authority of its own. Ravi is complete without a
 Console, and connecting one does not give it control.
 
-This first slice is read-only: the Console reads the installation's state through the gateway (status, lists, details,
-history) and changes nothing. Writing comes back in its own slice, where every effect the Console starts, including what
+This first slice is read-only and short: the Console runs six list reads, chosen by hand and each proved by a test, and
+changes nothing. Writing comes back in its own slice, where every effect the Console starts, including what
 wakes an agent indirectly, runs as the Console member with that member's power, never the owner's.
 
 ## Rules
@@ -61,21 +60,22 @@ wakes an agent indirectly, runs as the Console member with that member's power, 
    header. While control is off, the relay does not contact the Console. `off`, a new `on` or another login while it waits
    cuts the wait; a call that arrives then is dropped: not dispatched, not answered.
 7. The relay admits a call only when it is a POST on a gateway command path, at most 64 KiB, without a `cwd` protocol
-   field, sent for the current control id, at most 120 s old, and the command is `allow` in `classification.json`.
+   field, sent for the current control id, at most 120 s old, and the command is on the short list in `eligibility.ts`.
    Everything else is answered with a refusal and never dispatched. Only JSON or text answers go back.
-8. `classification.json` has one entry per gateway command (`allow` or `refuse:<reason>`). A command missing from it is
-   refused. Only `read` commands proved by an effect test through the real gateway are allowed (today: `sessions`,
-   `agents`, `chats`, `tasks`, `cron`, `triggers` and `decisions` `list`): no row changes, no state file changes, the key
-   never in the answer. Every other read is `not-demonstrated` until it has that proof; every write is `write`. Reads that
-   return a key, a bearer link (group invite, meeting link, protected page link) or raw provider transcripts are
-   `credential`. Under the control key no file path named by the caller is read or written (`assertCallerFileAccess`);
-   a command that reads host files by its own design (transcripts, skills, specs) is not on the list. The classification
-   is a judgment checked by the effect test, not by the `read` label alone; the allowlist also requires `read` in
-   production.
+8. The list is short and written by hand: `agents`, `chats`, `decisions`, `routes`, `sessions` and `tasks` `list`. Every
+   other command is refused, including any command added later; nothing becomes eligible by default. A listed command
+   must still be a `read` in production. Each listed read is run by a test through the real gateway under the control
+   key, against a state with secrets seeded where the state keeps them (another context's key, an adapter's configured
+   environment value), and must change no database row and no state file, return neither the control key nor a seeded
+   secret, and publish only its own audit event. Under the control key no file path named by the caller is read or
+   written (`assertCallerFileAccess`).
+   Left off, with the reason: `daemon status` and `channels status` run `pm2` and read its process list; `agents show`
+   can read a remote library catalog; `sessions info` returns adapter definitions with their environment; `cron` and
+   `triggers` return stored messages and shell commands verbatim; `instances` returns channel configuration.
 12. A command run under the control key is audited with provenance `console-control`, and no trigger turns that audit
     event into agent work.
-9. The same allowlist holds wherever the control key authenticates: the shared command authorization refuses a refused
-   or unclassified command for a `console-control` context, so the key used directly on the gateway gets the same answer
+9. The same allowlist holds wherever the control key authenticates: the shared command authorization refuses any command
+   off the list for a `console-control` context, so the key used directly on the gateway gets the same answer
    as through the relay.
 10. Behind the allowlist, the control identity is a remote caller: break-glass grants, owner claim codes, shell cron jobs
     and shell triggers refuse it.

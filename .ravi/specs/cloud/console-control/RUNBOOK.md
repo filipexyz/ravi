@@ -12,7 +12,7 @@
 - `expiresAt` in the past: the credential lives 6 hours and the relay renews it while the daemon runs; it lapsed (daemon
   stopped longer, or relay down). Run `on --execute` again.
 - `loginMatches: false`: a logout or another login ended it; run `on --execute` again with the right login.
-- A refusal `CONSOLE_CONTROL_REFUSED`: the command is not on the allowlist (`src/console-control/classification.json`).
+- A refusal `CONSOLE_CONTROL_REFUSED`: the command is not on the short list (`src/console-control/eligibility.ts`).
   Run it at the host terminal instead.
 
 ## See what the Console ran
