@@ -11,6 +11,7 @@
  */
 import { and, asc, eq, lt, ne, or } from "drizzle-orm";
 import { db, schema } from "@/server/db";
+import readPaths from "./installation-gateway-reads.json";
 
 export const LINK_FRESH_MS = 60_000;
 export const CALL_MAX_AGE_MS = 120_000;
@@ -18,8 +19,15 @@ export const NEXT_WAIT_MAX_SECONDS = 25;
 export const CALL_MAX_BODY = 65_536;
 export const ANSWER_MAX_BODY = 8 * 1024 * 1024;
 
+/**
+ * Console control is read-only in this slice: a call is queued only for a gateway command the installation reads with
+ * (`installation-gateway-reads.json`, generated from the installation's own allowlist and checked against it by a test).
+ * The installation refuses anything else again on its side.
+ */
+const READ_PATHS: ReadonlySet<string> = new Set(readPaths as string[]);
+
 export type GatewayCallInput = {
-  method: "GET" | "POST";
+  method: "POST";
   path: string;
   body?: string;
 };
@@ -28,7 +36,7 @@ export type RelayCallDto = {
   id: string;
   controlId: string;
   createdAt: number;
-  method: "GET" | "POST";
+  method: "POST";
   path: string;
   body?: string;
   member: string;
@@ -47,8 +55,7 @@ export class InstallationGatewayError extends Error {
 
 /** Same shape rule the installation applies; checked here so a malformed call never waits in the queue. */
 export function validateGatewayCall(input: GatewayCallInput): GatewayCallInput {
-  if (input.method !== "GET" && input.method !== "POST")
-    throw new InstallationGatewayError(400, "PAYLOAD_INVALID", "Method must be GET or POST.");
+  if (input.method !== "POST") throw new InstallationGatewayError(400, "PAYLOAD_INVALID", "Gateway calls are POST.");
   if (
     typeof input.path !== "string" ||
     input.path.length > 4096 ||
@@ -58,8 +65,12 @@ export function validateGatewayCall(input: GatewayCallInput): GatewayCallInput {
     throw new InstallationGatewayError(400, "PAYLOAD_INVALID", "Path must be a gateway path under /api/v1/.");
   if (input.body !== undefined && Buffer.byteLength(input.body) > CALL_MAX_BODY)
     throw new InstallationGatewayError(413, "PAYLOAD_INVALID", "Request body too large.");
-  if (input.method === "GET" && input.body)
-    throw new InstallationGatewayError(400, "PAYLOAD_INVALID", "GET carries no body.");
+  if (!READ_PATHS.has(input.path.split("?")[0]!))
+    throw new InstallationGatewayError(
+      403,
+      "PAYLOAD_INVALID",
+      "Console control is read-only: this command is not available through it.",
+    );
   return input;
 }
 

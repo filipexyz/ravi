@@ -11,7 +11,7 @@ CREATE TABLE installation_gateway_calls (
   local_installation_id uuid NOT NULL REFERENCES local_installations(id) ON DELETE CASCADE,
   control_id text NOT NULL,
   member_user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  method text NOT NULL CHECK (method IN ('GET', 'POST')),
+  method text NOT NULL CHECK (method = 'POST'),
   path text NOT NULL CHECK (path LIKE '/api/v1/%' AND length(path) <= 4096),
   body text CHECK (body IS NULL OR octet_length(body) <= 65536),
   status text NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'delivered', 'answered', 'expired')),

@@ -3416,7 +3416,7 @@ export const installationGatewayCalls = pgTable(
     memberUserId: uuid("member_user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
-    method: text("method").$type<"GET" | "POST">().notNull(),
+    method: text("method").$type<"POST">().notNull(),
     path: text("path").notNull(),
     body: text("body"),
     status: text("status").$type<"queued" | "delivered" | "answered" | "expired">().default("queued").notNull(),

@@ -23,7 +23,7 @@ const orgB = randomUUID();
 const member = randomUUID();
 const installA = randomUUID();
 const installB = randomUUID();
-const whoami = { method: "POST" as const, path: "/api/v1/context/whoami", body: "{}" };
+const whoami = { method: "POST" as const, path: "/api/v1/sessions/list", body: "{}" };
 
 describeDb("installation gateway relay queue", () => {
   beforeAll(async () => {
@@ -59,7 +59,7 @@ describeDb("installation gateway relay queue", () => {
     });
     expect(await readGatewayCall({ organizationId: orgA, memberUserId: member, callId: id })).toEqual({ state: "pending" });
     const delivered = await takeNextGatewayCall({ organizationId: orgA, localInstallationId: installA, controlId: "ctx_1" });
-    expect(delivered).toMatchObject({ id, controlId: "ctx_1", method: "POST", path: "/api/v1/context/whoami", member });
+    expect(delivered).toMatchObject({ id, controlId: "ctx_1", method: "POST", path: "/api/v1/sessions/list", member });
     expect(await takeNextGatewayCall({ organizationId: orgA, localInstallationId: installA, controlId: "ctx_1" })).toBeNull();
     await recordGatewayAnswer({ organizationId: orgA, localInstallationId: installA, callId: id, status: 200, body: "{}" });
     expect(await readGatewayCall({ organizationId: orgA, memberUserId: member, callId: id })).toEqual({
@@ -129,13 +129,16 @@ describeDb("installation gateway relay queue", () => {
     });
   });
 
-  test("a malformed call is refused before it is queued", async () => {
+  test("a malformed call, a write or a refused read is refused before it is queued", async () => {
     await takeNextGatewayCall({ organizationId: orgA, localInstallationId: installA, controlId: "ctx_a" });
     for (const call of [
       { method: "POST" as const, path: "/other" },
       { method: "POST" as const, path: "/api/v1/../x" },
-      { method: "GET" as const, path: "/api/v1/context/whoami", body: "{}" },
-      { method: "POST" as const, path: "/api/v1/context/whoami", body: "x".repeat(70_000) },
+      { method: "GET" as never, path: "/api/v1/sessions/list" },
+      { method: "POST" as const, path: "/api/v1/sessions/list", body: "x".repeat(70_000) },
+      // Read-only: a command that writes, or one the installation refuses, never waits in the queue.
+      { method: "POST" as const, path: "/api/v1/sessions/send", body: "{}" },
+      { method: "POST" as const, path: "/api/v1/context/credentials/list", body: "{}" },
     ])
       await expect(
         queueGatewayCall({ organizationId: orgA, localInstallationId: installA, memberUserId: member, call }),

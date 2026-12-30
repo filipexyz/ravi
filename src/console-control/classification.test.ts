@@ -105,3 +105,20 @@ test("this slice is read-only: no allowed command writes", () => {
   // And reads stay available.
   expect(commands.some((cmd) => cmd.fullName === "sessions.list" && consoleControlRefusal(cmd) === null)).toBe(true);
 });
+
+test("the Console's read list is exactly the installation's allowed commands", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const consoleList = JSON.parse(
+    readFileSync(
+      join(import.meta.dir, "../../apps/console/src/server/console/installation-gateway-reads.json"),
+      "utf8",
+    ),
+  ) as string[];
+  const allowedPaths = [...table.byPath.entries()]
+    .filter(([, cmd]) => consoleControlRefusal(cmd) === null)
+    .map(([path]) => path)
+    .sort();
+  // Regenerate apps/console/src/server/console/installation-gateway-reads.json when classification.json changes.
+  expect(consoleList).toEqual(allowedPaths);
+});

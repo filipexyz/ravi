@@ -18,7 +18,7 @@ type RouteContext = { params: Promise<{ id: string }> };
 
 const callSchema = z
   .object({
-    method: z.enum(["GET", "POST"]),
+    method: z.literal("POST"),
     path: z.string().min(1).max(4096),
     body: z.string().max(CALL_MAX_BODY).optional(),
   })
