@@ -81,6 +81,7 @@
     - P20: a claim that ended less than 15 s ago is not taken; after that it is;
     - P21: a slow IdP is aborted at the caller's budget: nothing is extended, the claim is
       released and the answer comes before the budget.
+    - P22: a browser session without a lineage reads as signed out.
   - `src/lib/auth/oidc.test.ts`: the manifest gains a person once, never by email, and
     never rewrites an existing subject's email or role, and a subject with whitespace at
     either end is refused instead of trimmed.

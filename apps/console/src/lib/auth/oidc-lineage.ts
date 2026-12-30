@@ -254,9 +254,3 @@ async function readLineageRow(executor: DbOrTx, lineageId: string) {
   if (!row) throw new OidcLineageRefusedError("missing");
   return { ...row.lineage, subject: row.subject };
 }
-
-/** The validity a credential issued now from this lineage may have: never past the deadline. */
-export function capToLineage(expiresAt: Date, verifiedUntil: Date | null | undefined) {
-  if (!verifiedUntil) return expiresAt;
-  return verifiedUntil.getTime() < expiresAt.getTime() ? verifiedUntil : expiresAt;
-}

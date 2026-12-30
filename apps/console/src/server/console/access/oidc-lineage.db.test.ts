@@ -613,4 +613,12 @@ describeDb("OIDC login lineage: every credential of a sign-in ends within 300 s 
     expect(row.verifiedUntil.getTime()).toBe(before);
     expect(row.renewalClaimId).toBeNull();
   });
+
+  test("P22: a browser session without a lineage (made before lineages existed) reads as signed out", async () => {
+    const token = await signIn(member);
+    expect((await readOidcBrowserSession(token, config()))?.userId).toBe(member.id);
+    await db.update(schema.consoleBrowserSessions).set({ lineageId: null })
+      .where(eq(schema.consoleBrowserSessions.tokenHash, hashBrowserSessionToken(token)!));
+    expect(await readOidcBrowserSession(token, config())).toBeNull();
+  });
 });
