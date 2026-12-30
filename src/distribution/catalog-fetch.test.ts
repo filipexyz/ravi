@@ -35,6 +35,8 @@ import {
   refreshAsActiveRelease,
   refreshesCatalog,
   refreshWhileStillActive,
+  updateGitHub,
+  type GitHubActivation,
 } from "../cli/commands/update.js";
 import { BOOTSTRAP } from "./lifecycle.js";
 import type { Pin, Policy } from "./artifact.js";
@@ -713,5 +715,102 @@ describe("how ravi update wires the fetch: only the active release, verified, un
     const script = readFileSync(join(import.meta.dir, "../../scripts/release/stage-from-dir.ts"), "utf8");
     expect(script).toContain("installCatalogExclusive(");
     expect(script).not.toMatch(/\binstallCatalog\(/);
+  });
+});
+
+describe("updateGitHub runs the fetch before activation and carries its result to the end", () => {
+  const sha = "c".repeat(64);
+  const pin = { channel: "next", version: version(1), sha256: sha, commit: "d".repeat(40), platform } as unknown as Pin;
+  const policy = { heads: { next: version(1) } } as unknown as Policy;
+  const UPDATE = ["bun", "ravi", "update", "--next"];
+  const recorder = () => {
+    const lines: string[] = [];
+    return {
+      lines,
+      reporter: {
+        json: false,
+        line: () => {},
+        log: (m: string) => lines.push(`log:${m}`),
+        ok: (m: string) => lines.push(`ok:${m}`),
+        warn: (m: string) => lines.push(`warn:${m}`),
+      },
+    };
+  };
+  const activation =
+    (lines: string[], warnings: string[] = []) =>
+    async (): Promise<GitHubActivation> => {
+      lines.push("activate");
+      return {
+        policy,
+        pin,
+        activeSha: sha,
+        previousVersion: null,
+        restarted: false,
+        runtime: { managed: false, rebound: false, bundlePath: null, cwd: null, version: null },
+        path: null,
+        cliUpdated: true,
+        warnings,
+      };
+    };
+
+  it("a normal update fetches first, as the caller, then activates and names the fetched catalog", async () => {
+    const { lines, reporter } = recorder();
+    const asked: (string | null)[] = [];
+    const result = await updateGitHub({ next: true }, reporter, home, "A", {
+      argv: UPDATE,
+      refresh: async (_options, _reporter, _state, callerId) => {
+        asked.push(callerId);
+        lines.push("refresh");
+        return { fetched: true, warning: null };
+      },
+      activate: activation(lines),
+    });
+    expect(asked).toEqual(["A"]);
+    expect(lines.slice(0, 2)).toEqual(["refresh", "activate"]);
+    expect(lines).toContain(
+      `log:No newer release: the signed catalog of the next channel, fetched from GitHub, names the active release ${version(1)} as the channel head.`,
+    );
+    expect(lines.join("\n")).not.toContain("ravi-stage-from-dir.js");
+    expect(result.warnings).toEqual([]);
+  });
+
+  it("a fetch warning is said once, before activation, and leads the warnings of the result", async () => {
+    const { lines, reporter } = recorder();
+    const warning =
+      "O catálogo baixado do GitHub foi recusado (x). Nada foi alterado. Sigo com o catálogo já importado.";
+    const result = await updateGitHub({ next: true }, reporter, home, "A", {
+      argv: UPDATE,
+      refresh: async () => ({ fetched: false, warning }),
+      activate: activation(lines, ["Use /x/current/bin/ravi. PATH points elsewhere."]),
+    });
+    expect(lines.filter((l) => l === `warn:${warning}`)).toHaveLength(1);
+    expect(lines.indexOf(`warn:${warning}`)).toBeLessThan(lines.indexOf("activate"));
+    expect(result.warnings).toEqual([warning, "Use /x/current/bin/ravi. PATH points elsewhere."]);
+    // Not fetched: the notice keeps the manual import step.
+    expect(lines.join("\n")).toContain("ravi-stage-from-dir.js");
+  });
+
+  it("the first hop from npm (bootstrap) never fetches", async () => {
+    const { lines, reporter } = recorder();
+    await updateGitHub({ next: true }, reporter, home, sha, {
+      argv: ["bun", "ravi", BOOTSTRAP, sha],
+      refresh: async () => {
+        lines.push("refresh");
+        return { fetched: true, warning: null };
+      },
+      activate: activation(lines),
+    });
+    expect(lines).not.toContain("refresh");
+    expect(lines).toContain("activate");
+  });
+
+  it("without a seam the real fetch runs: a CLI that is not the active release stops before activation", async () => {
+    const { lines, reporter } = recorder();
+    const error = await updateGitHub({ next: true }, reporter, home, "A", {
+      argv: UPDATE,
+      activate: activation(lines),
+    }).catch((e) => e);
+    expect(String(error?.message)).toContain("use the active release or the authenticated bootstrap");
+    expect(lines).not.toContain("activate");
   });
 });

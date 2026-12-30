@@ -229,7 +229,7 @@ interface CommandOptions {
   stream?: boolean;
 }
 
-interface UpdateReporter {
+export interface UpdateReporter {
   readonly json: boolean;
   line(message?: string): void;
   log(message: string): void;
@@ -1216,17 +1216,82 @@ export function logActiveReleaseNotice(
   for (const line of activeReleaseNotice(policy, options, selected, activeSha, fetched)) reporter.log(line);
 }
 
-async function updateGitHub(
+/** What the catalog fetch hands to the rest of `ravi update`: whether GitHub's catalog is the one in the home, and the warning to say. */
+export type CatalogRefresh = { fetched: boolean; warning: string | null };
+
+/** What activating the selected release leaves for the closing lines of `ravi update`. */
+export interface GitHubActivation {
+  policy: Policy;
+  pin: Pin;
+  activeSha: string | undefined;
+  previousVersion: string | null;
+  restarted: boolean;
+  runtime: ManagedRuntimeState;
+  path: PathCliSnapshot | null;
+  cliUpdated: boolean;
+  /** Warnings of the activation itself (PATH, channel runner), without the warning of the catalog fetch. */
+  warnings: string[];
+}
+
+/**
+ * Seams of `updateGitHub`, for tests only: production passes none. `refresh` is the catalog fetch of the active
+ * release, `activate` everything after it (choose, identity check, stage, activation), `argv` the process argv.
+ */
+export interface UpdateGitHubDeps {
+  argv?: readonly string[];
+  refresh?: typeof refreshAsActiveRelease;
+  activate?: (
+    options: RaviUpdateOptions,
+    reporter: UpdateReporter,
+    stateDir: string,
+    callerId: string | null,
+  ) => Promise<GitHubActivation>;
+}
+
+export async function updateGitHub(
   options: RaviUpdateOptions,
   reporter: UpdateReporter,
   stateDir: string,
   callerId: string | null,
+  deps: UpdateGitHubDeps = {},
 ): Promise<RaviUpdateResult> {
   // The first hop from npm (bootstrap) imports its catalog by hand: out of this path.
-  const refreshed = refreshesCatalog(process.argv)
-    ? await refreshAsActiveRelease(options, reporter, stateDir, callerId)
+  const refreshed: CatalogRefresh = refreshesCatalog(deps.argv ?? process.argv)
+    ? await (deps.refresh ?? refreshAsActiveRelease)(options, reporter, stateDir, callerId)
     : { fetched: false, warning: null };
   if (refreshed.warning) reporter.warn(refreshed.warning);
+  const activation = await (deps.activate ?? activateGitHubRelease)(options, reporter, stateDir, callerId);
+  const { pin } = activation;
+  const warnings = [...activation.warnings];
+  if (refreshed.warning) warnings.unshift(refreshed.warning);
+  for (const message of warnings) if (message !== refreshed.warning) reporter.warn(message);
+  logActiveReleaseNotice(reporter, activation.policy, options, pin, activation.activeSha, refreshed.fetched);
+  reporter.ok(`Active release: ${pin.channel} · Ravi ${pin.version}`);
+  return {
+    success: true,
+    package: PACKAGE_NAME,
+    requested: options.version ?? pin.channel,
+    channel: pin.channel,
+    previousVersion: activation.previousVersion,
+    currentVersion: pin.version,
+    installMethod: "github",
+    restarted: activation.restarted,
+    integrityVerified: true,
+    updated: { kind: "github", commit: pin.commit, platform: pin.platform, manifest: pin.sha256 },
+    cliUpdated: activation.cliUpdated,
+    pathCli: activation.path ? { ...activation.path, updated: activation.cliUpdated } : null,
+    staleInstalls: [],
+    runtime: activation.runtime,
+    warnings,
+  };
+}
+
+async function activateGitHubRelease(
+  options: RaviUpdateOptions,
+  reporter: UpdateReporter,
+  stateDir: string,
+  callerId: string | null,
+): Promise<GitHubActivation> {
   const store = new ReleaseStore(stateDir);
   const active = store.current();
   const pin = choose(store.policy, active?.channel, options);
@@ -1290,29 +1355,19 @@ async function updateGitHub(
   const path = describePathCli(whichRavi());
   const cliUpdated = path?.packageRoot === target.cwd;
   const warnings = cliUpdated ? [] : [`Use ${join(store.base, "current/bin/ravi")}. PATH points elsewhere.`];
-  if (refreshed.warning) warnings.unshift(refreshed.warning);
   if (managed) {
     const runnerWarning = await readNativeChannelRunnerUpdateWarning(processes);
     if (runnerWarning) warnings.push(runnerWarning);
   }
-  for (const message of warnings) if (message !== refreshed.warning) reporter.warn(message);
-  logActiveReleaseNotice(reporter, store.policy, options, pin, active?.sha256, refreshed.fetched);
-  reporter.ok(`Active release: ${pin.channel} · Ravi ${pin.version}`);
   return {
-    success: true,
-    package: PACKAGE_NAME,
-    requested: options.version ?? pin.channel,
-    channel: pin.channel,
+    policy: store.policy,
+    pin,
+    activeSha: active?.sha256,
     previousVersion: previous?.version ?? null,
-    currentVersion: pin.version,
-    installMethod: "github",
     restarted,
-    integrityVerified: true,
-    updated: { kind: "github", commit: pin.commit, platform: pin.platform, manifest: pin.sha256 },
-    cliUpdated,
-    pathCli: path ? { ...path, updated: cliUpdated } : null,
-    staleInstalls: [],
     runtime,
+    path,
+    cliUpdated,
     warnings,
   };
 }
