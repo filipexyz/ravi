@@ -32,7 +32,7 @@ the line (the transaction token included).
 Only the form the lab rehearses migrates: Linux x64, a regular user, the Bun global package
 `~/.bun/install/global/node_modules/ravi.bot`, PM2 with one `ravi` (≤1 `ravi-channels`, ≤1
 `ravi-nats`) run by that package, the default state `~/.ravi` as a real directory without a
-diverging RAVI_STATE_DIR, and a legacy version whose cleanup rules were read (today 3.261213.13).
+diverging RAVI_STATE_DIR, and a legacy version whose cleanup rules were read (today 3.261213.12 and 3.261213.13).
 Anything else is refused in Portuguese, saying what to do, before the catalog is read and before any
 download, staging, stop or write. The only processes R starts before such a refusal are READ probes,
 listed here: the account lookup by UID that finds the trust anchor's home (`getent passwd <uid>` on Linux,
@@ -201,7 +201,7 @@ also from the installed bundle's source map):
 | 3.261113.3 | no snapshot mechanism (`src/update-snapshot.ts` absent); only `~/.bun/install/global/bun.lock` |
 | 3.261205.16 | on each snapshot: `updates/snapshots/<id>` matching `^\d{8}T\d{6}Z-[0-9a-f]{6}$` (except the kept one), and `.ravi-update-candidate-*` / `.ravi-update-restore-*` next to the stores; its own `runtime-processes/<name>.json` |
 | 3.261211.3 | no tag; between v3.261205.16 and v3.261211.20, whose pruning code is identical, so the same |
-| 3.261211.20, 3.261213.13 | same as 3.261205.16 |
+| 3.261211.20, 3.261213.12, 3.261213.13 | same as 3.261205.16 (`src/update-snapshot.ts` is identical between the v3.261213.12 and v3.261213.13 tags, and no table or index changes between them) |
 
 The pattern is anchored and never changed since it appeared (commit dada9711c8). None of them
 touches `distribution/`. So:
@@ -265,7 +265,7 @@ Each item is a known limit of the first release and a line in the hardening back
 7. The legacy package's dependency tree: only its bundle is hashed; a changed dependency with
    an identical bundle is not detected before A stops.
 8. macOS, npm global installs, root, systemd/manual daemons, other PM2 layouts, a non-default
-   state and every legacy version other than 3.261213.13: refused, not migrated (section 1).
+   state and every legacy version other than 3.261213.12 and 3.261213.13: refused, not migrated (section 1).
 9. The save PM2 makes INSIDE B's daemon start (`daemon-restart-supervision.ts`, before the runner and
    before the hop's own checked save): a death there leaves the broker and B's daemon without the runner.
    `bun ravi-bootstrap.js --recover` does NOT show which services are up (its preview reads the

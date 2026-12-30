@@ -484,6 +484,28 @@ describe("activation, migration and recovery without a registry", () => {
     expect(currentId(state)).toBeNull();
   });
 
+  it("the first hop copies only the state: the new release never runs or reuses a file of the legacy package", async () => {
+    await store.stage(main.sha256, github);
+    await store.stage(next.sha256, github);
+    const legacyRoot = join(root, "legacy/node_modules/ravi.bot");
+    cpSync(join(root, main.version), legacyRoot, { recursive: true });
+    const legacyReal = realpathSync(legacyRoot);
+    const unpinned = new ReleaseStore(state, { ...store.policy, releases: [next] });
+    const plan = planTransition(unpinned, next.sha256, [boot(legacyRoot, main.version, 101)], [main.version]);
+    // A (the legacy package) is only the way back; it is never what B launches.
+    expect(realpathSync(plan.packageRoot)).toBe(legacyReal);
+    const candidate = unpinned.local(next.sha256);
+    const env = launchEnv(candidate, state, process.execPath, {});
+    for (const path of [candidate.cwd, candidate.bundlePath, env.RAVI_BUNDLE, env.RAVI_DAEMON_CWD])
+      expect(realpathSync(path!).startsWith(legacyReal)).toBe(false);
+    // No file of the new release is, or resolves into, the legacy package (no link, no shared copy).
+    const walk = (dir: string): string[] =>
+      readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+        e.isDirectory() && !e.isSymbolicLink() ? walk(join(dir, e.name)) : [join(dir, e.name)],
+      );
+    for (const file of walk(candidate.cwd)) expect(realpathSync(file).startsWith(legacyReal)).toBe(false);
+  });
+
   it("detects tampering in the retained package and refuses untrusted pointers", async () => {
     const previous = await store.stage(main.sha256, github);
     const active = await store.stage(next.sha256, github);
