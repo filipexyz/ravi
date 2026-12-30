@@ -185,16 +185,29 @@ test("a command run under the control key is audited, and no trigger turns its a
   );
   const record = dbGetContext(issued.contextId)!;
   const cmd = gateway.table.byPath.get("/api/v1/sessions/list")!;
-  const events: Array<{ fromConsoleControl?: boolean; contextId: string | null }> = [];
-  await dispatch(cmd, {}, { agentId: record.agentId, context: record } as never, {
-    contextRecord: record,
-    emitAudit: (event) => {
-      events.push(event);
-    },
-  });
-  expect(events).toEqual([expect.objectContaining({ fromConsoleControl: true, contextId: issued.contextId })]);
-  const payload = buildCliAuditPayload({ group: "sessions", name: "list", fromConsoleControl: true });
-  expect(isTriggerOriginatedEvent("ravi._cli.cli.sessions.list", payload)).toBe(true);
+  // The payload the real audit emitter publishes, not one built here: the dispatcher has to forward the origin.
+  const published: Array<{ topic: string; payload: Record<string, unknown> }> = [];
+  const capture = async (topic: string, payload: Record<string, unknown>) => {
+    published.push({ topic, payload });
+  };
+  const publishSpy = spyOn(nats, "publish").mockImplementation(capture as never);
+  const emitSpy = spyOn(nats.nats, "emit").mockImplementation(capture as never);
+  try {
+    await dispatch(cmd, {}, { agentId: record.agentId, context: record } as never, { contextRecord: record });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  } finally {
+    publishSpy.mockRestore();
+    emitSpy.mockRestore();
+  }
+  const audit = published.filter((event) => event.topic === "ravi._cli.cli.sessions.list");
+  expect(audit).toHaveLength(1);
+  expect(audit[0]!.payload).toEqual(
+    expect.objectContaining({
+      contextId: issued.contextId,
+      _turnProvenance: expect.objectContaining({ origin: "console-control" }),
+    }),
+  );
+  expect(isTriggerOriginatedEvent(audit[0]!.topic, audit[0]!.payload)).toBe(true);
   // Control: the same audit event from the operator still reaches triggers.
   expect(
     isTriggerOriginatedEvent("ravi._cli.cli.sessions.list", buildCliAuditPayload({ group: "sessions", name: "list" })),
