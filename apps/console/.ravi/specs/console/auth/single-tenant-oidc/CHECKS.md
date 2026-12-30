@@ -79,9 +79,15 @@
     - P19: a sealed refresh token that no longer opens (auth secret changed) revokes the
       lineage and reads as signed out, with no IdP call.
     - P20: a claim that ended less than 15 s ago is not taken; after that it is;
-    - P21: a slow IdP is aborted at the caller's budget: nothing is extended, the claim is
-      released and the answer comes before the budget.
-    - P22: a browser session without a lineage reads as signed out.
+    - P21: a slow IdP is aborted at the caller's budget: nothing is extended, the claim ends
+      (not released) and the answer comes before the budget;
+    - P22: a browser session without a lineage reads as signed out;
+    - P23: after a renewal that presented the token and got no answer, no one presents it
+      again during the takeover grace;
+    - P24: a database wait inside the confirmation counts against the budget (`expired` in
+      time, no IdP call);
+    - P25: a CLI refresh whose rotation cannot commit before its deadline answers 503 and
+      the refresh token stays valid (rotation rolled back).
   - `src/lib/auth/oidc.test.ts`: the manifest gains a person once, never by email, and
     never rewrites an existing subject's email or role, and a subject with whitespace at
     either end is refused instead of trimmed.

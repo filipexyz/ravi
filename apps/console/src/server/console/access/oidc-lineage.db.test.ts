@@ -595,7 +595,7 @@ describeDb("OIDC login lineage: every credential of a sign-in ends within 300 s 
     expect(refreshCalls.length).toBe(1);
   }, 30_000);
 
-  test("P21: a slow IdP is cut at the caller's budget: the call is aborted, nothing is extended, the claim is released and the answer comes in time", async () => {
+  test("P21: a slow IdP is cut at the caller's budget: the call is aborted, nothing is extended, the claim ends and the answer comes in time", async () => {
     const lineageId = await lineageOf(await signIn(member));
     await setDeadline(lineageId, 30);
     const before = (await lineageRow(lineageId)).verifiedUntil.getTime();
@@ -611,7 +611,9 @@ describeDb("OIDC login lineage: every credential of a sign-in ends within 300 s 
     expect(deadline.getTime()).toBe(before);
     const row = await lineageRow(lineageId);
     expect(row.verifiedUntil.getTime()).toBe(before);
-    expect(row.renewalClaimId).toBeNull();
+    // The token was presented, so the claim is not released: it ends now and the takeover grace applies (P23).
+    expect(row.renewalClaimId).not.toBeNull();
+    expect(row.renewalClaimedUntil!.getTime()).toBeLessThanOrEqual(Date.now());
   }, 30_000);
 
   test("P22: a browser session without a lineage (made before lineages existed) reads as signed out", async () => {
@@ -621,4 +623,69 @@ describeDb("OIDC login lineage: every credential of a sign-in ends within 300 s 
       .where(eq(schema.consoleBrowserSessions.tokenHash, hashBrowserSessionToken(token)!));
     expect(await readOidcBrowserSession(token, config())).toBeNull();
   });
+
+  /** Holds a row lock on `table` row `id` in another transaction until the returned release is called. */
+  async function holdRowLock(table: "oidc_login_lineages" | "cli_sessions", id: string) {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let locked!: () => void;
+    const isLocked = new Promise<void>((resolve) => { locked = resolve; });
+    const holder = db.transaction(async (tx) => {
+      await tx.execute(sql`select 1 from ${sql.identifier(table)} where id = ${id} for update`);
+      locked();
+      await held;
+    });
+    await isLocked;
+    return async () => { release(); await holder; };
+  }
+
+  test("P23: after a renewal that presented the token and got no answer, no one presents it again during the takeover grace", async () => {
+    const lineageId = await lineageOf(await signIn(member));
+    await setDeadline(lineageId, 30);
+    useRefresher((_token, signal) => new Promise<OidcRefreshOutcome>((resolve) => {
+      signal.addEventListener("abort", () => resolve({ kind: "unreachable" }));
+    }));
+    await confirmLoginLineage(lineageId, config(), new Date(), { budgetMs: 6000 });
+    expect(refreshCalls.length).toBe(1);
+    useRefresher(() => ({ kind: "confirmed", refreshToken: `${IDP_REFRESH}-second`, subject: member.subject }));
+    const held = await confirmLoginLineage(lineageId, config(), new Date(), { budgetMs: 6000 });
+    expect(refreshCalls.length).toBe(1);
+    expect(held.getTime()).toBe((await lineageRow(lineageId)).verifiedUntil.getTime());
+  }, 30_000);
+
+  test("P24: a database wait inside the lineage confirmation counts against the budget: the caller gets expired in time", async () => {
+    const lineageId = await lineageOf(await signIn(member));
+    await setDeadline(lineageId, 30);
+    useRefresher(() => ({ kind: "confirmed", refreshToken: `${IDP_REFRESH}-db`, subject: member.subject }));
+    const release = await holdRowLock("oidc_login_lineages", lineageId);
+    const startedAt = Date.now();
+    try {
+      await expect(confirmLoginLineage(lineageId, config(), new Date(), { budgetMs: 6000 })).rejects.toBeInstanceOf(OidcLineageRefusedError);
+      expect(Date.now() - startedAt).toBeLessThan(6000);
+      expect(refreshCalls).toEqual([]);
+    } finally {
+      await release();
+    }
+  }, 30_000);
+
+  test("P25: a CLI refresh whose rotation cannot commit before the deadline answers 503 and leaves the refresh token valid", async () => {
+    const lineageId = await lineageOf(await signIn(member));
+    const credentials = await exchange(await deviceLogin(member, lineageId));
+    const { sessionId } = await verifyCliAccessToken(credentials.accessToken, CLI_SECRET);
+    const release = await holdRowLock("cli_sessions", sessionId);
+    const startedAt = Date.now();
+    let code: string | null;
+    try {
+      code = await refusal(refreshCliAuth({ body: { refreshToken: credentials.refreshToken }, requestId: "req-lineage-slow-db", budgetMs: 6000 }));
+      expect(Date.now() - startedAt).toBeLessThan(6500);
+    } finally {
+      await release();
+    }
+    expect(code).toBe("SERVER_UNAVAILABLE");
+    const [stored] = await db.select({ refreshTokenHash: schema.cliSessions.refreshTokenHash, status: schema.cliSessions.status })
+      .from(schema.cliSessions).where(eq(schema.cliSessions.id, sessionId));
+    expect(stored).toEqual({ refreshTokenHash: hashToken(credentials.refreshToken), status: "active" });
+    const renewed = await refreshCliAuth({ body: { refreshToken: credentials.refreshToken }, requestId: "req-lineage-slow-db-again" });
+    expect("accessToken" in renewed).toBe(true);
+  }, 30_000);
 });
