@@ -165,6 +165,16 @@ CLI that run installed.
   `waypointRequiredMessage`; the Portuguese steps of the real refusal
   (`waypointByHandMessage`, the branch `managed-runtime-rebind.ts` takes)
   have no test that reads them.)
+- On a signed GitHub release, when the selected release is already the active
+  one, `ravi update` MUST say so in English before "Active release:". A
+  channel selection (no `--version`) says that no newer release is imported,
+  points to the attestation and sha256 checks of the "Install" section of `docs/start/install.mdx`
+  and prints the import step. `--version` equal to the active release says
+  that version is already active and, when the channel head of the imported
+  catalog is a different release, names it with the command that activates it;
+  it MUST NOT say that nothing newer is imported then. The notice reads only
+  the imported catalog, fetches nothing, and changes neither the exit code nor
+  the result. (`update-refusal-message.test.ts`, "update notice: ...".)
 - A release that can roll back starts the previous release, on a rollback,
   through that release's own `ravi daemon start`, which stops and deletes a
   pre-PM2 service (`~/Library/LaunchAgents/sh.ravi.daemon.plist`,

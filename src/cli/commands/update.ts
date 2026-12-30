@@ -1,7 +1,7 @@
 import { migratedPredecessor, pending, recoverable, requireIdle } from "../../distribution/journal.js";
 import { recoveryId, recoveryPlan } from "../../distribution/recovery.js";
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
-import { channelName, check } from "../../distribution/artifact.js";
+import { channelName, check, type Pin, type Policy, REPOSITORY } from "../../distribution/artifact.js";
 import { choose, currentId, releaseId, ReleaseStore } from "../../distribution/releases.js";
 import { legacyHopRollbackRefusal, UPDATE_INTERRUPTED } from "../../distribution/legacy-transaction.js";
 import { getRuntimeBootObservation } from "../../runtime-process-identity.js";
@@ -1041,6 +1041,46 @@ async function reparentUpdate(deps: UpdateExecutionDeps): Promise<never> {
   return exit(0);
 }
 
+/**
+ * What `ravi update` says when the selected release is already the active one. Local state only: it reads the
+ * imported catalog and prints a public URL, nothing is fetched and no trust is added.
+ * - A channel selection (no --version) selects the channel head, so "active" means no newer release is imported.
+ * - An explicit --version says nothing about newer imports: the head may be a different, already imported release.
+ */
+export function activeReleaseNotice(
+  policy: Policy,
+  options: { version?: string },
+  selected: Pin,
+  activeSha: string | undefined,
+): string[] {
+  if (activeSha !== selected.sha256) return [];
+  const flag = selected.channel === "next" ? "next" : "stable";
+  const head = policy.heads[selected.channel];
+  if (options.version && head && head !== selected.version) {
+    return [
+      `Version ${selected.version} is already active.`,
+      `The ${selected.channel} channel head is ${head}, which the imported catalog authorizes. Activate it with: ravi update --${flag}`,
+    ];
+  }
+  return [
+    `No newer release is imported; the active release is ${selected.version} (channel ${selected.channel}).`,
+    `To update, download the new release files from https://github.com/${REPOSITORY}/releases and check them first (the attestation and sha256 checks in docs/start/install.mdx, section "Install"), then import:`,
+    "  bun --no-install --no-env-file --config=/dev/null ravi-stage-from-dir.js <directory> --version <version>",
+    `Then run again: ravi update --${flag}`,
+  ];
+}
+
+/** Prints the notice through the update reporter; kept apart so a test can drive it with a fake reporter. */
+export function logActiveReleaseNotice(
+  reporter: Pick<UpdateReporter, "log">,
+  policy: Policy,
+  options: { version?: string },
+  selected: Pin,
+  activeSha: string | undefined,
+): void {
+  for (const line of activeReleaseNotice(policy, options, selected, activeSha)) reporter.log(line);
+}
+
 async function updateGitHub(
   options: RaviUpdateOptions,
   reporter: UpdateReporter,
@@ -1115,6 +1155,7 @@ async function updateGitHub(
     if (runnerWarning) warnings.push(runnerWarning);
   }
   for (const message of warnings) reporter.warn(message);
+  logActiveReleaseNotice(reporter, store.policy, options, pin, active?.sha256);
   reporter.ok(`Active release: ${pin.channel} · Ravi ${pin.version}`);
   return {
     success: true,
