@@ -33,3 +33,12 @@ test("no log, or a log without a refusal, gives no reason instead of a guess", (
   expect(supervisorExitReason(join(tmpdir(), "missing-supervisor.log"))).toBeNull();
   expect(supervisorExitReason(log("ravi update: snapshot taken\n"))).toBeNull();
 });
+
+test("names the no-op update and the exact import step instead of printing only the active release", async () => {
+  const { noNewerReleaseNotice } = await import("./update.js");
+  const lines = noNewerReleaseNotice("next", "3.261222.4");
+  expect(lines[0]).toBe("Nenhuma versão mais nova importada; a ativa é 3.261222.4 (canal next).");
+  expect(lines.join("\n")).toContain("https://github.com/filipexyz/ravi/releases");
+  expect(lines.join("\n")).toContain("ravi-stage-from-dir.js <diretório> --version <versão>");
+  expect(lines.at(-1)).toBe("Depois rode de novo: ravi update --next");
+});

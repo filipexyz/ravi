@@ -202,7 +202,7 @@ bun --no-install --no-env-file --config=/dev/null ravi-stage-from-dir.js <direct
 ravi update --next
 ```
 
-The update needs PM2 on your `PATH` and refuses without it. A plain `ravi update` follows the channel of the active release, which is `next`. There is no signed `latest` release yet, and `ravi update --stable` is refused. `--version <version>` installs one exact release the catalog authorizes. The imported catalog is valid for 90 days from when it was signed. Every managed process that was online is restarted; stopped processes are not started. Native channel intake is interrupted while the runner restarts. Afterwards, check `ravi daemon status --json` and `ravi channels status --json`; the installed version alone does not prove what either process is running.
+If no newer release was imported, `ravi update` says so ("Nenhuma versão mais nova importada"), prints the import step above and changes nothing. The update needs PM2 on your `PATH` and refuses without it. A plain `ravi update` follows the channel of the active release, which is `next`. There is no signed `latest` release yet, and `ravi update --stable` is refused. `--version <version>` installs one exact release the catalog authorizes. The imported catalog is valid for 90 days from when it was signed. Every managed process that was online is restarted; stopped processes are not started. Native channel intake is interrupted while the runner restarts. Afterwards, check `ravi daemon status --json` and `ravi channels status --json`; the installed version alone does not prove what either process is running.
 
 This section does not apply to an install that still updates from npm. To move it to the GitHub releases, see the migration paragraph in [Install the CLI](#install).
 

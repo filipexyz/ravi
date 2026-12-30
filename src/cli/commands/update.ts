@@ -1,7 +1,7 @@
 import { migratedPredecessor, pending, recoverable, requireIdle } from "../../distribution/journal.js";
 import { recoveryId, recoveryPlan } from "../../distribution/recovery.js";
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
-import { channelName, check } from "../../distribution/artifact.js";
+import { channelName, check, REPOSITORY } from "../../distribution/artifact.js";
 import { choose, currentId, releaseId, ReleaseStore } from "../../distribution/releases.js";
 import { legacyHopRollbackRefusal, UPDATE_INTERRUPTED } from "../../distribution/legacy-transaction.js";
 import { getRuntimeBootObservation } from "../../runtime-process-identity.js";
@@ -1041,6 +1041,20 @@ async function reparentUpdate(deps: UpdateExecutionDeps): Promise<never> {
   return exit(0);
 }
 
+/**
+ * Said when the pinned release is the one already active: the catalog the operator imported has nothing newer.
+ * Without it the command prints two lines and looks like it did nothing; this names the state and the next step.
+ * It reads only local state and prints a public URL: nothing is fetched and no trust is added.
+ */
+export function noNewerReleaseNotice(channel: string, version: string): string[] {
+  return [
+    `Nenhuma versão mais nova importada; a ativa é ${version} (canal ${channel}).`,
+    `Para atualizar, baixe os arquivos da release nova em https://github.com/${REPOSITORY}/releases, confira-os e importe:`,
+    "  bun --no-install --no-env-file --config=/dev/null ravi-stage-from-dir.js <diretório> --version <versão>",
+    `Depois rode de novo: ravi update --${channel === "next" ? "next" : "stable"}`,
+  ];
+}
+
 async function updateGitHub(
   options: RaviUpdateOptions,
   reporter: UpdateReporter,
@@ -1115,6 +1129,7 @@ async function updateGitHub(
     if (runnerWarning) warnings.push(runnerWarning);
   }
   for (const message of warnings) reporter.warn(message);
+  if (active?.sha256 === pin.sha256) for (const line of noNewerReleaseNotice(pin.channel, pin.version)) reporter.log(line);
   reporter.ok(`Active release: ${pin.channel} · Ravi ${pin.version}`);
   return {
     success: true,
