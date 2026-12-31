@@ -74,7 +74,13 @@ gateway, without TTY and without reusing `ravi setup` or `ravi login`.
    it serves, and are kept when omitted; an enabled credential that a failed
    authentication left `invalid` or `needs_reauth` becomes `healthy`; a
    disabled credential stays disabled and the human output says so (the JSON
-   carries `credential.enabled`). Quota windows and cooldowns are kept.
+   carries `credential.enabled`). Quota windows and cooldowns are kept. The
+   rotation moves the credential's secret revision on: an authentication
+   failure reported by a session that resolved an older revision leaves the
+   credential's status and health as they are. An existing credential with
+   the label that does not read where the command writes (another env source,
+   no `ravi-secret` binding) is refused before anything is written
+   (`USAGE_ERROR`, `details.field: label`).
 9. `--set-provider` with an unknown agent is refused before any secret is
    written.
 10. The result carries `secretStore` (`env` | `ravi-secret`) and

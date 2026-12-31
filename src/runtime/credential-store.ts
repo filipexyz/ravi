@@ -191,6 +191,14 @@ export function ensureRuntimeCredentialTables(): void {
     );
     CREATE INDEX IF NOT EXISTS idx_runtime_credential_bindings_credential ON runtime_credential_secret_bindings(credential_id);
 
+    -- One row per credential whose secret was replaced in place (a rotation): the revision a session resolved is
+    -- compared with it, so an authentication failure of a replaced secret leaves the current one alone.
+    CREATE TABLE IF NOT EXISTS runtime_credential_secret_revisions (
+      credential_id TEXT PRIMARY KEY REFERENCES runtime_credentials(id) ON DELETE CASCADE,
+      revision INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS runtime_credential_health (
       credential_id TEXT PRIMARY KEY REFERENCES runtime_credentials(id) ON DELETE CASCADE,
       last_success_at INTEGER,
@@ -480,6 +488,8 @@ export function setRuntimeCredentialEnabled(id: string, enabled: boolean): Runti
 /**
  * What a rotation (the same credential configured again with a new secret) changes besides the secret:
  *
+ * - the secret revision moves on, so a late authentication failure of a session that still uses the replaced
+ *   secret does not touch the new one (`recordRuntimeCredentialFailure` with `secretRevision`);
  * - `agentAllowlist`, when given, replaces the agents the credential serves;
  * - an enabled credential that a failed authentication left `invalid` or `needs_reauth` becomes `healthy` again,
  *   because the secret that failed is gone. A credential the operator disabled stays disabled, and quota windows,
@@ -496,6 +506,12 @@ export function applyRuntimeCredentialRotation(
     (db) => {
       const existing = db.prepare("SELECT id FROM runtime_credentials WHERE id = ?").get(id);
       if (!existing) throw new Error(`Runtime credential not found: ${id}`);
+      db.prepare(
+        `
+        INSERT INTO runtime_credential_secret_revisions (credential_id, revision, updated_at) VALUES (?, 1, ?)
+        ON CONFLICT(credential_id) DO UPDATE SET revision = revision + 1, updated_at = excluded.updated_at
+      `,
+      ).run(id, now);
       if (options.agentAllowlist !== undefined) {
         db.prepare("UPDATE runtime_credentials SET agent_allowlist_json = ?, updated_at = ? WHERE id = ?").run(
           stringifyList(options.agentAllowlist),
@@ -533,6 +549,15 @@ export function applyRuntimeCredentialRotation(
     { label: "runtime-credential-rotation" },
   );
   return getRuntimeCredential(id) ?? failMissingCredential(id);
+}
+
+/** The revision of the credential's secret: 0 until it is first replaced in place, then one more per rotation. */
+export function getRuntimeCredentialSecretRevision(id: string): number {
+  ensureRuntimeCredentialTables();
+  const row = getDb()
+    .prepare("SELECT revision FROM runtime_credential_secret_revisions WHERE credential_id = ?")
+    .get(id) as { revision: number } | undefined;
+  return row?.revision ?? 0;
 }
 
 export const RUNTIME_CREDENTIAL_LABEL_MAX_LENGTH = 80;
@@ -1035,6 +1060,12 @@ export function recordRuntimeCredentialFailure(
   credentialId: string,
   signal: RuntimeCredentialFailureSignal,
   now = Date.now(),
+  /**
+   * `secretRevision`: the revision the failing session resolved (`getRuntimeCredentialSecretRevision`). When it is
+   * not the current one, the secret that failed was replaced since: an authentication failure is not the current
+   * secret's, so the credential's status and health are left as they are.
+   */
+  options: { secretRevision?: number } = {},
 ): RuntimeCredentialHealthTransition {
   ensureRuntimeCredentialTables();
   const credential = getRuntimeCredential(credentialId);
@@ -1081,6 +1112,15 @@ export function recordRuntimeCredentialFailure(
           providerHealth.reason ?? null,
           now,
         );
+      }
+      if (
+        options.secretRevision !== undefined &&
+        (signal.kind === "auth_invalid" || signal.kind === "permission_denied")
+      ) {
+        const current = db
+          .prepare("SELECT revision FROM runtime_credential_secret_revisions WHERE credential_id = ?")
+          .get(credentialId) as { revision: number } | undefined;
+        if ((current?.revision ?? 0) !== options.secretRevision) return;
       }
       const nativeProfile = credential.runtimeProvider === "codex" && credential.sourceKind === "provider-profile";
       const accountWindow =

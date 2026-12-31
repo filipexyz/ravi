@@ -14,7 +14,7 @@ printf '%s' "$TOKEN" | ravi runtime providers claude configure --stdin --json
 - Any other `sk-ant-` key → Ravi's runtime secret store only
   (`secretStore: ravi-secret`, `daemonReloadRequired: false`). No `.env` edit,
   no restart: the next session start uses it. A session already started keeps
-  its credential; `ravi sessions reset <session>` to switch.
+  its credential; `ravi sessions reset <session> --execute` to switch.
 - Rotate: run the same command with the new value (same `--label`). A
   credential a 401 left invalid becomes usable; a disabled one stays disabled
   until `ravi runtime credentials enable <id>`.

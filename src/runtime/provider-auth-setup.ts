@@ -59,6 +59,14 @@ export class ClaudeSecretValueError extends Error {
   }
 }
 
+/** An existing credential with the label asked for that this command cannot rotate. Nothing is written. */
+export class ClaudeCredentialConflictError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ClaudeCredentialConflictError";
+  }
+}
+
 /** Longest API key accepted, in bytes. Anthropic keys are around a hundred ASCII characters. */
 export const CLAUDE_API_KEY_MAX_BYTES = 512;
 const CLAUDE_API_KEY_MIN_LENGTH = 20;
@@ -137,15 +145,38 @@ export function configureClaudeAuth(input: {
   const providerAgents = normalizeAgentIds(requestedAgents ?? existing?.agentAllowlist);
   if (setProvider) assertAgentsExist(providerAgents);
 
+  // A rotation keeps the reference the credential already reads. A new credential gets a connection of its own
+  // id, so a renamed credential and a new one created under its old label never share a secret.
+  const existingConnection = existing?.bindings
+    .map((item) =>
+      item.sourceKind === "ravi-secret" && item.targetName === "ANTHROPIC_API_KEY"
+        ? runtimeSecretConnectionFromRef(item.secretRef)
+        : null,
+    )
+    .find((connection): connection is string => connection !== null);
+  // An existing credential must read the place this command writes; otherwise the rotation would report the new
+  // secret while the credential keeps resolving another one (a credential made by `runtime credentials add`).
+  if (
+    existing &&
+    !(apiKey
+      ? existingConnection
+      : existing.bindings.some(
+          (item) =>
+            item.sourceKind === "env" &&
+            item.secretRef === "env:CLAUDE_CODE_OAUTH_TOKEN" &&
+            item.targetName === "CLAUDE_CODE_OAUTH_TOKEN",
+        ))
+  ) {
+    throw new ClaudeCredentialConflictError(
+      `Credential ${existing.id} has this label but reads its secret from a place this command does not write. ` +
+        "Pass another --label, or change that credential with ravi runtime credentials.",
+    );
+  }
+
   let env: RaviEnvMutation | null = null;
   let binding: RuntimeCredentialInput["bindings"][number];
   const credentialId = existing?.id ?? `rcred_${randomUUID()}`;
   if (apiKey) {
-    // A rotation keeps the reference the credential already reads. A new credential gets a connection of its own
-    // id, so a renamed credential and a new one created under its old label never share a secret.
-    const existingConnection = existing?.bindings
-      .map((item) => (item.sourceKind === "ravi-secret" ? runtimeSecretConnectionFromRef(item.secretRef) : null))
-      .find((connection): connection is string => connection !== null);
     const secretRef = writeRuntimeSecret(existingConnection ?? runtimeSecretConnection("claude", credentialId), token);
     binding = {
       sourceKind: "ravi-secret",

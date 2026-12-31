@@ -4,6 +4,7 @@ import { Arg, Command, CommandAccess, Group, Option, Returns } from "../decorato
 import { ContractError, CONTRACT_EXIT_USAGE, contractFail } from "../agent-contract.js";
 import { readNonInteractiveSecret } from "../secret-input.js";
 import {
+  ClaudeCredentialConflictError,
   ClaudeSecretValueError,
   completeProviderLogin,
   configureClaudeAuth,
@@ -193,6 +194,16 @@ function failProvider(op: string, err: unknown, asJson?: boolean): never {
         asJson,
         exitCode: CONTRACT_EXIT_USAGE,
         details: { field: "token", suggestedAction: "Paste one Claude OAuth token or Anthropic API key, alone" },
+      },
+      diagnostic: errorDiagnostic(err, { operation: op }),
+    });
+  }
+  if (err instanceof ClaudeCredentialConflictError) {
+    contractFail(op, "USAGE_ERROR", err.message, {
+      ...{
+        asJson,
+        exitCode: CONTRACT_EXIT_USAGE,
+        details: { field: "label", suggestedAction: "Pass another --label for this secret" },
       },
       diagnostic: errorDiagnostic(err, { operation: op }),
     });

@@ -18,6 +18,11 @@
 - A rotation MUST apply the given `agents`, keep them when omitted, make a
   credential left `invalid` by a 401 resolvable again, and keep a disabled
   credential disabled.
+- After a rotation, a 401 recorded with the revision an older session resolved
+  MUST leave the credential `healthy`; a 401 with the current revision MUST
+  mark it `invalid`.
+- Configuring a label whose existing credential reads another source MUST exit
+  2 with `USAGE_ERROR` and write nothing.
 - With a usable OAuth credential and an API key for the same agent, the OAuth
   credential MUST be selected, in either configuration order.
 - `--set-provider` with an unknown agent MUST exit 1 with `AGENT_NOT_FOUND`

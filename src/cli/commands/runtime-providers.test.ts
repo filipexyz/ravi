@@ -312,6 +312,72 @@ describe("RuntimeProvidersCommands", () => {
     expect((await keyFor("main"))?.resolvedEnv).toEqual({ ANTHROPIC_API_KEY: "sk-ant-api03-replacement-key-ok" });
   });
 
+  it("lets a late 401 of the replaced key leave the new one usable, and a 401 of the new key count", async () => {
+    const { getRuntimeCredential, recordRuntimeCredentialFailure } = await import("../../runtime/credential-store.js");
+    const commands = new RuntimeProvidersClaudeCommands();
+    const first = await configureQuiet(commands, "sk-ant-api03-old-session-key-value", { agents: "main" });
+    // A session resolved the old key before the rotation.
+    const oldSession = await keyFor("main");
+    expect(oldSession?.secretRevision).toBe(0);
+    await configureQuiet(commands, "sk-ant-api03-new-session-key-value", { agents: "main" });
+    const signal = {
+      kind: "auth_invalid" as const,
+      confidence: "high" as const,
+      runtimeProvider: "claude",
+      scope: "credential" as const,
+      source: "http" as const,
+    };
+    recordRuntimeCredentialFailure(first.credential.id, signal, undefined, {
+      secretRevision: oldSession!.secretRevision!,
+    });
+    expect(getRuntimeCredential(first.credential.id)?.status).toBe("healthy");
+    const newSession = await keyFor("main");
+    expect(newSession?.resolvedEnv).toEqual({ ANTHROPIC_API_KEY: "sk-ant-api03-new-session-key-value" });
+    recordRuntimeCredentialFailure(first.credential.id, signal, undefined, {
+      secretRevision: newSession!.secretRevision!,
+    });
+    expect(getRuntimeCredential(first.credential.id)?.status).toBe("invalid");
+  });
+
+  it("refuses to rotate a credential with this label that reads its token from somewhere else", async () => {
+    const { existsSync, readFileSync } = await import("node:fs");
+    const { getRaviEnvFilePath } = await import("../../runtime/ravi-env-file.js");
+    const { createRuntimeCredential } = await import("../../runtime/credential-store.js");
+    createRuntimeCredential({
+      label: "claude-oauth",
+      runtimeProvider: "claude",
+      upstreamProvider: "anthropic",
+      authMethod: "claude-oauth",
+      sourceKind: "env",
+      agentAllowlist: ["main"],
+      bindings: [
+        {
+          sourceKind: "env",
+          targetKind: "env",
+          targetName: "CLAUDE_CODE_OAUTH_TOKEN",
+          secretRef: "env:OTHER_TOKEN",
+          sensitive: true,
+          remoteForward: false,
+        },
+      ],
+    });
+    const commands = new RuntimeProvidersClaudeCommands();
+    const token = "sk-ant-oat01-conflicting-label-token";
+    let thrown: unknown;
+    await captureConsoleAsync(async () => {
+      try {
+        await commands.configure(token, false, undefined, undefined, false, true);
+      } catch (error) {
+        thrown = error;
+      }
+    });
+    const envelope = (thrown as InstanceType<typeof ContractError>).envelope();
+    expect(envelope.error.code).toBe("USAGE_ERROR");
+    expect(JSON.stringify(envelope)).not.toContain(token);
+    const envPath = getRaviEnvFilePath();
+    expect(existsSync(envPath) ? readFileSync(envPath, "utf8") : "").not.toContain(token);
+  });
+
   it("keeps a disabled credential disabled and says so", async () => {
     const { setRuntimeCredentialEnabled } = await import("../../runtime/credential-store.js");
     const commands = new RuntimeProvidersClaudeCommands();
@@ -359,7 +425,7 @@ describe("RuntimeProvidersCommands", () => {
       "sk-ant-api03-control\u0007-character-value",
       "sk-ant-api03-non-ascii-ç-character-value",
       `sk-ant-api03-${"a".repeat(600)}`,
-      "sk-ant-api03-short",
+      "sk-ant-api03-zq9x",
       "sk-ant-oatX-not-a-real-oauth-token",
     ]) {
       let thrown: unknown;

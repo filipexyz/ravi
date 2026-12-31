@@ -8,6 +8,7 @@ import {
   applyRuntimeCredentialShapeInvalid,
   getRuntimeCredential,
   getRuntimeCredentialHealth,
+  getRuntimeCredentialSecretRevision,
 } from "./credential-store.js";
 import { describeResolvedSecretShapeMismatch } from "./credential-secret-shape.js";
 import { resolveRuntimeCredentialUpstreamProvider } from "./credential-upstream.js";
@@ -393,6 +394,7 @@ function evaluateRuntimeCredentialBinding(
       ...(credential.authMethod ? { authMethod: credential.authMethod } : {}),
       ...(credential.sessionCompatibilityKey ? { sessionCompatibilityKey: credential.sessionCompatibilityKey } : {}),
       ...(credential.authProfileRef ? { authProfileRef: credential.authProfileRef } : {}),
+      secretRevision: getRuntimeCredentialSecretRevision(credential.id),
       resolvedEnv,
       sensitiveEnvKeys: credential.sensitiveEnvKeys,
       remoteForwardEnvKeys: credential.remoteForwardEnvKeys,

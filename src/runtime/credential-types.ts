@@ -204,6 +204,8 @@ export interface RuntimeCredentialAttemptBinding {
   authProfileRef?: string;
   /** Process auth env keys removed because this credential is the auth authority. */
   blockedProcessAuthEnvKeys?: string[];
+  /** Revision of the credential's secret when it was resolved (in memory only; see `recordRuntimeCredentialFailure`). */
+  secretRevision?: number;
   resolvedEnv: Record<string, string>;
   sensitiveEnvKeys: string[];
   remoteForwardEnvKeys: string[];
