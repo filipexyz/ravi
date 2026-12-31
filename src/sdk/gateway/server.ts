@@ -20,6 +20,8 @@ import { DETACHED_JOB_HEADER, detachedJobId } from "../../cli/caller-job.js";
 import { CALLER_CWD_HEADER, parseCallerCwd } from "../../cli/caller-cwd.js";
 import { parseCallerDeclaredProcessCost, type CliProcessCost } from "../../cli/audit.js";
 import { dispatch } from "./dispatcher.js";
+import { CONSOLE_CONTROL_KIND } from "../../console-control/kind.js";
+import { consoleControlGatewayRead } from "../../console-control/gateway-boundary.js";
 import { errorResponse, internalError, json, methodNotAllowed, notFound, unauthorized } from "./errors.js";
 import { preflightHeaders, withCorsHeaders } from "./cors.js";
 import { extendRequestIdle, gatewayRequestIdleTimeoutSeconds, raviHttpServeOptions } from "./http-serve.js";
@@ -267,21 +269,30 @@ async function processGatewayRequest(request: Request, url: URL, ctx: GatewayHan
   if (!headerCwd.ok) {
     return errorResponse(400, "BadRequest", { message: headerCwd.reason });
   }
-  const result = await dispatch(cmd, body, resolved.context, {
-    allowSuperadmin: ctx.allowSuperadmin,
-    contextRecord: resolved.contextRecord,
-    cwd: headerCwd.cwd,
-    callerJobId: resolved.authenticated ? detachedJobId(request.headers.get(DETACHED_JOB_HEADER)) : undefined,
-    // Only a caller the gateway knows may leave its declaration in the audit event. A value it refuses is dropped
-    // without an error: the request runs the same with or without these headers.
-    ...(resolved.authenticated ? callerDeclaredProcessCostOption(request.headers) : {}),
-    // The command's longer wait only for an authenticated caller the command accepts: before that the
-    // socket keeps the listener's default idle cut (reviews of #1237, B1 and N1).
-    ...(resolved.authenticated
-      ? { onCommandAuthorized: () => extendRequestIdle(request, gatewayRequestIdleTimeoutSeconds(ctx.table, request)) }
-      : {}),
-  });
-  return result.response;
+  const run = async () => {
+    const result = await dispatch(cmd, body, resolved.context, {
+      allowSuperadmin: ctx.allowSuperadmin,
+      contextRecord: resolved.contextRecord,
+      cwd: headerCwd.cwd,
+      callerJobId: resolved.authenticated ? detachedJobId(request.headers.get(DETACHED_JOB_HEADER)) : undefined,
+      // Only a caller the gateway knows may leave its declaration in the audit event. A value it refuses is dropped
+      // without an error: the request runs the same with or without these headers.
+      ...(resolved.authenticated ? callerDeclaredProcessCostOption(request.headers) : {}),
+      // The command's longer wait only for an authenticated caller the command accepts: before that the
+      // socket keeps the listener's default idle cut (reviews of #1237, B1 and N1).
+      ...(resolved.authenticated
+        ? {
+            onCommandAuthorized: () => extendRequestIdle(request, gatewayRequestIdleTimeoutSeconds(ctx.table, request)),
+          }
+        : {}),
+    });
+    return result.response;
+  };
+  // A Console control key gets the read contract here, whether it came through the relay or straight to the gateway.
+  if (resolved.authenticated && resolved.contextRecord?.kind === CONSOLE_CONTROL_KIND) {
+    return consoleControlGatewayRead(url.pathname, raw, run);
+  }
+  return run();
 }
 
 function callerDeclaredProcessCostOption(headers: Headers): { callerDeclaredProcessCost?: CliProcessCost } {

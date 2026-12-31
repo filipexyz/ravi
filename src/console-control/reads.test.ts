@@ -5,6 +5,16 @@ import { consoleReadForPath, projectReadAnswer, readErrorBody, refuseReadInput }
 const SENTINEL = "https://chat.whatsapp.com/sentinel-invite-41b9";
 const read = (name: string) => CONSOLE_CONTROL_READS[name]!;
 
+test("a session name can echo a group's title: sessions come back without it", () => {
+  expect(read("sessions.list").fields).not.toContain("name");
+  const out = projectReadAnswer(
+    read("sessions.list"),
+    200,
+    JSON.stringify({ total: 1, items: [{ sessionKey: "agent:main:g", name: "consulta-paciente-joana" }] }),
+  );
+  expect(out.body.includes("consulta-paciente-joana")).toBe(false);
+});
+
 test("the list is exactly agents, chats, routes and sessions: no read reaches the task schema", () => {
   expect([...CONSOLE_CONTROL_ALLOWLIST].sort()).toEqual(["agents.list", "chats.list", "routes.list", "sessions.list"]);
 });

@@ -10,8 +10,8 @@
  *   boolean or null. Identifiers, kinds, counts and times; never message text, titles, questions, answers, prompts,
  *   configuration or provenance. A field a read gains later stays out until someone names it here.
  *
- * The relay cuts every answer to this shape before it leaves the host; the Console refuses, without storing it, an
- * answer with anything else. A refusal carries only its code.
+ * The gateway applies both, for every holder of the key (`gateway-boundary.ts`); the relay only carries the answer, and the
+ * Console refuses, without storing it, an answer with anything else. A refusal carries only its code.
  */
 import { CONSOLE_CONTROL_READS, type ConsoleRead } from "./eligibility.js";
 

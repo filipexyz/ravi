@@ -11,8 +11,8 @@
 - The link MUST send nothing under another login, before or after a renewal (`console-link.test.ts`).
 - `off` MUST revoke every live control root and its children even with the file gone (`relay.test.ts`).
 - A body with `cwd` and a binary answer MUST NOT be relayed (`relay.test.ts`).
-- A body with any key off the read's `input` (a text search, raw data, field selection, live state), a nested or long value, or a path with a query string MUST be refused before the gateway (`reads.test.ts`, `relay.test.ts`, "a call that carries a text search").
-- An answer MUST come back as `{ total, items }` with only the read's named scalar fields; seeded message text, titles, questions, configuration and pagination commands MUST NOT appear, and an error MUST keep its code only (`reads.test.ts`).
+- A path with a query string MUST be refused by the relay; a body with any key off the read's `input` (a text search, raw data, field selection, live state, `cwd`), or a nested or long value, MUST be refused by the gateway before the command runs, for the relay and for the key used directly (`reads.test.ts`, `relay.test.ts`, "a call that carries a text search", "straight to the gateway").
+- An answer MUST come back as `{ total, items }` with only the read's named scalar fields, from the gateway itself under the control key; seeded message text, titles, invite links, questions, configuration and pagination commands MUST NOT appear, and an error MUST keep its code only (`reads.test.ts`, `relay.test.ts`, "straight to the gateway"). `sessions list` MUST NOT return the session name.
 - The Console's copy of the contract MUST equal `CONSOLE_CONTROL_READS` (`console-reads.test.ts`, in the Console PR).
 - The control identity MUST be a remote caller (`callerIsAgentOrRemote`) and never own an operator cron (`relay.test.ts`).
 - A nested access check under the control key (no canonical name: group and command) MUST be held to the list (`relay.test.ts`, "a nested access check").
@@ -21,7 +21,8 @@
 - The control key MUST NOT open a gateway stream (`src/sdk/gateway/streaming/handler.test.ts`).
 - `on` MUST refuse when an agent with the technical agent's id exists that Console control did not create, and `off` MUST NOT delete it (`relay.test.ts`).
 - The technical agent MUST work in `console-control-agent/` of the state directory, mode 0700; a link or anything else already there MUST be refused with nothing issued; it MUST be created with its mark and profile in one write transaction, a failure between the writes leaving no agent on disk (`relay.test.ts`, read through a second connection).
-- Control that ends by another login or by expiry MUST remove the technical agent and the file (`relay.test.ts`, "control that ends by a login change or by expiry").
+- Another login detected by the relay MUST remove the technical agent and the file; an expired key MUST only stop serving, the relay cleaning nothing, and `off` MUST clean up after it (`relay.test.ts`, "a login change takes the technical agent and the file"). An `on` that lands between the relay's observation and its cleanup MUST keep its key, file and agent (`relay.test.ts`, "an `on` that lands between").
+- Until the tag store is prepared in the process, every read under the control key MUST be refused with `STATE_NOT_READY` and leave the tag store (schema, marker, definitions, events) as it was; once prepared, the reads MUST answer (`effects.test.ts`, "a daemon whose boot did not prepare the tag store"; `fixtures/reads-tags-unprepared.ts`).
 - `off` MUST tell the Console best effort after the local switch, reporting whether it heard, and MUST NOT wait on it to turn control off (`relay.test.ts`, "off tells the Console best effort").
 - `on` and `off` MUST be serialized by a kernel lock: a held lock refuses the second change, a crashed run's lock file does not (`relay.test.ts`).
 - `bun test src/console-control/` MUST pass.

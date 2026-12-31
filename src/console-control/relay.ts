@@ -9,7 +9,7 @@
 import type { CommandRegistryEntry } from "../cli/registry-snapshot.js";
 import { liveConsoleControl, type ConsoleControlBinding, type ConsoleControlState } from "./credential.js";
 import { consoleControlRefusal } from "./eligibility.js";
-import { consoleReadForPath, projectReadAnswer, readErrorBody, refuseReadInput } from "./reads.js";
+import { readErrorBody } from "./reads.js";
 
 /** One gateway call queued in the Console for this installation. */
 export interface RelayCall {
@@ -83,11 +83,7 @@ export function refuseRelayCall(call: RelayCall, lookup: GatewayLookup): RelayAn
   const cmd = lookup(call.path);
   if (!cmd) return refusal("NOT_FOUND", 404);
   if (consoleControlRefusal(cmd)) return refusal("CONSOLE_CONTROL_REFUSED");
-  // Only the read's own input keys go to the gateway (`reads.ts`): no free-text search, no raw data, no working
-  // directory or other protocol field.
-  const read = consoleReadForPath(call.path);
-  if (!read) return refusal("CONSOLE_CONTROL_REFUSED");
-  if (refuseReadInput(read, call.body)) return refusal("INVALID_REQUEST", 400);
+  // The read's input and output contract is the gateway's, for every holder of the key (`gateway-boundary.ts`).
   return null;
 }
 
@@ -182,10 +178,8 @@ export class ConsoleGatewayRelay {
       }
       const raw = await response.text();
       if (Buffer.byteLength(raw) > RELAY_MAX_GATEWAY_ANSWER) return refusal("ANSWER_TOO_LARGE", 502);
-      // Only what the read's contract names leaves the host (`reads.ts`).
-      const read = consoleReadForPath(call.path);
-      if (!read) return refusal("CONSOLE_CONTROL_REFUSED");
-      const answer = projectReadAnswer(read, response.status, raw);
+      // The gateway already cut the answer to the read's contract (`gateway-boundary.ts`); the relay only carries it.
+      const answer: RelayAnswer = { status: response.status, body: raw };
       // One ceiling on both sides: the answer's body as it travels, escaped inside the JSON envelope.
       if (Buffer.byteLength(JSON.stringify(answer.body)) > RELAY_MAX_ANSWER) return refusal("ANSWER_TOO_LARGE", 502);
       return answer;

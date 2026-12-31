@@ -1,5 +1,5 @@
 import "reflect-metadata";
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { beforeAll, afterEach, expect, spyOn, test } from "bun:test";
 import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { AgentsCommands } from "../cli/commands/agents.js";
@@ -14,6 +14,7 @@ import { saveSessionAdapter } from "../adapters/adapter-db.js";
 import { SessionAdapterDefinitionSchema } from "../adapters/types.js";
 import { createRuntimeContext } from "../runtime/context-registry.js";
 import { createGatewayHandlerContext, handleGatewayRequest } from "../sdk/gateway/server.js";
+import { ensureTagSchema } from "../tags/tag-db.js";
 import {
   dbCreateAgent,
   dbCreateRoute,
@@ -38,6 +39,11 @@ const gateway = createGatewayHandlerContext({
     SessionCommands,
     TaskCommands,
   ]),
+});
+
+// The daemon prepares the tag store at boot, before the relay or the gateway serve a control read.
+beforeAll(() => {
+  ensureTagSchema();
 });
 
 afterEach(() => {
@@ -350,6 +356,49 @@ test("no read on the list reaches the task schema: on a fresh database, in a pro
       if (entry.read !== "(before)") expect([entry.read, entry.status]).toEqual([entry.read, 200]);
       expect([entry.read, entry.taskTables]).toEqual([entry.read, []]);
     }
+  } finally {
+    rmSync(fresh, { recursive: true, force: true });
+  }
+}, 90_000);
+
+test("a daemon whose boot did not prepare the tag store: control reads refuse and leave the tag store as it was", async () => {
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { spawnSync } = await import("node:child_process");
+  const fresh = mkdtempSync(join(tmpdir(), "ravi-console-tags-"));
+  try {
+    const run = spawnSync(
+      process.execPath,
+      ["--no-env-file", join(import.meta.dir, "fixtures/reads-tags-unprepared.ts")],
+      {
+        env: { PATH: process.env.PATH, HOME: fresh, TMPDIR: fresh, RAVI_STATE_DIR: fresh, NATS_URL: "disabled" },
+        encoding: "utf8",
+        timeout: 60_000,
+      },
+    );
+    const line = run.stdout.split("\n").find((entry) => entry.startsWith("RESULT "));
+    expect([run.status, line === undefined ? run.stderr.slice(-2000) : "ok"]).toEqual([0, "ok"]);
+    const result = JSON.parse(line!.slice("RESULT ".length)) as {
+      readyBefore: boolean;
+      before: string;
+      after: string;
+      unprepared: Array<{ read: string; body: string; status: number; answer: string }>;
+      prepared: Array<[string, string, number]>;
+    };
+    expect(result.readyBefore).toBe(false);
+    // Every read, with and without the tag filter, is refused, and the tag store (schema, marker, definitions,
+    // events) is byte for byte what it was.
+    expect(result.unprepared.length).toBe(7);
+    for (const entry of result.unprepared)
+      expect([entry.read, entry.body, entry.status, entry.answer]).toEqual([
+        entry.read,
+        entry.body,
+        503,
+        JSON.stringify({ success: false, error: { code: "STATE_NOT_READY" } }),
+      ]);
+    expect(result.after).toBe(result.before);
+    // Once the store is prepared (the boot's step), the same reads answer.
+    for (const [read, body, status] of result.prepared) expect([read, body, status]).toEqual([read, body, 200]);
   } finally {
     rmSync(fresh, { recursive: true, force: true });
   }
