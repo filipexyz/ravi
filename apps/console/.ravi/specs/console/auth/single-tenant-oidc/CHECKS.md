@@ -73,43 +73,39 @@
     - P17: the background cutoff (`renew: "background"`) never waits for the IdP: it
       answers the stored deadline and, inside the refresh window, renews in the
       background (the helper, not `roomAccess` itself);
-    - P18: a caller with a budget waits for a busy claim only until the budget (less 3 s kept
-      for its response), then answers the stored deadline, or expired after it; a budget
-      leaving less than 2 s after that reserve claims nothing; one leaving 2 to 3 s claims,
-      finds less than 2 s for the IdP after the 1 s kept for cleanup, and releases the
-      claim without presenting the token;
     - P19: a sealed refresh token that no longer opens (auth secret changed) revokes the
       lineage and reads as signed out, with no IdP call.
-    - P20: a claim that ended less than 15 s ago is not taken and its holder is waited for
-      through the grace; after that it is taken;
-    - P21: a slow IdP is aborted at the caller's budget: nothing is extended, the claim ends
-      (not released) and the answer comes before the budget;
+    - P20: a claim that ended less than the takeover grace ago is not taken and its holder
+      is waited for through the rest of the grace (shortened grace); after it, it is taken;
+    - P21: a slow IdP is aborted at the end of the claim (shortened claim): nothing is
+      extended and the claim ends, keeping its id (not released);
     - P22: a browser session without a lineage reads as signed out;
     - P23: after a renewal that presented the token and got no answer, no one presents it
-      again during the takeover grace, with the same budget as the first call (the claim
-      id is kept); after the grace, the same budget presents it;
-    - P24: a database wait inside the confirmation counts against the budget (`expired` in
-      time, no IdP call);
-    - P25: a CLI refresh whose rotation cannot commit before its deadline answers 503 and
-      the refresh token stays valid (rotation rolled back).
-    - P26: without a budget, the IdP call is cut at the end of the claim (shortened claim);
+      again during the takeover grace (the second caller waits the grace out and answers
+      the stored deadline; the claim id is kept); after the grace, it is presented again;
+    - P26: the IdP call is cut at the end of the claim (shortened claim);
     - P27: a confirmation whose new deadline passed while it ran decides nothing, and the
       rotated token is still stored;
     - P28: a Page Chat operation is refused when the Pages session's own expiry passes
       while its lineage is confirmed.
     - P29: a Pages session revoked while its lineage is confirmed is refused for the Page
       Chat (the session is read again after the confirmation).
-    - P30: a person's CLI refresh whose first lookup waits past the deadline answers 503
-      in time; the refresh token is not rotated and still works;
-    - P31: a CLI exchange whose approval lookup waits past the deadline answers 503 in
-      time; the approval is not consumed and still exchanges;
     - P32: a CLI refresh whose due renewal gets no IdP answer answers 503 and writes
       nothing (hash, lineage version and V unchanged); with an answer, it rotates and the
       access token ends by the new V;
-    - P33: a refused CLI refresh (unknown token) answers 401 by the deadline while its
-      audit write is held;
-    - P34: a CLI exchange whose approval cannot be consumed before the deadline (its row
-      held) answers 503 in time; the approval is still approved and exchanges afterwards.
+    - P35: a CLI refusal already decided keeps its status while what it needs is held:
+      the rotated-away refresh token presented again within 2 minutes is 409 and after
+      them 401 with the session revoked, both with the role table held; a pending device
+      code is 409 and an expired one 401 (written `expired`) with the code row held; an
+      unknown refresh token is 401 with the audit table held, and its audit row is written.
+      Each is still pending while held (no 503 replaces it).
+  - `.github/workflows/standalone-e2e.yml`, step `idp-session-lifetime` (real Keycloak of
+    the standalone package): the realm keeps a session 30 days idle and 365 days at most;
+    a CLI refresh whose renewal is due is confirmed by Keycloak (lineage version + 1);
+    with the realm's maximum session lifespan passed, the same renewal is refused, the
+    lineage revoked (`idp_refused:invalid_grant`) and the refresh answers 401.
+  - `deploy/standalone/test_prepare.py`: the installer's realm carries those two values
+    and no shorter client session setting.
   - `src/lib/auth/oidc.test.ts`: a token request through the real openid-client is
     aborted by the renewal's signal (through `customFetch`), well before its own 10 s
     timeout.

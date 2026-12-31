@@ -351,6 +351,25 @@ the new version, so nothing was written to it from outside. A failure in step 7 
 installation and may already serve (`failed:after-accept`). In every case `upgrade.sh` prints the attempt and which
 section to follow. **It never goes back by itself.**
 
+### Upgrading to the version with sign-in lineages
+
+From this version every Console credential of a person comes from one sign-in and ends within 300 seconds of the last
+time Keycloak confirmed that sign-in (`console/auth/single-tenant-oidc`, "Login lineage"). Credentials made before it
+carry no lineage and are refused, so after the upgrade everyone signs in to the Console again, and every machine runs
+`ravi login` again; the Ravi daemon reports that its login was lost and the owner approves it again.
+
+The daemon's login is renewed through the Keycloak session of the browser sign-in that approved it, so it ends when that
+session ends. The installer sets the realm to keep a session 30 days idle and 365 days at most; an installation made
+before keeps Keycloak's defaults (30 minutes idle, 10 hours at most), which would log the daemon out every day. To give
+it the same values, on the host, once:
+
+```
+sudo docker compose -p ravi-standalone -f /opt/ravi-standalone/compose.json exec -T keycloak bash -c '/opt/keycloak/bin/kcadm.sh config credentials --config /tmp/kcadm.config --server http://localhost:8080 --realm master --user "$KC_BOOTSTRAP_ADMIN_USERNAME" --password "$KC_BOOTSTRAP_ADMIN_PASSWORD" && /opt/keycloak/bin/kcadm.sh update realms/ravi -s ssoSessionIdleTimeout=2592000 -s ssoSessionMaxLifespan=31536000 --config /tmp/kcadm.config'
+```
+
+Changing `RAVI_AUTH_SECRET` also ends every sign-in: the sealed Keycloak refresh tokens no longer open, each lineage is
+revoked on its next use, and everyone signs in again.
+
 ### The state of an attempt
 
 Each attempt is recorded outside the installation, in `/var/lib/ravi-standalone/upgrade/<attempt>/` (root only, mode
@@ -738,7 +757,11 @@ TEST-NET address, proves the store and the capture browser are reachable only by
 containers off from the internet, signs in through the browser flows of `e2e/flows.mjs`, links the CLI of the checkout,
 publishes a private page, reads it back, takes a thumbnail capture of it, creates a base with a row and reads it back,
 runs the Bases job through the scheduler, renews the server certificate, reading the page with the CLI before and
-after the proxy restarts, then takes a verified backup and reads the page again, then upgrades the installation to a derived Console image (`e2e/upgrade.sh`) and reads the page and the base again. Before the installer runs, the runner user gets a
+after the proxy restarts, then takes a verified backup and reads the page again, then upgrades the installation to a derived Console image (`e2e/upgrade.sh`) and reads the page and the base again. Last,
+against the installation's own Keycloak, it checks the realm's session lifetimes (30 days idle, 365 at most), has a CLI
+refresh whose renewal is due confirmed by Keycloak, then shortens the realm's maximum session lifespan and sees the same
+renewal refused, the sign-in's lineage revoked and the refresh answer 401 (step `idp-session-lifetime`; only the lineage's
+deadline is moved in the database to make the renewal due). Before the installer runs, the runner user gets a
 Ravi CLI from a pinned signed release (`e2e/ravi-release.sh`), and the installer starts the daemon with it. The release
 is a `next` pre-release, not the stable channel. Before anything from the release runs, the sha256 of its two tools and
 of its manifest must match the values pinned in the workflow, its catalog must name that version as the head of `next`,

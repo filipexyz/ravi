@@ -106,15 +106,10 @@ export async function exchangeCliAuth(input: {
   body: unknown;
   requestId: string;
   userAgent?: string | null;
-  /** Total time for this request, below the CLI's 30 s client deadline. Tests shorten it. */
-  budgetMs?: number;
 }): Promise<CliCredentialResponse> {
-  // One deadline from the request's entry bounds every wait: the lookups, the IdP and the commit.
-  const deadline = new CliDeadline(input.budgetMs ?? CLI_LINEAGE_BUDGET_MS);
   const parsed = parseExchangeBody(input.body);
 
-  // Reads and an idempotent identity sync only; the approval is consumed in the bounded transaction below.
-  const resolved = await deadline.run(resolveExchangeWorkspace(parsed, input.requestId));
+  const resolved = await resolveExchangeWorkspace(parsed, input.requestId);
   const workspace = resolved.workspace;
   const secret = getCliAccessTokenSecret();
   if (!secret) {
@@ -123,15 +118,14 @@ export async function exchangeCliAuth(input: {
 
   const scopes = [...resolved.scopes];
   // A CLI session approved from an OIDC sign-in inherits that sign-in's lineage and never outlives its deadline.
-  await refuseCliWithoutLineage(deadline, resolved.lineageId, input.requestId, "cli.auth.exchange.denied");
+  await refuseCliWithoutLineage(resolved.lineageId, input.requestId, "cli.auth.exchange.denied");
   const lineageDeadline = resolved.lineageId
-    ? await confirmCliLineage(resolved.lineageId, deadline, input.requestId, "cli.auth.exchange.denied")
+    ? await confirmCliLineage(resolved.lineageId, input.requestId, "cli.auth.exchange.denied")
     : null;
   const now = new Date();
   const sessionId = randomUUID();
 
-  // The approval is consumed and the session issued only while the answer can still reach the CLI in time.
-  const result = await beforeCliDeadline(deadline, async (tx) => {
+  const result = await db.transaction(async (tx) => {
     if (resolved.deviceAuthorizationId) {
       await consumeCliDeviceAuthorization({
         tx,
@@ -238,69 +232,60 @@ export async function exchangeCliAuth(input: {
 export async function refreshCliAuth(input: {
   body: unknown;
   requestId: string;
-  /** Total time for this request, below the CLI's 30 s client deadline. Tests shorten it. */
-  budgetMs?: number;
 }): Promise<CliCredentialResponse | InstallationCredentialResponse> {
-  // One deadline from the request's entry bounds every wait of a person's refresh: the lookups, the IdP, the commit and
-  // the conflict and refusal paths. A read past it answers 503 with nothing written; a write whose outcome is already
-  // decided (an audit, a revocation) is waited for until the deadline and then left to finish.
-  const deadline = new CliDeadline(input.budgetMs ?? CLI_LINEAGE_BUDGET_MS);
   const { refreshToken } = parseRefreshBody(input.body);
   const refreshTokenHash = hashToken(refreshToken);
   const now = new Date();
 
-  // An installation session has no person and no membership; it rotates on its own path, outside this deadline. Which
-  // kind of session the token belongs to is read first, inside it, so a person's refresh never waits for that path.
-  if ((await deadline.run(findRefreshSubjectType(refreshTokenHash))) === "installation") {
-    const installationCredential = await refreshInstallationCredential({
-      refreshToken,
-      requestId: input.requestId,
-      now,
-    });
-    if (installationCredential) return installationCredential;
-  }
+  // An installation session has no person and no membership; it rotates on
+  // its own path. A person's session never matches this lookup.
+  const installationCredential = await refreshInstallationCredential({
+    refreshToken,
+    requestId: input.requestId,
+    now,
+  });
+  if (installationCredential) return installationCredential;
 
-  const row = await deadline.run(findSessionByRefreshTokenHash(refreshTokenHash));
+  const row = await findSessionByRefreshTokenHash(refreshTokenHash);
 
   if (!row) {
-    await deadline.settle(auditCliDenial({
+    await auditCliDenial({
       action: "cli.auth.refresh.denied",
       requestId: input.requestId,
       reason: "invalid_refresh_token",
-    }));
+    });
     throw cliApiError(401, "AUTH_EXPIRED");
   }
 
   const reused = row.cliSession.previousRefreshTokenHash === refreshTokenHash;
-  const records = await deadline.run(recordsFromJoined(row));
+  const records = await recordsFromJoined(row);
 
   if (reused) {
     if (isRefreshReuseRace(row.cliSession.updatedAt, now)) {
-      await deadline.settle(auditCliEvent({
+      await auditCliEvent({
         records,
         action: "cli_session.refresh_reuse_race_ignored",
         requestId: input.requestId,
         metadata: { reason: "refresh_token_recently_rotated" },
-      }));
+      });
       throw cliApiError(409, "AUTH_PENDING", CLI_REFRESH_REUSE_RACE_MESSAGE);
     }
 
-    await deadline.settle(db.update(schema.cliSessions).set({ status: "revoked", revokedAt: now, updatedAt: now })
-      .where(eq(schema.cliSessions.id, row.cliSession.id)));
-    await deadline.settle(auditCliEvent({
+    await db.update(schema.cliSessions).set({ status: "revoked", revokedAt: now, updatedAt: now }).where(eq(schema.cliSessions.id, row.cliSession.id));
+    await auditCliEvent({
       records,
       action: "cli_session.refresh_reuse_detected",
       requestId: input.requestId,
       metadata: { reason: "refresh_token_reuse" },
-    }));
+    });
     throw cliApiError(401, "AUTH_EXPIRED");
   }
 
-  await assertActiveAndAudit(records, input.requestId, "cli.auth.refresh.denied", now, deadline);
-  await refuseCliWithoutLineage(deadline, row.cliSession.lineageId, input.requestId, "cli.auth.refresh.denied",
+  await assertActiveAndAudit(records, input.requestId, "cli.auth.refresh.denied", now);
+  await refuseCliWithoutLineage(row.cliSession.lineageId, input.requestId, "cli.auth.refresh.denied",
     row.user.id, row.cliSession.id);
   const lineageDeadline = row.cliSession.lineageId
-    ? await confirmCliLineage(row.cliSession.lineageId, deadline, input.requestId, "cli.auth.refresh.denied", row.user.id,
+    ? await confirmCliLineage(row.cliSession.lineageId, input.requestId, "cli.auth.refresh.denied", row.user.id,
       row.cliSession.id)
     : null;
   // The rotation is stamped after the lineage check (which may wait for the IdP): a concurrent refresh of the same
@@ -323,9 +308,8 @@ export async function refreshCliAuth(input: {
     notAfter: lineageDeadline,
   });
 
-  // The rotation commits only while the answer can still reach the CLI in time; otherwise the CLI gets 503 with its
-  // refresh token unrotated. Everything the response needs is read in the same transaction.
-  const rotated = await beforeCliDeadline(deadline, async (tx) => {
+  // One transaction: the rotation, the installation touch, the response's records and the audit commit together.
+  const rotated = await db.transaction(async (tx) => {
     // Same lock order as revoking an installation (installation, then session): no deadlock with a revocation.
     await tx.execute(sql`select 1 from ${schema.localInstallations} where ${schema.localInstallations.id} = ${row.localInstallation.id} for update`);
     const [session] = await tx
@@ -368,33 +352,33 @@ export async function refreshCliAuth(input: {
 
   if (!rotated) {
     // Another request rotated or revoked this session first; this one wrote nothing.
-    const latest = await deadline.run(findSessionByRefreshTokenHash(refreshTokenHash));
+    const latest = await findSessionByRefreshTokenHash(refreshTokenHash);
     if (
       latest?.cliSession.id === row.cliSession.id &&
       latest.cliSession.status === "active" &&
       latest.cliSession.previousRefreshTokenHash === refreshTokenHash &&
       isRefreshReuseRace(latest.cliSession.updatedAt, new Date())
     ) {
-      const latestRecords = await deadline.run(recordsFromJoined(latest));
-      await deadline.settle(auditCliEvent({
+      const latestRecords = await recordsFromJoined(latest);
+      await auditCliEvent({
         records: latestRecords,
         action: "cli_session.refresh_reuse_race_ignored",
         requestId: input.requestId,
         metadata: { reason: "refresh_token_race" },
-      }));
+      });
       throw cliApiError(409, "AUTH_PENDING", CLI_REFRESH_REUSE_RACE_MESSAGE);
     }
 
-    await deadline.settle(db
+    await db
       .update(schema.cliSessions)
       .set({ status: "revoked", revokedAt: now, updatedAt: now })
-      .where(eq(schema.cliSessions.id, row.cliSession.id)));
-    await deadline.settle(auditCliEvent({
+      .where(eq(schema.cliSessions.id, row.cliSession.id));
+    await auditCliEvent({
       records,
       action: "cli_session.refresh_reuse_detected",
       requestId: input.requestId,
       metadata: { reason: "refresh_token_race_or_reuse" },
-    }));
+    });
     throw cliApiError(401, "AUTH_EXPIRED");
   }
 
@@ -486,7 +470,7 @@ export async function authenticateCliRequest(
   const records = await recordsFromJoined(row);
   await assertActiveAndAudit(records, requestId, "cli.auth.access.denied");
   // Per request the lineage is read, never refreshed at the IdP: the access token already ends at its deadline.
-  await refuseCliWithoutLineage(null, row.cliSession.lineageId, requestId, "cli.auth.access.denied", claims.userId,
+  await refuseCliWithoutLineage(row.cliSession.lineageId, requestId, "cli.auth.access.denied", claims.userId,
     claims.sessionId);
   if (row.cliSession.lineageId) {
     try { await readUsableLineageDeadline(row.cliSession.lineageId); } catch (error) {
@@ -855,27 +839,24 @@ async function assertActiveAndAudit(
   requestId: string,
   denialAction: string,
   now = new Date(),
-  deadline?: CliDeadline,
 ) {
   try {
     assertCliRecordsActive(records, now);
   } catch (error) {
     if (error instanceof CliApiError) {
-      // The refusal is decided: under a request deadline these writes are waited for only until it.
-      const write = (work: PromiseLike<unknown>) => (deadline ? deadline.settle(work) : work);
       if (error.code === "AUTH_EXPIRED" && records.cliSession.status === "active" && records.cliSession.expiresAt <= now) {
-        await write(db
+        await db
           .update(schema.cliSessions)
           .set({ status: "expired", updatedAt: now })
-          .where(eq(schema.cliSessions.id, records.cliSession.id)));
+          .where(eq(schema.cliSessions.id, records.cliSession.id));
       }
 
-      await write(auditCliEvent({
+      await auditCliEvent({
         records,
         action: denialAction,
         requestId,
         metadata: { reason: error.code },
-      }));
+      });
     }
     throw error;
   }
@@ -965,10 +946,6 @@ function cleanText(value: string | undefined, maxLength: number) {
 
 const CLI_LINEAGE_UNCONFIRMED_MESSAGE =
   "The Console could not confirm this sign-in with the identity provider right now. Retry shortly; nothing was revoked.";
-const CLI_DEADLINE_UNCERTAIN_MESSAGE =
-  "The Console could not confirm in time whether your Ravi login was renewed. Try again; if it still fails, run `ravi login`.";
-const CLI_DEADLINE_MESSAGE =
-  "The Console could not finish this sign-in in time; your Ravi login is unchanged. Try again.";
 const CLI_LINEAGE_REFUSED_MESSAGE =
   "The Console sign-in behind this Ravi login was revoked or could not be confirmed with the identity provider. Run `ravi login` again.";
 
@@ -976,125 +953,12 @@ const CLI_LINEAGE_REFUSED_MESSAGE =
  * In OIDC mode every person's CLI login comes from an OIDC sign-in and carries its lineage. One without a lineage (an
  * approval or a session made before the lineage existed) is refused, so no CLI login escapes the deadline.
  */
-async function refuseCliWithoutLineage(deadline: CliDeadline | null, lineageId: string | null | undefined,
+async function refuseCliWithoutLineage(lineageId: string | null | undefined,
   requestId: string, action: string, actorId?: string, targetId?: string) {
   if (lineageId || !oidcModeEnabled()) return;
-  const audit = auditCliDenial({ action, requestId, reason: "lineage_missing", ...(actorId ? { actorId } : {}),
+  await auditCliDenial({ action, requestId, reason: "lineage_missing", ...(actorId ? { actorId } : {}),
     ...(targetId ? { targetId } : {}) });
-  await (deadline ? deadline.settle(audit) : audit);
   throw cliApiError(401, "AUTH_EXPIRED", CLI_LINEAGE_REFUSED_MESSAGE);
-}
-
-/**
- * Total time a person's CLI exchange or refresh may take, counted from the request's entry (lookups, the lineage and its
- * IdP renewal, the commit), below the CLI's 30 s client deadline: past it the CLI gets an answer (503 with its token
- * unrotated) and can retry.
- */
-export const CLI_LINEAGE_BUDGET_MS = 25_000;
-/** Kept before the deadline for the commit and the response to leave. */
-const CLI_COMMIT_MARGIN_MS = 1_000;
-
-class CliDeadlinePassedError extends Error {}
-
-/** One deadline for one CLI exchange or refresh, fixed at the request's entry on the monotonic clock. */
-class CliDeadline {
-  readonly at: number;
-  constructor(budgetMs: number) { this.at = performance.now() + budgetMs; }
-  left() { return this.at - performance.now(); }
-
-  /**
-   * A read the answer depends on. Past the deadline the CLI gets 503 and this request has written nothing; the read is
-   * left to finish, and nothing after it runs. One native promise: a query builder runs again on every `then`.
-   */
-  run<T>(work: PromiseLike<T>): Promise<T> {
-    if (this.left() <= 0) return Promise.reject(cliApiError(503, "SERVER_UNAVAILABLE", CLI_DEADLINE_MESSAGE));
-    const settled = Promise.resolve(work);
-    settled.catch(() => undefined);
-    return untilDeadline(settled, this.at, () => { throw cliApiError(503, "SERVER_UNAVAILABLE", CLI_DEADLINE_MESSAGE); });
-  }
-
-  /**
-   * A write whose outcome does not change the answer (an audit, a revocation already decided): it always starts, is
-   * waited for until the deadline, then left to finish while the decided answer goes out. An error before the deadline
-   * still propagates.
-   */
-  settle(work: PromiseLike<unknown>): Promise<void> {
-    const settled = Promise.resolve(work).then(() => undefined);
-    settled.catch(() => undefined);
-    return untilDeadline(settled, this.at, () => undefined);
-  }
-}
-
-/** `work`, or what `onLate` returns (or throws) once the monotonic `at` passes; `work` itself keeps running. */
-function untilDeadline<T>(work: Promise<T>, at: number, onLate: () => T): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<T>((resolve, reject) => {
-    timer = setTimeout(() => {
-      try { resolve(onLate()); } catch (error) { reject(error); }
-    }, Math.max(0, at - performance.now()));
-  });
-  return Promise.race([work, late]).finally(() => clearTimeout(timer));
-}
-
-/** Which kind of session a refresh token belongs to (current or previous token), or null when it is unknown. */
-async function findRefreshSubjectType(refreshTokenHash: string) {
-  const [row] = await db.select({ subjectType: schema.cliSessions.subjectType }).from(schema.cliSessions)
-    .where(or(eq(schema.cliSessions.refreshTokenHash, refreshTokenHash),
-      eq(schema.cliSessions.previousRefreshTokenHash, refreshTokenHash)))
-    .limit(1);
-  return row?.subjectType ?? null;
-}
-
-/**
- * Runs `work` in one transaction that commits only before `deadline` (monotonic, less the commit margin). Each statement
- * is bounded by the time left (`statement_timeout`, `lock_timeout`), the transaction re-checks the clock before it
- * commits, and the caller gets its 503 at the deadline even if a statement is still waiting: that transaction then rolls
- * back. A commit that started in time is the only way to finish late (`CLI_COMMIT_MARGIN_MS`).
- */
-async function beforeCliDeadline<T>(cliDeadline: CliDeadline,
-  work: (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => Promise<T>) {
-  const deadline = cliDeadline.at;
-  const commitBy = deadline - CLI_COMMIT_MARGIN_MS;
-  const late = () => cliApiError(503, "SERVER_UNAVAILABLE", CLI_DEADLINE_MESSAGE);
-  if (commitBy - performance.now() <= 0) throw late();
-  // Once the work returned in time, the commit is in flight: a deadline after that cannot promise a rollback.
-  let committing = false;
-  const run = db.transaction(async (tx) => {
-    const left = Math.floor(commitBy - performance.now());
-    if (left <= 0) throw new CliDeadlinePassedError();
-    await tx.execute(sql.raw(`set local statement_timeout = ${left}`));
-    await tx.execute(sql.raw(`set local lock_timeout = ${left}`));
-    const value = await work(tx);
-    if (performance.now() >= commitBy) throw new CliDeadlinePassedError();
-    committing = true;
-    return value;
-  });
-  run.catch(() => undefined);
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timedOut = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new CliDeadlinePassedError()), Math.max(0, deadline - performance.now()));
-  });
-  try {
-    return await Promise.race([run, timedOut]);
-  } catch (error) {
-    if (error instanceof CliDeadlinePassedError && committing) {
-      throw cliApiError(503, "SERVER_UNAVAILABLE", CLI_DEADLINE_UNCERTAIN_MESSAGE);
-    }
-    if (error instanceof CliDeadlinePassedError || isPostgresTimeout(error)) throw late();
-    throw error;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-/** `statement_timeout` (57014) or `lock_timeout` (55P03), as the driver reports it, possibly wrapped by the ORM. */
-function isPostgresTimeout(error: unknown): boolean {
-  for (let current: unknown = error, depth = 0; current && depth < 4; depth += 1) {
-    const code = (current as { code?: unknown }).code;
-    if (code === "57014" || code === "55P03") return true;
-    current = (current as { cause?: unknown }).cause;
-  }
-  return false;
 }
 
 /**
@@ -1102,23 +966,17 @@ function isPostgresTimeout(error: unknown): boolean {
  * credential carries the deadline it returns, so a renewal that was due must have an IdP answer recorded first
  * (`requireAnswer`): without one, nothing is issued or rotated and the CLI gets 503.
  */
-async function confirmCliLineage(lineageId: string, deadline: CliDeadline, requestId: string, action: string,
+async function confirmCliLineage(lineageId: string, requestId: string, action: string,
   actorId?: string, targetId?: string) {
   try {
-    return await confirmLoginLineage(lineageId, getOidcConfig(), new Date(),
-      { budgetMs: Math.max(0, deadline.left()), requireAnswer: true });
+    return await confirmLoginLineage(lineageId, getOidcConfig(), new Date(), { requireAnswer: true });
   } catch (error) {
     if (!(error instanceof OidcLineageRefusedError)) throw error;
-    const audit = auditCliDenial({ action, requestId, reason: `lineage_${error.reason}`, ...(actorId ? { actorId } : {}),
+    await auditCliDenial({ action, requestId, reason: `lineage_${error.reason}`, ...(actorId ? { actorId } : {}),
       ...(targetId ? { targetId } : {}) });
-    // Not confirmed in time (the IdP or the database did not answer within the budget): the sign-in is not revoked and
-    // a later confirmation recovers it, so the CLI keeps its login and retries. The answer does not wait for the audit
-    // write, which may be as slow as what ran out of time.
-    if (error.reason === "expired") {
-      audit.catch(() => undefined);
-      throw cliApiError(503, "SERVER_UNAVAILABLE", CLI_LINEAGE_UNCONFIRMED_MESSAGE);
-    }
-    await deadline.settle(audit);
+    // Not confirmed (the renewal that was due got no IdP answer): the sign-in is not revoked, nothing was rotated, and
+    // a later confirmation recovers it, so the CLI keeps its login and retries.
+    if (error.reason === "expired") throw cliApiError(503, "SERVER_UNAVAILABLE", CLI_LINEAGE_UNCONFIRMED_MESSAGE);
     throw cliApiError(401, "AUTH_EXPIRED", CLI_LINEAGE_REFUSED_MESSAGE);
   }
 }

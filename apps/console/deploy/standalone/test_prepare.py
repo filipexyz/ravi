@@ -148,6 +148,14 @@ class InstallationTest(unittest.TestCase):
         self.assertEqual(client["redirectUris"], ["https://203.0.113.10/callback"])
         self.assertEqual(client["secret"], self.env("console")["RAVI_OIDC_CLIENT_SECRET"])
 
+    def test_the_realm_keeps_a_sign_in_as_long_as_the_cli_login(self):
+        # The daemon's login renews through the Keycloak session; Keycloak's 30 min idle and 10 h maximum would end it.
+        realm = json.loads(self.read("secrets/realm.json"))
+        self.assertEqual(realm["ssoSessionIdleTimeout"], 30 * 24 * 60 * 60)
+        self.assertEqual(realm["ssoSessionMaxLifespan"], 365 * 24 * 60 * 60)
+        self.assertNotIn("clientSessionIdleTimeout", realm)
+        self.assertNotIn("clientSessionMaxLifespan", realm)
+
     def test_the_owner_password_is_temporary_and_only_in_its_private_file(self):
         password = self.read("secrets/owner-password").strip()
         self.assertGreaterEqual(len(password), 20)
@@ -733,6 +741,15 @@ class UpgradePlanTest(unittest.TestCase):
         env = self.root / "secrets/console.env"
         env.write_text("".join(line + "\n" for line in env.read_text().splitlines() if not line.startswith("RAVI_BASES_CURSOR_SECRET=")))
         self.assertIn("secrets/console.env: this bundle needs RAVI_BASES_CURSOR_SECRET", self.plan(self.root)["differences"])
+
+    def test_a_realm_setting_added_after_the_install_is_not_a_difference(self):
+        # An installation made before the realm kept sessions for 30 days: its realm.json lacks those keys. Keycloak
+        # imported it once and never reads it again, so the upgrade is not refused for them.
+        realm_path = self.root / "secrets/realm.json"
+        realm = json.loads(realm_path.read_text())
+        del realm["ssoSessionIdleTimeout"], realm["ssoSessionMaxLifespan"]
+        realm_path.write_text(json.dumps(realm))
+        self.assertEqual(self.plan(self.root)["differences"], [])
 
     def test_keys_the_installation_added_are_kept_and_not_a_difference(self):
         env = self.root / "secrets/console.env"

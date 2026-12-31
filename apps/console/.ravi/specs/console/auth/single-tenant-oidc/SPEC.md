@@ -75,8 +75,10 @@ it never reaches the UI, a log, an audit event or a route response.
 The browser session, a CLI device approval made from it and the CLI session that
 approval becomes, and a Pages claim code requested from it and the Pages session
 that code becomes, carry the lineage. After a sign-in's lineage is revoked
-(member removal, re-admission, or an IdP refresh refused with `invalid_grant`,
-`invalid_client`, `unauthorized_client` or `access_denied`), none of those
+(member removal, re-admission, an IdP refresh refused with `invalid_grant`,
+`invalid_client`, `unauthorized_client` or `access_denied`, an IdP answer for
+another subject, or a sealed refresh token that no longer opens because
+`RAVI_AUTH_SECRET` changed, which revokes every lineage on its next use), none of those
 credentials is renewed or accepted after V, where V is the last successful IdP
 confirmation plus 300 seconds. A confirmation counts from the instant its IdP
 request was sent (the code exchange at sign-in, the refresh afterwards), never
@@ -99,23 +101,15 @@ request":
   clock) and calls the IdP with no row lock and no database connection held.
   Every IdP call of the renewal (discovery, token request, key set) is aborted
   by the end of the claim, counted on the renewer's monotonic clock from before
-  it asked for the claim, and by the caller's budget; an aborted or unanswered
-  renewal is unreachable. A claim can be taken by another caller only 15
-  seconds after it ended, so its holder can still write the outcome. Only the
+  it asked for the claim; an aborted or unanswered renewal is unreachable. A
+  claim can be taken by another caller only 15 seconds after it ended, so its
+  holder can still write the outcome. Only the
   claim holder writes the outcome (new deadline, revocation on refusal); other
   callers wait for that renewal and never present the refresh token again. A
   revocation written during the IdP call wins. A renewal that presented the token
   and got no answer ends its claim instead of releasing it, so the grace still
-  applies. A person's CLI exchange or refresh has one deadline, 25 seconds from
-  the request's entry, below the CLI's 30-second client deadline. It bounds every
-  wait of the request: the first lookups of the token or device approval, the
-  lineage (at most 22 seconds: renewing, waiting, and the database waits in
-  between), the commit, and the conflict and refusal paths. The session is issued
-  or rotated in one transaction that commits only before the deadline less one
-  second. A read or a transaction past the deadline gives the CLI 503 and its
-  refresh token or device approval is unchanged. A refusal already decided (an
-  invalid or reused token, a revoked lineage) answers 401 or 409 at the deadline
-  at the latest; its audit row or revocation is left to finish;
+  applies. A person's CLI session is issued or rotated in one transaction (the
+  refresh locks the installation row before the session);
 - a CLI credential carries the deadline, so a CLI exchange or refresh issues or
   rotates only on an IdP answer: when a renewal is due (within 90 seconds of V or
   past it) and no answer was recorded, by this request or another one, it answers
@@ -124,16 +118,26 @@ request":
   separate commits; a rotation that then fails leaves the new V stored and the
   refresh token valid, and the next refresh uses that V.
 
-Limit of the CLI deadline: a commit that started before the deadline may still
-be running when the deadline passes. The CLI then gets 503 with a message that
-the renewal may have happened. If the rotation committed, the refresh token the
-CLI keeps is the previous one: a retry within 2 minutes gets 409 `AUTH_PENDING`,
-a later one is treated as reuse and revokes the session (401 `AUTH_EXPIRED`); in
-both cases the person runs `ravi login` again. The deadline covers a person's
-session in every auth mode (WorkOS and anonymous included: there is no lineage
-there, so it bounds the lookups, the WorkOS token check of an exchange, and the
-transaction, which on refresh locks the installation row before the session);
-an installation credential's refresh keeps its own path and has none.
+A CLI exchange or refresh has no deadline of its own. It waits for the
+database and, when a renewal is due, for the IdP renewal (the 30-second claim, or
+up to 46 seconds when it waits for another caller's renewal). A refusal already
+decided (an unknown or reused refresh token, a pending or expired device code, a
+revoked lineage) keeps its 401 or 409 even when a read or write it needs is
+held: it is delayed, never turned into 503, and a reuse revocation is written.
+Limit: when the IdP or the database takes longer than the CLI's 30-second client
+timeout, the CLI records the refresh as uncertain and stops presenting that
+refresh token; the person runs `ravi login` again.
+
+A lineage lives only while the IdP keeps renewing its refresh token. When the
+IdP ends the session behind it (its idle timeout or maximum lifespan, a logout at
+the IdP, the person disabled), the next renewal is refused and every credential
+of that sign-in ends with it, the Ravi daemon's CLI login included (the daemon
+reports the lost login and the person approves `ravi login` again). The
+standalone package's Keycloak realm keeps a session 30 days idle (the CLI
+login's own idle limit) and 365 days at most; with Keycloak's defaults (30
+minutes idle, 10 hours at most) the daemon would be logged out daily. An
+installation made before this realm setting keeps its realm until the operator
+updates it (README, Upgrade). Another IdP is used with its own session limits.
 
 Other limits of the renewal, accepted as they are:
 
@@ -141,10 +145,9 @@ Other limits of the renewal, accepted as they are:
   again for the 15-second takeover grace, even if the IdP is back: a use in that
   time answers from the stored state (signed out or CLI 503 once V has passed),
   and the next use after the grace renews;
-- a renewal claim whose own UPDATE is still waiting when the caller's budget
-  ends is left to finish; if it then writes the claim, no one ends it, and other
-  callers wait for it as for a stalled renewer (30 seconds, then the 15-second
-  grace).
+- a renewer that stops after writing its claim (a crash) leaves the claim to
+  lapse: other callers wait for it as for a stalled renewer (30 seconds, then the
+  15-second grace).
 
 In OIDC mode every person's credential carries a lineage. A CLI device
 approval, a CLI session, a Pages claim code or a person's Pages session without
@@ -153,7 +156,8 @@ person signs in again. A browser session without a lineage is refused too.
 
 An unreachable IdP extends nothing: the lineage holds until its current V and
 is refused after it, without being revoked. A CLI renewal refused for that
-reason answers 503 `SERVER_UNAVAILABLE` (retry; the login is kept), while a
+reason answers 503 `SERVER_UNAVAILABLE` (retry; the login is kept, and a later
+confirmation recovers it while the IdP still accepts the refresh token), while a
 revoked lineage answers 401 `AUTH_EXPIRED`. If the IdP rotated the refresh token
 and the answer was lost, the next refresh is refused and the person signs in
 again.
