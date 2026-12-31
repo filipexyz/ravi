@@ -27,7 +27,14 @@ import {
 } from "../src/update-snapshot.js";
 import { check } from "../src/distribution/artifact.js";
 import { choose, currentId, ReleaseStore } from "../src/distribution/releases.js";
-import { firstHopRefusal, hostEligibilityProbe, pm2DaemonAlive } from "../src/distribution/first-hop-eligibility.js";
+import {
+  firstHopRefusal,
+  hostEligibilityProbe,
+  linkDirectoryGuard,
+  pm2DaemonAlive,
+  stateEnvFileSets,
+} from "../src/distribution/first-hop-eligibility.js";
+import { readHopSandbox, recordHopSandbox, recoverySandboxRefusal } from "../src/distribution/legacy-sandbox.js";
 import { anchorGate, anchorPolicyFor } from "../src/distribution/anchor-notice.js";
 import {
   bNotConfirmed,
@@ -190,11 +197,14 @@ if (import.meta.main) {
     process.exit(1);
   });
   const [selector, ...args] = process.argv.slice(2);
+  // The account's home from the password database, looked up once (the only process before a refusal): the
+  // anchor's home, and what the first hop compares HOME with (Bun's userInfo() can inherit HOME).
+  const accountHome = selector === "--recover" || selector === "--next" || selector === "--stable" ? resolveAccountHome() : null;
   if (selector === "--recover" || selector === "--next" || selector === "--stable") {
     // B2 (3rd security re-read): the trust anchor's fingerprint, before any effect, for the operator to compare
     // with the one noted at key generation. An unreadable anchor (or one without a valid key) refuses --next
     // and --stable here; --recover only warns and goes on (the return to A never uses the anchor, B6).
-    anchorGate(resolveAccountHome(), anchorPolicyFor(selector));
+    anchorGate(accountHome, anchorPolicyFor(selector));
   }
   if (selector === "--recover") {
     const flags = new Set(args.map((a) => (a.startsWith("--accept-discard") ? "--accept-discard" : a)));
@@ -224,6 +234,19 @@ if (import.meta.main) {
     }
     if (tx && legacyTx) {
       const store = offline;
+      // B1 (30/12): a return starts the legacy daemon again from THIS shell. It must have the IS_SANDBOX the hop
+      // checked, or a root Ravi comes back without it; refused before any read of PM2, lock or write.
+      const sandbox = recoverySandboxRefusal({
+        uid: process.getuid?.() ?? -1,
+        to: tx.pair.to,
+        record: readHopSandbox(stateDir),
+        stateEnvSets: stateEnvFileSets(stateDir, "IS_SANDBOX"),
+        env: process.env,
+      });
+      if (sandbox) {
+        console.error(sandbox);
+        process.exit(1);
+      }
       // First hop from a legacy global install: A predates protocol v3 and cannot recover
       // itself. This bootstrap (R) runs the recovery in-process, under the update lock, and is
       // idempotent: it acts only on the retained transaction and the processes it proves.
@@ -393,8 +416,9 @@ if (import.meta.main) {
             // no-cause: a directory the user cannot write is reported by the refusal itself.
             writable = false;
           }
-          return { resolved: found.resolved, writable };
+          return { resolved: found.resolved, writable, dir: linkDirectoryGuard(dirname(found.link)) };
         },
+        accountHome,
       ),
     );
     if (refusal) {
@@ -461,6 +485,8 @@ if (import.meta.main) {
       const link = legacyPathLink();
       // Recorded now; the supervisor moves it once B is active, before the journal closes.
       if (link && !active) recordLegacyPath(stateDir, link);
+      // B1: the IS_SANDBOX this hop checked, bound to its target, for a later recovery run by another process.
+      if (!active) recordHopSandbox(stateDir, pin.sha256, process.env);
       if (!active) {
         // The hop stops A, copies its databases and starts B; meanwhile PM2's saved list has no Ravi.
         console.error(

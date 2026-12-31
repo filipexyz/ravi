@@ -34,7 +34,7 @@ pass() { printf 'ok: %s\n' "$*"; }
 # Never reach a real account, whatever the caller's shell holds.
 unset AWS_PROFILE AWS_SESSION_TOKEN AWS_CONFIG_FILE AWS_SHARED_CREDENTIALS_FILE
 export AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test
-export AWS_REGION=sa-east-1 AWS_DEFAULT_REGION=sa-east-1
+export AWS_REGION=us-east-2 AWS_DEFAULT_REGION=us-east-2
 export AWS_ENDPOINT_URL="$ENDPOINT"
 export TF_IN_AUTOMATION=1 TF_INPUT=0
 # The provider's debug log is how this test learns which EC2 actions the module needs (checked at the end).
@@ -100,7 +100,8 @@ provider "aws" {
   }
 }
 EOF
-echo 'aws_profile = null' >"$WORK/moto.tfvars"
+# The mock has none of the real images: let the module look one up in the fake catalogue above, which is what this test checks.
+printf 'aws_profile = null\nami_id = null\n' >"$WORK/moto.tfvars"
 ssh-keygen -q -t ed25519 -N '' -C moto-test -f "$WORK/key"
 
 BASE=(-var-file="$WORK/moto.tfvars" -var "ssh_public_key=$(cat "$WORK/key.pub")" -var detect_operator_ip=false)

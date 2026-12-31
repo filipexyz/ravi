@@ -1,4 +1,7 @@
-import { spawnSync } from "node:child_process";
+// The module object, read at call time (not a named import bound at load): the same spawnSync, and a test can stand
+// in for the account database with a --preload on the command line (scripts/bootstrap-env.test.ts, N1); no
+// environment variable or file changes where this looks.
+import childProcess from "node:child_process";
 import { isAbsolute } from "node:path";
 
 type AccountLookup = (
@@ -23,7 +26,8 @@ export function resolveAccountHome(
   const command = platform === "darwin" ? "/usr/bin/dscacheutil" : platform === "linux" ? "/usr/bin/getent" : null;
   if (!command) return null;
   const args = platform === "darwin" ? ["-q", "user", "-a", "uid", String(uid)] : ["passwd", String(uid)];
-  const lookup: AccountLookup = options.lookup ?? spawnSync;
+  const lookup: AccountLookup =
+    options.lookup ?? ((command, args, opts) => childProcess.spawnSync(command, args, opts));
   try {
     const result = lookup(command, args, {
       encoding: "utf8",

@@ -5,9 +5,9 @@ variable "aws_profile" {
 }
 
 variable "aws_region" {
-  description = "AWS region. The region of the standalone proof."
+  description = "AWS region. The region of the standalone proof; iam-policy.json names it."
   type        = string
-  default     = "sa-east-1"
+  default     = "us-east-2"
 }
 
 variable "name" {
@@ -71,9 +71,9 @@ variable "ssh_public_key" {
 }
 
 variable "ami_id" {
-  description = "Pin an AMI. Null picks the latest Canonical Ubuntu 24.04 amd64 at creation; later AMI releases never replace the machine."
+  description = "The image of the machine: Canonical Ubuntu 24.04 amd64 (noble, 2026-12-29) in us-east-2, the one iam-policy.json allows. Null picks the latest Canonical Ubuntu 24.04 amd64 at creation (then pin that id in the policy). Later AMI releases never replace the machine."
   type        = string
-  default     = null
+  default     = "ami-0be55ff1a61ce4469"
 }
 
 variable "subnet_id" {

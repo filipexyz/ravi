@@ -219,16 +219,51 @@ export function readOperatorFile(name: string, home = operatorHome()) {
   }
 }
 
-export function operatorPolicy(platform = hostPlatform()): Policy {
+// `now` is the clock the expiry is judged against. Only the identity check of the running CLI, before a newer catalog
+// is fetched, passes 0: it confirms a release this install already activated and authorizes nothing new.
+export function operatorPolicy(platform = hostPlatform(), now = Date.now(), home?: string): Policy {
   const names = trustFileNames(platform);
-  return authenticateCatalog(readOperatorFile(names.anchor), readOperatorFile(names.catalog), platform);
+  return authenticateCatalog(
+    readOperatorFile(names.anchor, home),
+    readOperatorFile(names.catalog, home),
+    platform,
+    now,
+  );
 }
+
+/**
+ * Thrown by installCatalog when the new catalog already replaced the old one (the rename happened) and only the
+ * durability step that follows failed. Every other throw of installCatalog happens before the replacement.
+ */
+export class CatalogWrittenError extends Error {
+  constructor(cause: unknown) {
+    super(`catalog written, directory sync failed: ${cause instanceof Error ? cause.message : String(cause)}`, {
+      cause,
+    });
+    this.name = "CatalogWrittenError";
+  }
+}
+
+const syncDirectory = (dir: string) => {
+  const fd = openSync(dir, "r");
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+};
 
 // Replaces the operator catalog with a newer signed one, never touching the anchor.
 // Refused: another key, expired, below the anchor floor, or OLDER than the catalog
 // already installed; the same generation is accepted only with the same bytes.
 // Requires a key anchor: a pinned anchor keeps one catalog per anchor.
-export function installCatalog(envelope: Envelope, platform = hostPlatform(), now = Date.now(), home = operatorHome()) {
+export function installCatalog(
+  envelope: Envelope,
+  platform = hostPlatform(),
+  now = Date.now(),
+  home = operatorHome(),
+  hooks: { syncDirectory?: (dir: string) => void } = {},
+) {
   const names = trustFileNames(platform);
   const anchor = validateAnchor(readOperatorFile(names.anchor, home));
   check(anchor.catalogSha256 === undefined, "pinned trust anchor: replace anchor and catalog together");
@@ -249,20 +284,23 @@ export function installCatalog(envelope: Envelope, platform = hostPlatform(), no
       return { catalog: next, changed: false };
     }
   }
+  // Only the signed fields are written, and the exact bytes are measured against the limit the reader enforces
+  // before the temporary file exists: a catalog that could not be read back never replaces the installed one.
+  const bytes = Buffer.from(JSON.stringify({ payload: envelope.payload, signature: envelope.signature }) + "\n");
+  check(bytes.length <= LIMITS.policy, "catalog file larger than the operator file limit");
   const tmp = join(home, names.catalog + ".tmp-" + process.pid);
   const fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
   try {
-    writeAll(fd, Buffer.from(JSON.stringify(envelope) + "\n"));
+    writeAll(fd, bytes);
     fsyncSync(fd);
   } finally {
     closeSync(fd);
   }
   renameSync(tmp, join(home, names.catalog));
-  const dir = openSync(home, "r");
   try {
-    fsyncSync(dir);
-  } finally {
-    closeSync(dir);
+    (hooks.syncDirectory ?? syncDirectory)(home);
+  } catch (cause) {
+    throw new CatalogWrittenError(cause);
   }
   return { catalog: next, changed: true };
 }

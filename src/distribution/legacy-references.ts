@@ -291,8 +291,8 @@ export function legacyReferencesRefusal(all: LegacyReference[]): string | null {
       "Deixe cada uma legível por inteiro (permissão, tamanho, `crontab -l` que responda) ou corrija-a.",
     );
   lines.push(
-    "Depois rode a migração de novo. Confira também por conta própria o que esta varredura não consegue ler sem " +
-      "root: o crontab do root e de outros usuários e unidades systemd deles.",
+    "Depois rode a migração de novo. Confira também por conta própria o que esta varredura não lê: o crontab de " +
+      "outros usuários e as unidades systemd deles (e, se você não é root, o crontab do root).",
   );
   return lines.join("\n");
 }

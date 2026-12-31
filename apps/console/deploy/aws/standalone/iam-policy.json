@@ -26,21 +26,18 @@
       "Resource": "*",
       "Condition": {
         "StringEquals": {
-          "aws:RequestedRegion": "sa-east-1"
+          "aws:RequestedRegion": "us-east-2"
         }
       }
     },
     {
       "Sid": "ReadTheAttributesOfTheModulesMachineOnly",
       "Effect": "Allow",
-      "Action": [
-        "ec2:DescribeInstanceAttribute",
-        "ec2:GetInstanceUefiData"
-      ],
-      "Resource": "arn:aws:ec2:sa-east-1:*:instance/*",
+      "Action": "ec2:DescribeInstanceAttribute",
+      "Resource": "arn:aws:ec2:us-east-2:*:instance/*",
       "Condition": {
         "StringEquals": {
-          "aws:RequestedRegion": "sa-east-1",
+          "aws:RequestedRegion": "us-east-2",
           "aws:ResourceTag/Project": "ravi-standalone"
         }
       }
@@ -49,10 +46,10 @@
       "Sid": "LaunchOnlyTheMachineOfTheModule",
       "Effect": "Allow",
       "Action": "ec2:RunInstances",
-      "Resource": "arn:aws:ec2:sa-east-1:*:instance/*",
+      "Resource": "arn:aws:ec2:us-east-2:*:instance/*",
       "Condition": {
         "StringEquals": {
-          "aws:RequestedRegion": "sa-east-1",
+          "aws:RequestedRegion": "us-east-2",
           "aws:RequestTag/Project": "ravi-standalone",
           "ec2:InstanceType": "t3.large"
         }
@@ -62,10 +59,10 @@
       "Sid": "LaunchTheDiskOfTheModuleOnly",
       "Effect": "Allow",
       "Action": "ec2:RunInstances",
-      "Resource": "arn:aws:ec2:sa-east-1:*:volume/*",
+      "Resource": "arn:aws:ec2:us-east-2:*:volume/*",
       "Condition": {
         "StringEquals": {
-          "aws:RequestedRegion": "sa-east-1",
+          "aws:RequestedRegion": "us-east-2",
           "aws:RequestTag/Project": "ravi-standalone",
           "ec2:VolumeType": "gp3"
         },
@@ -82,14 +79,13 @@
       }
     },
     {
-      "Sid": "LaunchFromImagesOfTheOwnerOfTheModuleOnly",
+      "Sid": "LaunchFromThePinnedImageOnly",
       "Effect": "Allow",
       "Action": "ec2:RunInstances",
-      "Resource": "arn:aws:ec2:sa-east-1::image/*",
+      "Resource": "arn:aws:ec2:us-east-2::image/ami-0be55ff1a61ce4469",
       "Condition": {
         "StringEquals": {
-          "aws:RequestedRegion": "sa-east-1",
-          "ec2:Owner": "099720109477"
+          "aws:RequestedRegion": "us-east-2"
         }
       }
     },
@@ -97,10 +93,10 @@
       "Sid": "LaunchInsideOnlyTheGroupOfTheModule",
       "Effect": "Allow",
       "Action": "ec2:RunInstances",
-      "Resource": "arn:aws:ec2:sa-east-1:*:security-group/*",
+      "Resource": "arn:aws:ec2:us-east-2:*:security-group/*",
       "Condition": {
         "StringEquals": {
-          "aws:RequestedRegion": "sa-east-1",
+          "aws:RequestedRegion": "us-east-2",
           "aws:ResourceTag/Project": "ravi-standalone"
         }
       }
@@ -110,13 +106,13 @@
       "Effect": "Allow",
       "Action": "ec2:RunInstances",
       "Resource": [
-        "arn:aws:ec2:sa-east-1:*:key-pair/*",
-        "arn:aws:ec2:sa-east-1:*:network-interface/*",
-        "arn:aws:ec2:sa-east-1:*:subnet/*"
+        "arn:aws:ec2:us-east-2:*:key-pair/*",
+        "arn:aws:ec2:us-east-2:*:network-interface/*",
+        "arn:aws:ec2:us-east-2:*:subnet/*"
       ],
       "Condition": {
         "StringEquals": {
-          "aws:RequestedRegion": "sa-east-1"
+          "aws:RequestedRegion": "us-east-2"
         }
       }
     },
@@ -129,13 +125,13 @@
         "ec2:ImportKeyPair"
       ],
       "Resource": [
-        "arn:aws:ec2:sa-east-1:*:elastic-ip/*",
-        "arn:aws:ec2:sa-east-1:*:key-pair/*",
-        "arn:aws:ec2:sa-east-1:*:security-group/*"
+        "arn:aws:ec2:us-east-2:*:elastic-ip/*",
+        "arn:aws:ec2:us-east-2:*:key-pair/*",
+        "arn:aws:ec2:us-east-2:*:security-group/*"
       ],
       "Condition": {
         "StringEquals": {
-          "aws:RequestedRegion": "sa-east-1",
+          "aws:RequestedRegion": "us-east-2",
           "aws:RequestTag/Project": "ravi-standalone"
         }
       }
@@ -144,10 +140,10 @@
       "Sid": "CreateTheGroupInsideTheVpc",
       "Effect": "Allow",
       "Action": "ec2:CreateSecurityGroup",
-      "Resource": "arn:aws:ec2:sa-east-1:*:vpc/*",
+      "Resource": "arn:aws:ec2:us-east-2:*:vpc/*",
       "Condition": {
         "StringEquals": {
-          "aws:RequestedRegion": "sa-east-1"
+          "aws:RequestedRegion": "us-east-2"
         }
       }
     },
@@ -158,7 +154,7 @@
       "Resource": "*",
       "Condition": {
         "StringEquals": {
-          "aws:RequestedRegion": "sa-east-1",
+          "aws:RequestedRegion": "us-east-2",
           "ec2:CreateAction": [
             "AllocateAddress",
             "AuthorizeSecurityGroupEgress",
@@ -184,7 +180,22 @@
       "Resource": "*",
       "Condition": {
         "StringEquals": {
-          "aws:RequestedRegion": "sa-east-1",
+          "aws:RequestedRegion": "us-east-2",
+          "aws:ResourceTag/Project": "ravi-standalone"
+        }
+      }
+    },
+    {
+      "Sid": "StopAndStartOnlyTheMachineOfTheModule",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:StartInstances",
+        "ec2:StopInstances"
+      ],
+      "Resource": "arn:aws:ec2:us-east-2:*:instance/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "us-east-2",
           "aws:ResourceTag/Project": "ravi-standalone"
         }
       }
@@ -199,13 +210,13 @@
         "ec2:DisassociateAddress"
       ],
       "Resource": [
-        "arn:aws:ec2:sa-east-1:*:elastic-ip/*",
-        "arn:aws:ec2:sa-east-1:*:instance/*",
-        "arn:aws:ec2:sa-east-1:*:security-group/*"
+        "arn:aws:ec2:us-east-2:*:elastic-ip/*",
+        "arn:aws:ec2:us-east-2:*:instance/*",
+        "arn:aws:ec2:us-east-2:*:security-group/*"
       ],
       "Condition": {
         "StringEquals": {
-          "aws:RequestedRegion": "sa-east-1",
+          "aws:RequestedRegion": "us-east-2",
           "aws:ResourceTag/Project": "ravi-standalone"
         }
       }
@@ -213,14 +224,11 @@
     {
       "Sid": "TheUntaggedEdgesOfThoseCalls",
       "Effect": "Allow",
-      "Action": [
-        "ec2:AssociateAddress",
-        "ec2:DisassociateAddress"
-      ],
-      "Resource": "arn:aws:ec2:sa-east-1:*:network-interface/*",
+      "Action": "ec2:DisassociateAddress",
+      "Resource": "arn:aws:ec2:us-east-2:*:network-interface/*",
       "Condition": {
         "StringEquals": {
-          "aws:RequestedRegion": "sa-east-1"
+          "aws:RequestedRegion": "us-east-2"
         }
       }
     },
@@ -231,10 +239,10 @@
         "ec2:AuthorizeSecurityGroupEgress",
         "ec2:AuthorizeSecurityGroupIngress"
       ],
-      "Resource": "arn:aws:ec2:sa-east-1:*:security-group-rule/*",
+      "Resource": "arn:aws:ec2:us-east-2:*:security-group-rule/*",
       "Condition": {
         "StringEquals": {
-          "aws:RequestedRegion": "sa-east-1"
+          "aws:RequestedRegion": "us-east-2"
         }
       }
     }

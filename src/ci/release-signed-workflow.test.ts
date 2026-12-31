@@ -600,6 +600,13 @@ describe("signer import closure", () => {
     expect([...list].sort()).toEqual(["release/signer/", "release/trust-anchor.json", ...outside].sort());
   });
 
+  it("the offline importer's import closure is under CODEOWNERS", () => {
+    const closure = importClosure(["scripts/release/stage-from-dir.ts"]);
+    expect(closure.files).toContain("src/distribution/catalog-fetch.ts");
+    expect(closure.files).toContain("src/cloud-auth/store-lock.ts");
+    for (const file of closure.files) expect(owned(file), `${file} not under CODEOWNERS`).toBe(true);
+  });
+
   it("CODEOWNERS covers the workflows, itself and the release scripts", () => {
     for (const f of [
       ".github/workflows/release-signed.yml",

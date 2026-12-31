@@ -7,7 +7,9 @@ name: Standalone E2E
 #
 # The machine gets a Ravi CLI from a signed GitHub release (pinned below, its trust anchor compared with main's) before the
 # installer runs, and the installer starts the Ravi daemon of the runner user with it: the `daemon` step checks that the
-# daemon is ready under PM2 with NATS on the loopback only, and that the systemd unit brings it back after PM2 is killed.
+# daemon is ready under PM2 with NATS on the loopback only, and that the systemd unit brings it back after PM2 is killed;
+# the `daemon-offline` step then cuts the daemon's direct connections out of the default route's interface and checks
+# that it is the same ready process at two reads and that a new process becomes ready after a restart.
 # No model credential is configured here, so no agent answers a turn in this run. The CLI the later steps use for login,
 # Pages and Bases is the one of this checkout (`bun src/cli/index.ts`), with its own state directory.
 #
@@ -17,7 +19,9 @@ name: Standalone E2E
 #
 # What "offline" covers here: after the install, DOCKER-USER drops every packet the containers send out of the runner's
 # external interface, and the run proves it from inside the Console and the Pages containers. The runner itself keeps its
-# network (it reports to GitHub), so the CLI on the host is not network-isolated; it talks only to the address.
+# network (it reports to GitHub), so the CLI on the host is not network-isolated; it talks only to the address. The daemon's
+# direct connections are cut too: OUTPUT rules drop what the cgroup of its PM2 unit sends out of that interface; the
+# host's resolver and IPv6 are not covered there (e2e/daemon-offline.sh).
 
 # ci.yml calls it (and its Quality Gate waits for it) when a change touches what the install depends on; see the
 # `standalone` output of its `changes` job. It can also be started by hand.
@@ -62,7 +66,7 @@ jobs:
         run: node --test deploy/standalone/scheduler.check.mjs deploy/standalone/e2e/daemon-state.check.mjs
       - name: Shell checks
         working-directory: apps/console
-        run: shellcheck -x deploy/standalone/install.sh deploy/standalone/bundle.sh deploy/standalone/renew-tls.sh deploy/standalone/backup.sh deploy/standalone/upgrade.sh deploy/standalone/e2e/backup.sh deploy/standalone/e2e/upgrade.sh deploy/standalone/e2e/ravi-release.sh deploy/standalone/e2e/daemon.sh
+        run: shellcheck -x deploy/standalone/install.sh deploy/standalone/bundle.sh deploy/standalone/renew-tls.sh deploy/standalone/backup.sh deploy/standalone/upgrade.sh deploy/standalone/e2e/backup.sh deploy/standalone/e2e/upgrade.sh deploy/standalone/e2e/ravi-release.sh deploy/standalone/e2e/daemon.sh deploy/standalone/e2e/daemon-offline.sh
       - name: The installer asks for a Ravi from a signed release
         working-directory: apps/console
         run: sudo bash deploy/standalone/e2e/ravi-required.sh
@@ -270,6 +274,12 @@ jobs:
             echo "$service after: $out"
             case "$out" in "blocked "*) ;; *) echo "$service still reaches the internet"; exit 1 ;; esac
           done
+
+      - name: daemon-offline
+        run: |
+          set -euo pipefail
+          # The daemon's direct way out is cut for the rest of the job; see the script's header for what is and is not proven.
+          bash apps/console/deploy/standalone/e2e/daemon-offline.sh "$RAVI_RELEASE" | tee "$RUNNER_TEMP/evidence-daemon-offline.txt"
 
       - name: Tools for the CLI and the browser
         run: |
@@ -585,6 +595,7 @@ jobs:
           sudo cp "$ROOT/installation.json" "$RUNNER_TEMP/evidence/" 2>/dev/null || true
           export PATH="$HOME/.ravi/distribution/current/bin:$HOME/.bun/bin:$PATH"
           cp "$RUNNER_TEMP/evidence-daemon.txt" "$RUNNER_TEMP/evidence/" 2>/dev/null || true
+          cp "$RUNNER_TEMP/evidence-daemon-offline.txt" "$RUNNER_TEMP/evidence/" 2>/dev/null || true
           pm2 jlist 2>/dev/null | jq '[.[] | {name, pid, status: .pm2_env.status, restarts: .pm2_env.restart_time}]' >"$RUNNER_TEMP/evidence/pm2.json" 2>&1 || true
           # logs/ravi-daemon.log is the installer's log of its daemon step; the daemon's own log goes next to it, under
           # a name of its own. If the daemon step passed, this log must be here.
