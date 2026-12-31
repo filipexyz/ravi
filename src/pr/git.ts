@@ -88,7 +88,7 @@ export class LocalGit {
         "config",
         "--show-scope",
         "--get-regexp",
-        "^(url\\.|http\\.|https\\.|include\\.|includeif\\.|credential\\.|protocol\\.|core\\.askpass|core\\.sshcommand)",
+        "^(url\\.|http\\.|https\\.|include\\.|includeif\\.|credential\\.|protocol\\.|core\\.askpass|core\\.sshcommand|remote\\.)",
       ],
       true,
     );
@@ -97,7 +97,11 @@ export class LocalGit {
       .split("\n")
       .map((line) => line.split(/\s+/))
       .filter(([scope]) => scope === "local" || scope === "worktree")
-      .map(([, key]) => key ?? "");
+      .map(([, key]) => key ?? "")
+      // A remote section is ordinary config (origin) unless its name looks like a URL or a path: Git treats a
+      // push argument that names a configured remote as that remote, so `remote."https://github.com/o/r.git"`
+      // would reroute this push.
+      .filter((key) => !key.startsWith("remote.") || /[:/]/.test(key.slice("remote.".length, key.lastIndexOf("."))));
     if (keys.length)
       throw prError(
         "LOCAL_GIT_CONFIG_REFUSED",

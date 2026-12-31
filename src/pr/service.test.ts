@@ -949,6 +949,7 @@ describe("verified git push publication", () => {
       ["url.https://example.invalid/.pushInsteadOf", "https://github.com/"],
       ["http.https://github.com/.proxy", "http://127.0.0.1:9"],
       ["include.path", "/dev/null"],
+      ["remote.https://github.com/o/r.git.pushurl", "https://example.invalid/other.git"],
     ]) {
       f = publicationFixture();
       f.git(["config", key!, value!]);
