@@ -32,7 +32,7 @@ const access: CommandAccessOptions = {
 };
 const HELP = `
 USE
-  Publish a committed work branch through Git Data API, then create/reuse its ready PR and CI follow.
+  Publish a committed work branch with one git push (its pre-push hook runs), then create/reuse its ready PR and CI follow.
   In a Ravi session (through the gateway/agent), CI follows that session's durable origin.
   From the operator's terminal, with the installed CLI, pass --reply-session <session>: the session whose
   chat receives the CI follow. It names a destination and grants no authority.

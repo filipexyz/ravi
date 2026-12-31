@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { publicationRequestTimeoutMs } from "./budget.js";
-import { LIMITS, prError, REPO, SHA } from "./contracts.js";
+import { prError, REPO, SHA } from "./contracts.js";
+import { publicationSubprocessEnv } from "./git.js";
 import { runProcess } from "./process.js";
 
 export type GithubRequest = (
@@ -64,9 +65,8 @@ export class GithubError extends Error {
  * blob to learn whether GitHub already holds it returns the content, whose size is not known here, so
  * it is allowed the largest blob a publication accepts (base64).
  */
-export function carriedBytes(endpoint: string, method: string, input?: string): number {
-  if (input) return Buffer.byteLength(input);
-  return method === "GET" && /\/git\/blobs\/[a-f0-9]{40}$/.test(endpoint) ? Math.ceil((LIMITS.blobBytes * 4) / 3) : 0;
+export function carriedBytes(_endpoint: string, _method: string, input?: string): number {
+  return input ? Buffer.byteLength(input) : 0;
 }
 export function githubClient(signal?: AbortSignal): GithubRequest {
   return async (endpoint, method, body) => {
@@ -77,7 +77,9 @@ export function githubClient(signal?: AbortSignal): GithubRequest {
       signal,
       input,
       timeoutMs: publicationRequestTimeoutMs(carriedBytes(endpoint, method, input)),
-      env: { ...process.env, GH_PROMPT_DISABLED: "1" },
+      // The same environment as the push, so both use one credential source (gh's own login, not a token
+      // variable the push would not see).
+      env: { ...publicationSubprocessEnv(process.env), GH_PROMPT_DISABLED: "1" },
     });
     const raw = result.stdout.toString("utf8");
     const header = /^HTTP\/[\d.]+ (\d{3})[^\r\n]*\r?\n[\s\S]*?\r?\n\r?\n/.exec(raw);

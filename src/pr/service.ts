@@ -80,6 +80,7 @@ export async function preparePublication(
       ? (await optionalRequest(request, `repos/${repo}/git/commits/${trackedBase}`)) !== null
       : false;
   const planned = await planPush(git, snapshot.sha, [remoteSha, baseSha, trackedKnown ? trackedBase : null]);
+  await git.refuseLocalTransportConfig();
   const plan = planSchema.parse({
     repo,
     head: snapshot.head,
@@ -207,6 +208,7 @@ export async function executePublication(
     partial.uncertain = false;
     return result;
   };
+  let pushedHere: "with-hook" | "without-hook" | null = null;
   const verifyCommit = async () => {
     const remote = parseGithub(commitSchema, await request(`repos/${plan.repo}/git/commits/${plan.localSha}`, "GET"));
     if (remote.sha !== plan.localSha || remote.tree.sha !== plan.treeSha)
@@ -228,29 +230,44 @@ export async function executePublication(
         throw prError("REMOTE_REF_CHANGED", "Remote branch changed during publication; nothing was pushed.");
       // One ordinary push sends every missing object in one pack and moves the branch, never forced; the
       // repository's pre-push hook runs. No GitHub call per object.
+      await git.refuseLocalTransportConfig();
+      const hookInstalled = await git.prePushHookInstalled();
       options.authorize();
       resolvePublicationFollowContext(input.context);
       journal.record("ref", "intent", { sha: plan.localSha });
       partial.uncertain = true;
       const pushed = await git.push(input.pushUrl ?? `https://github.com/${plan.repo}.git`, plan.localSha, plan.head);
-      if (pushed.code !== 0) {
-        const after = await readRef(request, plan.repo, plan.head);
-        if (after !== plan.localSha) {
-          // The remote ref says the push did not land: the outcome is known, not uncertain.
-          partial.uncertain = false;
-          throw pushRefusal(pushed.output, after !== plan.remoteSha);
-        }
+      // The remote ref decides, never the exit code alone: an exit 0 is confirmed only by GitHub's branch.
+      const after = await readRef(request, plan.repo, plan.head);
+      if (after !== plan.localSha) {
+        // The remote ref says the push did not land: the outcome is known, not uncertain.
+        partial.uncertain = false;
+        throw pushRefusal(pushed.output, pushed.code, after !== plan.remoteSha);
       }
+      pushedHere = hookInstalled ? "with-hook" : "without-hook";
       journal.record("ref", "confirmed", { sha: plan.localSha });
       partial.uncertain = false;
       partial.refPublished = true;
     }
     await verifyCommit();
     if ((await readRef(request, plan.repo, plan.head)) !== plan.localSha)
-      throw prError("REMOTE_REF_CHANGED", "Remote branch moved before PR publication.");
+      throw prError(
+        "REMOTE_REF_CHANGED",
+        pushedHere
+          ? "The remote branch moved to another commit after this publication pushed it."
+          : "The remote branch moved to another commit before the PR was published.",
+      );
     partial.refPublished = true;
+    // Says only what this command did: it pushed with the hook, pushed with no hook installed, or found the
+    // commit already on GitHub and pushed nothing.
+    const transport =
+      pushedHere === "with-hook"
+        ? "Pushed by this command with git push; the repository's pre-push hook ran."
+        : pushedHere === "without-hook"
+          ? "Pushed by this command with git push; no pre-push hook was installed, so none ran."
+          : "The branch was already on GitHub at this commit; this command did not push it.";
     const body = input.body
-      ? `${input.body}\n\nPublication: git push via ravi pr publish, with the repository's pre-push hook; head ${plan.localSha}. Validation is described above and in CI.\n`
+      ? `${input.body}\n\nPublication: ravi pr publish; head ${plan.localSha}. ${transport} Validation is described above and in CI.\n`
       : undefined;
     const published = await publishGhPr(
       {
@@ -375,25 +392,47 @@ export async function executePublication(
 
 const publicationLog = logger.child("pr-publish");
 
-const PUSH_OUTPUT_LINES = 20;
+const PUSH_OUTPUT_CHARS = 1_500;
+
+/** Git's output without terminal control sequences: it is the server's or the hook's text, quoted as data. */
+function plainOutput(text: string): string {
+  let out = "";
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code === 0x1b) {
+      // CSI sequence (ESC [ ... final byte in @-~): drop it whole; a lone ESC is dropped alone.
+      if (text[i + 1] === "[") {
+        i += 2;
+        while (i < text.length && (text.charCodeAt(i) < 0x40 || text.charCodeAt(i) > 0x7e)) i++;
+      }
+      continue;
+    }
+    if (code === 0x0a || code === 0x09 || (code >= 0x20 && code !== 0x7f)) out += text[i];
+  }
+  return out.trim();
+}
 
 /**
  * A push that did not move the branch. The decision comes from the remote ref, not from the text: a branch that
- * moved to another commit is REMOTE_REF_CHANGED; anything else (the pre-push hook failed, GitHub refused the push)
- * is GIT_PUSH_FAILED with the last lines git printed, so the cause is readable without rerunning.
+ * moved to another commit is REMOTE_REF_CHANGED; anything else (the pre-push hook failed, GitHub refused the push,
+ * or git exited 0 while GitHub's branch is elsewhere) is GIT_PUSH_FAILED. Git prints the reason last, so the
+ * end of the output is what is kept, with a ceiling.
  */
-function pushRefusal(output: string, remoteMoved: boolean): ContractError {
+function pushRefusal(output: string, code: number, remoteMoved: boolean): ContractError {
   if (remoteMoved)
     return prError(
       "REMOTE_REF_CHANGED",
-      "The remote branch moved to another commit; the push was refused and nothing was forced. Integrate it or choose another branch.",
+      "The remote branch moved to another commit; the push did not land and nothing was forced. Integrate it or choose another branch.",
     );
-  const tail = output.trim().split("\n").slice(-PUSH_OUTPUT_LINES).join("\n");
-  const cause = oneLine(tail || "git push exited without output");
-  return prError("GIT_PUSH_FAILED", `git push did not move the branch: ${cause}`, {
+  const plain = plainOutput(output);
+  const tail = plain.length > PUSH_OUTPUT_CHARS ? `…${plain.slice(-PUSH_OUTPUT_CHARS)}` : plain;
+  const cause =
+    tail ||
+    (code === 0 ? "git push exited 0 but GitHub's branch is not at the commit" : "git push exited without output");
+  const headline = cause.split("\n").filter(Boolean).slice(-3).join(" | ");
+  return prError("GIT_PUSH_FAILED", `git push did not move the branch (exit ${code}): ${headline.slice(-400)}`, {
     retryable: false,
     cause,
-    output: tail,
     suggestedAction:
       "Read the output: if the pre-push hook failed, fix and commit; if GitHub refused the push, fix what it reports. Then rerun ravi pr publish with the new --expect-sha.",
   });

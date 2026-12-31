@@ -320,3 +320,43 @@ it("keeps the isolated-runtime preload for a file the suite runs under it", () =
     rmSync(f.dir, { recursive: true, force: true });
   }
 });
+
+it("a deleted or renamed source still runs the tests that remain next to both of its paths", () => {
+  const f = lightFixture();
+  try {
+    spawnSync("mkdir", ["-p", join(f.repo, "src/y")]);
+    writeFileSync(join(f.repo, "src/y/b.test.ts"), "// y\n");
+    git(f.repo, ["add", "-A"]);
+    git(f.repo, ["commit", "-q", "-m", "y"]);
+    const base = git(f.repo, ["rev-parse", "HEAD"]);
+    git(f.repo, ["rm", "-q", "src/c.ts"]);
+    git(f.repo, ["mv", "src/b.ts", "src/y/b.ts"]);
+    git(f.repo, ["commit", "-q", "-m", "delete and rename"]);
+    const head = git(f.repo, ["rev-parse", "HEAD"]);
+    const result = f.run(`refs/heads/x ${head} refs/heads/x ${base}\n`);
+    expect(result.status).toBe(0);
+    expect(f.calls()).toEqual(["run sdk:check", "run typecheck", "test src/c.extra.test.ts", "test src/y/b.test.ts"]);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+it("with no base, runs every test in the directories the pushed commit touches", () => {
+  const f = lightFixture();
+  try {
+    const zero = "0".repeat(40);
+    const result = f.run(`refs/heads/x ${f.head} refs/heads/x ${zero}\n`);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("No base to diff against");
+    expect(f.calls()).toEqual([
+      "run sdk:check",
+      "run typecheck",
+      "test src/a.test.ts",
+      "test src/c.extra.test.ts",
+      "test src/d.test.ts",
+      "test src/untouched.test.ts",
+    ]);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});

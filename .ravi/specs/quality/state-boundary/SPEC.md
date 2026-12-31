@@ -201,8 +201,8 @@ contract governs both.
 ## Publication on the live host
 
 - The live host MUST NOT run complete builds/suites or install dependencies in a new worktree as a prerequisite for publication.
-- `ravi pr publish`, governed by `cli/pr`, is the canonical Git Data API path. Preview is the default; `--execute` requires clean committed work. Run focused tests and the spec/coverage gate before publication in a separate isolated runner when available. Otherwise record the gap and verify them in PR CI. Never clear turn markers to retry.
-- Uploaded Git object hashes, tree and commit SHA MUST match the local objects. Published history MUST remain a fast-forward update with `force: false`; no snapshot substitute, release-branch write or hook bypass is permitted.
+- `ravi pr publish`, governed by `cli/pr`, is the canonical publication path (one `git push` with the hook running, then the PR and its follow). Preview is the default; `--execute` requires clean committed work. Run focused tests and the spec/coverage gate before publication in a separate isolated runner when available. Otherwise record the gap and verify them in PR CI. Never clear turn markers to retry.
+- The remote commit SHA and tree MUST match the local commit. Published history MUST remain a fast-forward update, never forced; no snapshot substitute, release-branch write or hook bypass is permitted.
 - Complete build, typecheck, lint, tests and generated-contract checks MUST run in PR CI. Publication does not mean validated; merge still requires green CI and operator instruction.
 - Hooks MUST NOT be disabled to publish, including `git -c core.hooksPath=/dev/null push`. Unchanged persistent config does not make per-command bypass compliant.
 

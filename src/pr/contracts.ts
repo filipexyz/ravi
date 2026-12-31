@@ -4,7 +4,7 @@ import { ContractError } from "../cli/agent-contract.js";
 
 export const SHA = /^[a-f0-9]{40}$/;
 export const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-export const LIMITS = { commits: 100, objects: 5000, bytes: 50 * 1024 * 1024, blobBytes: 8 * 1024 * 1024 };
+export const LIMITS = { commits: 100 };
 export const PUBLICATION_CONTEXT_REQUIRED_MESSAGE =
   "pr publish requires an authenticated session context; run through the gateway/agent.";
 const sha = z.string().regex(SHA);
@@ -132,7 +132,10 @@ export function commitIdentityRefusalMessage(
 
 /** Next step per failed-publication code; a code without one gets the generic step. */
 const PUBLICATION_RECOVERY_ACTIONS: ReadonlyMap<string, string> = new Map([
-  ["GIT_OBJECT_MISMATCH", "Compare local and remote object hashes; never accept a replacement SHA or move the ref."],
+  [
+    "GIT_OBJECT_MISMATCH",
+    "Compare the local and remote commit and tree; never accept a replacement SHA or move the ref by hand.",
+  ],
   [
     "NON_FAST_FORWARD",
     "Integrate the remote work explicitly or choose another work branch; publication never forces a ref.",
@@ -175,9 +178,13 @@ const PUBLICATION_RECOVERY_ACTIONS: ReadonlyMap<string, string> = new Map([
     "LOCAL_HEAD_CHANGED",
     "Check which commit you mean to publish, then rerun with --expect-sha set to that local HEAD.",
   ],
-  ["PUBLICATION_LIMIT", "Split the branch into smaller publications under the limits in ravi pr publish --help."],
+  ["PUBLICATION_LIMIT", "Split the branch into smaller publications under the commit limit in ravi pr publish --help."],
   ["GIT_FORMAT_UNSUPPORTED", "Publish from a SHA-1 repository; SHA-256 repositories are unsupported."],
   ["COMMIT_IDENTITY_INVALID", COMMIT_IDENTITY_RECOVERY_ACTION],
+  [
+    "LOCAL_GIT_CONFIG_REFUSED",
+    "Remove the url.*, http.*, include, credential.*, protocol.* or askpass keys from the repository's own Git config (.git/config or the worktree config), then rerun with the same --expect-sha.",
+  ],
   [
     "GIT_PUSH_FAILED",
     "Read the git output in the result: if the pre-push hook failed, fix and commit; if GitHub refused the push, fix what it reports. Then rerun ravi pr publish with the new --expect-sha.",
@@ -261,14 +268,23 @@ export function publicationFailureHeadline(code: string, details: Record<string,
       return "GitHub push protection refused the upload: a secret was detected.";
     case "NON_FAST_FORWARD":
       return "The remote branch has commits the local head does not contain; pr publish never forces a ref.";
-    case "REMOTE_REF_CHANGED":
-      return "The remote branch changed during publication; no ref update was attempted.";
+    case "REMOTE_REF_CHANGED": {
+      // Said from what the publication recorded, never "nothing was written" after a confirmed push.
+      const partial = partialSchema.safeParse(details.partial);
+      if (partial.success && partial.data.refPublished)
+        return "The remote branch moved to another commit after this publication had pushed it; check the remote state before retrying.";
+      if (partial.success && !partial.data.uncertain)
+        return "The remote branch is at another commit; this publication did not move it and never forces a ref.";
+      return "The remote branch changed during publication; check the remote state before retrying.";
+    }
     case "LOCAL_HEAD_CHANGED":
       return "The local branch or HEAD is not the expected commit (--expect-sha).";
     case "WORKTREE_DIRTY":
       return "The worktree has uncommitted changes, so pr publish did not start.";
     case "PUBLICATION_LIMIT":
-      return "The branch exceeds a publication limit (commits, objects or bytes).";
+      return "The branch exceeds the publication limit of missing commits.";
+    case "LOCAL_GIT_CONFIG_REFUSED":
+      return "The repository's own Git config changes where or how a push goes, so pr publish did not push.";
     case "GIT_FORMAT_UNSUPPORTED":
       return "The branch uses a git format pr publish does not support.";
     case "COMMIT_IDENTITY_INVALID": {
@@ -284,8 +300,12 @@ export function publicationFailureHeadline(code: string, details: Record<string,
       return "Another publication is active for this repository and branch.";
     case "FOLLOW_RUNTIME_UNAVAILABLE":
       return "The PR's CI follow could not be set up because the Ravi runtime is not available.";
-    case "GIT_OBJECT_MISMATCH":
-      return "A local git object does not match its identity, so pr publish stopped before moving the ref.";
+    case "GIT_OBJECT_MISMATCH": {
+      const partial = partialSchema.safeParse(details.partial);
+      return partial.success && partial.data.refPublished
+        ? "GitHub reports the pushed branch with another commit or tree than the local one; no PR was written."
+        : "The commit GitHub reports does not match the local one, so pr publish stopped before any PR write.";
+    }
     case "PUBLICATION_AUDIT_FAILED":
       return "pr publish could not write its publication record in the Ravi database; check the remote state before retrying.";
     case "PUBLICATION_RESPONSE_TOO_LARGE":

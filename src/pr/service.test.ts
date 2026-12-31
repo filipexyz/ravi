@@ -26,7 +26,7 @@ import {
   publicationRecoveryAction,
 } from "./contracts.js";
 import { githubClient, GithubError, parseGithubErrorBody, type GithubRequest } from "./github.js";
-import { parseCommit, LocalGit } from "./git.js";
+import { LocalGit } from "./git.js";
 import { ContractError } from "../cli/agent-contract.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { registerInboundSlackThread, closeSlackThreadLifecycle } from "../channels/slack/thread-lifecycle-store.js";
@@ -249,9 +249,6 @@ describe("verified git push publication", () => {
     const raw = `tree ${f.tree()}\nparent ${first}\nparent ${base}\nauthor A <a@example.test> 1700000000 -0330\ncommitter B <b@example.test> 1700000020 +0545\n\nmerge\n\nmessage with trailing spaces  \n`;
     const sha = f.git(["hash-object", "-w", "-t", "commit", "--stdin"], raw).toString().trim();
     f.git(["update-ref", "refs/heads/fix/publish", sha]);
-    const parsed = parseCommit(Buffer.from(raw));
-    expect(parsed.parents).toEqual([first, base]);
-    expect((parsed.payload.author as { date: string }).date.endsWith("-03:30")).toBe(true);
     await publish();
     expect(f.git(["cat-file", "commit", sha], undefined, f.remote).toString()).toBe(raw);
   });
@@ -929,11 +926,74 @@ describe("verified git push publication", () => {
     expect(confirmed).toHaveLength(0);
   });
 
-  it("does not trust Git replacement refs", async () => {
+  it("does not trust Git replacement refs: the pushed commit is the real one", async () => {
     f = publicationFixture();
     f.git(["replace", f.sha(), f.git(["rev-parse", "dev"]).toString().trim()]);
-    const git = new LocalGit(f.cwd);
-    expect((await git.object("commit", f.sha())).toString()).toContain("change");
+    await publish();
+    expect(f.git(["--no-replace-objects", "cat-file", "commit", f.sha()], undefined, f.remote).toString()).toContain(
+      "change",
+    );
+  });
+
+  it("pushes the expected commit even when a local tag is named like its SHA", async () => {
+    f = publicationFixture();
+    const expected = f.sha();
+    const other = f.git(["rev-parse", "dev"]).toString().trim();
+    f.git(["tag", expected, other]);
+    await publish();
+    expect(remoteHead()).toBe(expected);
+  });
+
+  it("refuses repository Git config that rewrites or proxies the push, before any write", async () => {
+    for (const [key, value] of [
+      ["url.https://example.invalid/.pushInsteadOf", "https://github.com/"],
+      ["http.https://github.com/.proxy", "http://127.0.0.1:9"],
+      ["include.path", "/dev/null"],
+    ]) {
+      f = publicationFixture();
+      f.git(["config", key!, value!]);
+      await expect(publish()).rejects.toMatchObject({ code: "LOCAL_GIT_CONFIG_REFUSED" });
+      expect(remoteHead()).toBeNull();
+      expect(mutations()).toHaveLength(0);
+      f.close();
+    }
+    f = publicationFixture();
+  });
+
+  it("says in the PR description only what this command did with the push and the hook", async () => {
+    f = publicationFixture();
+    localHook("exit 0\n");
+    await publish();
+    expect(f.pr()!.body).toContain("Publication: ravi pr publish; head ");
+    expect(f.pr()!.body).toContain("the repository's pre-push hook ran");
+
+    f.close();
+    f = publicationFixture();
+    await publish();
+    expect(f.pr()!.body).toContain("no pre-push hook was installed, so none ran");
+
+    f.close();
+    f = publicationFixture();
+    f.git(["push", "-q", f.remote, `${f.sha()}:refs/heads/fix/publish`]);
+    await publish();
+    expect(f.pr()!.body).toContain("this command did not push it");
+    expect(f.pr()!.body).not.toContain("hook ran");
+  });
+
+  it("keeps the end of git's output, where the reason is, for a long refusal", async () => {
+    f = publicationFixture();
+    const progress = Array.from({ length: 200 }, (_, i) => `remote: progress line ${i} ${"x".repeat(30)}`);
+    const hook = join(f.remote, "hooks", "pre-receive");
+    writeFileSync(
+      hook,
+      `#!/bin/sh\ncat <<'EOF' >&2\n${progress.join("\n")}\nGH013: rule violation at the end\nEOF\nexit 1\n`,
+    );
+    chmodSync(hook, 0o755);
+    const error = await publish().catch((caught) => caught);
+    expect(error).toMatchObject({ code: "GIT_PUSH_FAILED" });
+    expect(error.details.cause).toContain("GH013: rule violation at the end");
+    expect(error.details.cause.length).toBeLessThanOrEqual(1_501);
+    expect(error.message).toContain("GH013");
   });
 });
 

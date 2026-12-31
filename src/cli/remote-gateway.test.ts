@@ -2015,10 +2015,15 @@ describe("remote gateway exit taxonomy", () => {
       "NON_FAST_FORWARD",
       "The remote branch has commits the local head does not contain; pr publish never forces a ref.",
     ],
-    ["REMOTE_REF_CHANGED", "The remote branch changed during publication; no ref update was attempted."],
+    ["REMOTE_REF_CHANGED", "The remote branch changed during publication; check the remote state before retrying."],
+    ["GIT_PUSH_FAILED", "git push did not move the branch: the pre-push hook failed or GitHub refused the push."],
+    [
+      "LOCAL_GIT_CONFIG_REFUSED",
+      "The repository's own Git config changes where or how a push goes, so pr publish did not push.",
+    ],
     ["LOCAL_HEAD_CHANGED", "The local branch or HEAD is not the expected commit (--expect-sha)."],
     ["WORKTREE_DIRTY", "The worktree has uncommitted changes, so pr publish did not start."],
-    ["PUBLICATION_LIMIT", "The branch exceeds a publication limit (commits, objects or bytes)."],
+    ["PUBLICATION_LIMIT", "The branch exceeds the publication limit of missing commits."],
     ["GIT_FORMAT_UNSUPPORTED", "The branch uses a git format pr publish does not support."],
     [
       "PR_CONFLICT",
@@ -2028,7 +2033,7 @@ describe("remote gateway exit taxonomy", () => {
     ["FOLLOW_RUNTIME_UNAVAILABLE", "The PR's CI follow could not be set up because the Ravi runtime is not available."],
     [
       "GIT_OBJECT_MISMATCH",
-      "A local git object does not match its identity, so pr publish stopped before moving the ref.",
+      "The commit GitHub reports does not match the local one, so pr publish stopped before any PR write.",
     ],
     [
       "PUBLICATION_AUDIT_FAILED",
@@ -2042,6 +2047,37 @@ describe("remote gateway exit taxonomy", () => {
     const envelope = failedPublication({ code });
     expect(envelope?.message).toBe(headline);
     expect(JSON.stringify(envelope)).not.toContain("PRIVATE_REMOTE");
+  });
+
+  // A write the publication already confirmed on GitHub never reads as "nothing was written" (review B6 of #1621).
+  it.each([
+    [
+      "REMOTE_REF_CHANGED",
+      true,
+      "The remote branch moved to another commit after this publication had pushed it; check the remote state before retrying.",
+    ],
+    [
+      "REMOTE_REF_CHANGED",
+      false,
+      "The remote branch is at another commit; this publication did not move it and never forces a ref.",
+    ],
+    [
+      "GIT_OBJECT_MISMATCH",
+      true,
+      "GitHub reports the pushed branch with another commit or tree than the local one; no PR was written.",
+    ],
+  ])("reads %s after refPublished=%s from the recorded state", (code, refPublished, headline) => {
+    const partial = {
+      phase: "ref",
+      repo: "o/r",
+      head: "fix/x",
+      localSha: "a".repeat(40),
+      refPublished,
+      prNumber: null,
+      uncertain: false,
+    };
+    const envelope = failedPublication({ code, partial });
+    expect(envelope?.message).toBe(headline);
   });
 
   // A code that gains a next step without a headline would fall back to "Check the input" (review N1 of #1239).

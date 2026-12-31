@@ -54,7 +54,12 @@
   refuses the push is `GIT_PUSH_FAILED` with git's lines, journaled `failed`,
   branch unchanged and no PR; a branch moved between the ref read and the push
   is refused by Git (`REMOTE_REF_CHANGED`, never forced); a deadline during the
-  push is `PUBLICATION_TIMEOUT` in phase `ref` and a rerun publishes once.
+  push is `PUBLICATION_TIMEOUT` in phase `ref` and a rerun publishes once; a
+  local tag named like the SHA does not change the pushed commit; repository
+  config with `url.*`, `http.*` or `include` is `LOCAL_GIT_CONFIG_REFUSED` with
+  nothing pushed; the description says whether the hook ran, no hook was
+  installed, or the branch was already there; a long refusal keeps the line at
+  its end.
 - `bun test src/pr/service.test.ts` verifies that a parsed GitHub refusal body
   keeps no bypass placeholder (also through a stand-in `gh` on PATH); an API
   refusal after the push carries the phase and GitHub's message; a 5xx stays

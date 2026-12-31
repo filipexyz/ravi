@@ -68,9 +68,8 @@ export const DEFAULT_HEAD_CONVERGENCE: HeadConvergence = {
 
 /** What the PR description says about the head it was published for. */
 export type PublishedBodyHead = "current" | "stale" | "unmarked";
-/** Both markers: descriptions written before 31/12 name the Git Data API, later ones git push. */
-const PUBLICATION_MARKER =
-  /Publication: (?:Git Data API via ravi pr publish|git push via ravi pr publish, with the repository's pre-push hook); head ([a-f0-9]{40})\./g;
+/** Both markers: descriptions written before 31/12 name the Git Data API transport, later ones only the command. */
+const PUBLICATION_MARKER = /Publication: (?:Git Data API via ravi pr publish|ravi pr publish); head ([a-f0-9]{40})\./g;
 /**
  * `pr publish` writes the head SHA into the description of a PR it creates and never rewrites a PR that
  * exists (title and body are the humans'). A reused PR can therefore still name an earlier head: report

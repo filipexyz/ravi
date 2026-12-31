@@ -7,7 +7,6 @@ import {
   PUBLICATION_TIMEOUT_ENV,
   PUBLICATION_TIMEOUT_MS,
 } from "./budget.js";
-import { LIMITS } from "./contracts.js";
 import { carriedBytes } from "./github.js";
 
 const MIB = 1024 * 1024;
@@ -19,15 +18,14 @@ describe("pr publish time budget", () => {
     expect(publicationBudgetMs(1, {})).toBe(481_000);
     expect(publicationBudgetMs(250 * 1024, {})).toBe(481_000);
     expect(publicationBudgetMs(24 * MIB, {})).toBe(579_000);
-    expect(publicationBudgetMs(LIMITS.bytes, {})).toBe(685_000);
+    expect(publicationBudgetMs(50 * MIB, {})).toBe(685_000);
     // Never unbounded, whatever the measured size.
     expect(publicationBudgetMs(10_000 * MIB, {})).toBe(PUBLICATION_TIMEOUT_CEILING_MS);
 
     // One request gets the time its own bytes need: an 8 MiB blob no longer has to fit in 20s.
     expect(publicationRequestTimeoutMs(0)).toBe(20_000);
-    expect(publicationRequestTimeoutMs(carriedBytes("repos/o/r/git/blobs", "POST", "x".repeat(6 * MIB)))).toBe(45_000);
-    expect(carriedBytes(`repos/o/r/git/blobs/${"a".repeat(40)}`, "GET")).toBeGreaterThan(LIMITS.blobBytes);
-    expect(carriedBytes(`repos/o/r/git/trees/${"a".repeat(40)}`, "GET")).toBe(0);
+    expect(publicationRequestTimeoutMs(carriedBytes("repos/o/r/pulls", "POST", "x".repeat(6 * MIB)))).toBe(45_000);
+    expect(carriedBytes(`repos/o/r/git/commits/${"a".repeat(40)}`, "GET")).toBe(0);
   });
 
   it("budget_env_override_respects_ceiling", () => {

@@ -2,6 +2,9 @@ import { spawn } from "node:child_process";
 import { PUBLICATION_REQUEST_TIMEOUT_MS, PUBLICATION_TIMEOUT_ENV } from "./budget.js";
 import { prError } from "./contracts.js";
 
+/** How long a child that exited may leave its output pipes open (held by a detached descendant). */
+const PIPE_DRAIN_MS = 5_000;
+
 /** No shell, no synchronous subprocesses in the gateway, bounded output and deadline. */
 export function runProcess(
   executable: string,
@@ -21,6 +24,8 @@ export function runProcess(
      * (typecheck, tests) would otherwise outlive a killed git and keep its output open.
      */
     processGroup?: boolean;
+    /** Keep only the last `maxBytes` of output instead of stopping: a long hook log never fails the push. */
+    keepTail?: boolean;
   } = {},
 ): Promise<{ stdout: Buffer; code: number }> {
   return new Promise((resolve, reject) => {
@@ -55,6 +60,11 @@ export function runProcess(
     if (options.signal?.aborted) stop("deadline");
     const onData = (chunk: Buffer) => {
       size += chunk.length;
+      if (options.keepTail) {
+        chunks.push(chunk);
+        while (size > maxBytes && chunks.length > 1) size -= chunks.shift()!.length;
+        return;
+      }
       if (size > maxBytes) stop("response");
       else chunks.push(chunk);
     };
@@ -68,7 +78,24 @@ export function runProcess(
       cleanup();
       reject(prError("PUBLICATION_PROCESS_FAILED", `Could not start ${executable}. Check that it is installed.`));
     });
-    child.on("close", (code) => {
+    // A descendant that left the process group (setsid, a daemonized test helper) can keep stdout or stderr
+    // open after the child itself exited; the publication must not wait on it past a short drain.
+    let settled = false;
+    let drainTimer: ReturnType<typeof setTimeout> | undefined;
+    if (options.processGroup)
+      child.on("exit", (code) => {
+        drainTimer = setTimeout(() => {
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+          finish(code);
+        }, PIPE_DRAIN_MS);
+        drainTimer.unref?.();
+      });
+    child.on("close", (code) => finish(code));
+    function finish(code: number | null) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(drainTimer);
       cleanup();
       if (stopped === "deadline")
         reject(
@@ -99,7 +126,7 @@ export function runProcess(
           ),
         );
       else resolve({ stdout: Buffer.concat(chunks), code: code ?? 1 });
-    });
+    }
     child.stdin!.on("error", () => {});
     child.stdin!.end(options.input);
   });

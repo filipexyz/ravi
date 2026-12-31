@@ -129,20 +129,35 @@ a success claim.
   existing base, and head distinct from base/default. No implicit fetch,
   checkout, commit, merge, force update, fork destination or hook changes.
 - Push the exact local commit SHA to `refs/heads/<head>` with one `git push`
-  (`<sha>:refs/heads/<head>`, never `--force`, never `--no-verify`, no hook or
-  `core.hooksPath` change, `--no-follow-tags` so only the branch moves). Git
-  sends every missing object in one pack, byte for
-  byte: binary content, modes, symlinks, parent order, signatures, messages and
-  timestamps are the local objects. The credential is the one `gh` already
-  uses (`credential.helper=!gh auth git-credential`, set on the command only);
-  nothing is written to Git config.
-- After the push, read the remote commit and require its SHA AND tree to equal
-  the local ones before any PR write. An equivalent tree with a different commit
-  SHA is failure, never a substitute.
+  to `https://github.com/<repo>.git` (`<sha>^{commit}:refs/heads/<head>`, so a
+  local branch or tag named like the SHA cannot stand in for it; never
+  `--force`, never `--no-verify`, no hook or `core.hooksPath` change,
+  `--no-follow-tags` so only the branch moves). The branch name comes from the
+  full `HEAD` ref (`refs/heads/<head>`), never its `--short` abbreviation. Git
+  sends every missing object in one pack, byte for byte: binary content, modes,
+  symlinks, parent order, signatures, messages and timestamps are the local
+  objects. The credential is `gh`'s own login (`credential.helper=!gh auth
+  git-credential`, set on the command only); the REST calls and the push run
+  with the same filtered environment, so they use one credential source (a
+  `GH_TOKEN` in the daemon environment reaches neither). Nothing is written to
+  Git config.
+- The repository's own Git config (local or worktree scope) that rewrites or
+  reroutes the push (`url.*`, `http.*`, `include*`, `credential.*`,
+  `protocol.*`, `core.askPass`, `core.sshCommand`) is refused with
+  `LOCAL_GIT_CONFIG_REFUSED` in the preflight and again before the push. The
+  user's global config is the operator's own and stays.
+- After the push, whatever git's exit code, read the remote branch: the push is
+  confirmed only when GitHub's branch is at the local SHA. Then read the remote
+  commit and require its SHA AND tree to equal the local ones before any PR
+  write. An equivalent tree with a different commit SHA is failure, never a
+  substitute. A write already confirmed is never reported as not having
+  happened: messages and headlines follow `partial.refPublished`.
 - The push and the repository's pre-push hook run in their own process group;
-  a deadline stops the whole group, so no hook child outlives the publication.
-  The hook is worktree code: the push gets the environment an agent shell gets
-  (`filterAgentRuntimeBaseEnv`), never the daemon's secrets.
+  a deadline stops the whole group. A descendant that left the group can keep
+  the output pipes open; the publication waits at most 5 seconds for them after
+  git exited. Only the last MiB of output is kept, so a long hook log never
+  fails the push. The hook is worktree code: the push gets the environment an
+  agent shell gets (`filterAgentRuntimeBaseEnv`), never the daemon's secrets.
 - SHA-256 repositories are refused.
 - A missing commit whose author or committer e-mail has no dotted domain (for
   example `r@x`) is refused with `COMMIT_IDENTITY_INVALID` before any write; the
@@ -181,8 +196,9 @@ a success claim.
   be on GitHub; a rerun for the same SHA reads the remote branch and reuses a
   push that already moved it.
 - A push that does not move the branch is `GIT_PUSH_FAILED` (not retryable,
-  journaled `failed`) with the last lines git printed in the message and
-  `details.cause`, so a failing pre-push hook or a GitHub rule (push
+  journaled `failed`) with the end of what git printed (the last 1,500
+  characters, terminal control sequences removed) in `details.cause` and its
+  last lines in the message, so a failing pre-push hook or a GitHub rule (push
   protection, `GH013`) is readable without rerunning. The decision comes from
   the remote ref, not from the text: a branch that moved to another commit is
   `REMOTE_REF_CHANGED`.
@@ -310,5 +326,8 @@ Ready only makes a PR eligible for review. Record independent review against
 the current SHA in the PR and respect the repository's actual required checks.
 Review Gate is retired; publication MUST NOT introduce a review check/ruleset.
 This command cannot approve, resolve discussions, merge or alter rulesets.
-New PR descriptions disclose that this command published with git push and
-the repository's pre-push hook; the author supplies honest local/CI validation.
+New PR descriptions carry `Publication: ravi pr publish; head <sha>.` and say
+only what this command did: it pushed with the hook (a pre-push hook Git would
+run was installed and executable), pushed with no hook installed, or found the
+branch already at that commit on GitHub and pushed nothing. The author supplies
+honest local/CI validation.

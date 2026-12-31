@@ -176,7 +176,7 @@ cases offline after setup, run `bash scripts/check-local-biome.sh`.
 `bun install` sets `core.hooksPath` to `.githooks/`.
 
 - **pre-commit** passes staged `.ts`, `.tsx`, `.js` and `.jsx` paths to `bunx biome check` directly. It still needs the correct local dependencies before committing. Without them, Bun can fetch an unrelated package named `biome`. The root include rules above still apply.
-- **pre-push** runs light checks on your machine: `bun run sdk:check`, `bun run typecheck`, and `bun test` for each test file next to a file this push changes (a changed `foo.test.ts`, or `foo.test.ts`/`foo.*.test.ts` beside a changed `foo.ts`). The changed files are the diff from what the remote already has, or from the merge base with `origin/dev` for a new branch. It does not run `bun run build` or the whole suite: those stay mandatory in PR CI (Quality Gate), which is the gate. In GitHub Actions (`GITHUB_ACTIONS=true`) the hook keeps the full chain (`sdk:check`, `build`, `typecheck`, `test`), as the release jobs push with it. If the generated TypeScript SDK is stale, the hook regenerates it with `bun run sdk:generate`, leaves the changed files in your worktree and blocks the push until you commit them.
+- **pre-push** runs light checks on your machine: `bun run sdk:check`, `bun run typecheck`, and `bun test` for each test file next to a file this push changes (a changed `foo.test.ts`, or `foo.test.ts`/`foo.*.test.ts` beside a changed, deleted or renamed `foo.ts`; a rename counts at both paths). The changed files are the diff from what the remote already has, or from the merge base with `origin/dev` for a new branch; with no base, every test in the directories the pushed commit touches runs. It does not run `bun run build` or the whole suite: PR CI (Quality Gate) runs them as its path filters select (a documentation-only PR runs the docs tests instead of the shards). In GitHub Actions (`GITHUB_ACTIONS=true`) the hook keeps the full chain (`sdk:check`, `build`, `typecheck`, `test`), as the release jobs push with it. If the generated TypeScript SDK is stale, the hook regenerates it with `bun run sdk:generate`, leaves the changed files in your worktree and blocks the push until you commit them.
 
 The pre-push checks clear selected runtime markers and Git's repository-local
 environment variables. Test fixtures that initialize their own repositories must
@@ -196,8 +196,8 @@ If a legitimate runtime is refused after rollout, restore the previous known-goo
 
 The light pre-push hook runs on the production host too, so an ordinary
 `git push` with the hook active is a sanctioned way to push a branch there.
-The whole suite and the build are not run locally; they stay mandatory in PR
-CI. Never push with disabled hooks.
+The whole suite and the build are not run locally; PR CI runs them as its path
+filters select. Never push with disabled hooks.
 
 `ravi pr publish` is that same push plus the PR: it runs one ordinary
 `git push` of the exact commit (hook active, never forced), verifies the remote

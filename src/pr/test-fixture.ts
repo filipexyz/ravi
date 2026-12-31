@@ -42,8 +42,6 @@ export function publicationFixture() {
       throw new GithubError(404);
     }
   };
-  const hash = (type: string, content: Buffer | string) =>
-    git(["hash-object", "-w", "-t", type, "--stdin"], content, remote).toString().trim();
   const calls: { endpoint: string; method: string; body?: Record<string, unknown> }[] = [];
   let pr: ReturnType<typeof makePr> | null = null;
   const makePr = (draft: boolean) => ({
@@ -57,11 +55,6 @@ export function publicationFixture() {
     head: { ref: "fix/publish", sha: sha(), repo: { full_name: "o/r" } },
     base: { ref: "dev", repo: { full_name: "o/r" } },
   });
-  const identity = (person: unknown) => {
-    const value = person as { name: string; email: string; date: string };
-    const offset = value.date.slice(-6).replace(":", "");
-    return `${value.name} <${value.email}> ${Date.parse(value.date) / 1000} ${offset}`;
-  };
   const request: GithubRequest = (endpoint, method, body) => {
     calls.push({ endpoint, method, body });
     if (endpoint === "repos/o/r") return { full_name: "o/r", default_branch: "dev" };
@@ -81,45 +74,10 @@ export function publicationFixture() {
         throw new GithubError(404);
       }
     }
-    const match = /\/git\/(blobs|trees|commits)\/([a-f0-9]{40})$/.exec(endpoint);
+    const match = /\/git\/commits\/([a-f0-9]{40})$/.exec(endpoint);
     if (match) {
-      const type = match[1] === "trees" ? "tree" : match[1]!.slice(0, -1);
-      const content = object(type, match[2]!);
-      return {
-        sha: match[2],
-        ...(type === "commit" ? { tree: { sha: content.toString().split("\n")[0]!.slice(5) } } : {}),
-      };
-    }
-    if (endpoint.endsWith("/git/blobs")) return { sha: hash("blob", Buffer.from(body!.content as string, "base64")) };
-    if (endpoint.endsWith("/git/trees")) {
-      const entries = body!.tree as { mode: string; type: string; sha: string; path: string }[];
-      return {
-        sha: git(["mktree", "-z"], entries.map((e) => `${e.mode} ${e.type} ${e.sha}\t${e.path}\0`).join(""), remote)
-          .toString()
-          .trim(),
-      };
-    }
-    if (endpoint.endsWith("/git/commits"))
-      return {
-        sha: hash(
-          "commit",
-          `tree ${body!.tree}\n${(body!.parents as string[]).map((parent) => `parent ${parent}\n`).join("")}author ${identity(body!.author)}\ncommitter ${identity(body!.committer)}\n\n${body!.message}`,
-        ),
-      };
-    if (endpoint.endsWith("/git/refs") || endpoint.includes("/git/refs/heads/")) {
-      const ref =
-        method === "POST" ? (body!.ref as string) : `refs/heads/${decodeURIComponent(endpoint.split("/heads/")[1]!)}`;
-      if (method === "PATCH") {
-        if (body!.force !== false) throw new Error("force update attempted");
-        try {
-          git(["merge-base", "--is-ancestor", ref, body!.sha as string], undefined, remote);
-        } catch {
-          throw new GithubError(422);
-        }
-      }
-      git(["update-ref", ref, body!.sha as string], undefined, remote);
-      if (pr) pr.head.sha = body!.sha as string;
-      return { ref, object: { type: "commit", sha: body!.sha } };
+      const content = object("commit", match[1]!);
+      return { sha: match[1], tree: { sha: content.toString().split("\n")[0]!.slice(5) } };
     }
     if (endpoint.includes("/pulls?")) return pr ? [structuredClone(pr)] : [];
     if (endpoint.endsWith("/pulls") && method === "POST") {
@@ -203,7 +161,6 @@ export function publicationFixture() {
     git,
     sha,
     tree,
-    hash,
     calls,
     request,
     input,
