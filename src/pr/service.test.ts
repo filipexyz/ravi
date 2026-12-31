@@ -141,10 +141,10 @@ describe("publication lifecycle across the push", () => {
   it("stops before the push if lineage disappears after the preflight", async () => {
     f = publicationFixture();
     const prepared = await preparePublication(threadInput(), f.request);
+    // The lineage goes away as the execution reads the remote branch (a missing ref answers 404, so this runs first).
     const request: GithubRequest = async (endpoint, method, body) => {
-      const value = await f.request(endpoint, method, body);
       if (endpoint.includes("/git/ref/heads/fix")) runThreadMutation(getDb(), "DELETE FROM slack_thread_lifecycle");
-      return value;
+      return await f.request(endpoint, method, body);
     };
     await expect(executePublication(prepared, request, f.options)).rejects.toMatchObject({
       code: "PUBLICATION_SESSION_REQUIRED",
