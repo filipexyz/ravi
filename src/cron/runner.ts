@@ -1160,7 +1160,8 @@ export class CronRunner {
             },
           },
         );
-        // A run the guard left open is alive: it keeps holding the slot.
+        // A claim that did not hold (the guard read false, or the write was undone) closed nothing: the run
+        // keeps holding the slot, its runtime is not released and its admission is left alone.
         if (closed.guarded) {
           stillOpen = true;
           continue;

@@ -1000,6 +1000,48 @@ describe("a run whose turn a daemon restart dropped", () => {
     }
   });
 
+  it("does nothing when the admission write fails: no abort, the slot stays taken, no new launch", async () => {
+    createParent();
+    const t0 = Date.now();
+    let now = t0;
+    const clock = spyOn(Date, "now").mockImplementation(() => now);
+    const runner = new CronRunner();
+    try {
+      const job = createThreadJob({ schedule: { type: "every", every: 15 * MIN } });
+      await runner.triggerJob(job.id);
+      const first = runDispatch(job.id);
+      const run = getChildRun(first.runId)!;
+      await shutdownAbortsTurn(run, job.id, t0, "other-origin");
+      const settle = spyOn(runner as never, "settleCronAdmissionWithRun" as never).mockImplementationOnce((() => {
+        throw new Error("admission write failed");
+      }) as never);
+
+      // 50 min: the early close is undone with its write. As before this change, the run keeps holding the slot.
+      now = t0 + 50 * MIN;
+      await runner["executeJob"](dbGetCronJob(job.id)!, true);
+      expect(settle).toHaveBeenCalledTimes(1);
+      expect(getChildRun(first.runId)).toMatchObject({ status: "open", returnState: "none" });
+      expect(getCronRun(first.runId)?.status).toBe("pending");
+      expect(dispatchCount(job.id)).toBe(1);
+      expect(parentReturns()).toHaveLength(0);
+      expect(
+        emittedEvents.some(
+          (event) => event.topic === "ravi.session.abort" && event.data.sessionName === run.childSessionName,
+        ),
+      ).toBe(false);
+
+      // The next pass closes it for good and the slot runs once.
+      now = t0 + 51 * MIN;
+      await runner["executeJob"](dbGetCronJob(job.id)!, true);
+      expect(getChildRun(first.runId)).toMatchObject({ status: "closed", returnState: "error" });
+      expect(getCronRun(first.runId)?.status).toBe("error");
+      expect(dispatchCount(job.id)).toBe(2);
+    } finally {
+      clock.mockRestore();
+      await runner.stop();
+    }
+  });
+
   it("settles the cron admission in the write that closes the run, so a crash before the return loses nothing", async () => {
     const { reconcileChildRuns } = await import("../automation/child-runs.js");
     createParent();

@@ -565,7 +565,11 @@ export interface CloseChildRunResult {
    * request, which callers must not report as delivered.
    */
   refused: boolean;
-  /** The claim's guard no longer held: the run was left open and nothing was done to it. */
+  /**
+   * The claim did not hold, so the run is still open and nothing was done to it: its guard read false, or its
+   * write was undone (the settle threw, the write was refused). Callers must not release the run's runtime,
+   * settle anything beside it or free its origin's slot: an early close only has effect once it is confirmed.
+   */
   guarded?: boolean;
 }
 
@@ -598,19 +602,35 @@ export async function closeChildRun(
   const text = close?.text.trim() ? clip(close.text.trim()) : undefined;
   const nextState: ChildRunReturnState = text ? "pending" : "silent";
   const claim = options.claim;
-  const claimed = db()
-    .transaction((): boolean | "guarded" => {
-      if (claim?.guard && !claim.guard()) return "guarded";
-      const closed =
-        db()
-          .query(`UPDATE automation_child_runs
+  const claimedWrite = () =>
+    db()
+      .transaction((): boolean | "guarded" => {
+        if (claim?.guard && !claim.guard()) return "guarded";
+        const closed =
+          db()
+            .query(`UPDATE automation_child_runs
         SET status = 'closed', return_state = ?, return_kind = ?, return_text = ?, closed_at = ?, updated_at = ?
         WHERE id = ? AND status = 'open'`)
-          .run(nextState, text ? close!.kind : null, text ?? null, now, now, run.id).changes > 0;
-      if (closed) claim?.settle?.();
-      return closed;
-    })
-    .immediate();
+            .run(nextState, text ? close!.kind : null, text ?? null, now, now, run.id).changes > 0;
+        if (closed) claim?.settle?.();
+        return closed;
+      })
+      .immediate();
+  let claimed: boolean | "guarded";
+  if (claim) {
+    try {
+      claimed = claimedWrite();
+    } catch (error) {
+      // The write was undone, the run is still open: nothing the close would have done has happened.
+      log.warn("A run's early close was undone; it stays open for the next pass", {
+        runId: run.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      claimed = "guarded";
+    }
+  } else {
+    claimed = claimedWrite();
+  }
   if (claimed === "guarded")
     return { run: getChildRun(run.id)!, changed: false, parentReturnDelivered: false, refused: false, guarded: true };
   const changed = claimed;

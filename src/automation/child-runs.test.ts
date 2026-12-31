@@ -611,8 +611,28 @@ describe("reconciliation", () => {
           if (closing.id === other.id) throw new Error("admission write failed");
         },
       });
-      // A settle that throws undoes the close: the run is still open for the next pass.
+      // A settle that throws undoes the close: the run is still open for the next pass, and nothing the
+      // close would have done happened: no return, no runtime release.
       expect(refused.staleClosed).toEqual([]);
+      expect(getChildRun(other.id)).toMatchObject({ status: "open", returnState: "none" });
+      expect(publishCalls.filter((call) => call.sessionName === other.parentSessionName)).toHaveLength(0);
+      expect(
+        emittedEvents.some(
+          (event) => event.topic === "ravi.session.abort" && event.data.sessionName === other.childSessionName,
+        ),
+      ).toBe(false);
+      const direct = await closeChildRun(
+        other,
+        { kind: "error", text: "x" },
+        {
+          claim: {
+            settle: () => {
+              throw new Error("admission write failed");
+            },
+          },
+        },
+      );
+      expect(direct).toMatchObject({ changed: false, guarded: true });
       expect(getChildRun(other.id)).toMatchObject({ status: "open" });
     });
 
