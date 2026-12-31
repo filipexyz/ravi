@@ -11,6 +11,7 @@ import {
   createRuntimeCredential,
   getRuntimeCredentialSecretRevision,
   listRuntimeCredentials,
+  RuntimeCredentialRotationConflictError,
   serializeRuntimeCredential,
 } from "./credential-store.js";
 import { classifyAnthropicSecretShape } from "./credential-secret-shape.js";
@@ -222,8 +223,11 @@ export function configureClaudeAuth(input: {
         ...(apiKey ? { rebind: { targetName: "ANTHROPIC_API_KEY", secretRef: binding.secretRef } } : {}),
       });
     } catch (error) {
-      // The binding still reads the previous value: the one just written is unreferenced.
-      if (apiKey) removeRuntimeSecretQuietly(binding.secretRef);
+      // Only a conflict is known to be raised before the transaction commits: then the binding still reads the
+      // previous value and the one just written is unreferenced. Any other error may come after the commit (the
+      // record read), when the binding already reads the new value: it is kept.
+      if (apiKey && error instanceof RuntimeCredentialRotationConflictError)
+        removeRuntimeSecretQuietly(binding.secretRef);
       throw error;
     }
     if (apiKey && existingRef && existingRef !== binding.secretRef) removeRuntimeSecretQuietly(existingRef);
