@@ -8827,7 +8827,7 @@ export class RaviClient {
     },
     providers: {
       claude: {
-        /** Set CLAUDE_CODE_OAUTH_TOKEN and attach a claude-oauth runtime credential */
+        /** Store a Claude OAuth token or API key and attach a runtime credential */
         configure: async (options?: {
           agents?: string;
           label?: string;

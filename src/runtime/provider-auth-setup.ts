@@ -10,6 +10,7 @@ import {
   listRuntimeCredentials,
   serializeRuntimeCredential,
 } from "./credential-store.js";
+import { classifyAnthropicSecretShape } from "./credential-secret-shape.js";
 import type { RuntimeCredentialInput, RuntimeCredentialRecord } from "./credential-types.js";
 import {
   type DeviceLoginDeps,
@@ -42,7 +43,24 @@ export type ProviderLoginCompleteResult = {
   agents: ProviderAuthAgentResult[];
 };
 
-export function configureClaudeOAuth(input: {
+/**
+ * The two Claude secrets this command accepts, told apart by shape (`classifyAnthropicSecretShape`): an OAuth token
+ * (`sk-ant-oat…`) goes to `CLAUDE_CODE_OAUTH_TOKEN` as a `claude-oauth` credential; any other `sk-ant-` key is an
+ * Anthropic API key and goes to `ANTHROPIC_API_KEY` as an `api-key` credential. A value with neither shape keeps the
+ * OAuth path it always had.
+ */
+const CLAUDE_AUTH_TARGETS = {
+  oauth: { envKey: "CLAUDE_CODE_OAUTH_TOKEN", authMethod: "claude-oauth", defaultLabel: "claude-oauth" },
+  "api-key": { envKey: "ANTHROPIC_API_KEY", authMethod: "api-key", defaultLabel: "claude-api-key" },
+} as const;
+
+/**
+ * Stores a Claude secret and attaches it to the runtime credential pool. Run through the gateway, the command runs
+ * inside the daemon (`cli/host-cli-gateway.ts`), and the env write also sets the daemon's own `process.env`
+ * (`ravi-env-file.ts`): the next session start resolves the credential from it, with no daemon restart. A session
+ * already started keeps the credential it resolved (reset it to switch).
+ */
+export function configureClaudeAuth(input: {
   token: string;
   agents?: string[];
   setProvider?: boolean;
@@ -50,27 +68,28 @@ export function configureClaudeOAuth(input: {
   env?: NodeJS.ProcessEnv;
 }): ClaudeConfigureResult {
   const token = input.token.trim();
-  if (!token) throw new Error("Claude OAuth token must not be empty.");
+  if (!token) throw new Error("Claude token or API key must not be empty.");
   // Refuse a bad label (checked raw, before trim or the default) before the token is written to the
   // env file: a refusal leaves nothing behind.
   if (input.label !== undefined) assertRuntimeCredentialLabelPrintable(input.label);
-  const label = input.label?.trim() || "claude-oauth";
-  const env = setRaviEnvKey("CLAUDE_CODE_OAUTH_TOKEN", token, input.env ?? process.env);
+  const target = CLAUDE_AUTH_TARGETS[classifyAnthropicSecretShape(token) === "api-key" ? "api-key" : "oauth"];
+  const label = input.label?.trim() || target.defaultLabel;
+  const env = setRaviEnvKey(target.envKey, token, input.env ?? process.env);
   const agentIds = normalizeAgentIds(input.agents);
   const credential = upsertRuntimeCredential({
     label,
     runtimeProvider: "claude",
     upstreamProvider: "anthropic",
-    authMethod: "claude-oauth",
+    authMethod: target.authMethod,
     sourceKind: "env",
     agentAllowlist: agentIds,
     bindings: [
       {
         sourceKind: "env",
         targetKind: "env",
-        targetName: "CLAUDE_CODE_OAUTH_TOKEN",
-        secretRef: "env:CLAUDE_CODE_OAUTH_TOKEN",
-        sourceHint: "CLAUDE_CODE_OAUTH_TOKEN",
+        targetName: target.envKey,
+        secretRef: `env:${target.envKey}`,
+        sourceHint: target.envKey,
         sensitive: true,
         remoteForward: false,
       },

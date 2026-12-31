@@ -125859,7 +125859,7 @@
                     "type": "boolean"
                   },
                   "token": {
-                    "description": "OAuth token for gateway/JSON callers; redacted from audit",
+                    "description": "OAuth token or API key for gateway/JSON callers; redacted from audit",
                     "type": "string"
                   }
                 },
@@ -126273,7 +126273,7 @@
             "bearerAuth": []
           }
         ],
-        "summary": "Set CLAUDE_CODE_OAUTH_TOKEN and attach a claude-oauth runtime credential",
+        "summary": "Store a Claude OAuth token or API key and attach a runtime credential",
         "tags": [
           "runtime"
         ]

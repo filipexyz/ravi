@@ -3,7 +3,7 @@ import "reflect-metadata";
 import { Arg, Command, CommandAccess, Group, Option, Returns } from "../decorators.js";
 import { ContractError, CONTRACT_EXIT_USAGE, contractFail } from "../agent-contract.js";
 import { readNonInteractiveSecret } from "../secret-input.js";
-import { completeProviderLogin, configureClaudeOAuth } from "../../runtime/provider-auth-setup.js";
+import { completeProviderLogin, configureClaudeAuth } from "../../runtime/provider-auth-setup.js";
 import {
   type DeviceLoginDeps,
   type DeviceLoginProvider,
@@ -28,9 +28,14 @@ export type RuntimeProviderCommandDeps = DeviceLoginDeps & {
 
 const CLAUDE_CONFIGURE_HELP = `
 USE
-  Store a Claude Code OAuth token on a closed box and attach it as a
-  runtime credential (claude-oauth → CLAUDE_CODE_OAUTH_TOKEN, agents main).
-  Gateway-ready: no TTY.
+  Store a Claude secret on a closed box and attach it as a runtime credential
+  (agents main). Told apart by shape:
+    sk-ant-oat…        → claude-oauth → CLAUDE_CODE_OAUTH_TOKEN
+    any other sk-ant-  → api-key      → ANTHROPIC_API_KEY
+  Gateway-ready: no TTY. Through the gateway the command runs inside the
+  daemon and the next session start uses the secret: no daemon restart
+  (env.daemonReloadRequired=false). A session already started keeps its
+  credential; reset it to switch.
 
 DO NOT USE
   Do not use ravi setup or ravi login. Those are the interactive wizard and
@@ -48,7 +53,7 @@ EXAMPLES
 
 ON ERROR
   USAGE_ERROR → provide --stdin or token, not both
-  ENV_KEY_NOT_ALLOWED → should not happen for CLAUDE_CODE_OAUTH_TOKEN
+  ENV_KEY_NOT_ALLOWED → should not happen for the two Claude keys
 
 FONTES
   src/cli/commands/runtime-providers.ts
@@ -338,7 +343,7 @@ function runLoginCancel(
 
 @Group({
   name: "runtime.providers.claude",
-  description: "Configure Claude Code OAuth on a closed Ravi box",
+  description: "Configure Claude auth (OAuth token or API key) on a closed Ravi box",
   scope: "admin",
 })
 export class RuntimeProvidersClaudeCommands {
@@ -346,7 +351,7 @@ export class RuntimeProvidersClaudeCommands {
 
   @Command({
     name: "configure",
-    description: "Set CLAUDE_CODE_OAUTH_TOKEN and attach a claude-oauth runtime credential",
+    description: "Store a Claude OAuth token or API key and attach a runtime credential",
     helpAfter: CLAUDE_CONFIGURE_HELP,
   })
   @CommandAccess({
@@ -358,7 +363,10 @@ export class RuntimeProvidersClaudeCommands {
   })
   @Returns(runtimeProviderConfigureReturnSchema)
   async configure(
-    @Option({ flags: "--token <token>", description: "OAuth token for gateway/JSON callers; redacted from audit" })
+    @Option({
+      flags: "--token <token>",
+      description: "OAuth token or API key for gateway/JSON callers; redacted from audit",
+    })
     token?: string,
     @Option({ flags: "--stdin", description: "Read the token from redirected stdin (CLI; no TTY)" })
     fromStdin?: boolean,
@@ -373,7 +381,7 @@ export class RuntimeProvidersClaudeCommands {
     try {
       const readSecret = this.deps.readSecret ?? readNonInteractiveSecret;
       const nextToken = await readSecret({ provided: token, fromStdin, maxBytes: 8192 });
-      const payload = configureClaudeOAuth({
+      const payload = configureClaudeAuth({
         token: nextToken,
         agents: splitAgents(agents),
         setProvider,
@@ -382,7 +390,7 @@ export class RuntimeProvidersClaudeCommands {
       });
       printPayload(payload, asJson, () => {
         console.log(
-          `Claude OAuth configured. credential=${payload.credential.id} created=${payload.credentialCreated}`,
+          `Claude ${payload.credential.authMethod} configured. credential=${payload.credential.id} created=${payload.credentialCreated}`,
         );
       });
       return payload;

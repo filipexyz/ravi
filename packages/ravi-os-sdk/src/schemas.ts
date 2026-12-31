@@ -110923,7 +110923,7 @@ export const RuntimeProvidersClaudeConfigureInputSchema = {
       "type": "boolean"
     },
     "token": {
-      "description": "OAuth token for gateway/JSON callers; redacted from audit",
+      "description": "OAuth token or API key for gateway/JSON callers; redacted from audit",
       "type": "string"
     }
   },

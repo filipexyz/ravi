@@ -8,6 +8,7 @@ import { buildRegistry } from "../registry-snapshot.js";
 import { buildRouteTable } from "../../sdk/gateway/route-table.js";
 import { ContractError } from "../agent-contract.js";
 import type { DeviceLoginProcess } from "../../runtime/provider-device-login.js";
+import { resetDaemonProcessForTests } from "../../daemon-profile/process-role.js";
 
 afterAll(() => mock.restore());
 
@@ -65,16 +66,22 @@ function captureConsole<T>(fn: () => T): { output: string; result: T } {
 
 describe("RuntimeProvidersCommands", () => {
   let previousToken: string | undefined;
+  let previousApiKey: string | undefined;
 
   beforeEach(async () => {
     previousToken = process.env.CLAUDE_CODE_OAUTH_TOKEN;
+    previousApiKey = process.env.ANTHROPIC_API_KEY;
     delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
+    delete process.env.ANTHROPIC_API_KEY;
     await createIsolatedRaviState("ravi-runtime-providers-cli-");
   });
 
   afterEach(async () => {
+    resetDaemonProcessForTests(false);
     if (previousToken === undefined) delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
     else process.env.CLAUDE_CODE_OAUTH_TOKEN = previousToken;
+    if (previousApiKey === undefined) delete process.env.ANTHROPIC_API_KEY;
+    else process.env.ANTHROPIC_API_KEY = previousApiKey;
     await cleanupIsolatedRaviState(process.env.RAVI_STATE_DIR);
   });
 
@@ -133,6 +140,61 @@ describe("RuntimeProvidersCommands", () => {
     expect(payload.agents).toEqual([{ id: "main", provider: "claude", changed: true }]);
     expect(getAgent("main")?.provider).toBe("claude");
     expect(JSON.stringify(payload.credential)).not.toContain(token);
+  });
+
+  it("stores an Anthropic API key as an api-key credential the next session start resolves, with no restart", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { getRaviEnvFilePath } = await import("../../runtime/ravi-env-file.js");
+    const { previewRuntimeCredentialResolution } = await import("../../runtime/credential-resolver.js");
+    // A gateway call runs the command inside the daemon, on the daemon's own environment.
+    resetDaemonProcessForTests(true);
+    const commands = new RuntimeProvidersClaudeCommands();
+    // sk-ant-usr: an API key without the api03 prefix must still be read as an API key, not an OAuth token.
+    for (const [key, label] of [
+      ["sk-ant-api03-configure-api-key-secret", "claude-api-key"],
+      ["sk-ant-usr-configure-user-key-secret", "claude-user-key"],
+    ] as const) {
+      const result = await captureConsoleAsync(() =>
+        commands.configure(key, false, "main", label === "claude-api-key" ? undefined : label, false, true),
+      );
+      expect(result.output).not.toContain(key);
+      const payload = result.result as {
+        env: { key: string; redacted: boolean; value: string; daemonReloadRequired: boolean };
+        credential: { id: string; label: string; authMethod: string; agentAllowlist: string[] };
+        credentialCreated: boolean;
+      };
+      expect(payload.env).toMatchObject({
+        key: "ANTHROPIC_API_KEY",
+        redacted: true,
+        value: "[REDACTED]",
+        daemonReloadRequired: false,
+      });
+      expect(payload.credential).toMatchObject({ label, authMethod: "api-key", agentAllowlist: ["main"] });
+      expect(payload.credentialCreated).toBe(true);
+      expect(JSON.stringify(payload)).not.toContain(key);
+      expect(process.env.ANTHROPIC_API_KEY).toBe(key);
+      const file = readFileSync(getRaviEnvFilePath(), "utf8");
+      expect(file).toContain(`ANTHROPIC_API_KEY=${key}`);
+      expect(file).not.toContain("CLAUDE_CODE_OAUTH_TOKEN");
+
+      // What a session start in this daemon would bind, from the same process environment: the new credential.
+      const preview = previewRuntimeCredentialResolution({ runtimeProvider: "claude", agentId: "main" });
+      expect(preview.selected?.authMethod).toBe("api-key");
+      expect(preview.selected?.bindings.map((binding) => binding.secretRef)).toEqual(["env:ANTHROPIC_API_KEY"]);
+    }
+  });
+
+  it("keeps an OAuth token on the claude-oauth path and says a reload is needed outside the daemon", async () => {
+    const commands = new RuntimeProvidersClaudeCommands();
+    const token = "sk-ant-oat01-outside-daemon-secret";
+    const result = await captureConsoleAsync(() => commands.configure(token, false, undefined, undefined, false, true));
+    const payload = result.result as {
+      env: { key: string; daemonReloadRequired: boolean };
+      credential: { label: string; authMethod: string };
+    };
+    expect(payload.env).toMatchObject({ key: "CLAUDE_CODE_OAUTH_TOKEN", daemonReloadRequired: true });
+    expect(payload.credential).toMatchObject({ label: "claude-oauth", authMethod: "claude-oauth" });
+    expect(process.env.ANTHROPIC_API_KEY).toBeUndefined();
   });
 
   it("starts, authorizes, and completes a Codex device login", async () => {
