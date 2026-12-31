@@ -191,6 +191,8 @@ describeDb("installation gateway relay queue", () => {
       // chats with the last message text; the same text under a field the read does not name.
       [200, JSON.stringify({ total: 1, items: [{ chat: { id: "c1" }, lastMessage: { content: SENTINEL } }] })],
       [200, JSON.stringify({ total: 1, items: [{ sessionKey: "s", subject: SENTINEL }] })],
+      // A session name can echo a group's title: it is not on the contract.
+      [200, JSON.stringify({ total: 1, items: [{ sessionKey: "s", name: SENTINEL }] })],
       // A named field holding an object instead of a scalar, and extra top-level data.
       [200, JSON.stringify({ total: 1, items: [{ sessionKey: { text: SENTINEL } }] })],
       [200, JSON.stringify({ total: 1, items: [], pagination: { nextCommand: SENTINEL } })],

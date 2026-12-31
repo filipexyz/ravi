@@ -68,7 +68,6 @@
     ],
     "fields": [
       "sessionKey",
-      "name",
       "agentId",
       "chatType",
       "channel",
