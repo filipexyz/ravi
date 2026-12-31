@@ -87,7 +87,7 @@ health observation, durable attention claims, and publication retry behavior.
 
 ## Production-host publication
 
-The production-host publication path is `ravi pr publish`, governed by `cli/pr`; its runtime state access follows `quality/state-boundary`. Before publication, run focused tests and this spec/coverage gate in an independent isolated runner when available. Otherwise document the gap and verify them in PR CI. Do not clear inherited turn markers to retry. Full build, typecheck, lint and tests MUST remain in PR CI. An impossible local hook MUST NOT become a reason to disable hooks or waive CI. CI MUST supply isolated state, and test cleanup MUST preserve its enclosing harness directory.
+Outside GitHub Actions the pre-push hook MUST stay light: SDK drift, typecheck and the test files next to the files the push changes, never `bun run build` nor the whole suite. In GitHub Actions (`GITHUB_ACTIONS=true`) it MUST keep the full chain (`sdk:check`, `build`, `typecheck`, `test`), which the release jobs' version push relies on. So `git push` with the hook active is a sanctioned way to push from the production host. `ravi pr publish`, governed by `cli/pr`, remains the path that also opens the ready PR and its CI follow; its runtime state access follows `quality/state-boundary`. Before publication, run focused tests and this spec/coverage gate in an independent isolated runner when available. Otherwise document the gap and verify them in PR CI. Do not clear inherited turn markers to retry. Full build, typecheck, lint and tests MUST remain in PR CI. An impossible local hook MUST NOT become a reason to disable hooks or waive CI. CI MUST supply isolated state, and test cleanup MUST preserve its enclosing harness directory.
 
 ## Validation
 

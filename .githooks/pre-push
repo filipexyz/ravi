@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Pre-push hook: mirror CI locally before remote failures.
+# Pre-push hook. In GitHub Actions it runs the full CI chain (build, typecheck,
+# whole suite). Everywhere else it runs light checks: SDK drift, typecheck and
+# the tests next to the files this push changes. The whole suite and the build
+# stay mandatory in PR CI (Quality Gate); this hook does not replace them.
 
 set -euo pipefail
 
@@ -61,13 +64,73 @@ if ! run_local_check bun run sdk:check; then
   exit 1
 fi
 
-echo "Running build..."
-run_local_check bun run build
+if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+  echo "Running build..."
+  run_local_check bun run build
+
+  echo "Running typecheck..."
+  run_local_check bun run typecheck
+
+  echo "Running tests..."
+  run_local_check bun run test
+
+  echo "Pre-push checks passed."
+  exit 0
+fi
 
 echo "Running typecheck..."
 run_local_check bun run typecheck
 
-echo "Running tests..."
-run_local_check bun run test
+# Git gives the hook one line per pushed ref on stdin:
+#   <local ref> <local sha> <remote ref> <remote sha>
+# The changed files are the diff from what the remote already has (or, for a
+# new branch, from its merge base with origin/dev) to what is being pushed.
+zero_sha="0000000000000000000000000000000000000000"
+changed_list="$(mktemp "${TMPDIR:-/tmp}/ravi-pre-push-changed.XXXXXX")"
+tests_list="$(mktemp "${TMPDIR:-/tmp}/ravi-pre-push-tests.XXXXXX")"
+trap 'rm -f "$changed_list" "$tests_list"' EXIT
+
+while read -r _local_ref local_sha _remote_ref remote_sha; do
+  [ -n "${local_sha:-}" ] || continue
+  [ "$local_sha" != "$zero_sha" ] || continue
+  base=""
+  if [ -n "${remote_sha:-}" ] && [ "$remote_sha" != "$zero_sha" ] && git cat-file -e "${remote_sha}^{commit}" 2>/dev/null; then
+    base="$remote_sha"
+  elif git rev-parse --verify --quiet origin/dev >/dev/null; then
+    base="$(git merge-base "$local_sha" origin/dev || true)"
+  fi
+  if [ -z "$base" ]; then
+    echo "No base to diff against for $local_sha; focused tests skipped, PR CI runs the whole suite."
+    continue
+  fi
+  git diff --name-only --diff-filter=ACMR -z "$base" "$local_sha" | tr '\0' '\n' >> "$changed_list"
+done
+
+while IFS= read -r file; do
+  [ -n "$file" ] || continue
+  case "$file" in
+    *.test.ts|*.test.tsx)
+      [ -f "$file" ] && printf '%s\n' "$file" >> "$tests_list"
+      ;;
+    *.ts|*.tsx)
+      dir="$(dirname "$file")"
+      name="$(basename "$file")"
+      stem="${name%.*}"
+      for candidate in "$dir/$stem.test.ts" "$dir/$stem.test.tsx" "$dir/$stem".*.test.ts; do
+        [ -f "$candidate" ] && printf '%s\n' "$candidate" >> "$tests_list"
+      done
+      ;;
+  esac
+done < "$changed_list"
+
+if [ -s "$tests_list" ]; then
+  echo "Running focused tests (PR CI still runs the whole suite)..."
+  sort -u "$tests_list" | while IFS= read -r test_file; do
+    echo "  $test_file"
+    run_local_check bun test "$test_file"
+  done
+else
+  echo "No focused tests for this push; PR CI runs the whole suite."
+fi
 
 echo "Pre-push checks passed."
