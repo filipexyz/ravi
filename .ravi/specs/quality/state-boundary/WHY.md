@@ -46,7 +46,8 @@ Allowing daemon and channels to migrate the same SQLite introduces a race disgui
 
 ## Publication choice
 
-Git Data API publication avoids changing shared hooks on the live host. The
+Publication by the Git Data API once avoided the shared hooks on the live host;
+since 31/12 the hook is light outside CI and publication is a plain push. The
 initial snapshot publisher proposed here was superseded by the canonical
 `ravi pr publish` workflow now on dev. That command verifies exact local/remote
 commit and tree SHA, preserves ancestry and reconciles the ready PR and CI

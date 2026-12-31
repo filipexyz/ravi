@@ -75,7 +75,7 @@ RAVI_STATE_DIR="$(mktemp -d)" GITHUB_BASE_REF=dev bun src/ci/run-quality-gate.ts
 - `bun test src/ci/pre-push.test.ts` verifies temporary state in CI and release jobs and its propagation through the real pre-push hook, using a lightweight checker instead of running the full suite locally.
 - `bun test src/pr/service.test.ts src/pr/journal.test.ts` verifies the canonical publisher and state journal; the complete publication contract is checked by `cli/pr`.
 - #766/#767 are the negative publication case: matching trees and unchanged shared config do not legalize per-command hooksPath bypass.
-- Full build/typecheck/lint/suite remain in PR CI. Shared `.githooks` and hook config stay untouched.
+- Full build/typecheck/lint/suite remain in PR CI. Publication never changes hook config or `core.hooksPath`; `.githooks/pre-push` runs on every publication push and, outside GitHub Actions, checks only SDK drift and typecheck.
 
 - Schema-owner regression: channels-before-daemon creates no DB and never connects to NATS; old release markers refuse; complete daemon initialization then channels opening all stores preserves sqlite_master, schema_version and markers exactly while normal queries succeed. Failed initialization cannot leave a ready marker.
 

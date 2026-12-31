@@ -127,7 +127,7 @@ Distinguish the publication paths before checking completion:
   partial failure, repeat the command in the same session/worktree with the
   same `--expect-sha` to reconcile the existing PR/follow, as described in
   `cli/pr` and `watch/RUNBOOK.md`.
-- **Manual Git Data API publication:** raw API calls alone create no follow.
+- **Publication by raw API calls:** raw API calls alone create no follow.
   Ensure/register the PR's follow with a durable parent reply session, then
   verify ready state and inspect `ravi triggers list --json` for its
   `gh-follow:<repo>#<number>`. `gh pr create`, `gh pr ready` and `gh pr edit`

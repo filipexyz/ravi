@@ -262,6 +262,8 @@ const NOT_DOC_READERS: Record<string, string> = {
   "src/cli/commands/github-release-matrix.test.ts":
     "builds release fixtures in a temporary directory (a README.md it writes itself) and reads bin/ravi; no repository documentation",
   "src/sdk/client-codegen/committed-artifacts-merge.test.ts": "reads the generated SDK and openapi files, not markdown",
+  "src/ci/pre-push.test.ts":
+    "reads workflow files and runs the hook against disposable repositories with a docs/readme.md it writes itself; no repository documentation",
   "src/cli/commands/update.test.ts":
     "names docs/start/install only inside the expected warning text and reads its own temporary checkouts and package.json fixtures; no repository documentation",
 };
