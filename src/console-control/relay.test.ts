@@ -1,8 +1,9 @@
 import "reflect-metadata";
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { existsSync, statSync } from "node:fs";
 import { AgentsCommands } from "../cli/commands/agents.js";
 import { BridgeCommands } from "../cli/commands/bridge.js";
+import { ChatsCommands } from "../cli/commands/chats.js";
 import { ContactsCommands } from "../cli/commands/contacts.js";
 import { ContextCommands, ContextCredentialsCommands } from "../cli/commands/context.js";
 import { DaemonCommands } from "../cli/commands/daemon.js";
@@ -30,6 +31,8 @@ import {
 import {
   ConsoleGatewayRelay,
   RELAY_CALL_MAX_AGE_MS,
+  RELAY_MAX_ANSWER,
+  RELAY_MAX_GATEWAY_ANSWER,
   refuseRelayCall,
   staleRelayCall,
   type ConsoleRelayLink,
@@ -40,6 +43,7 @@ import {
 const gateway = createGatewayHandlerContext({
   registry: buildRegistry([
     AgentsCommands,
+    ChatsCommands,
     ContextCommands,
     ContextCredentialsCommands,
     SessionCommands,
@@ -110,6 +114,19 @@ const call =
   });
 const whoami = call("/api/v1/sessions/list");
 const step = (relay: ConsoleGatewayRelay) => relay.step(new AbortController().signal);
+
+/** The agent row's `defaults` as a fresh connection reads it from the file: null when there is no row, "" when unset. */
+function onDisk(id: string): string | null {
+  const { Database } = require("bun:sqlite") as typeof import("bun:sqlite");
+  const { getRaviDbPath } = require("../router/router-db.js") as typeof import("../router/router-db.js");
+  const db = new Database(getRaviDbPath(), { readonly: true });
+  try {
+    const row = db.query<{ defaults: string | null }, [string]>("SELECT defaults FROM agents WHERE id = ?").get(id);
+    return row ? (row.defaults ?? "") : null;
+  } finally {
+    db.close();
+  }
+}
 
 afterEach(() => {
   currentLogin = login();
@@ -528,15 +545,111 @@ test("an agent the owner made with the technical agent's id is neither taken ove
   }
 });
 
-test("the technical agent has no tools, lives outside the state directory, and is deleted on off", async () => {
+test("the technical agent has no tools, lives in its own 0700 folder of the state, and is deleted on off", async () => {
   const { dbGetAgent } = await import("../router/router-db.js");
   const { getRaviStateDir } = await import("../utils/paths.js");
+  const { statSync } = await import("node:fs");
+  const { join } = await import("node:path");
   issue();
   const agent = dbGetAgent("console-control")!;
   expect(agent.defaults?.runtimePermissions).toEqual({ profile: "explicit-only" });
-  expect(agent.cwd.startsWith(getRaviStateDir())).toBe(false);
+  expect(agent.cwd).toBe(join(getRaviStateDir(), "console-control-agent"));
+  expect(statSync(agent.cwd).mode & 0o777).toBe(0o700);
   revokeConsoleControl();
   expect(dbGetAgent("console-control")).toBeNull();
+});
+
+test("a folder already sitting where the technical agent lives, as a link, is refused and nothing is issued", async () => {
+  const { getRaviStateDir } = await import("../utils/paths.js");
+  const { mkdtempSync, symlinkSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const elsewhere = mkdtempSync(join(tmpdir(), "planted-"));
+  const dir = join(getRaviStateDir(), "console-control-agent");
+  rmSync(dir, { recursive: true, force: true });
+  symlinkSync(elsewhere, dir);
+  try {
+    expect(() => issue()).toThrow(/not a folder this Ravi owns/);
+    expect(readConsoleControl()).toBeNull();
+  } finally {
+    rmSync(dir, { force: true });
+    rmSync(elsewhere, { recursive: true, force: true });
+  }
+});
+
+test("the technical agent is created with its mark in one step: a failure leaves no unmarked agent behind", async () => {
+  const routerDb = await import("../router/router-db.js");
+  const spy = spyOn(routerDb, "dbUpdateAgent").mockImplementation(() => {
+    throw new Error("crash between create and mark");
+  });
+  try {
+    expect(() => issue()).toThrow(/crash between create and mark/);
+  } finally {
+    spy.mockRestore();
+  }
+  // What is on disk, not what this connection holds: a second connection opens the file and looks.
+  expect(onDisk("console-control")).toBeNull();
+  // The next `on` is not blocked by a leftover agent, and the row it leaves on disk carries the mark.
+  issue();
+  expect(onDisk("console-control")).toContain('"consoleControlTechnicalAgent":true');
+});
+
+test("off checks the mark and deletes in one write transaction: the normal agent commands cannot replace the row in between", async () => {
+  const routerDb = await import("../router/router-db.js");
+  const { Database } = await import("bun:sqlite");
+  issue();
+  // Another connection to the same file, like a second process running `ravi agents`, tries to write while `off` is
+  // between its check of the mark and the delete. It must not get in.
+  const other = new Database(routerDb.getRaviDbPath());
+  other.exec("PRAGMA busy_timeout = 0");
+  const original = routerDb.dbDeleteAgent;
+  let outcome = "not attempted";
+  const spy = spyOn(routerDb, "dbDeleteAgent").mockImplementation((id: string) => {
+    try {
+      other.query("UPDATE agents SET defaults = NULL WHERE id = ?").run(id);
+      outcome = "wrote";
+    } catch (error) {
+      outcome = String((error as Error).message);
+    }
+    return original(id);
+  });
+  try {
+    revokeConsoleControl();
+  } finally {
+    spy.mockRestore();
+    other.close();
+  }
+  expect(outcome).toMatch(/locked|busy/i);
+  expect(onDisk("console-control")).toBeNull();
+});
+
+test("an agent the normal commands left without the mark is never deleted by off, and still blocks on", async () => {
+  const routerDb = await import("../router/router-db.js");
+  issue();
+  // The owner's command rewrote the defaults: the mark is gone, so the agent is not ours any more.
+  routerDb.getDb().query("UPDATE agents SET defaults = NULL WHERE id = ?").run("console-control");
+  try {
+    revokeConsoleControl();
+    expect(onDisk("console-control")).toBe("");
+    expect(() => issue()).toThrow("was not created by Console control");
+  } finally {
+    routerDb.dbDeleteAgent("console-control");
+  }
+});
+
+test("control that ends by a login change or by expiry takes the technical agent and the file with it", async () => {
+  const { dbGetAgent, getDb } = await import("../router/router-db.js");
+  issue();
+  expect(liveConsoleControl(() => login({ consoleUrl: "https://other-console.example.test" }))).toBeNull();
+  expect(dbGetAgent("console-control")).toBeNull();
+  expect(existsSync(consoleControlPath())).toBe(false);
+  const issued = issue();
+  getDb()
+    .query("UPDATE contexts SET expires_at = ? WHERE context_id = ?")
+    .run(Date.now() - 1, issued.contextId);
+  expect(live()).toBeNull();
+  expect(dbGetAgent("console-control")).toBeNull();
+  expect(existsSync(consoleControlPath())).toBe(false);
 });
 
 test("a nested access check (group and command, no canonical name) under the control key is held to the list", async () => {
@@ -568,27 +681,32 @@ test("a nested access check (group and command, no canonical name) under the con
 test("a call from the future, a non-finite time, or an answer too large is not relayed", async () => {
   issue();
   let dispatched = 0;
+  // Past the gateway read ceiling; then under it, but over the shared ceiling once the kept field travels escaped.
+  const answers = [
+    "x".repeat(RELAY_MAX_GATEWAY_ANSWER + 1),
+    JSON.stringify({ total: 1, items: [{ sessionKey: '"'.repeat(RELAY_MAX_ANSWER / 3) }] }),
+  ];
   const link = new FakeLink([
     call("/api/v1/sessions/list", { createdAt: Date.now() + 60_000 }),
     call("/api/v1/sessions/list", { createdAt: Number.NaN }),
     whoami,
+    call("/api/v1/sessions/list"),
   ]);
   const relay = new ConsoleGatewayRelay(
     link,
     async () => {
       dispatched += 1;
-      return new Response("x".repeat(8 * 1024 * 1024 + 1), { headers: { "content-type": "application/json" } });
+      return new Response(answers.shift(), { headers: { "content-type": "application/json" } });
     },
     lookup,
     live,
   );
-  await step(relay);
-  await step(relay);
-  await step(relay);
-  expect(dispatched).toBe(1);
+  for (let i = 0; i < 4; i++) await step(relay);
+  expect(dispatched).toBe(2);
   expect(link.answers.map((a) => [a.answer.status, JSON.parse(a.answer.body).error.code])).toEqual([
     [410, "CALL_EXPIRED"],
     [410, "CALL_EXPIRED"],
+    [502, "ANSWER_TOO_LARGE"],
     [502, "ANSWER_TOO_LARGE"],
   ]);
 });
@@ -661,5 +779,74 @@ test("a control file that cannot be written leaves no live root behind", async (
     expect(dbListContexts({ kind: CONSOLE_CONTROL_KIND, includeInactive: false })).toHaveLength(0);
   } finally {
     remove(path, { recursive: true, force: true });
+  }
+});
+
+test("off tells the Console best effort: true when it heard, false without the network, never blocking the local switch", async () => {
+  const { notifyConsoleControlOff } = await import("./console-link.js");
+  const binding = loginBinding(login());
+  const heard: string[] = [];
+  expect(await notifyConsoleControlOff("ctx_1", binding, { off: async (control) => void heard.push(control) })).toBe(
+    true,
+  );
+  expect(heard).toEqual(["ctx_1"]);
+  expect(
+    await notifyConsoleControlOff("ctx_1", binding, {
+      off: async () => {
+        throw new Error("offline");
+      },
+    }),
+  ).toBe(false);
+});
+
+test("a call that carries a text search, raw data or a query string is refused before the gateway", () => {
+  for (const refused of [
+    // This registry has sessions and agents; the read contract refuses keys before the gateway sees them.
+    call("/api/v1/sessions/list", { body: JSON.stringify({ query: "senha: 4%" }) }),
+    call("/api/v1/sessions/list", { body: JSON.stringify({ live: true }) }),
+    call("/api/v1/agents/list", { body: JSON.stringify({ fields: "cwd" }) }),
+    call("/api/v1/sessions/list?query=x"),
+  ])
+    expect(refuseRelayCall(refused("x"), lookup)?.status).toBe(400);
+});
+
+test("a chat whose last message carries a group invite link: the link, the text, the title and the media never leave the host", async () => {
+  const { dbUpsertChat, dbUpsertChatMessage } = await import("../router/router-db.js");
+  // Synthetic: no real invite code, no real number.
+  const invite = "https://chat.whatsapp.com/SentinelInvite41b9Code";
+  const chat = dbUpsertChat({
+    channel: "whatsapp",
+    instanceId: "instance-invite",
+    platformChatId: "invite-probe@g.us",
+    chatType: "group",
+    title: `group ${invite}`,
+    rawProvenance: { provider: "omni", rawChatId: "invite-probe@g.us", note: invite },
+  });
+  dbUpsertChatMessage({
+    chatId: chat.id,
+    channel: "whatsapp",
+    instanceId: "instance-invite",
+    providerMessageId: "invite-probe-1",
+    rawChatId: "invite-probe@g.us",
+    actorType: "contact",
+    contactId: "contact_invite_probe",
+    content: { type: "text", text: `join us ${invite}` },
+    rawProvenance: { rawPayload: { text: invite } },
+    providerTimestamp: 1_700_000_000_000,
+    ingestedAt: 1_700_000_000_100,
+  });
+  issue();
+  for (const body of [
+    "{}",
+    JSON.stringify({ type: "group", channel: "whatsapp", instance: "instance-invite", limit: "5" }),
+  ]) {
+    const link = new FakeLink([call("/api/v1/chats/list", { body })]);
+    expect(await step(new ConsoleGatewayRelay(link, dispatch, lookup, live))).toBe("answered");
+    const [{ answer }] = link.answers;
+    expect([body, answer.status]).toEqual([body, 200]);
+    expect([body, answer.body.includes("SentinelInvite41b9Code")]).toEqual([body, false]);
+    expect([body, answer.body.includes("join us")]).toEqual([body, false]);
+    // The chat itself is there, by its metadata.
+    expect([body, answer.body.includes(chat.id)]).toEqual([body, true]);
   }
 });

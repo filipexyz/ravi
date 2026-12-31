@@ -129,10 +129,8 @@ test("every allowed read changes nothing, returns no seeded secret and publishes
   expect(allowed.map(([, cmd]) => cmd.fullName).sort()).toEqual([
     "agents.list",
     "chats.list",
-    "decisions.list",
     "routes.list",
     "sessions.list",
-    "tasks.list",
   ]);
   const published: string[] = [];
   // Both ways code publishes: the `publish` export and the `nats.emit` object the audit uses.
@@ -220,3 +218,37 @@ test("a command run under the control key is audited, and no trigger turns its a
     isTriggerOriginatedEvent("ravi._cli.cli.sessions.list", buildCliAuditPayload({ group: "sessions", name: "list" })),
   ).toBe(false);
 });
+
+test("no read on the list reaches the task schema: on a fresh database, in a process of its own, no task table appears", async () => {
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { spawnSync } = await import("node:child_process");
+  const fresh = mkdtempSync(join(tmpdir(), "ravi-console-reads-"));
+  try {
+    const run = spawnSync(process.execPath, ["--no-env-file", join(import.meta.dir, "fixtures/reads-task-schema.ts")], {
+      env: { PATH: process.env.PATH, HOME: fresh, TMPDIR: fresh, RAVI_STATE_DIR: fresh, NATS_URL: "disabled" },
+      encoding: "utf8",
+      timeout: 60_000,
+    });
+    const line = run.stdout.split("\n").find((entry) => entry.startsWith("RESULT "));
+    expect([run.status, line === undefined ? run.stderr.slice(-2000) : "ok"]).toEqual([0, "ok"]);
+    const result = JSON.parse(line!.slice("RESULT ".length)) as Array<{
+      read: string;
+      status: number;
+      taskTables: string[];
+    }>;
+    expect(result[0]!.read).toBe("(before)");
+    expect(
+      result
+        .slice(1)
+        .map((entry) => entry.read)
+        .sort(),
+    ).toEqual(["agents.list", "chats.list", "routes.list", "sessions.list"]);
+    for (const entry of result) {
+      if (entry.read !== "(before)") expect([entry.read, entry.status]).toEqual([entry.read, 200]);
+      expect([entry.read, entry.taskTables]).toEqual([entry.read, []]);
+    }
+  } finally {
+    rmSync(fresh, { recursive: true, force: true });
+  }
+}, 90_000);

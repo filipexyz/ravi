@@ -11,14 +11,7 @@ const commands = [...table.byPath.values()];
 test("the Console runs exactly the short list, and every entry is a read on the gateway", () => {
   const allowed = commands.filter((cmd) => consoleControlRefusal(cmd) === null).map((cmd) => cmd.fullName);
   expect(allowed.sort()).toEqual([...CONSOLE_CONTROL_ALLOWLIST].sort());
-  expect(CONSOLE_CONTROL_ALLOWLIST).toEqual([
-    "agents.list",
-    "chats.list",
-    "decisions.list",
-    "routes.list",
-    "sessions.list",
-    "tasks.list",
-  ]);
+  expect(CONSOLE_CONTROL_ALLOWLIST).toEqual(["agents.list", "chats.list", "routes.list", "sessions.list"]);
   for (const name of CONSOLE_CONTROL_ALLOWLIST) {
     const cmd = commands.find((entry) => entry.fullName === name);
     expect([name, cmd?.access?.kind, cmd?.cliOnly ?? false, cmd?.scope]).toEqual([name, "read", false, cmd?.scope]);
@@ -63,6 +56,11 @@ test("everything off the list is refused, a new command included, and the review
     "prox.calls.profiles.list",
     "context.credentials.list",
     "tools.invoke",
+    // The first task read of a process can run the task schema migrations: a read with an effect.
+    "tasks.list",
+    "tasks.show",
+    "decisions.list",
+    "decisions.show",
   ]) {
     const cmd = commands.find((entry) => entry.fullName === name);
     expect([name, cmd ? consoleControlRefusal(cmd) : "absent"]).toEqual([name, cmd ? "not-allowed" : "absent"]);

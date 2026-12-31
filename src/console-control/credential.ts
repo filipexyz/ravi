@@ -7,7 +7,7 @@
  * outbound relay (`relay.ts`) attaches it, to calls that arrive through the connection the installation itself opened.
  * Revoking the context turns control off: the gateway answers the next call with 401 and the relay stops.
  */
-import { chmodSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import {
@@ -17,8 +17,8 @@ import {
   dbGetAgent,
   dbListContexts,
   dbRenewConsoleControlContext,
+  getDb,
 } from "../router/router-db.js";
-import { tmpdir } from "node:os";
 import { createRuntimeContext, resolveRuntimeContextById, revokeRuntimeContext } from "../runtime/context-registry.js";
 import { getRaviStateDir } from "../utils/paths.js";
 import { buildAgentRuntimePermissionsDefaults } from "../permissions/agent-default-capabilities-provider.js";
@@ -97,6 +97,21 @@ export function consoleControlPath(env: NodeJS.ProcessEnv = process.env): string
   return join(getRaviStateDir(env), "console-control.json");
 }
 
+/** The technical agent's own folder: created 0700 by this process, refused when something else already sits there. */
+function technicalAgentDir(env: NodeJS.ProcessEnv): string {
+  const dir = join(getRaviStateDir(env), "console-control-agent");
+  try {
+    mkdirSync(dir, { mode: 0o700 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+  const stat = lstatSync(dir);
+  if (!stat.isDirectory() || stat.isSymbolicLink() || (process.getuid && stat.uid !== process.getuid()))
+    throw new Error(`${dir} is not a folder this Ravi owns; remove it, then turn Console control on`);
+  chmodSync(dir, 0o700);
+  return dir;
+}
+
 function readFile(path: string): ConsoleControlFile | null {
   if (!existsSync(path)) return null;
   try {
@@ -164,6 +179,19 @@ function ownsTechnicalAgent(): boolean {
   return dbGetAgent(CONSOLE_CONTROL_AGENT_ID)?.defaults?.[TECHNICAL_AGENT_MARK] === true;
 }
 
+/**
+ * Delete the technical agent and its data, only when it still carries the mark. The mark is read again inside one write
+ * transaction (`BEGIN IMMEDIATE`): the normal agent commands do not take the control lock, so a row replaced between a
+ * check and the delete would otherwise go; here no other writer gets in between, and an unmarked agent stays.
+ */
+function deleteTechnicalAgent(): void {
+  getDb()
+    .transaction(() => {
+      if (ownsTechnicalAgent()) dbDeleteAgent(CONSOLE_CONTROL_AGENT_ID);
+    })
+    .immediate();
+}
+
 export function issueConsoleControl(
   issuedBy: string,
   binding: ConsoleControlBinding,
@@ -179,15 +207,23 @@ function issueUnlocked(issuedBy: string, binding: ConsoleControlBinding, env: No
     );
   }
   revokeUnlocked(env);
-  // A technical identity only: no tools (`explicit-only` with nothing granted) and a working directory outside the
-  // state directory, so nothing can ever run a turn of it with the floor every new agent gets.
-  dbCreateAgent({ id: CONSOLE_CONTROL_AGENT_ID, cwd: join(tmpdir(), "ravi-console-control") });
-  dbUpdateAgent(CONSOLE_CONTROL_AGENT_ID, {
-    defaults: {
-      ...buildAgentRuntimePermissionsDefaults(null, { profile: "explicit-only" }),
-      [TECHNICAL_AGENT_MARK]: true,
-    },
-  });
+  // A technical identity only: no tools (`explicit-only` with nothing granted), created with its mark in one step so a
+  // crash never leaves an unmarked agent behind, and a working directory of its own: a folder of the state directory,
+  // 0700, never a shared temporary path another local user could prepare first.
+  const cwd = technicalAgentDir(env);
+  // One write transaction: the row, its mark and its profile land together or not at all, and an agent another command
+  // created meanwhile under the same id makes the insert fail and the whole step roll back.
+  getDb()
+    .transaction(() => {
+      dbCreateAgent({ id: CONSOLE_CONTROL_AGENT_ID, cwd });
+      dbUpdateAgent(CONSOLE_CONTROL_AGENT_ID, {
+        defaults: {
+          ...buildAgentRuntimePermissionsDefaults(null, { profile: "explicit-only" }),
+          [TECHNICAL_AGENT_MARK]: true,
+        },
+      });
+    })
+    .immediate();
   const record = createRuntimeContext({
     kind: CONSOLE_CONTROL_KIND,
     agentId: CONSOLE_CONTROL_AGENT_ID,
@@ -252,7 +288,7 @@ function revokeUnlocked(env: NodeJS.ProcessEnv, keep?: string): string[] {
   if (!keep) {
     rmSync(consoleControlPath(env), { force: true });
     // The technical agent exists only while control is on; an agent the owner made with the same id is not ours.
-    if (ownsTechnicalAgent()) dbDeleteAgent(CONSOLE_CONTROL_AGENT_ID);
+    deleteTechnicalAgent();
   }
   return revoked;
 }
@@ -267,22 +303,39 @@ export function liveConsoleControl(
   env: NodeJS.ProcessEnv = process.env,
 ): ConsoleControlState | null {
   const control = readConsoleControl(env);
-  if (!control) return null;
+  if (!control) {
+    // Control that ended by itself (expired or revoked elsewhere) leaves nothing behind: file and technical agent go.
+    const file = readFile(consoleControlPath(env));
+    if (file) endControlGeneration(env, file.contextId, "console-control-ended");
+    return null;
+  }
   const current = login();
-  if (current && sameBinding(control.binding, loginBinding(current))) return renewConsoleControl(control);
-  // Only the generation observed here, under the same lock as `on` and `off`: an `on` that landed meanwhile for the new
-  // login is not touched, and the file it published is not removed.
+  if (current && sameBinding(control.binding, loginBinding(current))) {
+    const renewed = renewConsoleControl(control);
+    if (!renewed) endControlGeneration(env, control.contextId, "console-control-ended");
+    return renewed;
+  }
+  endControlGeneration(env, control.contextId, "console-control-login-changed");
+  return null;
+}
+
+/**
+ * End one control generation: revoke its credential, remove its file and the technical agent. Only the generation
+ * observed, under the same lock as `on` and `off`: an `on` that landed meanwhile is not touched, and the file and agent
+ * it created stay.
+ */
+function endControlGeneration(env: NodeJS.ProcessEnv, contextId: string, reason: string): void {
   try {
     withControlLock(env, () => {
-      revokeRuntimeContext(control.contextId, { cascade: true, reason: "console-control-login-changed" });
-      if (readFile(consoleControlPath(env))?.contextId === control.contextId)
-        rmSync(consoleControlPath(env), { force: true });
+      if (readFile(consoleControlPath(env))?.contextId !== contextId) return;
+      revokeRuntimeContext(contextId, { cascade: true, reason });
+      rmSync(consoleControlPath(env), { force: true });
+      deleteTechnicalAgent();
     });
   } catch (error) {
     // no-cause: Another `on` or `off` holds the lock; the next round reads the state it left and acts on it.
     void error;
   }
-  return null;
 }
 
 /**

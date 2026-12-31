@@ -12,6 +12,7 @@ import {
   loginBinding,
   revokeConsoleControl,
 } from "../../console-control/credential.js";
+import { notifyConsoleControlOff } from "../../console-control/console-link.js";
 import { operatorTerminalIsInteractive } from "../../permissions/break-glass.js";
 import { readCloudCredentials } from "../../cloud-auth/storage.js";
 import { dbGetContext } from "../../router/router-db.js";
@@ -29,6 +30,8 @@ const consoleControlReturnSchema = z.object({
   /** False when a logout or another Console login ended control; the relay revokes it on its next round. */
   loginMatches: z.boolean(),
   console: z.string().nullable(),
+  /** After `off`: whether the Console heard it (null otherwise). When false, it stops on its own when the link ages. */
+  consoleNotified: z.boolean().nullable(),
 });
 
 @Group({
@@ -44,7 +47,7 @@ export class ConsoleControlCommands {
   @CliOnly()
   @CommandAccess({ kind: "mutate", resource: "console", action: "control", risk: "high", requiresConfirmation: true })
   @Returns(consoleControlReturnSchema)
-  control(
+  async control(
     @Arg("state", { description: "on | off | status", required: true }) state: string,
     @Option({ flags: "--json", description: "Machine output" }) asJson?: boolean,
     @Option({ flags: "--execute", description: "Turn it on (default shows the plan); `off` applies at once" })
@@ -89,8 +92,14 @@ export class ConsoleControlCommands {
         },
       );
     }
-    // `off` needs nothing but the local store: a broken or missing Console login never keeps control on.
-    if (state === "off") revokeConsoleControl();
+    // `off` needs nothing but the local store: a broken or missing Console login never keeps control on. The Console is
+    // told after, best effort: it stops taking calls at once when it hears, or when the link ages when it does not.
+    let consoleNotified: boolean | undefined;
+    if (state === "off") {
+      const before = describeConsoleControl(null).file;
+      revokeConsoleControl();
+      if (before) consoleNotified = await notifyConsoleControlOff(before.contextId, before.binding);
+    }
     let login: ReturnType<typeof readCloudCredentials> = null;
     try {
       login = readCloudCredentials();
@@ -132,6 +141,7 @@ export class ConsoleControlCommands {
       expiresAt: live?.expiresAt ?? (file ? (dbGetContext(file.contextId)?.expiresAt ?? file.expiresAt) : null),
       loginMatches,
       console: login?.consoleUrl ?? null,
+      consoleNotified: consoleNotified ?? null,
     };
     console.log(JSON.stringify(payload));
     return payload;
