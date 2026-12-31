@@ -14,16 +14,37 @@ export function runProcess(
     maxBytes?: number;
     /** Deadline of this subprocess; the caller's signal still bounds the whole publication. */
     timeoutMs?: number;
+    /** Keep stderr in the output too (git push and its hook write there). */
+    captureStderr?: boolean;
+    /**
+     * Run in its own process group and stop the whole group: git push runs the pre-push hook, whose children
+     * (typecheck, tests) would otherwise outlive a killed git and keep its output open.
+     */
+    processGroup?: boolean;
   } = {},
 ): Promise<{ stdout: Buffer; code: number }> {
   return new Promise((resolve, reject) => {
-    const child = spawn(executable, args, { cwd: options.cwd, env: options.env, stdio: ["pipe", "pipe", "ignore"] });
+    const child = spawn(executable, args, {
+      cwd: options.cwd,
+      env: options.env,
+      stdio: ["pipe", "pipe", options.captureStderr ? "pipe" : "ignore"],
+      detached: options.processGroup === true,
+    });
     const chunks: Buffer[] = [];
     let size = 0;
     // The first limit to stop the subprocess names the failure: the three are different conditions for the caller.
     let stopped: "deadline" | "request" | "response" | undefined;
     const stop = (limit: "deadline" | "request" | "response") => {
       stopped ??= limit;
+      if (options.processGroup && child.pid) {
+        try {
+          process.kill(-child.pid, "SIGKILL");
+        } catch (error) {
+          // ESRCH: the whole group, leader included, is already gone. Any other refusal: still stop the leader.
+          if ((error as NodeJS.ErrnoException | undefined)?.code !== "ESRCH") child.kill("SIGKILL");
+        }
+        return;
+      }
       child.kill("SIGKILL");
     };
     const requestMs = options.timeoutMs ?? PUBLICATION_REQUEST_TIMEOUT_MS;
@@ -32,11 +53,13 @@ export function runProcess(
     const onAbort = () => stop("deadline");
     options.signal?.addEventListener("abort", onAbort, { once: true });
     if (options.signal?.aborted) stop("deadline");
-    child.stdout.on("data", (chunk: Buffer) => {
+    const onData = (chunk: Buffer) => {
       size += chunk.length;
       if (size > maxBytes) stop("response");
       else chunks.push(chunk);
-    });
+    };
+    child.stdout!.on("data", onData);
+    child.stderr?.on("data", onData);
     const cleanup = () => {
       clearTimeout(timer);
       options.signal?.removeEventListener("abort", onAbort);
@@ -63,7 +86,7 @@ export function runProcess(
             "PUBLICATION_REQUEST_TIMEOUT",
             `One ${executable} request exceeded its own ${Math.round(requestMs / 1000)}s limit while the publication still had budget left. ` +
               `That limit follows the size of the request; ${PUBLICATION_TIMEOUT_ENV} does not change it. ` +
-              "Rerun with the same --expect-sha: objects GitHub already holds are skipped.",
+              "Rerun with the same --expect-sha: a push that already moved the branch is reused.",
             { retryable: true },
           ),
         );
@@ -77,7 +100,7 @@ export function runProcess(
         );
       else resolve({ stdout: Buffer.concat(chunks), code: code ?? 1 });
     });
-    child.stdin.on("error", () => {});
-    child.stdin.end(options.input);
+    child.stdin!.on("error", () => {});
+    child.stdin!.end(options.input);
   });
 }

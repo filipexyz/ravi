@@ -262,3 +262,22 @@ it("inside GitHub Actions keeps the full chain whatever the push changes", () =>
     rmSync(f.dir, { recursive: true, force: true });
   }
 });
+
+it("outside GitHub Actions the checks never use the state the hook inherits", () => {
+  const f = lightFixture();
+  try {
+    writeFileSync(
+      join(f.dir, "bun"),
+      `#!/bin/sh
+test "\${RAVI_STATE_DIR:-}" != "/inherited/real/state" || exit 9
+printf '%s\\n' "$*" >> "$HOOK_CALL_LOG"
+`,
+      { mode: 0o755 },
+    );
+    const result = f.run("", { RAVI_STATE_DIR: "/inherited/real/state" });
+    expect(result.status).toBe(0);
+    expect(f.calls()).toEqual(["run sdk:check", "run typecheck"]);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});

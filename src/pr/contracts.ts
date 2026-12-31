@@ -147,7 +147,7 @@ const PUBLICATION_RECOVERY_ACTIONS: ReadonlyMap<string, string> = new Map([
   ],
   [
     "PUBLICATION_TIMEOUT",
-    "Rerun the same command with the same --expect-sha: objects GitHub already holds are skipped. A larger budget is " +
+    "Rerun the same command with the same --expect-sha: a push that already moved the branch is reused. A larger budget is " +
       "RAVI_PR_PUBLISH_TIMEOUT_MS in the environment of the process that publishes, which for a session turn is the " +
       "daemon; a variable in the caller's own shell does not cross the gateway.",
   ],
@@ -176,18 +176,19 @@ const PUBLICATION_RECOVERY_ACTIONS: ReadonlyMap<string, string> = new Map([
     "Check which commit you mean to publish, then rerun with --expect-sha set to that local HEAD.",
   ],
   ["PUBLICATION_LIMIT", "Split the branch into smaller publications under the limits in ravi pr publish --help."],
-  [
-    "GIT_FORMAT_UNSUPPORTED",
-    "Publish a branch without the unsupported git feature (signed or nonstandard commits, new submodules, LFS, SHA-256).",
-  ],
+  ["GIT_FORMAT_UNSUPPORTED", "Publish from a SHA-1 repository; SHA-256 repositories are unsupported."],
   ["COMMIT_IDENTITY_INVALID", COMMIT_IDENTITY_RECOVERY_ACTION],
+  [
+    "GIT_PUSH_FAILED",
+    "Read the git output in the result: if the pre-push hook failed, fix and commit; if GitHub refused the push, fix what it reports. Then rerun ravi pr publish with the new --expect-sha.",
+  ],
   [
     "PUBLICATION_BUSY",
     "Wait for the other publication of this branch to finish, then rerun with the same --expect-sha.",
   ],
   [
     "RUNTIME_CONTEXT_INACTIVE",
-    "The context that started publication is no longer live, so this is not a missing grant: rerun the same command with the same --expect-sha from a live turn and keep it open until it exits; uploaded objects are skipped.",
+    "The context that started publication is no longer live, so this is not a missing grant: rerun the same command with the same --expect-sha from a live turn and keep it open until it exits; a push that already moved the branch is reused.",
   ],
   [
     "PUBLICATION_RESPONSE_TOO_LARGE",
@@ -232,7 +233,9 @@ export function publicationFailureHeadline(code: string, details: Record<string,
       const { budgetMs, phase, objectsUploaded, objectCount, bytesUploaded, uploadBytes } = timeout.data;
       const progress =
         objectCount === null || uploadBytes === null
-          ? "before the upload size was measured"
+          ? phase === "ref"
+            ? "while git push ran (the branch may already be on GitHub)"
+            : "before the upload size was measured"
           : `after GitHub confirmed ${objectsUploaded} of ${objectCount} objects (${mib(bytesUploaded)} of ${mib(uploadBytes)})`;
       return `pr publish ran out of its ${Math.round(budgetMs / 1000)}s budget in phase ${phase}, ${progress}.`;
     }
@@ -252,6 +255,8 @@ export function publicationFailureHeadline(code: string, details: Record<string,
       return "The turn that started pr publish is no longer live, so the publication stopped; part of it may already be on GitHub.";
     case "CONTEXT_EXPIRED":
       return "The turn's runtime context expired, so pr publish did not run.";
+    case "GIT_PUSH_FAILED":
+      return "git push did not move the branch: the pre-push hook failed or GitHub refused the push.";
     case "GITHUB_SECRET_DETECTED":
       return "GitHub push protection refused the upload: a secret was detected.";
     case "NON_FAST_FORWARD":

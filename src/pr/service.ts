@@ -7,16 +7,8 @@ import { assertPublicationProducer, publishGhPr, type GhPrPublicationDeps } from
 import type { GhWatchFollowContext } from "../hooks/gh-watch.js";
 import { publicationBudgetMs, publicationTimeoutError } from "./budget.js";
 import { planSchema, prError, REPO, SHA, type PublicationPhase } from "./contracts.js";
-import { LocalGit, planObjects } from "./git.js";
-import {
-  commitSchema,
-  findPublicationPr,
-  GithubError,
-  oidSchema,
-  parseGithub,
-  readRef,
-  type GithubRequest,
-} from "./github.js";
+import { LocalGit, planPush } from "./git.js";
+import { commitSchema, findPublicationPr, GithubError, parseGithub, readRef, type GithubRequest } from "./github.js";
 import { openPublicationJournal, type PublicationJournal } from "./journal.js";
 import { resolvePublicationFollowContext } from "./context.js";
 
@@ -28,6 +20,8 @@ export interface PublicationInput {
   body?: string;
   expectSha?: string;
   context: GhWatchFollowContext;
+  /** Where the push goes; defaults to the repository on github.com. Tests point it at a local bare repository. */
+  pushUrl?: string;
 }
 export async function preparePublication(
   input: PublicationInput,
@@ -53,8 +47,8 @@ export async function preparePublication(
   const repo = metadata.full_name;
   if (snapshot.head === input.base || snapshot.head === metadata.default_branch)
     throw prError("PROTECTED_PUBLICATION_HEAD", "Publish a work branch distinct from the base and default branch.");
-  if (!(await readRef(request, repo, input.base)))
-    throw prError("BASE_NOT_FOUND", "The requested base branch does not exist.");
+  const baseSha = await readRef(request, repo, input.base);
+  if (!baseSha) throw prError("BASE_NOT_FOUND", "The requested base branch does not exist.");
   const remoteSha = await readRef(request, repo, snapshot.head);
   if (remoteSha && remoteSha !== snapshot.sha && !(await git.isAncestor(remoteSha, snapshot.sha)))
     throw prError(
@@ -66,7 +60,7 @@ export async function preparePublication(
     throw prError("USAGE_ERROR", "A new PR requires --title and --body-file.", {}, 2);
   if ((input.title?.length ?? 0) > 256 || (input.body?.length ?? 0) > 60_000)
     throw prError("USAGE_ERROR", "PR title or body exceeds the publication limit.", {}, 2);
-  const objects = await planObjects(git, request, repo, snapshot.sha);
+  const planned = await planPush(git, snapshot.sha, [remoteSha, baseSha]);
   const plan = planSchema.parse({
     repo,
     head: snapshot.head,
@@ -74,16 +68,16 @@ export async function preparePublication(
     localSha: snapshot.sha,
     treeSha: snapshot.tree,
     remoteSha,
-    commitCount: objects.filter((object) => object.type === "commit").length,
-    objectCount: objects.length,
-    uploadBytes: objects.reduce((total, object) => total + object.bytes, 0),
+    commitCount: planned.commits.length,
+    objectCount: planned.objectCount,
+    uploadBytes: planned.uploadBytes,
     refAction: remoteSha === snapshot.sha ? "reuse" : remoteSha ? "advance" : "create",
     prAction: existing ? (existing.draft ? "ready" : "reuse") : "create",
     prNumber: existing?.number ?? null,
     replySession: followContext.sessionName ?? followContext.sessionKey ?? "",
     followAction: "reconcile",
   });
-  return { input: { ...input, repo }, plan, objects, git };
+  return { input: { ...input, repo }, plan, git };
 }
 export type PreparedPublication = Awaited<ReturnType<typeof preparePublication>>;
 
@@ -152,7 +146,7 @@ export async function executePublication(
     >;
   },
 ) {
-  const { input, plan, git, objects } = prepared;
+  const { input, plan, git } = prepared;
   try {
     options.authorize();
   } catch (error) {
@@ -183,17 +177,14 @@ export async function executePublication(
     prNumber: plan.prNumber,
     uncertain: false,
   };
-  const uploaded = { objects: 0, bytes: 0 };
-  let currentObject: { objectType: string; sha: string; path?: string } | undefined;
   const auditedRequest: GithubRequest = async (endpoint, method, body) => {
     if (method === "GET") return await request(endpoint, method, body);
     options.authorize();
     resolvePublicationFollowContext(input.context);
-    const detail: Record<string, string> = currentObject ?? (partial.phase === "ref" ? { sha: plan.localSha } : {});
-    journal.record(partial.phase, "intent", detail);
+    journal.record(partial.phase, "intent", partial.phase === "ref" ? { sha: plan.localSha } : {});
     partial.uncertain = true;
     const result = await request(endpoint, method, body);
-    journal.record(partial.phase, "confirmed", detail);
+    journal.record(partial.phase, "confirmed", partial.phase === "ref" ? { sha: plan.localSha } : {});
     partial.uncertain = false;
     return result;
   };
@@ -208,62 +199,38 @@ export async function executePublication(
   };
   try {
     resolvePublicationFollowContext(input.context);
-    partial.phase = "objects";
-    for (const object of objects) {
-      currentObject = { objectType: object.type, sha: object.sha, ...(object.path ? { path: object.path } : {}) };
-      const plural = object.type === "tree" ? "trees" : `${object.type}s`;
-      const created = parseGithub(
-        oidSchema,
-        await auditedRequest(`repos/${plan.repo}/git/${plural}`, "POST", object.payload),
-      );
-      if (created.sha !== object.sha)
-        throw prError(
-          "GIT_OBJECT_MISMATCH",
-          "GitHub created an object with a different SHA. The branch has not been moved.",
-          { objectType: object.type, expectedSha: object.sha, actualSha: created.sha },
-        );
-      uploaded.objects++;
-      uploaded.bytes += object.bytes;
-      currentObject = undefined;
-    }
-    await verifyCommit();
     partial.phase = "ref";
     const current = await git.snapshot(plan.repo);
     if (current.sha !== plan.localSha || current.head !== plan.head)
-      throw prError("LOCAL_HEAD_CHANGED", "Local branch or HEAD changed during upload.");
+      throw prError("LOCAL_HEAD_CHANGED", "Local branch or HEAD changed before the push.");
     const remoteSha = await readRef(request, plan.repo, plan.head);
     if (remoteSha !== plan.localSha) {
       if (remoteSha !== plan.remoteSha)
-        throw prError("REMOTE_REF_CHANGED", "Remote branch changed during publication; no ref update was attempted.");
-      try {
-        if (remoteSha)
-          await auditedRequest(`repos/${plan.repo}/git/refs/heads/${encodeURIComponent(plan.head)}`, "PATCH", {
-            sha: plan.localSha,
-            force: false,
-          });
-        else
-          await auditedRequest(`repos/${plan.repo}/git/refs`, "POST", {
-            ref: `refs/heads/${plan.head}`,
-            sha: plan.localSha,
-          });
-      } catch (error) {
-        // An authority failure on the ref write must not be followed by a read made with the ended context,
-        // nor by a "ref confirmed" journal row for a write the publisher was no longer allowed to make.
-        if (
-          error instanceof ContractError &&
-          ["PUBLICATION_AUDIT_FAILED", "PERMISSION_DENIED", "RUNTIME_CONTEXT_INACTIVE"].includes(error.code)
-        )
-          throw error;
-        if ((await readRef(request, plan.repo, plan.head)) !== plan.localSha) throw error;
-        journal.record("ref", "confirmed", { sha: plan.localSha });
-        partial.uncertain = false;
+        throw prError("REMOTE_REF_CHANGED", "Remote branch changed during publication; nothing was pushed.");
+      // One ordinary push sends every missing object in one pack and moves the branch, never forced; the
+      // repository's pre-push hook runs. No GitHub call per object.
+      options.authorize();
+      resolvePublicationFollowContext(input.context);
+      journal.record("ref", "intent", { sha: plan.localSha });
+      partial.uncertain = true;
+      const pushed = await git.push(input.pushUrl ?? `https://github.com/${plan.repo}.git`, plan.localSha, plan.head);
+      if (pushed.code !== 0) {
+        const after = await readRef(request, plan.repo, plan.head);
+        if (after !== plan.localSha) {
+          // The remote ref says the push did not land: the outcome is known, not uncertain.
+          partial.uncertain = false;
+          throw pushRefusal(pushed.output, after !== plan.remoteSha);
+        }
       }
+      journal.record("ref", "confirmed", { sha: plan.localSha });
+      partial.uncertain = false;
     }
+    await verifyCommit();
     if ((await readRef(request, plan.repo, plan.head)) !== plan.localSha)
       throw prError("REMOTE_REF_CHANGED", "Remote branch moved before PR publication.");
     partial.refPublished = true;
     const body = input.body
-      ? `${input.body}\n\nPublication: Git Data API via ravi pr publish; head ${plan.localSha}. No git push or pre-push hook was run by this command. Validation is described above and in CI.\n`
+      ? `${input.body}\n\nPublication: git push via ravi pr publish, with the repository's pre-push hook; head ${plan.localSha}. Validation is described above and in CI.\n`
       : undefined;
     const published = await publishGhPr(
       {
@@ -352,14 +319,14 @@ export async function executePublication(
           ? publicationTimeoutError({
               phase: partial.phase,
               budgetMs: publicationBudgetMs(plan.uploadBytes),
-              objectsUploaded: uploaded.objects,
-              objectCount: plan.objectCount,
-              bytesUploaded: uploaded.bytes,
-              uploadBytes: plan.uploadBytes,
+              objectsUploaded: 0,
+              objectCount: partial.phase === "ref" ? null : plan.objectCount,
+              bytesUploaded: 0,
+              uploadBytes: partial.phase === "ref" ? null : plan.uploadBytes,
             })
           : error
         : error instanceof GithubError
-          ? githubRefusal(error, partial.phase, currentObject)
+          ? githubRefusal(error, partial.phase)
           : unexpectedPublicationFailure(error, partial.phase, plan);
     // GitHub answered this request with a refusal: nothing was written, so the outcome is known.
     if (error instanceof GithubError && error.definitive) partial.uncertain = false;
@@ -387,6 +354,30 @@ export async function executePublication(
 }
 
 const publicationLog = logger.child("pr-publish");
+
+const PUSH_OUTPUT_LINES = 20;
+
+/**
+ * A push that did not move the branch. The decision comes from the remote ref, not from the text: a branch that
+ * moved to another commit is REMOTE_REF_CHANGED; anything else (the pre-push hook failed, GitHub refused the push)
+ * is GIT_PUSH_FAILED with the last lines git printed, so the cause is readable without rerunning.
+ */
+function pushRefusal(output: string, remoteMoved: boolean): ContractError {
+  if (remoteMoved)
+    return prError(
+      "REMOTE_REF_CHANGED",
+      "The remote branch moved to another commit; the push was refused and nothing was forced. Integrate it or choose another branch.",
+    );
+  const tail = output.trim().split("\n").slice(-PUSH_OUTPUT_LINES).join("\n");
+  const cause = oneLine(tail || "git push exited without output");
+  return prError("GIT_PUSH_FAILED", `git push did not move the branch: ${cause}`, {
+    retryable: false,
+    cause,
+    output: tail,
+    suggestedAction:
+      "Read the output: if the pre-push hook failed, fix and commit; if GitHub refused the push, fix what it reports. Then rerun ravi pr publish with the new --expect-sha.",
+  });
+}
 
 /**
  * A request GitHub refused, with what GitHub said. Before 01/12 only "HTTP 422" survived, and a

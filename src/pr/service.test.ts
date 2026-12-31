@@ -2,10 +2,11 @@ import { CliExpectedError } from "../cli/expected-error.js";
 import { runThreadMutation } from "../threads/schema-fence.js";
 import { errorDiagnostic } from "../utils/error-diagnostic.js";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { preparePublication, executePublication } from "./service.js";
+import { publicationBudgetMs } from "./budget.js";
 import { publicationFixture } from "./test-fixture.js";
 import {
   PUBLICATION_RECOVERY_CODES,
@@ -34,6 +35,26 @@ afterEach(async () => {
   state = null;
 });
 const mutations = () => f.calls.filter((call) => call.method !== "GET");
+/** The published branch on the remote, or null if no push ever reached it. */
+const remoteHead = () => {
+  try {
+    return f.git(["rev-parse", "--verify", "-q", "refs/heads/fix/publish"], undefined, f.remote).toString().trim();
+  } catch {
+    return null;
+  }
+};
+/** The local repository's own pre-push hook, the one a real push runs. */
+const localHook = (body: string) => {
+  const hook = join(f.cwd, ".git", "hooks", "pre-push");
+  writeFileSync(hook, `#!/bin/sh\n${body}`);
+  chmodSync(hook, 0o755);
+};
+/** The remote refuses every push with this message, the way GitHub's rules print on stderr. */
+const remoteRefuses = (message: string) => {
+  const hook = join(f.remote, "hooks", "pre-receive");
+  writeFileSync(hook, `#!/bin/sh\necho "${message}" >&2\nexit 1\n`);
+  chmodSync(hook, 0o755);
+};
 async function publish(request: GithubRequest = f.request) {
   const prepared = await preparePublication(f.input(), request);
   return executePublication(prepared, request, f.options);
@@ -65,7 +86,7 @@ function threadInput() {
   };
 }
 
-describe("publication lifecycle across object upload", () => {
+describe("publication lifecycle across the push", () => {
   it.each(["missing", "ambiguous", "parent-missing", "root-missing"])(
     "rejects %s ownership before any GitHub request or journal",
     async (kind) => {
@@ -108,20 +129,20 @@ describe("publication lifecycle across object upload", () => {
     expect(f.triggers).toHaveLength(0);
   });
 
-  it("stops further GitHub mutations if lineage disappears during object upload", async () => {
+  it("stops before the push if lineage disappears after the preflight", async () => {
     f = publicationFixture();
     const prepared = await preparePublication(threadInput(), f.request);
     const request: GithubRequest = async (endpoint, method, body) => {
       const value = await f.request(endpoint, method, body);
-      if (method === "POST") runThreadMutation(getDb(), "DELETE FROM slack_thread_lifecycle");
+      if (endpoint.includes("/git/ref/heads/fix")) runThreadMutation(getDb(), "DELETE FROM slack_thread_lifecycle");
       return value;
     };
     await expect(executePublication(prepared, request, f.options)).rejects.toMatchObject({
       code: "PUBLICATION_SESSION_REQUIRED",
-      details: { partial: { phase: "objects", refPublished: false } },
+      details: { partial: { phase: "ref", refPublished: false } },
     });
-    expect(mutations()).toHaveLength(1);
-    expect(mutations()[0]!.endpoint).toEndWith("/git/blobs");
+    expect(remoteHead()).toBeNull();
+    expect(mutations()).toHaveLength(0);
     expect(f.pr()).toBeNull();
     expect(f.triggers).toHaveLength(0);
   });
@@ -164,8 +185,8 @@ describe("publication lifecycle across object upload", () => {
   });
 });
 
-describe("verified Git Data API publication", () => {
-  it("plans without writes and publishes byte-identical objects, ready PR and one follow", async () => {
+describe("verified git push publication", () => {
+  it("plans without writes, pushes once with no GitHub call per object, ready PR and one follow", async () => {
     f = publicationFixture();
     const plan = await preparePublication(f.input(), f.request);
     expect(plan.plan).toMatchObject({ refAction: "create", prAction: "create", commitCount: 1 });
@@ -180,6 +201,7 @@ describe("verified Git Data API publication", () => {
       checks: { state: "success" },
     });
     expect(f.triggers).toHaveLength(1);
+    expect(mutations().some((call) => /\/git\/(blobs|trees|commits|refs)/.test(call.endpoint))).toBe(false);
     expect(f.git(["rev-parse", "fix/publish^{tree}"], undefined, f.remote).toString().trim()).toBe(f.tree());
     f.git(["fsck", "--no-reflogs"], undefined, f.remote);
     const rows = f.db.query("SELECT phase,state,detail_json FROM pr_publication_events").all();
@@ -225,29 +247,31 @@ describe("verified Git Data API publication", () => {
     expect(f.git(["cat-file", "commit", sha], undefined, f.remote).toString()).toBe(raw);
   });
 
-  it("rejects unsupported missing commit headers and dirty worktrees before any remote write", async () => {
+  it("refuses a dirty worktree before any remote write and pushes a signed commit byte for byte", async () => {
     f = publicationFixture();
     writeFileSync(join(f.cwd, "untracked"), "not committed");
     await expect(publish()).rejects.toMatchObject({ code: "WORKTREE_DIRTY" });
+    expect(mutations()).toHaveLength(0);
+    expect(remoteHead()).toBeNull();
     rmSync(join(f.cwd, "untracked"));
     const raw = f.git(["cat-file", "commit", f.sha()]).toString().replace("\n\n", "\ngpgsig fake-signature\n\n");
     const sha = f.git(["hash-object", "-w", "-t", "commit", "--stdin"], raw).toString().trim();
     f.git(["update-ref", "refs/heads/fix/publish", sha]);
-    await expect(publish()).rejects.toMatchObject({ code: "GIT_FORMAT_UNSUPPORTED" });
-    expect(mutations()).toHaveLength(0);
+    await publish();
+    expect(f.git(["cat-file", "commit", sha], undefined, f.remote).toString()).toBe(raw);
   });
 
-  it("stops on object SHA mismatch before moving a ref", async () => {
+  it("stops on a pushed commit that GitHub reports with another tree, before any PR", async () => {
     f = publicationFixture();
     const bad: GithubRequest = async (endpoint, method, body) =>
-      endpoint.endsWith("/git/trees") && method === "POST"
-        ? { sha: "f".repeat(40) }
+      method === "GET" && endpoint.includes("/git/commits/")
+        ? { sha: f.sha(), tree: { sha: "f".repeat(40) } }
         : f.request(endpoint, method, body);
     await expect(publish(bad)).rejects.toMatchObject({
       code: "GIT_OBJECT_MISMATCH",
-      details: { partial: { phase: "objects", refPublished: false } },
+      details: { partial: { phase: "ref" } },
     });
-    expect(mutations().some((call) => call.endpoint.includes("/git/refs"))).toBe(false);
+    expect(f.pr()).toBeNull();
   });
 
   // 01/12: a test fixture shaped like a Slack token was refused by GitHub push protection on blob
@@ -310,61 +334,67 @@ describe("verified Git Data API publication", () => {
     }
   });
 
-  it("names the file and token type when push protection refuses a blob, and journals a known failure", async () => {
+  it("says what GitHub printed when it refuses the push, and journals a known failure", async () => {
     f = publicationFixture();
-    mkdirSync(join(f.cwd, "src", "fixtures"), { recursive: true });
-    writeFileSync(join(f.cwd, "src", "fixtures", "token.test.txt"), "token-shaped fixture\n");
-    f.git(["add", "-A"]);
-    f.git(["commit", "-m", "fixture"]);
-    const scanning: GithubRequest = async (endpoint, method, body) => {
-      if (
-        method === "POST" &&
-        endpoint.endsWith("/git/blobs") &&
-        (body as { content?: string }).content === Buffer.from("token-shaped fixture\n").toString("base64")
-      )
-        throw new GithubError(422, secretBody);
-      return await f.request(endpoint, method, body);
-    };
-    const error = await publish(scanning).catch((caught) => caught);
+    remoteRefuses("GH013: Repository rule violations found for refs/heads/fix/publish. Secret detected.");
+    const error = await publish().catch((caught) => caught);
     expect(error).toMatchObject({
-      code: "GITHUB_SECRET_DETECTED",
-      details: { retryable: false, status: 422, partial: { phase: "objects", refPublished: false, uncertain: false } },
+      code: "GIT_PUSH_FAILED",
+      details: { retryable: false, partial: { phase: "ref", refPublished: false, uncertain: false } },
     });
-    expect(error.details.cause).toBe(error.message);
-    expect(error.message).toContain("src/fixtures/token.test.txt");
-    expect(error.message).toContain("SLACK");
-    expect(error.message).toContain("objects phase");
-    expect(JSON.stringify(error.details)).not.toContain(PLACEHOLDER);
-    expect(mutations().some((call) => call.endpoint.includes("/git/refs"))).toBe(false);
+    expect(error.message).toContain("GH013");
+    expect(error.details.cause).toContain("Secret detected");
+    expect(remoteHead()).toBeNull();
+    expect(f.pr()).toBeNull();
     const rows = f.db
       .query("SELECT phase,state,detail_json FROM pr_publication_events WHERE state IN ('failed','uncertain')")
       .all() as { phase: string; state: string; detail_json: string }[];
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ phase: "objects", state: "failed" });
-    expect(JSON.parse(rows[0].detail_json)).toMatchObject({ errorCode: "GITHUB_SECRET_DETECTED" });
-    expect(rows[0].detail_json).toContain("src/fixtures/token.test.txt");
-    expect(rows[0].detail_json).not.toContain(PLACEHOLDER);
+    expect(rows[0]).toMatchObject({ phase: "ref", state: "failed" });
+    expect(JSON.parse(rows[0].detail_json)).toMatchObject({ errorCode: "GIT_PUSH_FAILED" });
+    expect(publicationFailureHeadline("GIT_PUSH_FAILED")).toContain("did not move the branch");
   });
 
-  it("carries GitHub's message for any other refusal, and keeps 5xx retryable and uncertain", async () => {
+  it("a failing pre-push hook keeps the branch where it was and creates no PR; a fixed rerun publishes once", async () => {
+    f = publicationFixture();
+    localHook("echo focused test failed >&2\nexit 1\n");
+    const error = await publish().catch((caught) => caught);
+    expect(error).toMatchObject({ code: "GIT_PUSH_FAILED", details: { partial: { phase: "ref", uncertain: false } } });
+    expect(error.details.cause).toContain("focused test failed");
+    expect(remoteHead()).toBeNull();
+    expect(f.pr()).toBeNull();
+    localHook("exit 0\n");
+    expect((await publish()).remoteSha).toBe(f.sha());
+    expect(f.calls.filter((call) => call.endpoint.endsWith("/pulls") && call.method === "POST")).toHaveLength(1);
+  });
+
+  it("runs the repository's pre-push hook: the push is never made with hooks off", async () => {
+    f = publicationFixture();
+    const marker = join(f.root, "hook-ran");
+    localHook(`touch "${marker}"\nexit 0\n`);
+    await publish();
+    expect(existsSync(marker)).toBe(true);
+  });
+
+  it("carries GitHub's message for an API refusal after the push, and keeps 5xx retryable and uncertain", async () => {
     f = publicationFixture();
     const refused: GithubRequest = async (endpoint, method, body) => {
-      if (method === "POST" && endpoint.endsWith("/git/trees"))
-        throw new GithubError(422, { message: "tree.sha is not a valid tree", secretTokenTypes: [] });
+      if (method === "POST" && endpoint.endsWith("/pulls"))
+        throw new GithubError(422, { message: "A pull request already exists", secretTokenTypes: [] });
       return await f.request(endpoint, method, body);
     };
     const error = await publish(refused).catch((caught) => caught);
     expect(error).toMatchObject({
       code: "GITHUB_REQUEST_FAILED",
-      details: { retryable: false, status: 422, partial: { phase: "objects", uncertain: false } },
+      details: { retryable: false, status: 422, partial: { phase: "pr", refPublished: true, uncertain: false } },
     });
-    expect(error.message).toContain("objects phase");
-    expect(error.message).toContain("tree.sha is not a valid tree");
+    expect(error.message).toContain("pr phase");
+    expect(error.message).toContain("A pull request already exists");
 
     f.close();
     f = publicationFixture();
     const flaky: GithubRequest = async (endpoint, method, body) => {
-      if (method === "POST" && endpoint.endsWith("/git/trees")) throw new GithubError(503);
+      if (method === "POST" && endpoint.endsWith("/pulls")) throw new GithubError(503);
       return await f.request(endpoint, method, body);
     };
     const transient = await publish(flaky).catch((caught) => caught);
@@ -374,101 +404,55 @@ describe("verified Git Data API publication", () => {
     });
   });
 
-  it("recovers an interrupted upload without duplicating the PR", async () => {
-    f = publicationFixture();
-    let stopped = false;
-    const interrupted: GithubRequest = async (endpoint, method, body) => {
-      const value = await f.request(endpoint, method, body);
-      if (!stopped && method === "POST" && endpoint.endsWith("/git/trees")) {
-        stopped = true;
-        throw new GithubError(503);
-      }
-      return value;
-    };
-    await expect(publish(interrupted)).rejects.toMatchObject({
-      details: { partial: { uncertain: true, phase: "objects" } },
-    });
-    expect(f.pr()).toBeNull();
-    await publish();
-    expect(f.pr()?.draft).toBe(false);
-    expect(f.calls.filter((call) => call.endpoint.endsWith("/pulls") && call.method === "POST")).toHaveLength(1);
-  });
-
-  /** The budget runs out the way it does in production: the subprocess of the next upload is killed. */
-  const budgetEndsAtTree = (): GithubRequest => {
-    let expired = false;
-    return async (endpoint, method, body) => {
-      if (!expired && method === "POST" && endpoint.endsWith("/git/trees")) {
-        expired = true;
-        throw prError("PUBLICATION_TIMEOUT", "Publication exceeded its time or response-size budget.", {
-          retryable: true,
-        });
-      }
-      return await f.request(endpoint, method, body);
-    };
+  /** The budget runs out the way it does in production: the signal kills git push (and its hook). */
+  const expiringGit = (afterMs: number) => {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), afterMs);
+    return new LocalGit(f.cwd, controller.signal);
   };
 
-  it("timeout_error_reports_bytes_and_phase", async () => {
+  it("timeout_during_push_reports_the_phase_and_that_the_branch_may_be_on_github", async () => {
     f = publicationFixture();
-    const request = budgetEndsAtTree();
-    const prepared = await preparePublication(f.input(), request);
-    const blob = prepared.objects.find((object) => object.type === "blob")!;
-    expect(prepared.plan.objectCount).toBe(3);
-
-    const error = await executePublication(prepared, request, f.options).catch((caught) => caught);
+    localHook("sleep 30\n");
+    const prepared = await preparePublication(f.input(), f.request, expiringGit(1500));
+    const error = await executePublication(prepared, f.request, f.options).catch((caught) => caught);
     expect(error).toMatchObject({
       code: "PUBLICATION_TIMEOUT",
       details: {
         retryable: true,
         timeout: {
-          phase: "objects",
-          budgetMs: 181_000,
-          objectsUploaded: 1,
-          objectCount: 3,
-          bytesUploaded: blob.bytes,
-          uploadBytes: prepared.plan.uploadBytes,
+          phase: "ref",
+          budgetMs: publicationBudgetMs(prepared.plan.uploadBytes),
+          objectCount: null,
+          uploadBytes: null,
         },
-        partial: { phase: "objects", refPublished: false, uncertain: true },
+        partial: { phase: "ref", refPublished: false, uncertain: true },
       },
     });
-    expect(blob.bytes).toBeGreaterThan(0);
-    expect(error.message).toContain("181s budget in phase objects");
-    expect(error.message).toContain("after uploading 1 of 3 objects");
+    expect(error.message).toContain("in phase ref, while git push ran");
     expect(error.message).toContain("RAVI_PR_PUBLISH_TIMEOUT_MS");
     // The variable is read where the publication runs: for a session turn, the daemon, not the caller's shell (E12).
     expect(error.message).toContain("the process that publishes (the daemon, for a session turn)");
-    // What a gateway caller receives: the allowlist keeps the progress, not just the code.
     expect(projectPublicationDetails(error.details)).toMatchObject({ timeout: error.details.timeout });
-    // ...and the headline the remote CLI builds from it says the same progress without the daemon's text.
     expect(publicationFailureHeadline("PUBLICATION_TIMEOUT", projectPublicationDetails(error.details))).toContain(
-      "181s budget in phase objects, after GitHub confirmed 1 of 3 objects",
+      "in phase ref, while git push ran",
     );
-    expect(mutations().some((call) => call.endpoint.includes("/git/refs"))).toBe(false);
-  });
+    expect(f.pr()).toBeNull();
+  }, 20_000);
 
-  it("retry_after_timeout_skips_existing_objects", async () => {
+  it("retry_after_timeout_publishes_once", async () => {
     f = publicationFixture();
-    const first = await preparePublication(f.input(), f.request);
-    const blob = first.objects.find((object) => object.type === "blob")!;
-    await expect(executePublication(first, budgetEndsAtTree(), f.options)).rejects.toMatchObject({
+    localHook("sleep 30\n");
+    const first = await preparePublication(f.input(), f.request, expiringGit(1500));
+    await expect(executePublication(first, f.request, f.options)).rejects.toMatchObject({
       code: "PUBLICATION_TIMEOUT",
     });
     expect(f.pr()).toBeNull();
-
-    f.calls.length = 0;
-    const retry = await preparePublication(f.input(), f.request);
-    // The blob the first attempt delivered is neither planned nor counted against the new budget.
-    expect(retry.plan.localSha).toBe(first.plan.localSha);
-    expect(retry.objects.map((object) => object.sha)).not.toContain(blob.sha);
-    expect(retry.plan.objectCount).toBe(first.plan.objectCount - 1);
-    expect(retry.plan.uploadBytes).toBe(first.plan.uploadBytes - blob.bytes);
-
-    const result = await executePublication(retry, f.request, f.options);
+    localHook("exit 0\n");
+    const result = await publish();
     expect(result.remoteSha).toBe(first.plan.localSha);
-    expect(mutations().filter((call) => call.endpoint.endsWith("/git/blobs"))).toHaveLength(0);
-    expect(mutations().filter((call) => /\/git\/(trees|commits)$/.test(call.endpoint))).toHaveLength(2);
     expect(f.calls.filter((call) => call.endpoint.endsWith("/pulls") && call.method === "POST")).toHaveLength(1);
-  });
+  }, 20_000);
 
   it("timeout_after_preflight_reports_measured_totals", async () => {
     f = publicationFixture();
@@ -488,7 +472,7 @@ describe("verified Git Data API publication", () => {
         retryable: true,
         timeout: {
           phase: "preflight",
-          budgetMs: 181_000,
+          budgetMs: publicationBudgetMs(prepared.plan.uploadBytes),
           objectsUploaded: 0,
           objectCount: prepared.plan.objectCount,
           bytesUploaded: 0,
@@ -496,16 +480,16 @@ describe("verified Git Data API publication", () => {
         },
       },
     });
-    expect(error.message).toContain("181s budget in phase preflight, after uploading 0 of 3 objects");
+    expect(error.message).toContain("budget in phase preflight, after uploading 0 of 3 objects");
     expect(mutations()).toHaveLength(0);
   });
 
   it("request_timeout_is_not_reported_as_budget_expiry", async () => {
     f = publicationFixture();
     let stopped = false;
-    // One upload passes its own subprocess limit while the publication deadline is still far away.
-    const slowTree: GithubRequest = async (endpoint, method, body) => {
-      if (!stopped && method === "POST" && endpoint.endsWith("/git/trees")) {
+    // One GitHub request passes its own subprocess limit while the publication deadline is still far away.
+    const slowPull: GithubRequest = async (endpoint, method, body) => {
+      if (!stopped && method === "POST" && endpoint.endsWith("/pulls")) {
         stopped = true;
         throw prError("PUBLICATION_REQUEST_TIMEOUT", "One gh request exceeded its own 20s limit.", {
           retryable: true,
@@ -513,11 +497,11 @@ describe("verified Git Data API publication", () => {
       }
       return await f.request(endpoint, method, body);
     };
-    const prepared = await preparePublication(f.input(), slowTree);
-    const error = await executePublication(prepared, slowTree, f.options).catch((caught) => caught);
+    const prepared = await preparePublication(f.input(), slowPull);
+    const error = await executePublication(prepared, slowPull, f.options).catch((caught) => caught);
     expect(error).toMatchObject({
       code: "PUBLICATION_REQUEST_TIMEOUT",
-      details: { retryable: true, partial: { phase: "objects", refPublished: false } },
+      details: { retryable: true, partial: { phase: "pr", refPublished: true } },
     });
     expect(error.details.timeout).toBeUndefined();
     expect(error.message).not.toContain("budget in phase");
@@ -819,11 +803,28 @@ describe("verified Git Data API publication", () => {
   it("refuses an advanced ref and never uses force", async () => {
     f = publicationFixture();
     const prepared = await preparePublication(f.input(), f.request);
-    f.git(["update-ref", "refs/heads/fix/publish", f.git(["rev-parse", "dev"]).toString().trim()], undefined, f.remote);
+    const other = f.git(["rev-parse", "dev"]).toString().trim();
+    f.git(["update-ref", "refs/heads/fix/publish", other], undefined, f.remote);
     await expect(executePublication(prepared, f.request, f.options)).rejects.toMatchObject({
       code: "REMOTE_REF_CHANGED",
     });
-    expect(mutations().some((call) => call.endpoint.includes("/git/refs"))).toBe(false);
+    expect(remoteHead()).toBe(other);
+  });
+
+  it("a branch that moves between the ref read and the push is refused by git, never forced", async () => {
+    f = publicationFixture();
+    const prepared = await preparePublication(f.input(), f.request);
+    // Another commit lands on the remote branch while the hook runs: a plain push is not a fast-forward.
+    const elsewhere = f
+      .git(["commit-tree", "-p", "dev", "-m", "elsewhere", `${f.tree()}`])
+      .toString()
+      .trim();
+    f.git(["push", "-q", f.remote, `${elsewhere}:refs/heads/side`]);
+    localHook(`git -C "${f.remote}" update-ref refs/heads/fix/publish ${elsewhere}\nexit 0\n`);
+    const error = await executePublication(prepared, f.request, f.options).catch((caught) => caught);
+    expect(error).toMatchObject({ code: "REMOTE_REF_CHANGED", details: { partial: { phase: "ref" } } });
+    expect(remoteHead()).toBe(elsewhere);
+    expect(f.pr()).toBeNull();
   });
 
   it("blocks a revoked authorization before upload and protects expected SHA", async () => {
@@ -847,26 +848,23 @@ describe("verified Git Data API publication", () => {
     expect(f.db.query("SELECT name FROM sqlite_master WHERE type='table'").all()).toHaveLength(0);
   });
 
-  it("rethrows an ended context on the ref write without reading the ref back or journaling it confirmed", async () => {
+  it("rethrows an ended context before the push without pushing or journaling it confirmed", async () => {
     f = publicationFixture();
     const prepared = await preparePublication(f.input(), f.request);
+    let checks = 0;
     await expect(
       executePublication(prepared, f.request, {
         ...f.options,
-        // Live for the preflight and every object write, ended right before the ref write.
+        // Live for the start of execution, ended right before the push.
         authorize: () => {
-          if (mutations().length >= prepared.plan.objectCount)
+          if (checks++ >= 1)
             throw new ContractError("pr publish", "RUNTIME_CONTEXT_INACTIVE", "context no longer live", 1, {
               ...errorDiagnostic("context no longer live", { operation: "pr publish" }),
             });
         },
       }),
     ).rejects.toMatchObject({ code: "RUNTIME_CONTEXT_INACTIVE" });
-    expect(mutations().some((call) => call.endpoint.includes("/git/refs"))).toBe(false);
-    // After the last object write only the pre-write ref read happens; the refused write is not read back
-    // ("verified") with a dead context, which would be a second read.
-    const lastMutation = f.calls.map((call) => call.method !== "GET").lastIndexOf(true);
-    expect(f.calls.slice(lastMutation + 1).filter((call) => call.endpoint.includes("/git/ref"))).toHaveLength(1);
+    expect(remoteHead()).toBeNull();
     const confirmed = f.db
       .query("SELECT phase FROM pr_publication_events WHERE phase = 'ref' AND state = 'confirmed'")
       .all();

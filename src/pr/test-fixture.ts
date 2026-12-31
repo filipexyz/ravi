@@ -176,6 +176,7 @@ export function publicationFixture() {
     title: "test publication",
     body: "Validation: focused tests.",
     expectSha: sha(),
+    pushUrl: remote,
     context: {
       agentId: "test",
       sessionName: "publisher",

@@ -199,11 +199,11 @@ The light pre-push hook runs on the production host too, so an ordinary
 The whole suite and the build are not run locally; they stay mandatory in PR
 CI. Never push with disabled hooks.
 
-`ravi pr publish` remains the path that also creates or reuses the ready PR and
-registers its CI follow from a Ravi session. It still uploads through the Git
-Data API, keeps pre-commit active and verifies the remote tree and commit SHA
-against the local commit. Record the literal publication commands and the
-checks left to CI in the PR description.
+`ravi pr publish` is that same push plus the PR: it runs one ordinary
+`git push` of the exact commit (hook active, never forced), verifies the remote
+tree and commit SHA against the local commit, then creates or reuses the ready
+PR and registers its CI follow from a Ravi session. Record the literal
+publication commands and the checks left to CI in the PR description.
 
 Publish from the committed worktree with the installed `ravi`, in one of two ways.
 A Ravi session publishes through the installed daemon gateway with the session
@@ -227,8 +227,8 @@ publish. Do not point it at real state or add credentials to get around that.
 
 The command previews by default, preserves the exact local commit/tree and
 history, creates or reuses the ready PR and verifies the CI follow. It does not
-run local tests: record focused validation honestly before publishing. This command does
-not invoke git push/pre-push; disclose that and the checks left to CI. Repeat
+run tests itself; the pre-push hook of the push does, lightly. Record focused
+validation honestly and the checks left to CI. Repeat
 the command to reconcile a partial result. A thread publisher hands CI to its
 durable parent; never close the only recipient while its checks are pending.
 

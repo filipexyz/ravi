@@ -47,11 +47,17 @@
 - `bun test src/pr/service.test.ts` verifies that a follow failure reports its
   phase, cause and the exact rerun command, journals the cause, and reports a
   policy refusal as `PERMISSION_DENIED` that is not retryable.
-- `bun test src/pr/service.test.ts` verifies that a push-protection refusal of a
-  blob is `GITHUB_SECRET_DETECTED` with the file path and token type, journaled
-  `failed`, with no bypass placeholder in the error, the journal or the parsed
-  body (also through a stand-in `gh` on PATH); any other refusal carries the
-  phase, the object and GitHub's message; a 5xx stays retryable and uncertain.
+- `bun test src/pr/service.test.ts` verifies the git push transport against a
+  local bare repository: one push and no `git/blobs|trees|commits|refs` API
+  call; the repository's pre-push hook runs; a failing hook or a remote that
+  refuses the push is `GIT_PUSH_FAILED` with git's lines, journaled `failed`,
+  branch unchanged and no PR; a branch moved between the ref read and the push
+  is refused by Git (`REMOTE_REF_CHANGED`, never forced); a deadline during the
+  push is `PUBLICATION_TIMEOUT` in phase `ref` and a rerun publishes once.
+- `bun test src/pr/service.test.ts` verifies that a parsed GitHub refusal body
+  keeps no bypass placeholder (also through a stand-in `gh` on PATH); an API
+  refusal after the push carries the phase and GitHub's message; a 5xx stays
+  retryable and uncertain.
 - `bun test src/hooks/gh-pr-publish.test.ts src/hooks/gh-watch.test.ts`
   verifies PR reuse/ready, conflicts and existing follow reconciliation.
 - `bun test src/hooks/gh-pr-publish.test.ts` (block "PR head.sha trailing the
