@@ -84,7 +84,6 @@ export const CONSOLE_CONTROL_READS: Readonly<Record<string, ConsoleRead>> = Obje
     total: "total",
     fields: [
       "sessionKey",
-      "name",
       "agentId",
       "chatType",
       "channel",

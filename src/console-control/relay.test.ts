@@ -1,5 +1,5 @@
 import "reflect-metadata";
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { beforeAll, afterEach, expect, spyOn, test } from "bun:test";
 import { existsSync, statSync } from "node:fs";
 import { AgentsCommands } from "../cli/commands/agents.js";
 import { BridgeCommands } from "../cli/commands/bridge.js";
@@ -16,6 +16,7 @@ import { TagCommands } from "../cli/commands/tags.js";
 import { ToolsCommands } from "../cli/commands/tools.js";
 import { buildRegistry } from "../cli/registry-snapshot.js";
 import { createGatewayHandlerContext, handleGatewayRequest } from "../sdk/gateway/server.js";
+import { ensureTagSchema } from "../tags/tag-db.js";
 import { dbListContexts } from "../router/router-db.js";
 import type { CloudCredentials } from "../cloud-auth/types.js";
 import {
@@ -127,6 +128,11 @@ function onDisk(id: string): string | null {
     db.close();
   }
 }
+
+// The daemon prepares the tag store at boot, before the relay or the gateway serve a control read.
+beforeAll(() => {
+  ensureTagSchema();
+});
 
 afterEach(() => {
   currentLogin = login();
@@ -368,8 +374,8 @@ test("shell cron jobs and shell triggers never reach their handler with the cont
   const shellGateway = createGatewayHandlerContext({ registry: buildRegistry([CronCommands, TriggersCommands]) });
   const issued = issue();
   for (const [path, body, code] of [
-    ["/api/v1/cron/add", { name: "x", every: "1h", shell: "true" }, "not available through Console control"],
-    ["/api/v1/triggers/add", { name: "x", topic: "ravi.test", shell: "true" }, "not available through Console control"],
+    ["/api/v1/cron/add", { name: "x", every: "1h", shell: "true" }, "CONSOLE_CONTROL_REFUSED"],
+    ["/api/v1/triggers/add", { name: "x", topic: "ravi.test", shell: "true" }, "CONSOLE_CONTROL_REFUSED"],
   ] as const) {
     const response = await handleGatewayRequest(
       new Request(`http://ravi.internal${path}`, {
@@ -407,7 +413,7 @@ test("the gateway itself holds the control key to the allowlist, without the rel
   ] as const) {
     const response = await direct(path, body);
     expect([path, response?.status]).toEqual([path, 403]);
-    expect([path, (await response?.text()) ?? ""]).toEqual([path, expect.stringContaining("Console control")]);
+    expect([path, (await response?.text()) ?? ""]).toEqual([path, expect.stringContaining("CONSOLE_CONTROL_REFUSED")]);
   }
   // The same key still runs what the allowlist admits.
   expect((await direct("/api/v1/sessions/list", {}))?.status).toBe(200);
@@ -429,14 +435,16 @@ test("off revokes every live control root and its children, without the file", a
   expect(dbGetContext(child.contextId)?.revokedAt).toBeDefined();
 });
 
-test("a call carrying a working directory, or a binary answer, is not relayed", async () => {
+test("a call carrying a working directory is refused by the gateway, and a binary answer is not relayed", async () => {
   issue();
-  let dispatched = 0;
+  let calls = 0;
   const link = new FakeLink([call("/api/v1/sessions/list", { body: JSON.stringify({ cwd: "/etc" }) }), whoami]);
   const relay = new ConsoleGatewayRelay(
     link,
-    async () => {
-      dispatched += 1;
+    async (request) => {
+      calls += 1;
+      // First call: the real gateway, which holds the read contract. Second: a gateway answering bytes.
+      if (calls === 1) return dispatch(request);
       return new Response(new Uint8Array([0xff, 0xfe, 0x00]), {
         headers: { "content-type": "application/octet-stream" },
       });
@@ -446,8 +454,8 @@ test("a call carrying a working directory, or a binary answer, is not relayed", 
   );
   await step(relay);
   await step(relay);
-  expect(dispatched).toBe(1);
   expect(link.answers.map((a) => a.answer.status)).toEqual([400, 502]);
+  expect(link.answers[0]!.answer.body).toBe(JSON.stringify({ success: false, error: { code: "INVALID_REQUEST" } }));
 });
 
 test("the credential lives hours, is renewed while live, and lapses when not renewed", async () => {
@@ -507,7 +515,7 @@ test("a nested access check under the control key is held to the list: --propaga
   });
   expect(propagated?.status).not.toBe(200);
   // Read-only slice: the outer write is refused by the list first; the nested check is covered by mutant Mj.
-  expect(await propagated?.text()).toContain("Console control");
+  expect(await propagated?.text()).toContain("CONSOLE_CONTROL_REFUSED");
   const plain = await direct("/api/v1/sessions/set-effort", { nameOrKey: "console-control-probe", level: "low" });
   expect(plain?.status).toBe(403);
   // Positive control: a read still runs with the key.
@@ -637,7 +645,7 @@ test("an agent the normal commands left without the mark is never deleted by off
   }
 });
 
-test("control that ends by a login change or by expiry takes the technical agent and the file with it", async () => {
+test("a login change takes the technical agent and the file; an expired key only stops serving, off cleans up", async () => {
   const { dbGetAgent, getDb } = await import("../router/router-db.js");
   issue();
   expect(liveConsoleControl(() => login({ consoleUrl: "https://other-console.example.test" }))).toBeNull();
@@ -647,9 +655,32 @@ test("control that ends by a login change or by expiry takes the technical agent
   getDb()
     .query("UPDATE contexts SET expires_at = ? WHERE context_id = ?")
     .run(Date.now() - 1, issued.contextId);
+  // Expired: nothing is served, and nothing is cleaned by the relay round.
   expect(live()).toBeNull();
+  expect(dbGetAgent("console-control")).not.toBeNull();
+  expect(existsSync(consoleControlPath())).toBe(true);
+  revokeConsoleControl();
   expect(dbGetAgent("console-control")).toBeNull();
   expect(existsSync(consoleControlPath())).toBe(false);
+});
+
+test("an `on` that lands between the relay's observation and its cleanup is never ended by it", async () => {
+  const { dbGetAgent } = await import("../router/router-db.js");
+  const first = issue();
+  let second: ConsoleControlState | undefined;
+  // The relay observed the first control; while it reads the login, the owner turns control on again for a new login.
+  const result = liveConsoleControl(() => {
+    second = issueConsoleControl("terminal:test", loginBinding(login({ loginId: "login-2" })));
+    return login({ loginId: "login-2" });
+  });
+  expect(result).toBeNull();
+  expect(second).toBeDefined();
+  // The cleanup was for the first generation; the second keeps its key, its file and its agent.
+  const liveIds = dbListContexts({ kind: CONSOLE_CONTROL_KIND, includeInactive: false }).map((c) => c.contextId);
+  expect(liveIds).toEqual([second!.contextId]);
+  expect(liveIds).not.toContain(first.contextId);
+  expect(readConsoleControl()?.contextId).toBe(second!.contextId);
+  expect(dbGetAgent("console-control")).not.toBeNull();
 });
 
 test("a nested access check (group and command, no canonical name) under the control key is held to the list", async () => {
@@ -800,15 +831,22 @@ test("off tells the Console best effort: true when it heard, false without the n
   ).toBe(false);
 });
 
-test("a call that carries a text search, raw data or a query string is refused before the gateway", () => {
-  for (const refused of [
-    // This registry has sessions and agents; the read contract refuses keys before the gateway sees them.
+test("a call that carries a text search, raw data or field selection is refused by the gateway; a query string by the relay", async () => {
+  issue();
+  // A query string never reaches the gateway.
+  expect(refuseRelayCall(call("/api/v1/sessions/list?query=x")("x"), lookup)?.status).toBe(400);
+  // The rest reaches it, and the read contract there refuses it before the command runs.
+  const link = new FakeLink([
     call("/api/v1/sessions/list", { body: JSON.stringify({ query: "senha: 4%" }) }),
     call("/api/v1/sessions/list", { body: JSON.stringify({ live: true }) }),
     call("/api/v1/agents/list", { body: JSON.stringify({ fields: "cwd" }) }),
-    call("/api/v1/sessions/list?query=x"),
-  ])
-    expect(refuseRelayCall(refused("x"), lookup)?.status).toBe(400);
+    call("/api/v1/chats/list", { body: JSON.stringify({ includeRaw: true }) }),
+  ]);
+  const relay = new ConsoleGatewayRelay(link, dispatch, lookup, live);
+  for (let i = 0; i < 4; i += 1) await step(relay);
+  expect(link.answers.map((a) => [a.answer.status, a.answer.body])).toEqual(
+    Array.from({ length: 4 }, () => [400, JSON.stringify({ success: false, error: { code: "INVALID_REQUEST" } })]),
+  );
 });
 
 test("a chat whose last message carries a group invite link: the link, the text, the title and the media never leave the host", async () => {
@@ -897,4 +935,66 @@ test("the control's login reader: no selection is a logout, a selection whose lo
   } finally {
     rmSync(state, { recursive: true, force: true });
   }
+});
+
+test("straight to the gateway, the control key gets the same read contract as through the relay", async () => {
+  const { dbUpsertChat, dbUpsertChatMessage } = await import("../router/router-db.js");
+  const invite = "https://chat.whatsapp.com/SentinelDirect5c3aCode";
+  const chat = dbUpsertChat({
+    channel: "whatsapp",
+    instanceId: "instance-direct",
+    platformChatId: "direct-probe@g.us",
+    chatType: "group",
+    title: `group ${invite}`,
+    rawProvenance: { provider: "omni", rawChatId: "direct-probe@g.us", note: invite },
+  });
+  dbUpsertChatMessage({
+    chatId: chat.id,
+    channel: "whatsapp",
+    instanceId: "instance-direct",
+    providerMessageId: "direct-probe-1",
+    rawChatId: "direct-probe@g.us",
+    actorType: "contact",
+    contactId: "contact_direct_probe",
+    content: { type: "text", text: `join ${invite}` },
+    rawProvenance: { rawPayload: { text: invite } },
+    providerTimestamp: 1_700_000_000_000,
+    ingestedAt: 1_700_000_000_100,
+  });
+  const issued = issue();
+  const direct = async (body: unknown) => {
+    const response = await handleGatewayRequest(
+      new Request("http://ravi.internal/api/v1/chats/list", {
+        method: "POST",
+        headers: { authorization: `Bearer ${issued.contextKey}`, "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+      gateway,
+    );
+    return { status: response?.status ?? 0, body: (await response?.text()) ?? "" };
+  };
+  for (const body of [{}, { type: "group", channel: "whatsapp", instance: "instance-direct", limit: "5" }]) {
+    const answer = await direct(body);
+    const label = JSON.stringify(body);
+    expect([label, answer.status]).toEqual([label, 200]);
+    expect([label, answer.body.includes("SentinelDirect5c3aCode")]).toEqual([label, false]);
+    expect([label, answer.body.includes("join ")]).toEqual([label, false]);
+    expect([label, answer.body.includes(chat.id)]).toEqual([label, true]);
+    expect([label, Object.keys(JSON.parse(answer.body)).sort()]).toEqual([label, ["items", "total"]]);
+  }
+  // A text search and raw provider data are refused before the command runs, with the code only.
+  for (const body of [{ query: "join" }, { includeRaw: true }]) {
+    const answer = await direct(body);
+    expect([JSON.stringify(body), answer.status, answer.body]).toEqual([
+      JSON.stringify(body),
+      400,
+      JSON.stringify({ success: false, error: { code: "INVALID_REQUEST" } }),
+    ]);
+  }
+  // A command error keeps its code only, here too.
+  // A number where the command takes a string: the dispatcher refuses it with a message, which stays home.
+  const failed = await direct({ limit: 5 });
+  expect(failed.status).not.toBe(200);
+  expect(Object.keys(JSON.parse(failed.body)).sort()).toEqual(["error", "success"]);
+  expect(Object.keys(JSON.parse(failed.body).error)).toEqual(["code"]);
 });

@@ -13,6 +13,10 @@ applies_to:
   - src/console-control/credential.ts
   - src/console-control/eligibility.ts
   - src/console-control/reads.ts
+  - src/console-control/gateway-boundary.ts
+  - src/sdk/gateway/server.ts
+  - src/sdk/gateway/streaming/handler.ts
+  - src/tags/tag-db.ts
   - src/console-control/relay.ts
   - src/console-control/console-link.ts
   - src/console-control/start.ts
@@ -50,8 +54,11 @@ wakes an agent indirectly, runs as the Console member with that member's power, 
 2. `on` issues one runtime context of kind `console-control`, technical agent `console-control` (never `bootstrap`, whose
    relays count as the owner's), capability `admin:system:*`, living 6 hours. The technical agent is created with its
    mark and no tools in one write transaction (row, mark and profile land together or not at all), and works in its own folder of the state directory (`console-control-agent/`, 0700,
-   created by Ravi; anything else already sitting there, a link included, is refused). It goes away whenever control
-   ends: `off`, another login, or expiry; the mark is read again and the agent's data deleted in one write transaction,
+   created by Ravi; anything else already sitting there, a link included, is refused). It goes away with `off`, with another
+   login detected by the relay (under the lock, and only for the generation the relay observed: an `on` that landed
+   meanwhile is never touched), with a control file that could not be written, and with the next `on`. An expired or
+   revoked key only stops serving: the relay cleans nothing then (a second look could see a newer `on`). The mark is
+   read again and the agent's data deleted in one write transaction,
    so an agent the normal agent commands replaced or unmarked meanwhile is kept. An agent of that name Ravi did not
    create is neither taken over nor deleted. The
    context lives the relay renews it (compare-and-set, never reviving a revoked or expired
@@ -75,18 +82,24 @@ wakes an agent indirectly, runs as the Console member with that member's power, 
    header. While control is off, the relay does not contact the Console. `off`, a new `on` or another login while it waits
    cuts the wait; a call that arrives then is dropped: not dispatched, not answered.
 7. The relay admits a call only when it is a POST on a gateway command path without a query string, at most 64 KiB,
-   sent for the current control id, at most 120 s old and at most 30 s ahead of the local clock (allowed clock skew), the
-   command is on the short list in `eligibility.ts`, and its body is a JSON object of that read's `input` keys only, each
-   a string of at most 200 characters, a number or a boolean. No read takes a free-text search (`chats --query`),
-   raw provider data (`--include-raw`), field selection, live state or a protocol field such as `cwd`.
-   Everything else is answered with a refusal and never dispatched.
-8. What comes back is the read's contract (`CONSOLE_CONTROL_READS` in `eligibility.ts`, applied by `reads.ts`):
+   sent for the current control id, at most 120 s old and at most 30 s ahead of the local clock (allowed clock skew), and
+   the command is on the short list in `eligibility.ts`. Everything else is answered with a refusal and never
+   dispatched. The read contract (rule 8) is the gateway's, not the relay's: whoever holds the key, through the relay or
+   straight to the gateway, the body must be a JSON object of that read's `input` keys only, each a string of at most
+   200 characters, a number or a boolean, or it is refused (`INVALID_REQUEST`) before the command runs. No read takes a
+   free-text search (`chats --query`), raw provider data (`--include-raw`), field selection, live state or a protocol
+   field such as `cwd`.
+8. What comes back is the read's contract (`CONSOLE_CONTROL_READS` in `eligibility.ts`), applied once, by the gateway,
+   as soon as the request is known to come under a `console-control` key (`gateway-boundary.ts`, with `reads.ts`):
    `{ total, items }` with only the `fields` the read names, and only where the value is a string, number, boolean or
    null. `chats list` returns chat metadata only: no message content, media link, title, chat metadata or provenance, so
    a group invite link that arrived as the last message never leaves the host. Message text, titles, questions and answers, configuration, provenance and pagination commands never leave the
    host. An error keeps its status and code only; an answer that is not the expected JSON becomes an error. The answer
    body, measured as it travels (JSON-escaped in the answer envelope), is at most 8 MiB on both sides; larger becomes the
-   short error `ANSWER_TOO_LARGE`. The Console holds a copy of the contract, checked equal by a test, and refuses without
+   short error `ANSWER_TOO_LARGE`. `sessions list` returns no session name (a name can echo a group's title). The reads
+   look tags up, and a first tag read would migrate the tag store: the daemon prepares that store at boot, before the
+   relay starts, and until it is prepared in the process every read under the key is refused (`STATE_NOT_READY`) and
+   leaves it as it was. The Console holds a copy of the contract, checked equal by a test, and refuses without
    storing an answer outside it.
 9. The list is short and written by hand: `agents`, `chats`, `routes` and `sessions` `list`. Every
    other command is refused, including any command added later; nothing becomes eligible by default. A listed command

@@ -654,6 +654,15 @@ export async function startDaemon() {
   // Console control is optional and off by default: the relay only asks the Console for calls while the owner's
   // control credential is live (`ravi console control on`), and it only ever connects out.
   {
+    // Its reads look tags up: the tag store is prepared here, before any of them, so no read ever migrates it. If this
+    // fails, the reads under the control key refuse (`STATE_NOT_READY`) instead of preparing it themselves.
+    try {
+      (await import("./tags/tag-db.js")).ensureTagSchema();
+    } catch (error) {
+      log.warn("Tag store not prepared; Console control reads refuse until it is", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
     const { startConsoleRelay } = await import("./console-control/start.js");
     consoleRelay = startConsoleRelay((event, data) => log.info(event, data));
   }

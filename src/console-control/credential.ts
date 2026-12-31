@@ -288,7 +288,7 @@ function revokeUnlocked(env: NodeJS.ProcessEnv, keep?: string): string[] {
   }
   if (!keep) {
     rmSync(consoleControlPath(env), { force: true });
-    // The technical agent exists only while control is on; an agent the owner made with the same id is not ours.
+    // The technical agent goes with control (off here); an agent the owner made with the same id is not ours.
     deleteTechnicalAgent();
   }
   return revoked;
@@ -317,13 +317,10 @@ export function liveConsoleControl(
   login: () => CloudCredentials | null = () => readControlLogin(),
   env: NodeJS.ProcessEnv = process.env,
 ): ConsoleControlState | null {
+  // One observation of the file and its context. Expired or revoked, the key just stops serving: nothing is cleaned
+  // here (a second read could see a newer `on` and end it); `off` and the next `on` clean up.
   const control = readConsoleControl(env);
-  if (!control) {
-    // Control that ended by itself (expired or revoked elsewhere) leaves nothing behind: file and technical agent go.
-    const file = readFile(consoleControlPath(env));
-    if (file) endControlGeneration(env, file.contextId, "console-control-ended");
-    return null;
-  }
+  if (!control) return null;
   let current: CloudCredentials | null;
   try {
     current = login();
@@ -332,9 +329,7 @@ export function liveConsoleControl(
     return null;
   }
   if (current && sameBinding(control.binding, loginBinding(current))) {
-    const renewed = renewConsoleControl(control);
-    if (!renewed) endControlGeneration(env, control.contextId, "console-control-ended");
-    return renewed;
+    return renewConsoleControl(control);
   }
   endControlGeneration(
     env,
