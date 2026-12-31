@@ -1638,6 +1638,28 @@ describe("scheduledTurnAbortedByShutdown", () => {
     expect(scheduledTurnAbortedByShutdown(resumable, "run-5", 250)).toBe(false);
   });
 
+  it("tells two runs of one session apart by the id on each aborted attempt", () => {
+    cronAttempt("attempt-run");
+    shutdownAbort("attempt-run");
+    // A second cron's turn, later, aborted by the same shutdown: it never hides the first run's evidence.
+    cronAttempt("attempt-other", { startedAt: 400, provenance: { ...CRON_PROVENANCE, cronRunId: "other-run" } });
+    shutdownAbort("attempt-other", 1_100);
+    expect(scheduledTurnAbortedByShutdown(SESSION, RUN, 250)).toBe(true);
+    expect(scheduledTurnAbortedByShutdown(SESSION, "other-run", 250)).toBe(true);
+    expect(scheduledTurnAbortedByShutdown(SESSION, "third-run", 250)).toBe(false);
+  });
+
+  it("is false once a later attempt's provenance cannot be read: it may be the run's own", () => {
+    cronAttempt("attempt-run");
+    shutdownAbort("attempt-run");
+    createAttempt({ attemptId: "attempt-unreadable", sessionKey: SESSION, startedAt: 2_000 });
+    expect(scheduledTurnAbortedByShutdown(SESSION, RUN, 250)).toBe(true);
+    getDb()
+      .prepare("UPDATE runtime_turn_attempts SET turn_provenance_json = ? WHERE attempt_id = ?")
+      .run("{unreadable", "attempt-unreadable");
+    expect(scheduledTurnAbortedByShutdown(SESSION, RUN, 250)).toBe(false);
+  });
+
   it("is false for an attempt that started before the run opened, and for one still running", () => {
     cronAttempt("attempt-old", { startedAt: 200 });
     shutdownAbort("attempt-old");

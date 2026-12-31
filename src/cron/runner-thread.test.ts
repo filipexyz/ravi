@@ -6,6 +6,8 @@ afterAll(() => mock.restore());
 
 const emittedEvents: Array<{ topic: string; data: Record<string, unknown> }> = [];
 const publishCalls: Array<{ sessionName: string; payload: Record<string, unknown> }> = [];
+/** A run's return to its parent cannot be published (the daemon went down between the close and the return). */
+let failParentReturns = false;
 
 mock.module("../nats.js", () => ({
   connectNats: mock(async () => {}),
@@ -32,6 +34,7 @@ const sessionStream = await import("../omni/session-stream.js");
 mock.module("../omni/session-stream.js", () => ({
   ...sessionStream,
   publishSessionPrompt: mock(async (sessionName: string, payload: Record<string, unknown>) => {
+    if (failParentReturns && payload._automationChildRun !== undefined) throw new Error("nats down");
     publishCalls.push({ sessionName, payload });
   }),
 }));
@@ -51,6 +54,7 @@ beforeEach(async () => {
   stateDir = await createIsolatedRaviState("ravi-cron-thread-test-");
   emittedEvents.length = 0;
   publishCalls.length = 0;
+  failParentReturns = false;
 });
 
 afterEach(async () => {
@@ -868,10 +872,70 @@ describe("a run whose turn a daemon restart dropped", () => {
     }
   });
 
-  it("closes a run whose turn the daemon's own shutdown aborted, even after a later turn ran (35/50/65 min)", async () => {
+  /**
+   * The graceful shutdown aborts the run's in-flight attempt and records no logical terminal for it. What
+   * ran in the session afterwards is the caller's choice: another origin's turn, or the same run again.
+   */
+  async function shutdownAbortsTurn(
+    run: { id: string; childSessionKey: string; childSessionName: string },
+    jobId: string,
+    t0: number,
+    after: "none" | "other-origin" | "same-run" = "none",
+  ) {
     const { createRuntimeBootEpoch, createRuntimeTurnAttempt, terminalizeRuntimeTurnAttempt } = await import(
       "../runtime/crash-recovery-store.js"
     );
+    const attempt = (attemptId: string, startedAt: number, originKind: "cron" | "background", provenance: object) =>
+      createRuntimeTurnAttempt({
+        attemptId,
+        turnId: `turn-${attemptId}`,
+        runId: `run-${attemptId}`,
+        sessionKey: run.childSessionKey,
+        sessionName: run.childSessionName,
+        agentId: "test-agent",
+        provider: "claude",
+        model: "opus",
+        bootEpoch: "boot-shutdown",
+        startedAt,
+        lastHeartbeatAt: startedAt,
+        leaseExpiresAt: startedAt + 120_000,
+        requestBlobSha256: `request-${attemptId}`,
+        originKind,
+        source: null,
+        turnProvenance: provenance,
+        taskBarrierTaskId: null,
+        deliveryBarrier: "after_response",
+        pendingIds: [],
+        metadata: { restartTurnAuthority: { v: 1, automation: true } },
+      });
+    const cron = { origin: "cron", automationId: `cron:${jobId}`, cronRunId: run.id, reason: "prompt._cron" };
+    createRuntimeBootEpoch({
+      bootEpoch: "boot-shutdown",
+      instanceId: "instance-shutdown",
+      pid: 4242,
+      startedAt: t0 - MIN,
+      lastHeartbeatAt: t0 + 35 * MIN,
+      leaseExpiresAt: t0 + 60 * MIN,
+    });
+    attempt("attempt-cron", t0 + 5_000, "cron", cron);
+    terminalizeRuntimeTurnAttempt({
+      attemptId: "attempt-cron",
+      status: "aborted",
+      completedAt: t0 + 40 * MIN,
+      metadata: { terminalReason: "shutdown_all" },
+    });
+    // A detached job reports back into the session on the next boot: another origin's turn.
+    if (after === "other-origin")
+      attempt("attempt-job-outcome", t0 + 41 * MIN, "background", {
+        origin: "background",
+        automationId: "job:job_1",
+        reason: "prompt._jobOutcome",
+      });
+    // The restored prompt of the very same run began: its turn may still end the run.
+    if (after === "same-run") attempt("attempt-replay", t0 + 41 * MIN, "cron", cron);
+  }
+
+  it("closes a run whose turn the daemon's own shutdown aborted, even after a later turn ran (35/50/65 min)", async () => {
     createParent();
     const t0 = Date.now();
     let now = t0;
@@ -889,56 +953,7 @@ describe("a run whose turn a daemon restart dropped", () => {
       expect(getChildRun(first.runId)?.status).toBe("open");
       expect(dispatchCount(job.id)).toBe(1);
 
-      // The graceful shutdown aborts the in-flight attempt and records no logical terminal for it.
-      const attempt = (attemptId: string, startedAt: number, originKind: "cron" | "background", provenance: object) =>
-        createRuntimeTurnAttempt({
-          attemptId,
-          turnId: `turn-${attemptId}`,
-          runId: `run-${attemptId}`,
-          sessionKey: run.childSessionKey,
-          sessionName: run.childSessionName,
-          agentId: "test-agent",
-          provider: "claude",
-          model: "opus",
-          bootEpoch: "boot-shutdown",
-          startedAt,
-          lastHeartbeatAt: startedAt,
-          leaseExpiresAt: startedAt + 120_000,
-          requestBlobSha256: `request-${attemptId}`,
-          originKind,
-          source: null,
-          turnProvenance: provenance,
-          taskBarrierTaskId: null,
-          deliveryBarrier: "after_response",
-          pendingIds: [],
-          metadata: { restartTurnAuthority: { v: 1, automation: true } },
-        });
-      createRuntimeBootEpoch({
-        bootEpoch: "boot-shutdown",
-        instanceId: "instance-shutdown",
-        pid: 4242,
-        startedAt: t0 - MIN,
-        lastHeartbeatAt: t0 + 35 * MIN,
-        leaseExpiresAt: t0 + 60 * MIN,
-      });
-      attempt("attempt-cron", t0 + 5_000, "cron", {
-        origin: "cron",
-        automationId: `cron:${job.id}`,
-        cronRunId: first.runId,
-        reason: "prompt._cron",
-      });
-      terminalizeRuntimeTurnAttempt({
-        attemptId: "attempt-cron",
-        status: "aborted",
-        completedAt: t0 + 40 * MIN,
-        metadata: { terminalReason: "shutdown_all" },
-      });
-      // A detached job reports back into the session on the next boot: another origin's turn.
-      attempt("attempt-job-outcome", t0 + 41 * MIN, "background", {
-        origin: "background",
-        automationId: "job:job_1",
-        reason: "prompt._jobOutcome",
-      });
+      await shutdownAbortsTurn(run, job.id, t0, "other-origin");
 
       // 50 min: well inside the 120 min stale limit, the aborted run is closed and the slot runs.
       now = t0 + 50 * MIN;
@@ -955,6 +970,75 @@ describe("a run whose turn a daemon restart dropped", () => {
       await runner["executeJob"](dbGetCronJob(job.id)!, true);
       expect(getChildRun(second.runId)?.status).toBe("open");
       expect(dispatchCount(job.id)).toBe(2);
+    } finally {
+      clock.mockRestore();
+      await runner.stop();
+    }
+  });
+
+  it("keeps the aborted run open, with its admission pending, once the same run's turn began again", async () => {
+    createParent();
+    const t0 = Date.now();
+    let now = t0;
+    const clock = spyOn(Date, "now").mockImplementation(() => now);
+    const runner = new CronRunner();
+    try {
+      const job = createThreadJob({ schedule: { type: "every", every: 15 * MIN } });
+      await runner.triggerJob(job.id);
+      const first = runDispatch(job.id);
+      await shutdownAbortsTurn(getChildRun(first.runId)!, job.id, t0, "same-run");
+
+      now = t0 + 50 * MIN;
+      await runner["executeJob"](dbGetCronJob(job.id)!, true);
+      expect(getChildRun(first.runId)).toMatchObject({ status: "open" });
+      expect(getCronRun(first.runId)?.status).toBe("pending");
+      expect(dispatchCount(job.id)).toBe(1);
+      expect(parentReturns()).toHaveLength(0);
+    } finally {
+      clock.mockRestore();
+      await runner.stop();
+    }
+  });
+
+  it("settles the cron admission in the write that closes the run, so a crash before the return loses nothing", async () => {
+    const { reconcileChildRuns } = await import("../automation/child-runs.js");
+    createParent();
+    const t0 = Date.now();
+    let now = t0;
+    const clock = spyOn(Date, "now").mockImplementation(() => now);
+    const runner = new CronRunner();
+    try {
+      const job = createThreadJob({ schedule: { type: "every", every: 15 * MIN } });
+      await runner.triggerJob(job.id);
+      const first = runDispatch(job.id);
+      await shutdownAbortsTurn(getChildRun(first.runId)!, job.id, t0, "other-origin");
+
+      // The daemon goes down after the close and before the error return reaches the parent.
+      now = t0 + 50 * MIN;
+      failParentReturns = true;
+      const interrupted = await reconcileChildRuns({
+        now,
+        releaseSource: "test",
+        settleClosed: (run, reason) => runner["settleCronAdmissionWithRun"](run, reason),
+      });
+      expect(interrupted.staleClosed.map((closed) => closed.id)).toEqual([first.runId]);
+      expect(getChildRun(first.runId)).toMatchObject({ status: "closed", returnState: "pending" });
+      // The admission failed with the child: nothing is left `pending` for the next boot to miss.
+      expect(getCronRun(first.runId)).toMatchObject({ status: "error", turn_status: "error" });
+      expect(getCronRun(first.runId)?.error).toContain("A daemon restart interrupted the run's turn");
+
+      // The next boot delivers the return once and finds nothing else to close or fail.
+      failParentReturns = false;
+      const next = await reconcileChildRuns({
+        now,
+        releaseSource: "test",
+        settleClosed: (run, reason) => runner["settleCronAdmissionWithRun"](run, reason),
+      });
+      expect(next.staleClosed).toEqual([]);
+      expect(next.redelivered).toBe(1);
+      expect(getChildRun(first.runId)).toMatchObject({ status: "closed", returnState: "error" });
+      expect(parentReturns()).toHaveLength(1);
+      expect(getCronRun(first.runId)?.status).toBe("error");
     } finally {
       clock.mockRestore();
       await runner.stop();

@@ -20,6 +20,8 @@ export interface CronRunRow {
   delivery_reason?: string | null;
   pending_emits?: string | null;
   queued_jobs?: string | null;
+  /** 1 once the owner was told of a failed run (or nothing is owed). */
+  reported?: number | null;
 }
 
 export function getCronRun(id: string): CronRunRow | null {

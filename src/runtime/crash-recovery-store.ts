@@ -1642,6 +1642,8 @@ export function scheduledTurnAbortedByShutdown(sessionKey: string, runId: string
              AND (
                b.recovered_from_attempt_id = a.attempt_id
                OR json_extract(CASE WHEN json_valid(b.turn_provenance_json) THEN b.turn_provenance_json END, '$.cronRunId') = ?
+               -- A later attempt whose provenance cannot be read proves nothing: it may be the run's own.
+               OR (b.turn_provenance_json IS NOT NULL AND NOT json_valid(b.turn_provenance_json))
              )
          )
        LIMIT 1`,

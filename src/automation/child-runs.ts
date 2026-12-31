@@ -565,6 +565,20 @@ export interface CloseChildRunResult {
    * request, which callers must not report as delivered.
    */
   refused: boolean;
+  /** The claim's guard no longer held: the run was left open and nothing was done to it. */
+  guarded?: boolean;
+}
+
+/**
+ * What a close does in the same write that claims the run, for closes decided on evidence read earlier
+ * (a restart dropped the run's turn): the evidence is read again where it counts, and whatever the close
+ * must settle beside the run (a cron admission) is settled with it or not at all.
+ */
+export interface ChildRunClaim {
+  /** Read inside the claiming transaction; false leaves the run open (a later attempt of the run began). */
+  guard?: () => boolean;
+  /** Runs inside the claiming transaction, only when this call closed the run. A throw undoes the close. */
+  settle?: () => void;
 }
 
 /**
@@ -578,17 +592,28 @@ export interface CloseChildRunResult {
 export async function closeChildRun(
   run: AutomationChildRun,
   close: { kind: ChildRunReturnKind; text: string } | null,
-  options: { callerContextId?: string; dependencies?: ChildRunDependencies } = {},
+  options: { callerContextId?: string; dependencies?: ChildRunDependencies; claim?: ChildRunClaim } = {},
 ): Promise<CloseChildRunResult> {
   const now = options.dependencies?.now?.() ?? Date.now();
   const text = close?.text.trim() ? clip(close.text.trim()) : undefined;
   const nextState: ChildRunReturnState = text ? "pending" : "silent";
-  const changed =
-    db()
-      .query(`UPDATE automation_child_runs
+  const claim = options.claim;
+  const claimed = db()
+    .transaction((): boolean | "guarded" => {
+      if (claim?.guard && !claim.guard()) return "guarded";
+      const closed =
+        db()
+          .query(`UPDATE automation_child_runs
         SET status = 'closed', return_state = ?, return_kind = ?, return_text = ?, closed_at = ?, updated_at = ?
         WHERE id = ? AND status = 'open'`)
-      .run(nextState, text ? close!.kind : null, text ?? null, now, now, run.id).changes > 0;
+          .run(nextState, text ? close!.kind : null, text ?? null, now, now, run.id).changes > 0;
+      if (closed) claim?.settle?.();
+      return closed;
+    })
+    .immediate();
+  if (claimed === "guarded")
+    return { run: getChildRun(run.id)!, changed: false, parentReturnDelivered: false, refused: false, guarded: true };
+  const changed = claimed;
   let current = getChildRun(run.id)!;
   if (!changed && text !== undefined && current.returnText !== text) {
     return { run: current, changed, parentReturnDelivered: false, refused: true };
@@ -771,6 +796,11 @@ export async function reconcileChildRuns(options: {
   isRunning?: () => boolean;
   releaseSource: string;
   onAbandoned?: (run: AutomationChildRun) => Promise<void>;
+  /**
+   * Settles, in the write that closes an open run the reconciliation gives up on (stale, or its turn dropped
+   * by a restart), what its origin keeps beside it: a cron admission fails with the run, never after it.
+   */
+  settleClosed?: (run: AutomationChildRun, reason: string) => void;
 }): Promise<ReconcileChildRunsResult> {
   const now = options.now ?? Date.now();
   const running = options.isRunning ?? (() => true);
@@ -831,16 +861,30 @@ export async function reconcileChildRuns(options: {
             {
               run,
               text: `The run did not end within ${CHILD_RUN_STALE_MS / 60_000} min; it was closed so its origin can run again.`,
+              restart: false,
             },
           ]
         : childRunInterruptedByRestart(run)
-          ? [{ run, text: CHILD_RUN_RESTART_INTERRUPTED_TEXT }]
+          ? [{ run, text: CHILD_RUN_RESTART_INTERRUPTED_TEXT, restart: true }]
           : [],
     );
-  for (const { run, text } of staleOpen) {
+  for (const { run, text, restart } of staleOpen) {
     if (!running()) return result;
     try {
-      const closed = await closeChildRun(run, { kind: "error", text });
+      // The list was read before the awaits of the runs ahead of this one: a run whose evidence rested on
+      // "no later attempt of the run" may have started one since. It is read again in the claiming write.
+      const closed = await closeChildRun(
+        run,
+        { kind: "error", text },
+        {
+          claim: {
+            ...(restart ? { guard: () => childRunInterruptedByRestart(run) } : {}),
+            ...(options.settleClosed ? { settle: () => options.settleClosed!(run, text) } : {}),
+          },
+        },
+      );
+      // A run the guard left open is alive: no runtime release, nothing reported for it.
+      if (closed.guarded) continue;
       if (closed.changed) result.staleClosed.push(closed.run);
     } catch (error) {
       log.warn("Failed to return a stale run's error to its parent", {
