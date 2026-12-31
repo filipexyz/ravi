@@ -1,4 +1,6 @@
 import { getContext } from "./context.js";
+import { CONSOLE_CONTROL_KIND } from "../console-control/kind.js";
+import { consoleControlRefusal } from "../console-control/eligibility.js";
 import { currentConsoleInvocation, authorizeConsoleCommand } from "../sdk/gateway/console-context.js";
 import type { CommandAccessOptions, ScopeType } from "./decorators.js";
 import {
@@ -85,6 +87,24 @@ export interface CliCommandAuthorizationInput extends CliCommandAccessInput {
   scope: ScopeType;
 }
 
+/**
+ * The Console control credential is bound to its allowlist wherever it authenticates, not only in the relay: a call made
+ * with the key directly on the gateway, or a command re-dispatched under its context, gets the same refusal. A command
+ * this layer cannot name is refused (fail closed).
+ */
+function consoleControlCommandDenial(input: CliCommandAccessInput): CliCommandAccessResult | null {
+  if (getContext()?.context?.kind !== CONSOLE_CONTROL_KIND) return null;
+  const name = input.canonicalName ?? `${input.group.replaceAll("_", ".")}.${input.command}`;
+  const refused = consoleControlRefusal({ fullName: name, scope: "open", cliOnly: false, access: input.access });
+  if (!refused) return null;
+  return {
+    allowed: false,
+    errorMessage: `Permission denied: ${input.group} ${input.command} is not available through Console control (${refused})`,
+    attempted: [],
+    denialDetails: commandAccessDenialDetails(input),
+  };
+}
+
 /** Apply command-declared audit redactions without mutating the invocation. */
 export function redactCommandAccessInput(
   access: Pick<CommandAccessOptions, "redactions"> | undefined,
@@ -116,6 +136,9 @@ export function enforceCliCommandAuthorization(input: CliCommandAuthorizationInp
 }
 
 export function enforceCliCommandAccess(input: CliCommandAccessInput): CliCommandAccessResult {
+  // Every access check, the nested ones a handler makes for another command included, holds the control key to its list.
+  const consoleControlDenial = consoleControlCommandDenial(input);
+  if (consoleControlDenial) return consoleControlDenial;
   // A channel command's authority is its contact, even if the daemon loop that
   // runs it happened to sit inside a Console invocation.
   const invocation = input.source === "channel-command" ? undefined : currentConsoleInvocation();
