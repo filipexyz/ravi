@@ -429,7 +429,12 @@ function pushRefusal(output: string, code: number, remoteMoved: boolean): Contra
   const cause =
     tail ||
     (code === 0 ? "git push exited 0 but GitHub's branch is not at the commit" : "git push exited without output");
-  const headline = cause.split("\n").filter(Boolean).slice(-3).join(" | ");
+  // The message names the reason, not git's porcelain bookkeeping (`To <url>`, the ref status line, `Done`).
+  const reason = cause
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line && line !== "Done" && !line.startsWith("To ") && !/^[!=*+ -]\t/.test(line));
+  const headline = (reason.length ? reason : cause.split("\n").filter(Boolean)).slice(-3).join(" | ");
   return prError("GIT_PUSH_FAILED", `git push did not move the branch (exit ${code}): ${headline.slice(-400)}`, {
     retryable: false,
     cause,

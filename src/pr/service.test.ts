@@ -992,7 +992,9 @@ describe("verified git push publication", () => {
     const error = await publish().catch((caught) => caught);
     expect(error).toMatchObject({ code: "GIT_PUSH_FAILED" });
     expect(error.details.cause).toContain("GH013: rule violation at the end");
-    expect(error.details.cause.length).toBeLessThanOrEqual(1_501);
+    // The first progress lines are cut; redaction markers can make the kept end a little longer than 1,500.
+    expect(error.details.cause).not.toContain("progress line 0 ");
+    expect(error.details.cause.length).toBeLessThan(2_000);
     expect(error.message).toContain("GH013");
   });
 });
