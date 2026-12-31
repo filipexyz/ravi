@@ -367,6 +367,36 @@ describe("RuntimeProvidersCommands", () => {
     expect((await keyFor("main"))?.secretRevision).toBe(1);
   });
 
+  it("lets two rotations that read the same revision interleave: the loser removes only its own value", async () => {
+    const { applyRuntimeCredentialRotation, getRuntimeCredential, RuntimeCredentialRotationConflictError } =
+      await import("../../runtime/credential-store.js");
+    const { deleteRuntimeSecret, runtimeSecretConnection, writeRuntimeSecret } = await import(
+      "../../runtime/runtime-secret-store.js"
+    );
+    const commands = new RuntimeProvidersClaudeCommands();
+    const first = await configureQuiet(commands, "sk-ant-api03-before-the-race-value", { agents: "main" });
+    const id = first.credential.id;
+    // The steps configure runs for a rotation, for two attempts that both read revision 0.
+    const refA = writeRuntimeSecret(runtimeSecretConnection("claude", id, "attempt-a"), "sk-ant-api03-attempt-a-value");
+    const refB = writeRuntimeSecret(runtimeSecretConnection("claude", id, "attempt-b"), "sk-ant-api03-attempt-b-value");
+    expect(refA).not.toBe(refB);
+    applyRuntimeCredentialRotation(id, {
+      expectedRevision: 0,
+      rebind: { targetName: "ANTHROPIC_API_KEY", secretRef: refA },
+    });
+    expect(() =>
+      applyRuntimeCredentialRotation(id, {
+        expectedRevision: 0,
+        rebind: { targetName: "ANTHROPIC_API_KEY", secretRef: refB },
+      }),
+    ).toThrow(RuntimeCredentialRotationConflictError);
+    deleteRuntimeSecret(refB);
+    expect(getRuntimeCredential(id)!.bindings[0]!.secretRef).toBe(refA);
+    const binding = await keyFor("main");
+    expect(binding?.secretRevision).toBe(1);
+    expect(binding?.resolvedEnv).toEqual({ ANTHROPIC_API_KEY: "sk-ant-api03-attempt-a-value" });
+  });
+
   it("refuses to rotate a credential with this label that reads its token from somewhere else", async () => {
     const { existsSync, readFileSync } = await import("node:fs");
     const { getRaviEnvFilePath } = await import("../../runtime/ravi-env-file.js");

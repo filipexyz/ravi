@@ -184,10 +184,13 @@ export function configureClaudeAuth(input: {
   const currentRevision = existing ? getRuntimeCredentialSecretRevision(existing.id) : 0;
   if (apiKey) {
     // A stored value never changes under a reference: a new credential gets the connection of its id, and a
-    // rotation writes the new value under the next revision's connection and switches the binding to it in the
+    // rotation writes the new value under a reference of its own attempt and switches the binding to it in the
     // same transaction that moves the revision on (applyRuntimeCredentialRotation). A session therefore always
-    // resolves a value together with the revision it belongs to.
-    const connection = runtimeSecretConnection("claude", credentialId, existing ? currentRevision + 1 : 0);
+    // resolves a value together with the revision it belongs to, and a concurrent rotation that loses the revision
+    // check removes only its own value.
+    const connection = existing
+      ? runtimeSecretConnection("claude", credentialId, randomUUID())
+      : runtimeSecretConnection("claude", credentialId);
     binding = {
       sourceKind: "ravi-secret",
       targetKind: "env",

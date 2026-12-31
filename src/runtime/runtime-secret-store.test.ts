@@ -43,6 +43,15 @@ describe("runtime-secret-store", () => {
     expect(readFileSync(join(directory, readdirSync(directory)[0]!), "utf8")).toBe("sk-ant-api03-second");
   });
 
+  it("gives two rotations of one credential distinct references, so the one that loses keeps no hold on the winner", () => {
+    expect(runtimeSecretConnection("claude", "rcred_a", "attempt-1")).not.toBe(
+      runtimeSecretConnection("claude", "rcred_a", "attempt-2"),
+    );
+    expect(runtimeSecretConnection("claude", "rcred_a", "attempt-1")).not.toBe(
+      runtimeSecretConnection("claude", "rcred_a"),
+    );
+  });
+
   it("reads only secrets in its own namespace, never one another feature stored in the same directory", () => {
     // A broker connection stored with the same connection name under another provider.
     writeFileSecret({ provider: "github", connection: "claude-x", secret: "ghp-other-feature" });
