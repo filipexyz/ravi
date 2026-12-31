@@ -65,6 +65,11 @@ function fixedError(): CredentialBrokerError {
   return new CredentialBrokerError("secret_unavailable", "The protected local credential file is unavailable.");
 }
 
+/** The reference `writeFileSecret` returns for this provider and connection, computed without touching the disk. */
+export function fileSecretRef(provider: string, connection: string): string {
+  return `file:${createHash("sha256").update(`${provider}:${connection}`).digest("hex")}`;
+}
+
 export function writeFileSecret(input: { provider: string; connection: string; secret: string }): string {
   let temporary: string | undefined;
   let fd: number | undefined;
@@ -78,8 +83,8 @@ export function writeFileSecret(input: { provider: string; connection: string; s
     )
       throw new Error("Invalid local credential");
     const directory = secretDirectory(true);
-    const hash = createHash("sha256").update(`${input.provider}:${input.connection}`).digest("hex");
-    const ref = `file:${hash}`;
+    const ref = fileSecretRef(input.provider, input.connection);
+    const hash = ref.slice("file:".length);
     const destination = pathForRef(ref, directory);
     try {
       assertSecretFile(lstatSync(destination));

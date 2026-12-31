@@ -11,6 +11,7 @@ import {
 } from "./credential-store.js";
 import { describeResolvedSecretShapeMismatch } from "./credential-secret-shape.js";
 import { resolveRuntimeCredentialUpstreamProvider } from "./credential-upstream.js";
+import { isRuntimeSecretRef, readRuntimeSecret } from "./runtime-secret-store.js";
 import type {
   RuntimeCredentialAttemptBinding,
   RuntimeCredentialRecord,
@@ -392,6 +393,11 @@ function evaluateRuntimeCredentialBinding(
       ...(credential.authMethod ? { authMethod: credential.authMethod } : {}),
       ...(credential.sessionCompatibilityKey ? { sessionCompatibilityKey: credential.sessionCompatibilityKey } : {}),
       ...(credential.authProfileRef ? { authProfileRef: credential.authProfileRef } : {}),
+      // The references the values above were read from, from the same record: a failure is the current secret's
+      // only while they are still the credential's (recordRuntimeCredentialFailure).
+      secretRefs: credential.bindings
+        .filter((binding) => binding.sourceKind === "ravi-secret" && binding.targetKind === "env")
+        .map((binding) => binding.secretRef),
       resolvedEnv,
       sensitiveEnvKeys: credential.sensitiveEnvKeys,
       remoteForwardEnvKeys: credential.remoteForwardEnvKeys,
@@ -400,10 +406,40 @@ function evaluateRuntimeCredentialBinding(
   };
 }
 
+/**
+ * Provider env keys of a resolved credential whose value Ravi keeps on this host only: a `ravi-secret` binding not
+ * marked for remote forwarding. A provider process on another host must not receive them; the start is refused
+ * instead of sending the key or falling back to the remote host's own login.
+ */
+export function runtimeCredentialLocalOnlyTargets(
+  bindings: readonly Pick<
+    RuntimeCredentialSecretBinding,
+    "sourceKind" | "targetKind" | "targetName" | "remoteForward"
+  >[],
+): string[] {
+  return bindings
+    .filter((binding) => binding.sourceKind === "ravi-secret" && binding.targetKind === "env" && !binding.remoteForward)
+    .map((binding) => binding.targetName);
+}
+
 function resolveSecretBinding(
   binding: RuntimeCredentialSecretBinding,
   env: Record<string, string | undefined>,
 ): { ok: true; value: string } | { ok: false; reason: string; detail: string } {
+  if (binding.sourceKind === "ravi-secret" && isRuntimeSecretRef(binding.secretRef)) {
+    try {
+      const value = readRuntimeSecret(binding.secretRef).trim();
+      if (value) return { ok: true, value };
+    } catch {
+      // no-cause: the store throws one fixed error; the rejection below names the binding without storage details.
+    }
+    return {
+      ok: false,
+      reason: `missing_secret:${redactSecretRef(binding.secretRef)}`,
+      detail: "the secret Ravi stored for this credential is missing or unreadable; configure it again",
+    };
+  }
+
   if (binding.sourceKind !== "env" || !binding.secretRef.startsWith("env:")) {
     return {
       ok: false,

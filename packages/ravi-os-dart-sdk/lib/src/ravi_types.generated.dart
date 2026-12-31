@@ -25132,19 +25132,23 @@ class RuntimeProvidersClaudeConfigureOptions {
 }
 
 class RuntimeProvidersClaudeConfigureReturn {
-  const RuntimeProvidersClaudeConfigureReturn({required this.agents, required this.credential, required this.credentialCreated, required this.env});
+  const RuntimeProvidersClaudeConfigureReturn({required this.agents, required this.credential, required this.credentialCreated, required this.daemonReloadRequired, required this.env, required this.secretStore});
 
   final List<RaviJson> agents;
   final RaviJson credential;
   final bool credentialCreated;
+  final bool daemonReloadRequired;
   final RaviJson env;
+  final String secretStore;
 
   factory RuntimeProvidersClaudeConfigureReturn.fromJson(Map<String, Object?> json) {
     return RuntimeProvidersClaudeConfigureReturn(
       agents: raviJsonAsList(json["agents"], RaviJson.from),
       credential: RaviJson.from(json["credential"]),
       credentialCreated: raviJsonAsBool(json["credentialCreated"]),
+      daemonReloadRequired: raviJsonAsBool(json["daemonReloadRequired"]),
       env: RaviJson.from(json["env"]),
+      secretStore: raviJsonAsString(json["secretStore"]),
     );
   }
 

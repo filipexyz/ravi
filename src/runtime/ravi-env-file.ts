@@ -22,6 +22,7 @@ import {
   type Stats,
 } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
+import { isDaemonProcess } from "../daemon-profile/process-role.js";
 import { getRaviStateDir } from "../utils/paths.js";
 import { describeResolvedSecretShapeMismatch } from "./credential-secret-shape.js";
 import { clearRaviEnvFileSourced, isRaviEnvFileSourced, markRaviEnvFileSourced } from "./ravi-env-file-origin.js";
@@ -212,7 +213,10 @@ function putRaviEnvKey(key: string, value: string, env: NodeJS.ProcessEnv, addOn
     value: secret ? "[REDACTED]" : nextValue,
     path: getRaviEnvFilePath(env),
     action: "set",
-    daemonReloadRequired: true,
+    // Inside the daemon (a gateway call), `env` is the daemon's own environment and was just updated: the next
+    // session start reads the value. Anywhere else (the operator's CLI runs commands in its own process) only the
+    // file changed, and the daemon reads it when it reloads.
+    daemonReloadRequired: !(isDaemonProcess() && env === process.env),
   };
 }
 

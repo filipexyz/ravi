@@ -112144,11 +112144,11 @@ public enum RaviSchemas {
     "additionalProperties": false,
     "properties": {
       "agents": {
-        "description": "Comma-separated agent allowlist (default: main)",
+        "description": "Comma-separated agent allowlist (default: main; a rotation keeps its agents unless given)",
         "type": "string"
       },
       "label": {
-        "description": "Credential label (default: claude-oauth)",
+        "description": "Credential label (default: claude-oauth, or claude-api-key for an API key)",
         "type": "string"
       },
       "setProvider": {
@@ -112160,7 +112160,7 @@ public enum RaviSchemas {
         "type": "boolean"
       },
       "token": {
-        "description": "OAuth token for gateway/JSON callers; redacted from audit",
+        "description": "OAuth token or API key for gateway/JSON callers; redacted from audit",
         "type": "string"
       }
     },
@@ -112467,80 +112467,99 @@ public enum RaviSchemas {
       "credentialCreated": {
         "type": "boolean"
       },
+      "daemonReloadRequired": {
+        "type": "boolean"
+      },
       "env": {
-        "additionalProperties": false,
-        "properties": {
-          "action": {
-            "enum": [
-              "set",
-              "unset"
-            ],
-            "type": "string"
-          },
-          "daemonReloadRequired": {
-            "type": "boolean"
-          },
-          "key": {
-            "type": "string"
-          },
-          "origin": {
-            "enum": [
-              "file",
-              "process",
-              "file+process",
-              "absent"
-            ],
-            "type": "string"
-          },
-          "path": {
-            "type": "string"
-          },
-          "present": {
-            "type": "boolean"
-          },
-          "processPresent": {
-            "type": "boolean"
-          },
-          "redacted": {
-            "type": "boolean"
-          },
-          "secret": {
-            "type": "boolean"
-          },
-          "value": {
-            "anyOf": [
-              {
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "enum": [
+                  "set",
+                  "unset"
+                ],
                 "type": "string"
               },
-              {
-                "type": "null"
+              "daemonReloadRequired": {
+                "type": "boolean"
+              },
+              "key": {
+                "type": "string"
+              },
+              "origin": {
+                "enum": [
+                  "file",
+                  "process",
+                  "file+process",
+                  "absent"
+                ],
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "present": {
+                "type": "boolean"
+              },
+              "processPresent": {
+                "type": "boolean"
+              },
+              "redacted": {
+                "type": "boolean"
+              },
+              "secret": {
+                "type": "boolean"
+              },
+              "value": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "warnings": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               }
-            ]
-          },
-          "warnings": {
-            "items": {
-              "type": "string"
             },
-            "type": "array"
+            "required": [
+              "key",
+              "present",
+              "processPresent",
+              "origin",
+              "secret",
+              "redacted",
+              "value",
+              "path",
+              "action",
+              "daemonReloadRequired"
+            ],
+            "type": "object"
+          },
+          {
+            "type": "null"
           }
-        },
-        "required": [
-          "key",
-          "present",
-          "processPresent",
-          "origin",
-          "secret",
-          "redacted",
-          "value",
-          "path",
-          "action",
-          "daemonReloadRequired"
+        ]
+      },
+      "secretStore": {
+        "enum": [
+          "env",
+          "ravi-secret"
         ],
-        "type": "object"
+        "type": "string"
       }
     },
     "required": [
       "env",
+      "secretStore",
+      "daemonReloadRequired",
       "credential",
       "credentialCreated",
       "agents"

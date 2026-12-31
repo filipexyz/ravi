@@ -735,7 +735,9 @@ async function recordRuntimeCredentialTurnFailure(input: {
       credential.modelBrokerAttemptTerminal = true;
       return { signal, modelBrokerFeedback };
     }
-    recordRuntimeCredentialFailure(credential.credentialId, signal);
+    recordRuntimeCredentialFailure(credential.credentialId, signal, undefined, {
+      ...(credential.secretRefs?.length ? { secretRefs: credential.secretRefs } : {}),
+    });
     completeRuntimeCredentialAttempt(credential.attemptId, { status: "failed", signal });
   } catch (error) {
     log.warn("Failed to record runtime credential failure", {
