@@ -99,6 +99,10 @@ export const ORGANIZATION_ACTION_GROUPS: ActionGroup[] = [
         label: "See and revoke Ravi installations",
       },
       {
+        action: "organization.installations.control",
+        label: "Drive Ravi installations that turned Console control on",
+      },
+      {
         action: "organization.vault.read",
         label: "See credential inventories",
       },

@@ -23,6 +23,8 @@ export type CliErrorCode =
   | "INBOX_SUBSCRIPTION_MISSING"
   | "LOCAL_INSTALLATION_REVOKED"
   | "CONFLICT"
+  | "CONTROL_SUPERSEDED"
+  | "CONTROL_ENDED"
   | "NOT_MEMBER"
   | "INSTALLATION_ORG_MISMATCH"
   | "CONTACT_REQUIRED"
@@ -163,6 +165,10 @@ function defaultCliErrorMessage(code: CliErrorCode) {
       return "This local Ravi installation has been revoked.";
     case "CONFLICT":
       return "This local contact is already linked to another Console user on this installation.";
+    case "CONTROL_SUPERSEDED":
+      return "Console control for this installation changed since it was read; nothing was turned on.";
+    case "CONTROL_ENDED":
+      return "This Console control generation has ended; turn control on again to continue.";
     case "NOT_MEMBER":
       return "Organization membership is required for this installation, or the request is not self-only.";
     case "INSTALLATION_ORG_MISMATCH":

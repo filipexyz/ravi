@@ -6,6 +6,11 @@
  * `admin-bootstrap` key). The key never leaves this installation: it lives in a 0600 file next to the state and only the
  * outbound relay (`relay.ts`) attaches it, to calls that arrive through the connection the installation itself opened.
  * Revoking the context turns control off: the gateway answers the next call with 401 and the relay stops.
+ *
+ * The Console owns the order of control generations: `on` activates the next one there (compare-and-set) and only then
+ * publishes the local file with the generation the Console assigned. The file is written in two steps under the control
+ * lock, never across the network wait: prepared (no generation, not live) and published (with the generation). An `off`
+ * that lands meanwhile removes the prepared file, and the publish step then refuses.
  */
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -53,13 +58,15 @@ export type ConsoleControlBinding = z.infer<typeof bindingSchema>;
 
 const fileSchema = z
   .object({
-    version: z.literal(1),
+    version: z.literal(2),
     contextId: z.string().min(1),
     contextKey: z.string().startsWith("rctx_"),
     issuedAt: z.number().int().positive(),
     issuedBy: z.string().min(1),
     expiresAt: z.number().int().positive(),
     binding: bindingSchema,
+    /** The generation the Console assigned to this control; null while `on` is still waiting for the activation. */
+    generation: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).nullable(),
   })
   .strict();
 
@@ -91,6 +98,8 @@ export interface ConsoleControlState {
   issuedBy: string;
   expiresAt: number;
   binding: ConsoleControlBinding;
+  /** The generation the Console assigned (it polls and turns off with it). */
+  generation: number;
 }
 
 export function consoleControlPath(env: NodeJS.ProcessEnv = process.env): string {
@@ -117,8 +126,26 @@ function readFile(path: string): ConsoleControlFile | null {
   try {
     return fileSchema.parse(JSON.parse(readFileSync(path, "utf8")));
   } catch {
-    // no-cause: An unreadable or malformed control file means control is off; `on` rewrites it atomically.
+    // no-cause: An unreadable or malformed control file (a version 1 file included) means control is off; `on` rewrites
+    // it, and `off` or the next `on` revoke any control root by kind without reading it.
     return null;
+  }
+}
+
+function writeControlFile(env: NodeJS.ProcessEnv, state: ConsoleControlFile): void {
+  const path = consoleControlPath(env);
+  const temp = `${path}.${process.pid}.tmp`;
+  try {
+    writeFileSync(temp, `${JSON.stringify(state)}\n`, { mode: 0o600 });
+    chmodSync(temp, 0o600);
+    renameSync(temp, path);
+  } catch (error) {
+    try {
+      rmSync(temp, { force: true });
+    } catch {
+      // no-cause: A leftover temporary file holds a key the caller revokes next; the write failure is what it reports.
+    }
+    throw error;
   }
 }
 
@@ -128,7 +155,8 @@ function readFile(path: string): ConsoleControlFile | null {
  */
 export function readConsoleControl(env: NodeJS.ProcessEnv = process.env): ConsoleControlState | null {
   const file = readFile(consoleControlPath(env));
-  if (!file) return null;
+  // A control the Console has not activated yet (`on` still waiting) is not live.
+  if (!file || file.generation === null) return null;
   const record = resolveRuntimeContextById(file.contextId);
   if (!record || record.kind !== CONSOLE_CONTROL_KIND || !record.expiresAt) return null;
   return {
@@ -138,6 +166,7 @@ export function readConsoleControl(env: NodeJS.ProcessEnv = process.env): Consol
     issuedBy: file.issuedBy,
     expiresAt: record.expiresAt,
     binding: file.binding,
+    generation: file.generation,
   };
 }
 
@@ -149,6 +178,7 @@ export function describeConsoleControl(
   login: CloudCredentials | null,
   env: NodeJS.ProcessEnv = process.env,
 ): { live: ConsoleControlState | null; file: ConsoleControlFile | null; loginMatches: boolean } {
+  // A prepared file (no generation yet) is reported as not live.
   const file = readFile(consoleControlPath(env));
   const live = readConsoleControl(env);
   return { live, file, loginMatches: Boolean(file && login && sameBinding(file.binding, loginBinding(login))) };
@@ -192,15 +222,31 @@ function deleteTechnicalAgent(): void {
     .immediate();
 }
 
-export function issueConsoleControl(
+/** A prepared control: its credential exists and its file names it, but it is not live until it is published. */
+export interface PreparedConsoleControl {
+  contextId: string;
+  issuedBy: string;
+  binding: ConsoleControlBinding;
+}
+
+/**
+ * First step of `on`, under the control lock: revoke any previous control locally (the Console's activation replaces its
+ * generation there, so nothing is told), create the technical agent and the credential, and write the file without a
+ * generation. Not live: the relay does not use it until `publishConsoleControl`.
+ */
+export function prepareConsoleControl(
   issuedBy: string,
   binding: ConsoleControlBinding,
   env: NodeJS.ProcessEnv = process.env,
-): ConsoleControlState {
-  return withControlLock(env, () => issueUnlocked(issuedBy, binding, env));
+): PreparedConsoleControl {
+  return withControlLock(env, () => prepareUnlocked(issuedBy, binding, env));
 }
 
-function issueUnlocked(issuedBy: string, binding: ConsoleControlBinding, env: NodeJS.ProcessEnv): ConsoleControlState {
+function prepareUnlocked(
+  issuedBy: string,
+  binding: ConsoleControlBinding,
+  env: NodeJS.ProcessEnv,
+): PreparedConsoleControl {
   if (dbGetAgent(CONSOLE_CONTROL_AGENT_ID) && !ownsTechnicalAgent()) {
     throw new Error(
       `An agent named ${CONSOLE_CONTROL_AGENT_ID} already exists and was not created by Console control; rename or remove it, then turn control on`,
@@ -231,42 +277,85 @@ function issueUnlocked(issuedBy: string, binding: ConsoleControlBinding, env: No
     metadata: { label: "console-control", issuedBy },
     ttlMs: CONSOLE_CONTROL_TTL_MS,
   });
-  const state: ConsoleControlFile = {
-    version: 1,
-    contextId: record.contextId,
-    contextKey: record.contextKey,
-    issuedAt: record.createdAt,
-    issuedBy,
-    expiresAt: record.expiresAt ?? record.createdAt + CONSOLE_CONTROL_TTL_MS,
-    binding,
-  };
-  const path = consoleControlPath(env);
-  const temp = `${path}.${process.pid}.tmp`;
   try {
-    writeFileSync(temp, `${JSON.stringify(state)}\n`, { mode: 0o600 });
-    chmodSync(temp, 0o600);
-    renameSync(temp, path);
+    writeControlFile(env, {
+      version: 2,
+      contextId: record.contextId,
+      contextKey: record.contextKey,
+      issuedAt: record.createdAt,
+      issuedBy,
+      expiresAt: record.expiresAt ?? record.createdAt + CONSOLE_CONTROL_TTL_MS,
+      binding,
+      generation: null,
+    });
   } catch (error) {
     // A root nobody can find through the file must not stay live.
     revokeRuntimeContext(record.contextId, { cascade: true, reason: "console-control-publish-failed" });
     deleteTechnicalAgent();
-    try {
-      rmSync(temp, { force: true });
-    } catch {
-      // no-cause: A leftover temporary file holds a revoked key; the publish failure below is what the owner sees.
-    }
     throw new Error("Could not write the Console control file; control stays off", { cause: error });
   }
   // A root left by a crashed run, or created outside this lock: only this one stays.
   revokeUnlocked(env, record.contextId);
-  return {
-    contextId: state.contextId,
-    contextKey: state.contextKey,
-    issuedAt: state.issuedAt,
-    issuedBy,
-    expiresAt: state.expiresAt,
-    binding,
-  };
+  return { contextId: record.contextId, issuedBy, binding };
+}
+
+/**
+ * Second step of `on`, under the control lock: record the generation the Console activated and make control live. Null
+ * when the prepared control is no longer the one on file (an `off` or another `on` landed while waiting for the Console)
+ * or its credential is no longer live: nothing is written, and the caller ends that generation on the Console.
+ */
+export function publishConsoleControl(
+  prepared: PreparedConsoleControl,
+  generation: number,
+  env: NodeJS.ProcessEnv = process.env,
+): ConsoleControlState | null {
+  if (!Number.isSafeInteger(generation) || generation < 1) throw new Error("Invalid Console control generation");
+  return withControlLock(env, () => {
+    const file = readFile(consoleControlPath(env));
+    if (!file || file.contextId !== prepared.contextId || file.generation !== null) return null;
+    const record = resolveRuntimeContextById(file.contextId);
+    if (!record || record.kind !== CONSOLE_CONTROL_KIND || !record.expiresAt || record.expiresAt <= Date.now())
+      return null;
+    writeControlFile(env, { ...file, generation });
+    return {
+      contextId: file.contextId,
+      contextKey: file.contextKey,
+      issuedAt: file.issuedAt,
+      issuedBy: file.issuedBy,
+      expiresAt: record.expiresAt,
+      binding: file.binding,
+      generation,
+    };
+  });
+}
+
+/**
+ * `on` failed (the Console refused or could not be reached): end the prepared control locally, only if the file still
+ * names it. A control another run published meanwhile is not touched.
+ */
+export function abandonConsoleControl(prepared: PreparedConsoleControl, env: NodeJS.ProcessEnv = process.env): void {
+  withControlLock(env, () => {
+    revokeRuntimeContext(prepared.contextId, { cascade: true, reason: "console-control-activation-failed" });
+    if (readFile(consoleControlPath(env))?.contextId !== prepared.contextId) return;
+    rmSync(consoleControlPath(env), { force: true });
+    deleteTechnicalAgent();
+  });
+}
+
+/**
+ * Prepare and publish in one call, for a generation already assigned. `on` goes through the Console (`activation.ts`);
+ * this exists for tests and for callers that already hold an activated generation.
+ */
+export function issueConsoleControl(
+  issuedBy: string,
+  binding: ConsoleControlBinding,
+  env: NodeJS.ProcessEnv = process.env,
+  generation = 1,
+): ConsoleControlState {
+  const prepared = prepareConsoleControl(issuedBy, binding, env);
+  const published = publishConsoleControl(prepared, generation, env);
+  if (!published) throw new Error("Console control changed while it was being turned on");
+  return published;
 }
 
 /**
@@ -276,7 +365,34 @@ function issueUnlocked(issuedBy: string, binding: ConsoleControlBinding, env: No
  * context ids.
  */
 export function revokeConsoleControl(env: NodeJS.ProcessEnv = process.env): string[] {
-  return withControlLock(env, () => revokeUnlocked(env));
+  return turnConsoleControlOff(env).revoked;
+}
+
+/** The generation `off` ended, captured under the lock with the revocation: the Console is told exactly this one. */
+export interface EndedConsoleControl {
+  contextId: string;
+  generation: number;
+  binding: ConsoleControlBinding;
+}
+
+/**
+ * `off`, under the control lock: capture which published generation the file named, then revoke every control root.
+ * The notice to the Console goes after, outside the lock, with exactly this tuple: a control published after this point
+ * is never named by it. A prepared control (no generation) is revoked too; the `on` that prepared it ends its own
+ * activation on the Console when its publish step finds the file gone.
+ */
+export function turnConsoleControlOff(env: NodeJS.ProcessEnv = process.env): {
+  revoked: string[];
+  ended: EndedConsoleControl | null;
+} {
+  return withControlLock(env, () => {
+    const file = readFile(consoleControlPath(env));
+    const ended =
+      file && file.generation !== null
+        ? { contextId: file.contextId, generation: file.generation, binding: file.binding }
+        : null;
+    return { revoked: revokeUnlocked(env), ended };
+  });
 }
 
 function revokeUnlocked(env: NodeJS.ProcessEnv, keep?: string): string[] {
@@ -344,6 +460,14 @@ export function liveConsoleControl(
  * observed, under the same lock as `on` and `off`: an `on` that landed meanwhile is not touched, and the file and agent
  * it created stay.
  */
+export function endConsoleControlGeneration(
+  contextId: string,
+  reason: string,
+  env: NodeJS.ProcessEnv = process.env,
+): void {
+  endControlGeneration(env, contextId, reason);
+}
+
 function endControlGeneration(env: NodeJS.ProcessEnv, contextId: string, reason: string): void {
   try {
     withControlLock(env, () => {

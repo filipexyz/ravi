@@ -107,8 +107,28 @@ test("console control: `on` with a login shows the plan without --execute, and i
     expect(plan.effect).toContain("no message text");
     expect(readConsoleControl()).toBeNull();
     expect(live()).toBe(0);
-    // With --execute: one root, bound to this login, issued by the terminal user.
-    expect(await code(() => cli.control("on", true, true))).toBe("ok");
+    // With --execute: the Console activates the next generation, then one root, bound to this login, issued by the
+    // terminal user, is published with that generation. The real link goes out through `fetch`.
+    const asked: string[] = [];
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (
+      url: string | URL | Request,
+      init?: RequestInit,
+    ) => {
+      const path = new URL(String(url)).pathname;
+      asked.push(`${init?.method ?? "GET"} ${path} ${init?.body ?? ""}`);
+      if (path.endsWith("/gateway/state")) return Response.json({ generation: 4 });
+      if (path.endsWith("/gateway/activate")) return Response.json({ generation: 5 });
+      return new Response(null, { status: 404 });
+    }) as typeof fetch);
+    try {
+      expect(await code(() => cli.control("on", true, true))).toBe("ok");
+    } finally {
+      fetchSpy.mockRestore();
+    }
+    expect(asked[0]).toStartWith("GET /api/cli/installations/gateway/state");
+    expect(asked[1]).toStartWith("POST /api/cli/installations/gateway/activate");
+    expect(JSON.parse(asked[1]!.split(" ").slice(2).join(" "))).toMatchObject({ expected: 4 });
+    expect(readConsoleControl()?.generation).toBe(5);
     const control = readConsoleControl();
     expect(control?.issuedBy.startsWith("terminal:")).toBe(true);
     expect(control?.binding).toMatchObject({
@@ -117,9 +137,47 @@ test("console control: `on` with a login shows the plan without --execute, and i
       loginId: "login-cmd",
     });
     expect(live()).toBe(1);
-    expect(await cli.control("status", true)).toMatchObject({ enabled: true, loginMatches: true });
+    expect(await cli.control("status", true)).toMatchObject({ enabled: true, loginMatches: true, generation: 5 });
     deleteCloudCredentials();
   } finally {
+    restore();
+    if (previousBackend === undefined) delete process.env.RAVI_CLOUD_AUTH_BACKEND;
+    else process.env.RAVI_CLOUD_AUTH_BACKEND = previousBackend;
+  }
+});
+
+test("console control: a superseded activation fails `on` with its own code and leaves control off", async () => {
+  const { writeCloudCredentials, deleteCloudCredentials } = await import("../cloud-auth/storage.js");
+  const previousBackend = process.env.RAVI_CLOUD_AUTH_BACKEND;
+  process.env.RAVI_CLOUD_AUTH_BACKEND = "file";
+  const restore = setInteractiveTerminalProbeForTests(() => true);
+  const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (url: string | URL | Request) => {
+    const path = new URL(String(url)).pathname;
+    if (path.endsWith("/gateway/state")) return Response.json({ generation: 2 });
+    if (path.endsWith("/gateway/activate"))
+      return Response.json({ error: { code: "CONTROL_SUPERSEDED", message: "x" } }, { status: 409 });
+    return new Response(null, { status: 404 });
+  }) as typeof fetch);
+  try {
+    writeCloudCredentials({
+      version: 1,
+      consoleUrl: "https://console.example.test",
+      installationId: "inst-cmd",
+      accessToken: "t",
+      refreshToken: "r",
+      accessTokenExpiresAt: null,
+      scopes: [],
+      organization: { id: "org-cmd" } as never,
+      user: { id: "user-cmd" },
+      loginId: "login-cmd",
+      createdAt: "2026-12-30T00:00:00.000Z",
+      updatedAt: "2026-12-30T00:00:00.000Z",
+    } as never);
+    expect(await code(() => new ConsoleControlCommands().control("on", true, true))).toBe("CONTROL_SUPERSEDED");
+    expect(readConsoleControl()).toBeNull();
+    deleteCloudCredentials();
+  } finally {
+    fetchSpy.mockRestore();
     restore();
     if (previousBackend === undefined) delete process.env.RAVI_CLOUD_AUTH_BACKEND;
     else process.env.RAVI_CLOUD_AUTH_BACKEND = previousBackend;

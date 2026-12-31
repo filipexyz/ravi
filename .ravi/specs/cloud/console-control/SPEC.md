@@ -19,6 +19,7 @@ applies_to:
   - src/tags/tag-db.ts
   - src/console-control/relay.ts
   - src/console-control/console-link.ts
+  - src/console-control/activation.ts
   - src/console-control/start.ts
   - src/cli/commands/console-control.ts
   - src/daemon.ts
@@ -64,7 +65,17 @@ wakes an agent indirectly, runs as the Console member with that member's power, 
    context lives the relay renews it (compare-and-set, never reviving a revoked or expired
    one) while control is live and bound to the same login. `status` shows when it ends.
    Issuing again revokes every other live control root: there is one per installation.
-3. The key is written to `console-control.json` in the state directory, mode 0600, and is never sent to the Console.
+3. The key is written to `console-control.json` (version 2) in the state directory, mode 0600, and is never sent to the
+   Console. The Console owns the order of control generations: `on` first prepares the credential and writes the file
+   with no generation (not live: the relay ignores it), then asks the Console for the current generation and activates
+   the next one by compare-and-set, and only then publishes the file with the generation the Console assigned. The
+   control lock is held for the two local steps, never across the network, so `off` is never blocked by a slow Console.
+   A lost answer is repeated once with the same request (the Console answers it with the same generation). When the
+   Console refuses (`CONTROL_SUPERSEDED`: another `on` for this installation won) or cannot be reached, `on` fails, the
+   prepared credential is revoked and nothing is live; after a lost answer it also tells the Console to end that exact
+   generation, best effort. When an `off` or another `on` on this host replaced the prepared control while waiting, the
+   publish step refuses and `on` ends its own activation on the Console. A version 1 file (before generations) is read
+   as control off; `off` and the next `on` still revoke its root by kind.
 4. Control is bound to the Console login that was current at `on` (Console URL, installation, organization, user,
    `loginId`). A proven logout (no saved login selection) or a different login ends it: the relay revokes that
    generation on its next round, and the link sends nothing under another login, before or after a renewal. A renewal
@@ -73,16 +84,21 @@ wakes an agent indirectly, runs as the Console member with that member's power, 
    as it is, not revoked and not renewed, the relay takes no call that round and reads it again on the next. `status`
    reports the mismatch and changes nothing.
 5. `off` revokes every live control root with its whole lineage and removes the file. It needs neither the file nor a
-   readable Console login. The gateway refuses the old key on the next call (401). After the local switch, and never
-   holding it, `off` tells the Console best effort (5 s, same login) so it stops taking calls for that control at once;
-   `consoleNotified` says whether it heard. When the notice does not arrive, the Console stops when the link ages
-   (60 s without a poll), and a call queued in that window ends expired, never answered.
+   readable Console login. The gateway refuses the old key on the next call (401). Under the same lock as the
+   revocation, `off` captures the published generation the file named (control id, generation, login); after the local
+   switch, and never holding it, it tells the Console to end exactly that generation, best effort (5 s, same login);
+   `consoleNotified` says whether it heard. A control published after that point is never named by the notice. The
+   local revocations of the next `on`, of a logout or another login, and of an expired key never tell the Console: the
+   next activation replaces the generation there, and a generation that stops polling admits nothing after 60 s.
 6. While control is live, the daemon's relay asks the Console for calls over an outbound connection (no listening port)
    and sends each one to the local gateway with the control key as the only authority: no caller cwd, no forwarded
-   header. While control is off, the relay does not contact the Console. `off`, a new `on` or another login while it waits
-   cuts the wait; a call that arrives then is dropped: not dispatched, not answered.
+   header. Each poll names the control id and the generation held. While control is off, or prepared but not published,
+   the relay does not contact the Console. `off`, a new `on` or another login while it waits cuts the wait; a call that
+   arrives then is dropped: not dispatched, not answered. When the Console answers that the generation was replaced or
+   ended (410 `CONTROL_ENDED`), the relay ends that generation here (only if the file still names it: a newer control
+   on this host is left as it is), sends no notice, and does not ask again for it.
 7. The relay admits a call only when it is a POST on a gateway command path without a query string, at most 64 KiB,
-   sent for the current control id, at most 120 s old and at most 30 s ahead of the local clock (allowed clock skew), and
+   sent for the current control id and generation, at most 120 s old and at most 30 s ahead of the local clock (allowed clock skew), and
    the command is on the short list in `eligibility.ts`. Everything else is answered with a refusal and never
    dispatched. The read contract (rule 8) is the gateway's, not the relay's: whoever holds the key, through the relay or
    straight to the gateway, the body must be a JSON object of that read's `input` keys only, each a string of at most
@@ -128,5 +144,6 @@ wakes an agent indirectly, runs as the Console member with that member's power, 
 
 ## Not part of this contract
 
-- The Console routes that queue calls and the member roles that may send them (Console side).
+- The Console routes that queue calls and the member roles that may send them: they are the Console's contract,
+  `console/installation-gateway` in `apps/console/.ravi/specs/`.
 - Recording the Console member in the gateway's audit event; the relay logs it (`console.relay.call`).

@@ -2,17 +2,23 @@ import "reflect-metadata";
 import { userInfo } from "node:os";
 import { z } from "zod";
 import { Arg, CliOnly, Command, CommandAccess, Group, Option, Returns } from "../decorators.js";
-import { CONTRACT_EXIT_POLICY, CONTRACT_EXIT_USAGE, contractDryRun, contractFail } from "../agent-contract.js";
+import {
+  CONTRACT_EXIT_ERROR,
+  CONTRACT_EXIT_POLICY,
+  CONTRACT_EXIT_USAGE,
+  contractDryRun,
+  contractFail,
+} from "../agent-contract.js";
 import { hasRuntimeInvocationContext } from "../context.js";
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import {
   CONSOLE_CONTROL_TTL_MS,
   describeConsoleControl,
-  issueConsoleControl,
   loginBinding,
-  revokeConsoleControl,
+  turnConsoleControlOff,
 } from "../../console-control/credential.js";
 import { notifyConsoleControlOff } from "../../console-control/console-link.js";
+import { turnConsoleControlOn } from "../../console-control/activation.js";
 import { operatorTerminalIsInteractive } from "../../permissions/break-glass.js";
 import { readCloudCredentials } from "../../cloud-auth/storage.js";
 import { CONSOLE_CONTROL_READS } from "../../console-control/eligibility.js";
@@ -35,6 +41,8 @@ const consoleControlReturnSchema = z.object({
   expiresAt: z.number().nullable(),
   /** False when a logout or another Console login ended control; the relay revokes it on its next round. */
   loginMatches: z.boolean(),
+  /** The generation the Console assigned to this control (null when none is published). */
+  generation: z.number().nullable(),
   console: z.string().nullable(),
   /** After `off`: whether the Console heard it (null otherwise). When false, it stops on its own when the link ages. */
   consoleNotified: z.boolean().nullable(),
@@ -102,9 +110,9 @@ export class ConsoleControlCommands {
     // told after, best effort: it stops taking calls at once when it hears, or when the link ages when it does not.
     let consoleNotified: boolean | undefined;
     if (state === "off") {
-      const before = describeConsoleControl(null).file;
-      revokeConsoleControl();
-      if (before) consoleNotified = await notifyConsoleControlOff(before.contextId, before.binding);
+      // The generation ended is captured under the same lock as the revocation; the notice names exactly it.
+      const { ended } = turnConsoleControlOff();
+      if (ended) consoleNotified = await notifyConsoleControlOff(ended.contextId, ended.generation, ended.binding);
     }
     let login: ReturnType<typeof readCloudCredentials> = null;
     try {
@@ -127,7 +135,7 @@ export class ConsoleControlCommands {
           OP,
           {
             console: login.consoleUrl,
-            effect: `The Console may read only these lists of this installation, and only these fields of each item: ${CONSOLE_CONTROL_SEES}. Nothing else comes back: no message text, chat or group titles, invite links, prompts, configuration, keys or secrets, and nothing is changed. Calls come through a connection this installation opens, until \`ravi console control off\`, a logout or another Console login. The credential lives 6 hours; the relay renews it (when less than half is left) while control is live, and a daemon stopped longer lets it lapse.`,
+            effect: `The Console may read only these lists of this installation, and only these fields of each item: ${CONSOLE_CONTROL_SEES}. Nothing else comes back: no message text, chat or group titles, invite links, prompts, configuration, keys or secrets, and nothing is changed. The Console assigns this control a generation now (turning it on elsewhere for this installation replaces this one). Calls come through a connection this installation opens, until \`ravi console control off\`, a logout or another Console login. The credential lives 6 hours; the relay renews it (when less than half is left) while control is live, and a daemon stopped longer lets it lapse.`,
             reads: Object.fromEntries(
               Object.entries(CONSOLE_CONTROL_READS).map(([name, read]) => [name, [...read.fields]]),
             ),
@@ -137,7 +145,29 @@ export class ConsoleControlCommands {
           { asJson },
         );
       }
-      issueConsoleControl(`terminal:${userInfo().username}`, loginBinding(login));
+      const outcome = await turnConsoleControlOn({
+        issuedBy: `terminal:${userInfo().username}`,
+        binding: loginBinding(login),
+      });
+      if (!outcome.ok) {
+        const message =
+          outcome.reason === "superseded"
+            ? "Another `ravi console control on` for this installation was activated first; nothing was turned on here. Run it again to take over."
+            : outcome.reason === "replaced-locally"
+              ? "Console control was turned off (or on again) on this host while this one waited for the Console; this one was not turned on."
+              : "The Console could not activate control; nothing was turned on. Check `ravi login` and the network, then run it again.";
+        contractFail(OP, outcome.reason === "superseded" ? "CONTROL_SUPERSEDED" : "CONTROL_NOT_ACTIVATED", message, {
+          asJson,
+          exitCode: CONTRACT_EXIT_ERROR,
+          details:
+            outcome.reason === "unreachable"
+              ? { consoleStatus: outcome.status, consoleCode: outcome.code }
+              : outcome.reason === "replaced-locally"
+                ? { consoleNotified: outcome.consoleNotified }
+                : {},
+          diagnostic: errorDiagnostic(`console control on: ${outcome.reason}`, { operation: OP }),
+        });
+      }
     }
     const { live, file, loginMatches } = describeConsoleControl(login);
     const payload = {
@@ -148,6 +178,7 @@ export class ConsoleControlCommands {
       issuedBy: file?.issuedBy ?? null,
       expiresAt: live?.expiresAt ?? (file ? (dbGetContext(file.contextId)?.expiresAt ?? file.expiresAt) : null),
       loginMatches,
+      generation: file?.generation ?? null,
       console: login?.consoleUrl ?? null,
       consoleNotified: consoleNotified ?? null,
     };

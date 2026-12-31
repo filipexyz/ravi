@@ -86,14 +86,16 @@ class FakeLink implements ConsoleRelayLink {
   asked: string[] = [];
   answers: { id: string; answer: RelayAnswer }[] = [];
   constructor(
-    private readonly queue: ((controlId: string) => RelayCall)[],
+    private readonly queue: ((controlId: string, generation: number) => RelayCall)[],
     private readonly beforeReturn?: () => void,
   ) {}
-  async next(_signal: AbortSignal, controlId: string): Promise<RelayCall | null> {
+  generations: number[] = [];
+  async next(_signal: AbortSignal, controlId: string, generation: number): Promise<RelayCall | null> {
     this.asked.push(controlId);
+    this.generations.push(generation);
     const make = this.queue.shift();
     if (!make) return null;
-    const call = make(controlId);
+    const call = make(controlId, generation);
     this.beforeReturn?.();
     return call;
   }
@@ -103,9 +105,10 @@ class FakeLink implements ConsoleRelayLink {
 }
 const call =
   (path: string, fields: Partial<RelayCall> = {}) =>
-  (controlId: string): RelayCall => ({
+  (controlId: string, generation = 1): RelayCall => ({
     id: "c1",
     controlId,
+    generation,
     createdAt: Date.now(),
     method: "POST",
     path,
@@ -818,12 +821,14 @@ test("off tells the Console best effort: true when it heard, false without the n
   const { notifyConsoleControlOff } = await import("./console-link.js");
   const binding = loginBinding(login());
   const heard: string[] = [];
-  expect(await notifyConsoleControlOff("ctx_1", binding, { off: async (control) => void heard.push(control) })).toBe(
-    true,
-  );
-  expect(heard).toEqual(["ctx_1"]);
   expect(
-    await notifyConsoleControlOff("ctx_1", binding, {
+    await notifyConsoleControlOff("ctx_1", 3, binding, {
+      off: async (control, generation) => void heard.push(`${control}@${generation}`),
+    }),
+  ).toBe(true);
+  expect(heard).toEqual(["ctx_1@3"]);
+  expect(
+    await notifyConsoleControlOff("ctx_1", 3, binding, {
       off: async () => {
         throw new Error("offline");
       },

@@ -3387,6 +3387,52 @@ export const localInstallations = pgTable(
   ],
 );
 
+/**
+ * Console control relay (`ravi console control`), one row per installation. The Console owns the sequence: each `on`
+ * activates the next generation by compare-and-set (`generation` only grows), a poll serves only the active generation
+ * and its control id, and `off` ends only the generation it names. `last_poll_at` is set by an accepted poll only.
+ */
+export const installationGatewayState = pgTable("installation_gateway_state", {
+  localInstallationId: uuid("local_installation_id")
+    .primaryKey()
+    .references(() => localInstallations.id, { onDelete: "cascade" }),
+  organizationId: uuid("organization_id")
+    .notNull()
+    .references(() => organizations.id, { onDelete: "cascade" }),
+  generation: bigint("generation", { mode: "number" }).default(0).notNull(),
+  controlId: text("control_id"),
+  active: boolean("active").default(false).notNull(),
+  lastPollAt: timestamp("last_poll_at", { withTimezone: true }),
+});
+
+export const installationGatewayCalls = pgTable(
+  "installation_gateway_calls",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    localInstallationId: uuid("local_installation_id")
+      .notNull()
+      .references(() => localInstallations.id, { onDelete: "cascade" }),
+    generation: bigint("generation", { mode: "number" }).notNull(),
+    controlId: text("control_id").notNull(),
+    memberUserId: uuid("member_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    method: text("method").$type<"POST">().notNull(),
+    path: text("path").notNull(),
+    body: text("body"),
+    status: text("status").$type<"queued" | "delivered" | "answered" | "expired" | "unknown">().default("queued").notNull(),
+    answerStatus: integer("answer_status"),
+    answerBody: text("answer_body"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    deliveredAt: timestamp("delivered_at", { withTimezone: true }),
+    answeredAt: timestamp("answered_at", { withTimezone: true }),
+  },
+  (t) => [index("installation_gateway_calls_queue").on(t.localInstallationId, t.status, t.createdAt)],
+);
+
 export const installationBootstrapTokens = pgTable(
   "installation_bootstrap_tokens",
   {

@@ -7,7 +7,13 @@
  * does nothing: it does not even ask the Console.
  */
 import type { CommandRegistryEntry } from "../cli/registry-snapshot.js";
-import { liveConsoleControl, type ConsoleControlBinding, type ConsoleControlState } from "./credential.js";
+import {
+  endConsoleControlGeneration,
+  liveConsoleControl,
+  type ConsoleControlBinding,
+  type ConsoleControlState,
+} from "./credential.js";
+import { ControlEndedError } from "./console-link.js";
 import { consoleControlRefusal } from "./eligibility.js";
 import { readErrorBody } from "./reads.js";
 
@@ -16,6 +22,8 @@ export interface RelayCall {
   id: string;
   /** The control credential this call was sent for (its context id, not a secret). A call for an earlier one is stale. */
   controlId: string;
+  /** The generation the Console tied this call to; a call of another generation is stale. */
+  generation: number;
   /** When the Console queued it (ms). An old call never runs. */
   createdAt: number;
   method: "GET" | "POST";
@@ -36,8 +44,16 @@ export interface RelayAnswer {
  * consented to (`binding`): the link sends nothing when the current login is another one, before and after a renewal.
  */
 export interface ConsoleRelayLink {
-  /** The next call, waiting up to the link's own long-poll limit; null when none arrived. */
-  next(signal: AbortSignal, controlId: string, binding: ConsoleControlBinding): Promise<RelayCall | null>;
+  /**
+   * The next call of the generation held, waiting up to the link's own long-poll limit; null when none arrived. Throws
+   * `ControlEndedError` when the Console replaced or ended that generation.
+   */
+  next(
+    signal: AbortSignal,
+    controlId: string,
+    generation: number,
+    binding: ConsoleControlBinding,
+  ): Promise<RelayCall | null>;
   answer(id: string, answer: RelayAnswer, binding: ConsoleControlBinding, signal: AbortSignal): Promise<void>;
 }
 
@@ -89,7 +105,8 @@ export function refuseRelayCall(call: RelayCall, lookup: GatewayLookup): RelayAn
 
 /** Why this call does not belong to the control credential in use now, or null when it does. */
 export function staleRelayCall(call: RelayCall, control: ConsoleControlState, now = Date.now()): RelayAnswer | null {
-  if (call.controlId !== control.contextId) return refusal("CONSOLE_CONTROL_STALE", 409);
+  if (call.controlId !== control.contextId || call.generation !== control.generation)
+    return refusal("CONSOLE_CONTROL_STALE", 409);
   if (!Number.isFinite(call.createdAt) || call.createdAt < now - RELAY_CALL_MAX_AGE_MS || call.createdAt > now + 30_000)
     return refusal("CALL_EXPIRED", 410);
   return null;
@@ -102,6 +119,12 @@ export class ConsoleGatewayRelay {
     private readonly lookup: GatewayLookup,
     private readonly control: () => ConsoleControlState | null = () => liveConsoleControl(),
     private readonly log: (event: string, data: Record<string, unknown>) => void = () => {},
+    /**
+     * The Console ended this generation (410): end it here too, only if the file still names it, so a newer control on
+     * this host is never touched and the relay stops asking for the ended one.
+     */
+    private readonly ended: (contextId: string) => void = (contextId) =>
+      endConsoleControlGeneration(contextId, "console-control-ended-by-console"),
   ) {}
 
   /**
@@ -128,8 +151,14 @@ export class ConsoleGatewayRelay {
     }, RELAY_CONTROL_CHECK_MS);
     let call: RelayCall | null;
     try {
-      call = await this.link.next(wait.signal, before.contextId, before.binding);
+      call = await this.link.next(wait.signal, before.contextId, before.generation, before.binding);
     } catch (error) {
+      if (error instanceof ControlEndedError) {
+        // Only the generation observed stops: no notice to the Console, and a newer local control is left as it is.
+        this.log("console.relay.ended", { contextId: before.contextId, generation: before.generation });
+        this.ended(before.contextId);
+        return "cut";
+      }
       if (wait.signal.aborted && !signal.aborted) return "cut";
       throw error;
     } finally {
@@ -150,6 +179,7 @@ export class ConsoleGatewayRelay {
       path: call.path.split("?")[0],
       status: answer.status,
       contextId: before.contextId,
+      generation: before.generation,
     });
     // The answer goes back only under the login the call came in with; the link checks it again before sending.
     await this.link.answer(
