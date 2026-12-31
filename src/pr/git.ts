@@ -1,5 +1,3 @@
-import { accessSync, constants } from "node:fs";
-import { isAbsolute, join } from "node:path";
 import { COMMIT_IDENTITY_RECOVERY_ACTION, commitIdentityRefusalMessage, LIMITS, prError, SHA } from "./contracts.js";
 import { PUBLICATION_TIMEOUT_CEILING_MS } from "./budget.js";
 import { filterAgentRuntimeBaseEnv } from "../runtime/agent-env-policy.js";
@@ -24,8 +22,11 @@ export class LocalGit {
     readonly cwd: string,
     readonly signal?: AbortSignal,
   ) {
-    this.env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
-    Object.assign(this.env, { GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0" });
+    // Every git call of a publication (plan, push, the hook a push runs) gets the environment an agent shell
+    // gets: no RAVI_* context, no GIT_* override, none of the daemon's secrets.
+    this.env = publicationSubprocessEnv(
+      Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_"))),
+    );
   }
   async run(args: string[], allowFailure = false) {
     const result = await runProcess(
@@ -60,21 +61,6 @@ export class LocalGit {
     if (!match || match[1]!.replace(/\.git$/, "").toLowerCase() !== repo.toLowerCase())
       throw prError("REPOSITORY_MISMATCH", "The origin remote must be the selected github.com repository.");
     return { head, sha: await this.text(["rev-parse", "HEAD"]), tree: await this.text(["rev-parse", "HEAD^{tree}"]) };
-  }
-  /**
-   * True when Git will run a pre-push hook on this push: the hook path Git resolves (it follows
-   * `core.hooksPath`) exists and is executable. Git ignores a hook file that is not executable.
-   */
-  async prePushHookInstalled(): Promise<boolean> {
-    const path = await this.text(["rev-parse", "--git-path", "hooks/pre-push"]);
-    try {
-      accessSync(isAbsolute(path) ? path : join(this.cwd, path), constants.X_OK);
-      return true;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return false;
-      if ((error as NodeJS.ErrnoException | undefined)?.code === "EACCES") return false;
-      throw error;
-    }
   }
   /**
    * Repository or worktree config can rewrite where a push goes or how it talks (`url.*.insteadOf` and
@@ -137,11 +123,12 @@ export class LocalGit {
         "push",
         "--porcelain",
         "--no-follow-tags",
+        "--recurse-submodules=no",
         url,
         `${sha}^{commit}:refs/heads/${head}`,
       ],
       {
-        env: publicationSubprocessEnv(this.env),
+        env: this.env,
         signal: this.signal,
         captureStderr: true,
         processGroup: true,
@@ -194,7 +181,8 @@ export async function planPush(git: LocalGit, head: string, exclude: Array<strin
     if ((await git.run(["cat-file", "-e", `${sha}^{commit}`], true)).code === 0) known.push(sha);
   }
   const range = [head, "--not", ...known];
-  const log = await git.text(["log", "--format=%H%x09%ae%x09%ce", ...range]);
+  // --no-show-signature: a local log.showSignature would make git log run gpg.program for every commit.
+  const log = await git.text(["log", "--no-show-signature", "--format=%H%x09%ae%x09%ce", ...range]);
   const commits: string[] = [];
   const refusedIdentity: { sha: string; roles: Set<"author" | "committer"> }[] = [];
   for (const line of log ? log.split("\n") : []) {

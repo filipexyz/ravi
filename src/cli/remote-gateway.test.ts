@@ -2054,7 +2054,7 @@ describe("remote gateway exit taxonomy", () => {
     [
       "REMOTE_REF_CHANGED",
       true,
-      "The remote branch moved to another commit after this publication had pushed it; check the remote state before retrying.",
+      "The remote branch moved to another commit after it was on GitHub at this publication's commit; check the remote state before retrying.",
     ],
     [
       "REMOTE_REF_CHANGED",
@@ -2064,7 +2064,7 @@ describe("remote gateway exit taxonomy", () => {
     [
       "GIT_OBJECT_MISMATCH",
       true,
-      "GitHub reports the pushed branch with another commit or tree than the local one; no PR was written.",
+      "GitHub reports the branch with another commit or tree than the local one, before any PR write; check the remote state before retrying.",
     ],
   ])("reads %s after refPublished=%s from the recorded state", (code, refPublished, headline) => {
     const partial = {
@@ -2078,6 +2078,23 @@ describe("remote gateway exit taxonomy", () => {
     };
     const envelope = failedPublication({ code, partial });
     expect(envelope?.message).toBe(headline);
+  });
+
+  // The final verification runs after the PR exists: its failure names the PR, never denies it (B6 of #1621).
+  it.each(["GIT_OBJECT_MISMATCH", "REMOTE_REF_CHANGED"])("names an already published PR in %s", (code) => {
+    const partial = {
+      phase: "verify",
+      repo: "o/r",
+      head: "fix/x",
+      localSha: "a".repeat(40),
+      refPublished: true,
+      prNumber: 9,
+      uncertain: false,
+    };
+    const envelope = failedPublication({ code, partial });
+    expect(envelope?.message).toContain("after PR #9 was published");
+    expect(envelope?.message).not.toContain("no PR");
+    expect(envelope?.message).not.toContain("before any PR write");
   });
 
   // A code that gains a next step without a headline would fall back to "Check the input" (review N1 of #1239).

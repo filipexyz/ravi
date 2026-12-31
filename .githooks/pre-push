@@ -101,11 +101,12 @@ run_local_check bun run typecheck
 # The changed files are the diff from what the remote already has (or, for a
 # new branch, from its merge base with origin/dev) to what is being pushed:
 # added, changed, deleted and type-changed paths, with a rename seen as its
-# two paths, kept NUL-separated so no file name is split. With no base, every
-# test in the directories the pushed commit itself touches runs instead.
+# two paths, kept NUL-separated so no file name is split. With no base, or when
+# the selection is larger than the cap, only sdk:check and typecheck run here
+# and the tests stay with PR CI.
 zero_sha="0000000000000000000000000000000000000000"
-dirs_list="$(mktemp "${TMPDIR:-/tmp}/ravi-pre-push-dirs.XXXXXX")"
-trap 'rm -f "$changed_list" "$tests_list" "$dirs_list"; [ -z "$hook_state_dir" ] || rm -rf "$hook_state_dir"' EXIT
+focused_cap=50
+skip_focused=""
 
 while read -r _local_ref local_sha _remote_ref remote_sha; do
   [ -n "${local_sha:-}" ] || continue
@@ -122,8 +123,7 @@ while read -r _local_ref local_sha _remote_ref remote_sha; do
     base="$(git merge-base "$local_sha" origin/dev || true)"
   fi
   if [ -z "$base" ]; then
-    echo "No base to diff against for $local_sha; running every test in the directories its last commit touches."
-    git diff-tree --no-commit-id --name-only --no-renames -r -z --root "$local_sha" >> "$dirs_list"
+    skip_focused="no merge base with origin/dev for $local_sha"
     continue
   fi
   git diff --name-only --no-renames --diff-filter=ACDMRT -z "$base" "$local_sha" >> "$changed_list"
@@ -146,52 +146,70 @@ while IFS= read -r -d '' file; do
   esac
 done < "$changed_list"
 
-while IFS= read -r -d '' file; do
-  [ -n "$file" ] || continue
-  dir="$(dirname "$file")"
-  [ -d "$dir" ] || continue
-  for candidate in "$dir"/*.test.ts "$dir"/*.test.tsx; do
-    [ -f "$candidate" ] && printf '%s\0' "$candidate" >> "$tests_list"
-  done
-done < "$dirs_list"
-
-# True when package.json runs this file, or a directory that contains it, under the isolated-runtime preload.
-# The covered paths are read once into a file and matched in this shell: no pipe into grep -q, whose early
-# exit would SIGPIPE the producer and, with pipefail, turn a match into a miss.
-covered_list="$(mktemp "${TMPDIR:-/tmp}/ravi-pre-push-covered.XXXXXX")"
-trap 'rm -f "$changed_list" "$tests_list" "$dirs_list" "$covered_list"; [ -z "$hook_state_dir" ] || rm -rf "$hook_state_dir"' EXIT
+# Paths a package.json command (one && step of a script) runs with its own runner flags (--preload, --timeout,
+# --no-env-file): the hook does not reproduce them, so those tests stay with PR CI and never block the push. Without python3 to read
+# package.json, every focused test stays with CI.
+special_list="$(mktemp "${TMPDIR:-/tmp}/ravi-pre-push-special.XXXXXX")"
+trap 'rm -f "$changed_list" "$tests_list" "$special_list"; [ -z "$hook_state_dir" ] || rm -rf "$hook_state_dir"' EXIT
 if [ -f package.json ]; then
-  { grep -oE -- '--preload \./src/test/isolated-runtime-preload\.ts [^&"]*' package.json || true; } |
-    tr ' ' '\n' | sed -e 's|^\./||' | { grep -v -e '^$' -e '^--preload$' -e 'isolated-runtime-preload\.ts$' || true; } \
-    > "$covered_list"
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -I -c '
+import json, sys
+flags = ("--preload", "--timeout", "--no-env-file")
+for script in json.load(open("package.json")).get("scripts", {}).values():
+    for command in script.split("&&"):
+        if not any(flag in command for flag in flags):
+            continue
+        for token in command.replace("\"", " ").replace(";", " ").split():
+            if "/" in token and "$" not in token and not token.startswith("-"):
+                print(token[2:] if token.startswith("./") else token)
+' > "$special_list" || skip_focused="package.json could not be read"
+  else
+    skip_focused="python3 is not available to read package.json"
+  fi
 fi
-needs_runtime_preload() {
+# A covered path is a file, a directory or a glob (`src/cli/commands/p*.test.ts`): matched as a pattern.
+is_special() {
   local covered
   while IFS= read -r covered; do
+    [ -n "$covered" ] || continue
+    covered="${covered%/}"
+    # shellcheck disable=SC2254
     case "$1" in
-      "$covered" | "$covered"/*) return 0 ;;
+      $covered | $covered/*) return 0 ;;
     esac
-    case "$covered" in
-      */)
-        case "$1" in "$covered"*) return 0 ;; esac
-        ;;
-    esac
-  done < "$covered_list"
+  done < "$special_list"
   return 1
 }
 
-if [ -s "$tests_list" ]; then
-  echo "Running focused tests (PR CI still runs the tests its path filters select)..."
-  sort -z -u "$tests_list" | while IFS= read -r -d '' test_file; do
-    echo "  $test_file"
-    # stdin is the list being read: a test never gets it. A file the CI suite runs under the
-    # isolated-runtime preload keeps that preload here.
-    if needs_runtime_preload "$test_file"; then
-      run_local_check bun test --preload ./src/test/isolated-runtime-preload.ts "$test_file" < /dev/null
-    else
-      run_local_check bun test "$test_file" < /dev/null
+selected=0
+special=0
+run_list="$(mktemp "${TMPDIR:-/tmp}/ravi-pre-push-run.XXXXXX")"
+trap 'rm -f "$changed_list" "$tests_list" "$special_list" "$run_list"; [ -z "$hook_state_dir" ] || rm -rf "$hook_state_dir"' EXIT
+if [ -z "$skip_focused" ] && [ -s "$tests_list" ]; then
+  while IFS= read -r -d '' test_file; do
+    if is_special "$test_file"; then
+      special=$((special + 1))
+      continue
     fi
-  done
+    selected=$((selected + 1))
+    printf '%s\0' "$test_file" >> "$run_list"
+  done < <(sort -z -u "$tests_list")
+fi
+[ "$special" -eq 0 ] || echo "$special focused test file(s) run with their own runner flags in PR CI; not run here."
+if [ "$selected" -gt "$focused_cap" ]; then
+  skip_focused="$selected focused test files, more than $focused_cap"
+fi
+
+if [ -n "$skip_focused" ]; then
+  echo "Focused tests skipped ($skip_focused): sdk:check and typecheck ran; PR CI runs the tests its path filters select."
+elif [ -s "$run_list" ]; then
+  echo "Running focused tests (PR CI still runs the tests its path filters select)..."
+  while IFS= read -r -d '' test_file; do
+    echo "  $test_file"
+    # stdin is the list being read: a test never gets it.
+    run_local_check bun test "$test_file" < /dev/null
+  done < "$run_list"
 else
   echo "No focused tests for this push; PR CI runs the tests its path filters select."
 fi

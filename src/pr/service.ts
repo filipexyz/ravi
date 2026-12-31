@@ -39,6 +39,8 @@ export async function preparePublication(
   if (!REPO.test(input.repo) || !input.base || (input.expectSha !== undefined && !SHA.test(input.expectSha)))
     throw prError("USAGE_ERROR", "Provide --repo owner/repo, --base branch and optionally a full --expect-sha.", {}, 2);
   const followContext = resolvePublicationFollowContext(input.context);
+  // The repository's own transport config is refused before any command that reads its history.
+  await git.refuseLocalTransportConfig();
   const snapshot = await git.snapshot(input.repo);
   await git.run(["check-ref-format", `refs/heads/${input.base}`]);
   if (input.expectSha && snapshot.sha !== input.expectSha)
@@ -80,7 +82,6 @@ export async function preparePublication(
       ? (await optionalRequest(request, `repos/${repo}/git/commits/${trackedBase}`)) !== null
       : false;
   const planned = await planPush(git, snapshot.sha, [remoteSha, baseSha, trackedKnown ? trackedBase : null]);
-  await git.refuseLocalTransportConfig();
   const plan = planSchema.parse({
     repo,
     head: snapshot.head,
@@ -208,7 +209,6 @@ export async function executePublication(
     partial.uncertain = false;
     return result;
   };
-  let pushedHere: "with-hook" | "without-hook" | null = null;
   const verifyCommit = async () => {
     const remote = parseGithub(commitSchema, await request(`repos/${plan.repo}/git/commits/${plan.localSha}`, "GET"));
     if (remote.sha !== plan.localSha || remote.tree.sha !== plan.treeSha)
@@ -231,43 +231,44 @@ export async function executePublication(
       // One ordinary push sends every missing object in one pack and moves the branch, never forced; the
       // repository's pre-push hook runs. No GitHub call per object.
       await git.refuseLocalTransportConfig();
-      const hookInstalled = await git.prePushHookInstalled();
       options.authorize();
       resolvePublicationFollowContext(input.context);
       journal.record("ref", "intent", { sha: plan.localSha });
       partial.uncertain = true;
       const pushed = await git.push(input.pushUrl ?? `https://github.com/${plan.repo}.git`, plan.localSha, plan.head);
       // The remote ref decides, never the exit code alone: an exit 0 is confirmed only by GitHub's branch.
-      const after = await readRef(request, plan.repo, plan.head);
+      // A read that fails leaves the push uncertain, never "failed": the same command reconciles it.
+      let after: string | null;
+      try {
+        after = await readRef(request, plan.repo, plan.head);
+      } catch (error) {
+        partial.uncertain = true;
+        partial.refPublished = pushed.code === 0;
+        throw prError(
+          "PR_PUBLICATION_INCOMPLETE",
+          `git push exited ${pushed.code}, but GitHub's branch could not be read to confirm it. Rerun the same command with the same --expect-sha: it reconciles from the same SHA.`,
+          {
+            retryable: true,
+            cause: oneLine(error instanceof Error ? error.message : String(error)),
+            suggestedAction: `Rerun: ravi pr publish --repo ${plan.repo} --base ${plan.base} --expect-sha ${plan.localSha} --json --execute`,
+          },
+        );
+      }
       if (after !== plan.localSha) {
         // The remote ref says the push did not land: the outcome is known, not uncertain.
         partial.uncertain = false;
         throw pushRefusal(pushed.output, pushed.code, after !== plan.remoteSha);
       }
-      pushedHere = hookInstalled ? "with-hook" : "without-hook";
       journal.record("ref", "confirmed", { sha: plan.localSha });
       partial.uncertain = false;
       partial.refPublished = true;
     }
     await verifyCommit();
     if ((await readRef(request, plan.repo, plan.head)) !== plan.localSha)
-      throw prError(
-        "REMOTE_REF_CHANGED",
-        pushedHere
-          ? "The remote branch moved to another commit after this publication pushed it."
-          : "The remote branch moved to another commit before the PR was published.",
-      );
+      throw prError("REMOTE_REF_CHANGED", "The remote branch moved to another commit before the PR was published.");
     partial.refPublished = true;
-    // Says only what this command did: it pushed with the hook, pushed with no hook installed, or found the
-    // commit already on GitHub and pushed nothing.
-    const transport =
-      pushedHere === "with-hook"
-        ? "Pushed by this command with git push; the repository's pre-push hook ran."
-        : pushedHere === "without-hook"
-          ? "Pushed by this command with git push; no pre-push hook was installed, so none ran."
-          : "The branch was already on GitHub at this commit; this command did not push it.";
     const body = input.body
-      ? `${input.body}\n\nPublication: ravi pr publish; head ${plan.localSha}. ${transport} Validation is described above and in CI.\n`
+      ? `${input.body}\n\nPublication: ravi pr publish; head ${plan.localSha}. Validation is described above and in CI.\n`
       : undefined;
     const published = await publishGhPr(
       {

@@ -132,7 +132,8 @@ a success claim.
   to `https://github.com/<repo>.git` (`<sha>^{commit}:refs/heads/<head>`, so a
   local branch or tag named like the SHA cannot stand in for it; never
   `--force`, never `--no-verify`, no hook or `core.hooksPath` change,
-  `--no-follow-tags` so only the branch moves). The branch name comes from the
+  `--no-follow-tags` so only the branch moves, `--recurse-submodules=no` so no
+  submodule is pushed). The branch name comes from the
   full `HEAD` ref (`refs/heads/<head>`), never its `--short` abbreviation. Git
   sends every missing object in one pack, byte for byte: binary content, modes,
   symlinks, parent order, signatures, messages and timestamps are the local
@@ -143,15 +144,23 @@ a success claim.
   Git config.
 - The repository's own Git config (local or worktree scope) that rewrites or
   reroutes the push (`url.*`, `http.*`, `include*`, `credential.*`,
-  `protocol.*`, `core.askPass`, `core.sshCommand`) is refused with
-  `LOCAL_GIT_CONFIG_REFUSED` in the preflight and again before the push. The
+  `protocol.*`, `core.askPass`, `core.sshCommand`, a `remote.<name>` whose name
+  looks like a URL or a path) is refused with `LOCAL_GIT_CONFIG_REFUSED` at the
+  start of the preflight, before any command that reads history, and again
+  before the push. Every git call of a publication runs with the filtered
+  environment (no `RAVI_*`, no `GIT_*` override, no daemon secret), and the
+  plan's `git log` runs with `--no-show-signature`. The
   user's global config is the operator's own and stays.
 - After the push, whatever git's exit code, read the remote branch: the push is
-  confirmed only when GitHub's branch is at the local SHA. Then read the remote
+  confirmed only when GitHub's branch is at the local SHA. When that read fails
+  (403, network), the push is uncertain, never failed: `PR_PUBLICATION_INCOMPLETE`
+  with `uncertain: true` (`refPublished: true` when git exited 0), journaled
+  `uncertain`, and the same command with the same `--expect-sha` reconciles it. Then read the remote
   commit and require its SHA AND tree to equal the local ones before any PR
   write. An equivalent tree with a different commit SHA is failure, never a
   substitute. A write already confirmed is never reported as not having
-  happened: messages and headlines follow `partial.refPublished`.
+  happened: messages and headlines follow `partial.refPublished` and
+  `partial.prNumber` (a PR already published is named, never denied).
 - The push and the repository's pre-push hook run in their own process group;
   a deadline stops the whole group. A descendant that left the group can keep
   the output pipes open; the publication waits at most 5 seconds for them after
@@ -326,8 +335,6 @@ Ready only makes a PR eligible for review. Record independent review against
 the current SHA in the PR and respect the repository's actual required checks.
 Review Gate is retired; publication MUST NOT introduce a review check/ruleset.
 This command cannot approve, resolve discussions, merge or alter rulesets.
-New PR descriptions carry `Publication: ravi pr publish; head <sha>.` and say
-only what this command did: it pushed with the hook (a pre-push hook Git would
-run was installed and executable), pushed with no hook installed, or found the
-branch already at that commit on GitHub and pushed nothing. The author supplies
-honest local/CI validation.
+New PR descriptions carry `Publication: ravi pr publish; head <sha>.` and make
+no claim about the pre-push hook: what the hook printed is part of git's
+output. The author supplies honest local/CI validation.

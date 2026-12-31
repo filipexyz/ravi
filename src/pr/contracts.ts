@@ -271,8 +271,10 @@ export function publicationFailureHeadline(code: string, details: Record<string,
     case "REMOTE_REF_CHANGED": {
       // Said from what the publication recorded, never "nothing was written" after a confirmed push.
       const partial = partialSchema.safeParse(details.partial);
+      if (partial.success && partial.data.prNumber)
+        return `The remote branch moved to another commit after PR #${partial.data.prNumber} was published; check the remote state before retrying.`;
       if (partial.success && partial.data.refPublished)
-        return "The remote branch moved to another commit after this publication had pushed it; check the remote state before retrying.";
+        return "The remote branch moved to another commit after it was on GitHub at this publication's commit; check the remote state before retrying.";
       if (partial.success && !partial.data.uncertain)
         return "The remote branch is at another commit; this publication did not move it and never forces a ref.";
       return "The remote branch changed during publication; check the remote state before retrying.";
@@ -302,8 +304,11 @@ export function publicationFailureHeadline(code: string, details: Record<string,
       return "The PR's CI follow could not be set up because the Ravi runtime is not available.";
     case "GIT_OBJECT_MISMATCH": {
       const partial = partialSchema.safeParse(details.partial);
+      // A PR already written (the final verification runs after it) is named, never denied.
+      if (partial.success && partial.data.prNumber)
+        return `GitHub reports the branch with another commit or tree than the local one, after PR #${partial.data.prNumber} was published; check the remote state before retrying.`;
       return partial.success && partial.data.refPublished
-        ? "GitHub reports the pushed branch with another commit or tree than the local one; no PR was written."
+        ? "GitHub reports the branch with another commit or tree than the local one, before any PR write; check the remote state before retrying."
         : "The commit GitHub reports does not match the local one, so pr publish stopped before any PR write.";
     }
     case "PUBLICATION_AUDIT_FAILED":

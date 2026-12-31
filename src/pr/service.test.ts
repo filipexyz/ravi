@@ -961,24 +961,36 @@ describe("verified git push publication", () => {
     f = publicationFixture();
   });
 
-  it("says in the PR description only what this command did with the push and the hook", async () => {
+  it("says nothing in the PR description about the hook: git's output already carries it", async () => {
     f = publicationFixture();
     localHook("exit 0\n");
     await publish();
-    expect(f.pr()!.body).toContain("Publication: ravi pr publish; head ");
-    expect(f.pr()!.body).toContain("the repository's pre-push hook ran");
+    expect(f.pr()!.body).toContain(`Publication: ravi pr publish; head ${f.sha()}.`);
+    expect(f.pr()!.body).not.toContain("hook");
+  });
 
-    f.close();
+  it("a push whose confirming read fails is uncertain, never failed, and the same command reconciles it", async () => {
     f = publicationFixture();
-    await publish();
-    expect(f.pr()!.body).toContain("no pre-push hook was installed, so none ran");
-
-    f.close();
-    f = publicationFixture();
-    f.git(["push", "-q", f.remote, `${f.sha()}:refs/heads/fix/publish`]);
-    await publish();
-    expect(f.pr()!.body).toContain("this command did not push it");
-    expect(f.pr()!.body).not.toContain("hook ran");
+    let reads = 0;
+    // The first read of the branch is the pre-push check; the second, right after the push, is refused.
+    const flaky: GithubRequest = async (endpoint, method, body) => {
+      if (method === "GET" && endpoint.includes("/git/ref/heads/fix") && ++reads === 2) throw new GithubError(403);
+      return await f.request(endpoint, method, body);
+    };
+    const prepared = await preparePublication(f.input(), f.request);
+    const error = await executePublication(prepared, flaky, f.options).catch((caught) => caught);
+    expect(error).toMatchObject({
+      code: "PR_PUBLICATION_INCOMPLETE",
+      details: { retryable: true, partial: { phase: "ref", refPublished: true, uncertain: true } },
+    });
+    expect(error.message).toContain("same --expect-sha");
+    expect(remoteHead()).toBe(f.sha());
+    expect(f.pr()).toBeNull();
+    const rows = f.db.query("SELECT state FROM pr_publication_events WHERE phase = 'ref'").all() as { state: string }[];
+    expect(rows.map((row) => row.state)).toEqual(["intent", "uncertain"]);
+    const again = await publish();
+    expect(again.remoteSha).toBe(f.sha());
+    expect(f.calls.filter((call) => call.endpoint.endsWith("/pulls") && call.method === "POST")).toHaveLength(1);
   });
 
   it("keeps the end of git's output, where the reason is, for a long refusal", async () => {

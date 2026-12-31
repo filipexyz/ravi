@@ -970,7 +970,7 @@ describe("PR head.sha trailing the published ref (22/12, #1503)", () => {
     const marker = (sha: string) =>
       `Reviewed.\n\nPublication: Git Data API via ravi pr publish; head ${sha}. No git push or pre-push hook was run by this command. Validation is described above and in CI.\n`;
     const pushMarker = (sha: string) =>
-      `Reviewed.\n\nPublication: ravi pr publish; head ${sha}. Pushed by this command with git push; the repository's pre-push hook ran. Validation is described above and in CI.\n`;
+      `Reviewed.\n\nPublication: ravi pr publish; head ${sha}. Validation is described above and in CI.\n`;
     it("reads the current marker and an older Git Data API marker alike", () => {
       expect(publishedBodyHead(pushMarker(input.sha), input.sha)).toBe("current");
       expect(publishedBodyHead(pushMarker(STALE), input.sha)).toBe("stale");
