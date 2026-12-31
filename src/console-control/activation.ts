@@ -53,12 +53,16 @@ export async function turnConsoleControlOn(input: {
   const link = input.link ?? new HttpConsoleRelayLink();
   const prepared = prepareConsoleControl(input.issuedBy, input.binding, env);
   const ask = () => AbortSignal.timeout(RELAY_ACTIVATE_TIMEOUT_MS);
-  let expected: number;
+  let expected: number | null = null;
+  let stateError: unknown = null;
   try {
     expected = await link.state(input.binding, ask());
   } catch (error) {
+    stateError = error;
+  }
+  if (expected === null) {
     abandonConsoleControl(prepared, env);
-    return { ok: false, reason: "unreachable", ...linkError(error) };
+    return { ok: false, reason: "unreachable", ...linkError(stateError) };
   }
   let generation: number | null = null;
   let lastError: unknown = null;
@@ -67,12 +71,13 @@ export async function turnConsoleControlOn(input: {
     try {
       generation = await link.activate(prepared.contextId, expected, input.binding, ask());
     } catch (error) {
-      if (error instanceof ControlSupersededError) {
-        abandonConsoleControl(prepared, env);
-        return { ok: false, reason: "superseded" };
-      }
       lastError = error;
     }
+    if (lastError instanceof ControlSupersededError) break;
+  }
+  if (lastError instanceof ControlSupersededError) {
+    abandonConsoleControl(prepared, env);
+    return { ok: false, reason: "superseded" };
   }
   if (generation === null) {
     abandonConsoleControl(prepared, env);
