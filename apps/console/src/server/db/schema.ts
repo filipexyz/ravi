@@ -1154,7 +1154,9 @@ export const oidcLoginLineages = pgTable(
     renewalClaimedUntil: timestamp("renewal_claimed_until", { withTimezone: true }),
     ...lifecycleColumns(),
   },
-  (table) => [index("oidc_login_lineages_member_idx").on(table.organizationId, table.userId)],
+  (table) => [
+    index("oidc_login_lineages_member_idx").on(table.organizationId, table.userId).where(sql`${table.revokedAt} IS NULL`),
+  ],
 );
 
 export const consoleBrowserSessions = pgTable(

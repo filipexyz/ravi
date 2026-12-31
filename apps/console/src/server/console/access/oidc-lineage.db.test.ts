@@ -27,6 +27,7 @@ import { authenticateCliRequest, exchangeCliAuth, refreshCliAuth } from "@/serve
 import { DEFAULT_CLI_SCOPES } from "@/server/cli/config";
 import { CliApiError } from "@/server/cli/errors";
 import { hashToken, verifyCliAccessToken } from "@/server/cli/tokens";
+import { revokeLocalInstallation } from "@/server/connectors/installations";
 import { lockOrganizationMembers } from "@/server/console/authorization/roles";
 import { withRoleIds } from "@/server/console/authorization/test-helpers";
 import { removeConsoleOrganizationMember, revokeMemberSignInSessions } from "@/server/console/members";
@@ -62,7 +63,8 @@ const person = (label: string) => ({
 const owner = person("owner");
 const member = person("member");
 const racer = person("racer");
-const PEOPLE = [owner, member, racer];
+const leaver = person("leaver");
+const PEOPLE = [owner, member, racer, leaver];
 type Who = typeof owner;
 
 const ENV: Record<string, string> = {
@@ -192,6 +194,7 @@ describeDb("OIDC login lineage: every credential of a sign-in ends within 300 s 
       { organizationId, role: "owner", userId: owner.id },
       { organizationId, role: "developer", userId: member.id },
       { organizationId, role: "developer", userId: racer.id },
+      { organizationId, role: "developer", userId: leaver.id },
     ]));
   });
 
@@ -613,7 +616,7 @@ describeDb("OIDC login lineage: every credential of a sign-in ends within 300 s 
   });
 
   /** Holds a row lock on `table` row `id` in another transaction until the returned release is called. */
-  async function holdRowLock(table: "oidc_login_lineages" | "cli_sessions" | "cli_device_authorizations", id: string) {
+  async function holdRowLock(table: "oidc_login_lineages" | "cli_sessions" | "cli_device_authorizations" | "local_installations", id: string) {
     let release!: () => void;
     const held = new Promise<void>((resolve) => { release = resolve; });
     let locked!: () => void;
@@ -827,31 +830,12 @@ describeDb("OIDC login lineage: every credential of a sign-in ends within 300 s 
     expect(audits.map((row) => row.action)).toEqual(["cli.auth.refresh.denied"]);
   }, 30_000);
 
-  /**
-   * Holds the lineage row (`for update`) in another transaction, standing between a CLI request's confirmation and its
-   * write. `finish` optionally revokes the lineage in that same transaction, then commits and releases it.
-   */
-  async function holdLineage(lineageId: string) {
-    let release!: (revoke: boolean) => void;
-    const held = new Promise<boolean>((resolve) => { release = resolve; });
-    let locked!: () => void;
-    const isLocked = new Promise<void>((resolve) => { locked = resolve; });
-    const holder = db.transaction(async (tx) => {
-      await tx.execute(sql`select 1 from oidc_login_lineages where id = ${lineageId} for update`);
-      locked();
-      if (await held) {
-        await tx.update(schema.oidcLoginLineages).set({ revokedAt: new Date(), revokedReason: "test_revoked" })
-          .where(eq(schema.oidcLoginLineages.id, lineageId));
-      }
-    });
-    await isLocked;
-    return async (revoke: boolean) => { release(revoke); await holder; };
-  }
-
-  test("P36: a CLI refresh or exchange whose lineage is revoked, or whose deadline passes, after its confirmation and before its write issues and rotates nothing", async () => {
+  test("P36: a CLI refresh or exchange whose lineage is revoked, or whose deadline passes, while its transaction waits issues and rotates nothing", async () => {
     const lineageId = await lineageOf(await signIn(member));
     const credentials = await exchange(await deviceLogin(member, lineageId));
     const { sessionId } = await verifyCliAccessToken(credentials.accessToken, CLI_SECRET);
+    const [{ installationId }] = await db.select({ installationId: schema.cliSessions.localInstallationId })
+      .from(schema.cliSessions).where(eq(schema.cliSessions.id, sessionId)) as [{ installationId: string }];
     const sessionState = async () => {
       const [row] = await db.select({ hash: schema.cliSessions.refreshTokenHash, jti: schema.cliSessions.accessTokenJti,
         status: schema.cliSessions.status }).from(schema.cliSessions).where(eq(schema.cliSessions.id, sessionId));
@@ -861,52 +845,136 @@ describeDb("OIDC login lineage: every credential of a sign-in ends within 300 s 
       .from(schema.auditEvents).where(eq(schema.auditEvents.requestId, requestId))).map((row) => row.action).sort();
     const sessionsOfLineage = async () => (await db.select({ id: schema.cliSessions.id }).from(schema.cliSessions)
       .where(eq(schema.cliSessions.lineageId, lineageId))).length;
+    const approvalOf = async (deviceCode: string) => (await db.select({ id: schema.cliDeviceAuthorizations.id,
+      status: schema.cliDeviceAuthorizations.status }).from(schema.cliDeviceAuthorizations)
+      .where(eq(schema.cliDeviceAuthorizations.deviceCodeHash, hashToken(`cli-device:${deviceCode}`))))[0]!;
     const before = await sessionState();
     const sessionsBefore = await sessionsOfLineage();
-    // Unique per run: the audit table keeps rows of earlier runs on the same database.
-    const lateRequestId = `req-lineage-late-refresh-${randomUUID()}`;
-    const revokedRequestId = `req-lineage-revoked-refresh-${randomUUID()}`;
-
-    // The deadline passes while the write waits: 503, nothing rotated or issued.
-    const deviceCode = await deviceLogin(member, lineageId);
     const signedUntil = (await lineageRow(lineageId)).verifiedUntil.getTime();
-    let finish = await holdLineage(lineageId);
-    const lateRefresh = refusal(refreshCliAuth({ body: { refreshToken: credentials.refreshToken }, requestId: lateRequestId }));
-    const lateExchange = refusal(exchange(deviceCode));
+    // Unique per run: the audit table keeps rows of earlier runs on the same database.
+    const ids = { atRecheck: `req-lineage-recheck-${randomUUID()}`, atCommit: `req-lineage-commit-${randomUUID()}`,
+      revoked: `req-lineage-revoked-${randomUUID()}`, exchangeCommit: `req-lineage-exchange-commit-${randomUUID()}` };
+    const unchanged = async (requestId: string) => {
+      expect(await sessionState()).toEqual(before);
+      expect(await auditsOf(requestId)).toEqual(["cli.auth.refresh.denied"]);
+      expect(await sessionsOfLineage()).toBe(sessionsBefore);
+    };
+
+    // The deadline passes while the refresh waits for the installation row (before its recheck): 503, nothing rotated.
+    let release = await holdRowLock("local_installations", installationId);
+    let refreshed = refusal(refreshCliAuth({ body: { refreshToken: credentials.refreshToken }, requestId: ids.atRecheck }));
     try {
-      expect(await stateAfter(lateRefresh, 1000)).toBe("pending");
-      expect(await stateAfter(lateExchange, 100)).toBe("pending");
+      expect(await stateAfter(refreshed, 1000)).toBe("pending");
       setSystemTime(new Date(signedUntil + 1000));
     } finally {
-      await finish(false);
+      await release();
     }
-    expect(await lateRefresh).toBe("SERVER_UNAVAILABLE");
-    expect(await lateExchange).toBe("SERVER_UNAVAILABLE");
+    expect(await refreshed).toBe("SERVER_UNAVAILABLE");
     setSystemTime();
-    expect(await sessionState()).toEqual(before);
-    expect(await auditsOf(lateRequestId)).toEqual(["cli.auth.refresh.denied"]);
-    expect(await sessionsOfLineage()).toBe(sessionsBefore);
-    const [approval] = await db.select({ status: schema.cliDeviceAuthorizations.status }).from(schema.cliDeviceAuthorizations)
-      .where(eq(schema.cliDeviceAuthorizations.deviceCodeHash, hashToken(`cli-device:${deviceCode}`)));
-    expect(approval?.status).toBe("approved");
+    await unchanged(ids.atRecheck);
 
-    // The lineage is revoked while the write waits: 401, nothing rotated or issued.
-    finish = await holdLineage(lineageId);
-    const revokedRefresh = refusal(refreshCliAuth({ body: { refreshToken: credentials.refreshToken }, requestId: revokedRequestId }));
-    const revokedExchange = refusal(exchange(deviceCode));
+    // The deadline passes after the recheck, while the refresh waits for its audit write: the check before the commit
+    // gives 503 and the rotation already written in the transaction rolls back.
+    release = await holdTableLock("audit_events");
+    refreshed = refusal(refreshCliAuth({ body: { refreshToken: credentials.refreshToken }, requestId: ids.atCommit }));
     try {
-      expect(await stateAfter(revokedRefresh, 1000)).toBe("pending");
-      expect(await stateAfter(revokedExchange, 100)).toBe("pending");
+      expect(await stateAfter(refreshed, 1000)).toBe("pending");
+      setSystemTime(new Date(signedUntil + 1000));
     } finally {
-      await finish(true);
+      await release();
     }
-    expect(await revokedRefresh).toBe("AUTH_EXPIRED");
-    expect(await revokedExchange).toBe("AUTH_EXPIRED");
-    expect(await sessionState()).toEqual(before);
-    expect(await auditsOf(revokedRequestId)).toEqual(["cli.auth.refresh.denied"]);
+    expect(await refreshed).toBe("SERVER_UNAVAILABLE");
+    setSystemTime();
+    await unchanged(ids.atCommit);
+
+    // The same for an exchange: the approval stays approved and no session is created.
+    const deviceCode = await deviceLogin(member, lineageId);
+    release = await holdTableLock("audit_events");
+    let exchanged = refusal(exchangeCliAuth({ body: { deviceCode, installation: { name: `lineage-${suffix}`, hostname: "lab.example.test",
+      platform: "linux" } }, requestId: ids.exchangeCommit }));
+    try {
+      expect(await stateAfter(exchanged, 1000)).toBe("pending");
+      setSystemTime(new Date(signedUntil + 1000));
+    } finally {
+      await release();
+    }
+    expect(await exchanged).toBe("SERVER_UNAVAILABLE");
+    setSystemTime();
+    expect((await approvalOf(deviceCode)).status).toBe("approved");
     expect(await sessionsOfLineage()).toBe(sessionsBefore);
-    const [stillApproved] = await db.select({ status: schema.cliDeviceAuthorizations.status }).from(schema.cliDeviceAuthorizations)
-      .where(eq(schema.cliDeviceAuthorizations.deviceCodeHash, hashToken(`cli-device:${deviceCode}`)));
-    expect(stillApproved?.status).toBe("approved");
+
+    // A revocation committed while the refresh or the exchange waits (installation row, approval row): 401, nothing
+    // rotated or issued, the approval still approved.
+    release = await holdRowLock("local_installations", installationId);
+    const releaseApproval = await holdRowLock("cli_device_authorizations", (await approvalOf(deviceCode)).id);
+    refreshed = refusal(refreshCliAuth({ body: { refreshToken: credentials.refreshToken }, requestId: ids.revoked }));
+    exchanged = refusal(exchange(deviceCode));
+    try {
+      expect(await stateAfter(refreshed, 1000)).toBe("pending");
+      expect(await stateAfter(exchanged, 100)).toBe("pending");
+      await db.update(schema.oidcLoginLineages).set({ revokedAt: new Date(), revokedReason: "test_revoked" })
+        .where(eq(schema.oidcLoginLineages.id, lineageId));
+    } finally {
+      await release();
+      await releaseApproval();
+    }
+    expect(await refreshed).toBe("AUTH_EXPIRED");
+    expect(await exchanged).toBe("AUTH_EXPIRED");
+    await unchanged(ids.revoked);
+    expect((await approvalOf(deviceCode)).status).toBe("approved");
+  }, 30_000);
+
+  test("P37: a CLI refresh waiting for an installation that is being revoked, while its person is removed, ends without a deadlock; the removal revokes everything", async () => {
+    const lineageId = await lineageOf(await signIn(leaver));
+    const credentials = await exchange(await deviceLogin(leaver, lineageId));
+    const { sessionId } = await verifyCliAccessToken(credentials.accessToken, CLI_SECRET);
+    const [{ installationId }] = await db.select({ installationId: schema.cliSessions.localInstallationId })
+      .from(schema.cliSessions).where(eq(schema.cliSessions.id, sessionId)) as [{ installationId: string }];
+    // A pending connector consent of that installation, requested by the person: both the installation revocation and
+    // the member removal expire it.
+    const bindingId = randomUUID();
+    const consentId = randomUUID();
+    await db.insert(schema.raviActorBindings).values({ id: bindingId, consoleUserId: leaver.id, contactId: `contact-${suffix}`,
+      installationId, linkedBy: leaver.id, organizationId });
+    await db.insert(schema.connectorConsentRequests).values({ id: consentId, agentId: "main", bindingId, consoleUserId: leaver.id,
+      contactId: `contact-${suffix}`, expiresAt: new Date(Date.now() + 86_400_000), localInstallationId: installationId,
+      organizationId, provider: "google", requestedByUserId: leaver.id, tokenHash: randomUUID() });
+    const ownerWorkspace = await getConsoleWorkspace(await authOf(await signIn(owner)));
+
+    // The order of the deadlock found in review: the installation revocation holds the installation, the refresh waits
+    // for it, then the removal runs. The installation row is held first so that order is fixed.
+    const release = await holdRowLock("local_installations", installationId);
+    let revokedInstallation: Promise<unknown>;
+    let refreshed: Promise<string | null>;
+    let removed: Promise<unknown>;
+    try {
+      revokedInstallation = revokeLocalInstallation({ workspace: ownerWorkspace, installationId, requestId: `req-lineage-b10-${suffix}` });
+      expect(await stateAfter(revokedInstallation, 500)).toBe("pending");
+      refreshed = refusal(refreshCliAuth({ body: { refreshToken: credentials.refreshToken }, requestId: `req-lineage-b10-refresh-${suffix}` }));
+      expect(await stateAfter(refreshed, 1000)).toBe("pending");
+      // The refresh holds no lock on the lineage, so the removal goes through while both still wait.
+      removed = removeConsoleOrganizationMember({ body: { userRef: leaver.id }, requestId: `req-lineage-b10-remove-${suffix}`,
+        workspace: ownerWorkspace });
+      expect(await stateAfter(removed, 5000)).toBe("settled");
+    } finally {
+      await release();
+    }
+    await removed!;
+    await revokedInstallation!;
+    expect(await refreshed!).toBe("AUTH_EXPIRED");
+    expect((await lineageRow(lineageId)).revokedAt).not.toBeNull();
+    const [session] = await db.select({ status: schema.cliSessions.status }).from(schema.cliSessions)
+      .where(eq(schema.cliSessions.id, sessionId));
+    expect(session?.status).toBe("revoked");
+    const [consent] = await db.select({ status: schema.connectorConsentRequests.status }).from(schema.connectorConsentRequests)
+      .where(eq(schema.connectorConsentRequests.id, consentId));
+    expect(consent?.status).toBe("expired");
+    const [installation] = await db.select({ status: schema.localInstallations.status }).from(schema.localInstallations)
+      .where(eq(schema.localInstallations.id, installationId));
+    expect(installation?.status).toBe("revoked");
+    const memberships = await db.select({ status: schema.organizationMemberships.status }).from(schema.organizationMemberships)
+      .where(and(eq(schema.organizationMemberships.organizationId, organizationId),
+        eq(schema.organizationMemberships.userId, leaver.id)));
+    expect(memberships).toEqual([{ status: "removed" }]);
   }, 30_000);
 });

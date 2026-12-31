@@ -99,11 +99,21 @@
       code is 409 and an expired one 401 (written `expired`) with the code row held; an
       unknown refresh token is 401 with the audit table held, and its audit row is written.
       Each is still pending while held (no 503 replaces it).
-    - P36: with the lineage row held between a CLI refresh's or exchange's confirmation and
-      its write, a deadline that passes meanwhile (controlled clock) gives 503 and a
-      revocation committed meanwhile gives 401; in both, the session's hash, JTI and status,
-      the approval (still approved), the sessions of the lineage and the audit (only the
-      denial) are unchanged.
+    - P36: a CLI refresh waiting for its installation row sees its deadline pass (controlled
+      clock) and gets `SERVER_UNAVAILABLE`; one waiting for its audit write after the recheck
+      sees it pass and gets `SERVER_UNAVAILABLE` from the check before the commit, the
+      rotation rolled back; an exchange waiting for its audit write the same, the approval
+      still approved and no session created; a revocation committed while a refresh waits
+      for its installation row and an exchange for its approval row gives `AUTH_EXPIRED` to
+      both. In each, the session's hash, JTI and status and the sessions of the lineage are
+      unchanged and the refresh's only audit row is the denial. (Error codes; the HTTP status
+      comes from the code in `cliApiError`.)
+    - P37: the interleaving found in review (an installation revocation holding the
+      installation, a CLI refresh of that installation waiting for it, then the removal of
+      the person with a pending connector consent of that installation) ends without a
+      deadlock: the removal commits while the other two wait, then the revocation, then the
+      refresh gets `AUTH_EXPIRED`; the lineage and the CLI session are revoked, the consent
+      expired, the installation revoked and the membership removed.
   - `.github/workflows/standalone-e2e.yml`, step `idp-session-lifetime` (real Keycloak of
     the standalone package): the realm keeps a session 30 days idle and 365 days at most;
     a CLI refresh whose renewal is due is confirmed by Keycloak (lineage version + 1);

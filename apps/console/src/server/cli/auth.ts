@@ -126,7 +126,7 @@ export async function exchangeCliAuth(input: {
   const sessionId = randomUUID();
 
   const result = await inLineageTransaction(resolved.lineageId, lineageDeadline, input.requestId,
-    "cli.auth.exchange.denied", undefined, undefined, async (tx) => {
+    "cli.auth.exchange.denied", undefined, undefined, async (tx, recheckLineage) => {
     if (resolved.deviceAuthorizationId) {
       await consumeCliDeviceAuthorization({
         tx,
@@ -144,6 +144,7 @@ export async function exchangeCliAuth(input: {
       userAgent: input.userAgent,
       now,
     });
+    await recheckLineage();
 
     const credentials = await generateCliCredentials({
       secret,
@@ -311,9 +312,10 @@ export async function refreshCliAuth(input: {
 
   // One transaction: the rotation, the installation touch, the response's records and the audit commit together.
   const rotated = await inLineageTransaction(row.cliSession.lineageId, lineageDeadline, input.requestId,
-    "cli.auth.refresh.denied", row.user.id, row.cliSession.id, async (tx) => {
+    "cli.auth.refresh.denied", row.user.id, row.cliSession.id, async (tx, recheckLineage) => {
     // Same lock order as revoking an installation (installation, then session): no deadlock with a revocation.
     await tx.execute(sql`select 1 from ${schema.localInstallations} where ${schema.localInstallations.id} = ${row.localInstallation.id} for update`);
+    await recheckLineage();
     const [session] = await tx
       .update(schema.cliSessions)
       .set({
@@ -991,25 +993,28 @@ async function refuseCliLineage(error: OidcLineageRefusedError, requestId: strin
 
 /**
  * The transaction that issues or rotates a CLI credential carrying `signedUntil`, the lineage deadline confirmed before
- * it. The confirmation and this transaction may be far apart (the transaction can wait for rows), so before any write the
- * lineage is read again under a shared row lock: it must not be revoked and `signedUntil` must still be ahead, and a
- * revocation cannot commit until this transaction ends. The clock is checked again after the work, before the commit.
- * When the lineage no longer holds, the whole transaction rolls back: 401 if revoked, 503 if the deadline passed.
- * The shared lock is taken first: member removal revokes the lineage before the sessions, so it waits for this one.
+ * it. The confirmation and this transaction may be far apart (the transaction can wait for rows), so `work` calls
+ * `recheckLineage` before it writes the session, after the locks it takes anyway (the installation): a plain read, no
+ * lock on the lineage, so the lock order of the other paths does not change. A revocation committed before that read, or
+ * a `signedUntil` already past, rolls the whole transaction back: 401 if revoked, 503 if the deadline passed. The clock is
+ * checked again after the work, before the commit. A revocation that commits after the read can still let this rotation
+ * commit; its access token already ends by `signedUntil`, and the next refresh reads the revocation.
  */
 async function inLineageTransaction<T>(lineageId: string | null | undefined, signedUntil: Date | null, requestId: string,
   action: string, actorId: string | undefined, targetId: string | undefined,
-  work: (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => Promise<T>): Promise<T> {
-  if (!lineageId || !signedUntil) return db.transaction(work);
+  work: (tx: Parameters<Parameters<typeof db.transaction>[0]>[0], recheckLineage: () => Promise<void>) => Promise<T>,
+): Promise<T> {
+  if (!lineageId || !signedUntil) return db.transaction((tx) => work(tx, async () => undefined));
   try {
     return await db.transaction(async (tx) => {
-      const [lineage] = await tx.select({ verifiedUntil: schema.oidcLoginLineages.verifiedUntil,
-        revokedAt: schema.oidcLoginLineages.revokedAt })
-        .from(schema.oidcLoginLineages).where(eq(schema.oidcLoginLineages.id, lineageId)).limit(1).for("share");
-      if (!lineage) throw new OidcLineageRefusedError("missing");
-      if (lineage.revokedAt) throw new OidcLineageRefusedError("revoked");
-      if (signedUntil.getTime() <= Date.now()) throw new OidcLineageRefusedError("expired");
-      const value = await work(tx);
+      const recheckLineage = async () => {
+        const [lineage] = await tx.select({ revokedAt: schema.oidcLoginLineages.revokedAt })
+          .from(schema.oidcLoginLineages).where(eq(schema.oidcLoginLineages.id, lineageId)).limit(1);
+        if (!lineage) throw new OidcLineageRefusedError("missing");
+        if (lineage.revokedAt) throw new OidcLineageRefusedError("revoked");
+        if (signedUntil.getTime() <= Date.now()) throw new OidcLineageRefusedError("expired");
+      };
+      const value = await work(tx, recheckLineage);
       if (signedUntil.getTime() <= Date.now()) throw new OidcLineageRefusedError("expired");
       return value;
     });

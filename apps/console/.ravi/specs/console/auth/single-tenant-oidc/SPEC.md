@@ -108,12 +108,14 @@ request":
   callers wait for that renewal and never present the refresh token again. A
   revocation written during the IdP call wins. A renewal that presented the token
   and got no answer ends its claim instead of releasing it, so the grace still
-  applies. A person's CLI session is issued or rotated in one transaction that,
-  before any write, reads the lineage again under a shared row lock: if it was
-  revoked, or the deadline the credential carries has passed (waits since the
-  confirmation count), the transaction writes nothing and the CLI gets 401 or
-  503; a revocation waits for that transaction to end. The clock is checked
-  again before the commit;
+  applies. A person's CLI session is issued or rotated in one transaction that
+  reads the lineage again (a plain read, after the installation row it locks
+  anyway, before it writes the session): a revocation committed before that
+  read, or a deadline the credential carries that has passed (waits since the
+  confirmation count), rolls the transaction back and the CLI gets 401 or 503.
+  The clock is checked again before the commit. A revocation that commits at
+  the same time can still let that rotation commit: its access token already
+  ends by V, and the next refresh reads the revocation;
 - a CLI credential carries the deadline, so a CLI exchange or refresh issues or
   rotates only on an IdP answer: when a renewal is due (within 90 seconds of V or
   past it) and no answer was recorded, by this request or another one, it answers
