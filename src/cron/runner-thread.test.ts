@@ -43,9 +43,14 @@ const { CronRunner, THREAD_RUN_STALE_MS } = await import("./runner.js");
 const { getDb } = await import("../router/router-db.js");
 const { dbCreateCronJob, dbGetCronJob, dbUpdateCronJob } = await import("./cron-db.js");
 const { getCronRun } = await import("./run-db.js");
-const { closeChildRun, getChildRun, listChildRunsForOrigin, openChildRun, pruneClosedChildRuns } = await import(
-  "../automation/child-runs.js"
-);
+const {
+  CHILD_RUNS_KEPT_PER_ORIGIN,
+  closeChildRun,
+  getChildRun,
+  listChildRunsForOrigin,
+  openChildRun,
+  pruneClosedChildRuns,
+} = await import("../automation/child-runs.js");
 const { saveMessage } = await import("../db.js");
 
 let stateDir: string | null = null;
@@ -994,6 +999,48 @@ describe("a run whose turn a daemon restart dropped", () => {
       expect(getCronRun(first.runId)?.status).toBe("pending");
       expect(dispatchCount(job.id)).toBe(1);
       expect(parentReturns()).toHaveLength(0);
+    } finally {
+      clock.mockRestore();
+      await runner.stop();
+    }
+  });
+
+  it("trims the job's closed runs after an early close, as the turn-outcome path does", async () => {
+    createParent();
+    const t0 = Date.now();
+    let now = t0;
+    const clock = spyOn(Date, "now").mockImplementation(() => now);
+    const runner = new CronRunner();
+    try {
+      const job = createThreadJob({ schedule: { type: "every", every: 15 * MIN } });
+      // The job already keeps as many closed runs as the retention allows.
+      for (let index = 0; index < CHILD_RUNS_KEPT_PER_ORIGIN; index++) {
+        const childKey = `agent:test-agent:cron:${job.id}:run:old-${index}`;
+        getOrCreateSession(childKey, "test-agent", stateDir!, { name: `test-agent-run-old-${index}` });
+        const old = openChildRun({
+          id: `old-${index}`,
+          originKind: "cron",
+          originId: job.id,
+          originName: job.name,
+          agentId: "test-agent",
+          parentSessionKey: PARENT_KEY,
+          parentSessionName: "grupo-updates",
+          childSessionKey: childKey,
+          childSessionName: `test-agent-run-old-${index}`,
+        });
+        await closeChildRun(old, null);
+      }
+      await runner.triggerJob(job.id);
+      const first = runDispatch(job.id);
+      await shutdownAbortsTurn(getChildRun(first.runId)!, job.id, t0, "other-origin");
+
+      now = t0 + 50 * MIN;
+      await runner["executeJob"](dbGetCronJob(job.id)!, true);
+      expect(getChildRun(first.runId)).toMatchObject({ status: "closed" });
+      // Twenty closed runs stay, the new run is open: the oldest closed one went with its session.
+      const runs = listChildRunsForOrigin("cron", job.id, 100);
+      expect(runs.filter((run) => run.status === "closed")).toHaveLength(CHILD_RUNS_KEPT_PER_ORIGIN);
+      expect(runs.find((run) => run.id === "old-0")).toBeUndefined();
     } finally {
       clock.mockRestore();
       await runner.stop();

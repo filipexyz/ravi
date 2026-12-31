@@ -68,6 +68,7 @@ import {
   getChildRun,
   listOpenChildRuns,
   openChildRun,
+  pruneClosedChildRuns,
   reconcileChildRuns,
   releaseChildRunRuntime,
 } from "../automation/child-runs.js";
@@ -1247,8 +1248,16 @@ export class CronRunner {
     if (run.originKind !== "cron") return;
     const admitted = getCronRun(run.id);
     if (!admitted) return;
-    // Settled in the write that closed the run (`settleCronAdmissionWithRun`): its owner is still owed the notice.
-    if (admitted.status === "error" && !admitted.reported) return reportCronOutcome(admitted);
+    // Settled in the write that closed the run (`settleCronAdmissionWithRun`): its owner is still owed the notice,
+    // and the job's closed runs are still trimmed (the turn-outcome path that did it is not taken for this run).
+    if (admitted.status === "error") {
+      try {
+        if (!admitted.reported) await reportCronOutcome(admitted);
+      } finally {
+        pruneClosedChildRuns(run.originKind, run.originId);
+      }
+      return;
+    }
     if (admitted.status !== "pending") return;
     await this.recordTurnOutcome({
       kind: "failed",
