@@ -3,7 +3,7 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { AgentsCommands } from "../cli/commands/agents.js";
-import { ChatsCommands } from "../cli/commands/chats.js";
+import { ChatReadingListCommands, ChatsCommands } from "../cli/commands/chats.js";
 import { DecisionsCommands } from "../cli/commands/decisions.js";
 import { RoutesCommands } from "../cli/commands/instances.js";
 import { SessionCommands } from "../cli/commands/sessions.js";
@@ -14,16 +14,25 @@ import { saveSessionAdapter } from "../adapters/adapter-db.js";
 import { SessionAdapterDefinitionSchema } from "../adapters/types.js";
 import { createRuntimeContext } from "../runtime/context-registry.js";
 import { createGatewayHandlerContext, handleGatewayRequest } from "../sdk/gateway/server.js";
-import { getDb } from "../router/router-db.js";
+import {
+  dbCreateAgent,
+  dbCreateRoute,
+  dbUpsertChat,
+  dbUpsertChatMessage,
+  dbUpsertInstance,
+  getDb,
+} from "../router/router-db.js";
 import { getOrCreateSession } from "../router/sessions.js";
 import { getRaviStateDir } from "../utils/paths.js";
 import { issueConsoleControl, loginBinding, revokeConsoleControl } from "./credential.js";
-import { consoleControlRefusal } from "./eligibility.js";
+import { CONSOLE_CONTROL_READS, consoleControlRefusal } from "./eligibility.js";
+import { projectReadAnswer } from "./reads.js";
 
 const gateway = createGatewayHandlerContext({
   registry: buildRegistry([
     AgentsCommands,
     ChatsCommands,
+    ChatReadingListCommands,
     DecisionsCommands,
     RoutesCommands,
     SessionCommands,
@@ -88,7 +97,28 @@ function filesSnapshot(): string {
   return rows.sort().join("\n");
 }
 
-test("every allowed read changes nothing, returns no seeded secret and publishes only its audit, through the real gateway", async () => {
+const LOGIN = {
+  version: 1 as const,
+  consoleUrl: "https://console.example.test",
+  installationId: "inst-1",
+  accessToken: "t",
+  refreshToken: "r",
+  accessTokenExpiresAt: null,
+  scopes: [],
+  createdAt: "2026-12-30T00:00:00.000Z",
+  updatedAt: "2026-12-30T00:00:00.000Z",
+};
+const PROMPT_SENTINEL = "sentinel-agent-prompt-7a2e";
+const MESSAGE_SENTINEL = "https://chat.whatsapp.com/SentinelEffects7a2e";
+
+/**
+ * A state with a row in every table a listed read reads, and secrets where the state keeps them. Synthetic only.
+ * Returns what each read must give back (an id of the seeded row) and the secrets that must never come back.
+ */
+async function seedState(): Promise<{ secrets: string[]; expected: Record<string, string> }> {
+  // The stores the daemon prepares at boot, before its gateway and the relay serve: the reads run on a prepared state,
+  // as they do in production.
+  await (await import("../db/runtime-state.js")).initializeRuntimeState();
   getOrCreateSession("agent:main:effects-probe", "main", "/tmp", { name: "effects-probe" });
   // Secrets seeded where the state keeps them: another context's key, and an adapter's configured environment value.
   const otherKey = createRuntimeContext({
@@ -111,20 +141,70 @@ test("every allowed read changes nothing, returns no seeded secret and publishes
       },
     }),
   });
-  const issued = issueConsoleControl(
-    "terminal:test",
-    loginBinding({
-      version: 1,
-      consoleUrl: "https://console.example.test",
-      installationId: "inst-1",
-      accessToken: "t",
-      refreshToken: "r",
-      accessTokenExpiresAt: null,
-      scopes: [],
-      createdAt: "2026-12-30T00:00:00.000Z",
-      updatedAt: "2026-12-30T00:00:00.000Z",
+  dbCreateAgent({ id: "effects-agent", cwd: "/tmp/effects-agent", systemPromptAppend: PROMPT_SENTINEL });
+  dbUpsertInstance({ name: "effects-inst", channel: "whatsapp", agent: "main" });
+  dbCreateRoute({ pattern: "effects-route-*", accountId: "effects-inst", agent: "main", channel: "whatsapp" });
+  const chat = dbUpsertChat({
+    channel: "whatsapp",
+    instanceId: "effects-inst",
+    platformChatId: "effects-probe@g.us",
+    chatType: "group",
+    title: `group ${MESSAGE_SENTINEL}`,
+    rawProvenance: { provider: "omni", rawChatId: "effects-probe@g.us" },
+  });
+  dbUpsertChatMessage({
+    chatId: chat.id,
+    channel: "whatsapp",
+    instanceId: "effects-inst",
+    providerMessageId: "effects-probe-1",
+    rawChatId: "effects-probe@g.us",
+    actorType: "contact",
+    contactId: "contact_effects_probe",
+    content: { type: "text", text: `join ${MESSAGE_SENTINEL}` },
+    providerTimestamp: 1_700_000_000_000,
+    ingestedAt: 1_700_000_000_100,
+  });
+  return {
+    secrets: [otherKey, adapterSecret],
+    expected: {
+      "agents.list": "effects-agent",
+      "chats.list": chat.id,
+      "routes.list": "effects-route-*",
+      "sessions.list": "effects-probe",
+    },
+  };
+}
+
+/** Every input key the contract admits, set to a value of the seeded state: the reads run with their filters too. */
+const FULL_FILTERS: Record<string, Record<string, string | boolean>> = {
+  "agents.list": { limit: "5", offset: "0", tag: "effects-tag" },
+  "chats.list": {
+    limit: "5",
+    offset: "0",
+    agent: "main",
+    type: "group",
+    channel: "whatsapp",
+    instance: "effects-inst",
+  },
+  "routes.list": { name: "effects-inst", limit: "5", offset: "0", tag: "effects-tag" },
+  "sessions.list": { limit: "5", offset: "0", tag: "effects-tag", ephemeral: true, agent: "main" },
+};
+
+async function runRead(path: string, key: string, body: string): Promise<{ status: number; body: string }> {
+  const response = await handleGatewayRequest(
+    new Request(`http://ravi.internal${path}`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+      body,
     }),
+    gateway,
   );
+  return { status: response?.status ?? 0, body: (await response?.text()) ?? "" };
+}
+
+test("every allowed read, on populated tables and with every filter its contract admits, changes nothing, returns no seeded secret and publishes only its audit, through the real gateway", async () => {
+  const { secrets, expected } = await seedState();
+  const issued = issueConsoleControl("terminal:test", loginBinding(LOGIN));
   const allowed = [...gateway.table.byPath.entries()].filter(([, cmd]) => consoleControlRefusal(cmd) === null);
   expect(allowed.map(([, cmd]) => cmd.fullName).sort()).toEqual([
     "agents.list",
@@ -132,6 +212,9 @@ test("every allowed read changes nothing, returns no seeded secret and publishes
     "routes.list",
     "sessions.list",
   ]);
+  // Every input key the contract admits is exercised.
+  for (const [name, read] of Object.entries(CONSOLE_CONTROL_READS))
+    expect([name, Object.keys(FULL_FILTERS[name] ?? {}).sort()]).toEqual([name, [...read.input].sort()]);
   const published: string[] = [];
   // Both ways code publishes: the `publish` export and the `nats.emit` object the audit uses.
   const record = async (topic: string) => {
@@ -141,32 +224,51 @@ test("every allowed read changes nothing, returns no seeded secret and publishes
   const emitSpy = spyOn(nats.nats, "emit").mockImplementation(record);
   try {
     for (const [path, cmd] of allowed) {
-      published.length = 0;
-      const beforeDb = databaseSnapshot();
-      const beforeFiles = filesSnapshot();
-      const response = await handleGatewayRequest(
-        new Request(`http://ravi.internal${path}`, {
-          method: "POST",
-          headers: { authorization: `Bearer ${issued.contextKey}`, "content-type": "application/json" },
-          body: "{}",
-        }),
-        gateway,
-      );
-      const body = (await response?.text()) ?? "";
-      expect([cmd.fullName, response?.status]).toEqual([cmd.fullName, 200]);
-      expect([cmd.fullName, body.includes(issued.contextKey)]).toEqual([cmd.fullName, false]);
-      expect([cmd.fullName, changedTables(beforeDb, databaseSnapshot())]).toEqual([cmd.fullName, []]);
-      expect([cmd.fullName, filesSnapshot()]).toEqual([cmd.fullName, beforeFiles]);
-      for (const secret of [otherKey, adapterSecret])
-        expect([cmd.fullName, body.includes(secret)]).toEqual([cmd.fullName, false]);
-      // The only event is the command's own audit; no trigger reacts to it (next test).
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect([cmd.fullName, published]).toEqual([cmd.fullName, [`ravi._cli.cli.${cmd.fullName}`]]);
+      const name = cmd.fullName;
+      for (const body of ["{}", JSON.stringify(FULL_FILTERS[name])]) {
+        const label = `${name} ${body}`;
+        published.length = 0;
+        const beforeDb = databaseSnapshot();
+        const beforeFiles = filesSnapshot();
+        const answer = await runRead(path, issued.contextKey, body);
+        expect([label, answer.status]).toEqual([label, 200]);
+        expect([label, answer.body.includes(issued.contextKey)]).toEqual([label, false]);
+        expect([label, changedTables(beforeDb, databaseSnapshot())]).toEqual([label, []]);
+        expect([label, filesSnapshot()]).toEqual([label, beforeFiles]);
+        for (const secret of secrets) expect([label, answer.body.includes(secret)]).toEqual([label, false]);
+        // What leaves the host is the contract's cut: no prompt, no message text, no invite link.
+        const relayed = projectReadAnswer(CONSOLE_CONTROL_READS[name]!, answer.status, answer.body);
+        for (const sentinel of [PROMPT_SENTINEL, MESSAGE_SENTINEL, ...secrets])
+          expect([label, relayed.body.includes(sentinel)]).toEqual([label, false]);
+        // Positive: on the unfiltered read the seeded row does come back, so an empty answer cannot pass for clean.
+        if (body === "{}") expect([label, relayed.body.includes(expected[name]!)]).toEqual([label, true]);
+        // The only event is the command's own audit; no trigger reacts to it (next test).
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect([label, published]).toEqual([label, [`ravi._cli.cli.${name}`]]);
+      }
     }
   } finally {
     publishSpy.mockRestore();
     emitSpy.mockRestore();
   }
+});
+
+test("control: the same comparison catches a command that writes, run through the same gateway", async () => {
+  await (await import("../db/runtime-state.js")).initializeRuntimeState();
+  const admin = createRuntimeContext({
+    kind: "agent-runtime",
+    agentId: "main",
+    capabilities: [{ permission: "admin", objectType: "system", objectId: "*", source: "test:effects-control" }],
+    ttlMs: 60_000,
+  }).contextKey;
+  // A known write that needs no live daemon: creating a chat reading list.
+  const path = [...gateway.table.byPath.entries()].find(([, cmd]) => cmd.fullName === "chats.lists.create")?.[0];
+  expect(path).toBeDefined();
+  const beforeDb = databaseSnapshot();
+  const answer = await runRead(path!, admin, JSON.stringify({ name: "effects-control-list" }));
+  expect([answer.status, answer.body.slice(0, 300)]).toEqual([200, expect.any(String)]);
+  // The very comparison the reads pass is the one that catches this write.
+  expect(changedTables(beforeDb, databaseSnapshot())).toEqual(["chat_reading_lists"]);
 });
 
 test("a command run under the control key is audited, and no trigger turns its audit event into agent work", async () => {

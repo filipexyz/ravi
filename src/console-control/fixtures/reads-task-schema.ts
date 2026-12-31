@@ -32,6 +32,9 @@ const taskTables = () =>
     .map((row) => row.name)
     .filter((name) => TASK_SCHEMA_TABLES.includes(name));
 
+// The stores the daemon prepares at boot, before the gateway and the relay serve: task tables are not among them.
+await (await import("../../db/runtime-state.js")).initializeRuntimeState();
+
 const gateway = createGatewayHandlerContext({
   // Task and decision commands are registered too: if either came back on the list, it would run here and be caught.
   registry: buildRegistry([

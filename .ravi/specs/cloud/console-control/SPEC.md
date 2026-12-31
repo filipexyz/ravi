@@ -44,7 +44,9 @@ wakes an agent indirectly, runs as the Console member with that member's power, 
 
 1. Control is off unless the owner turns it on at the host terminal with `ravi console control on --execute`, at an
    interactive terminal. An agent turn, an app, a call that came through the gateway and a non-interactive process MUST
-   be refused (`CONTROL_TERMINAL_ONLY`). The command is `@CliOnly`: it is not on the gateway.
+   be refused (`CONTROL_TERMINAL_ONLY`). The command is `@CliOnly`: it is not on the gateway. Without `--execute`, `on`
+   shows the plan: exactly the reads and the fields of each item the Console will see (from the contract), and what
+   never comes back.
 2. `on` issues one runtime context of kind `console-control`, technical agent `console-control` (never `bootstrap`, whose
    relays count as the owner's), capability `admin:system:*`, living 6 hours. The technical agent is created with its
    mark and no tools in one write transaction (row, mark and profile land together or not at all), and works in its own folder of the state directory (`console-control-agent/`, 0700,
@@ -57,9 +59,12 @@ wakes an agent indirectly, runs as the Console member with that member's power, 
    Issuing again revokes every other live control root: there is one per installation.
 3. The key is written to `console-control.json` in the state directory, mode 0600, and is never sent to the Console.
 4. Control is bound to the Console login that was current at `on` (Console URL, installation, organization, user,
-   `loginId`). A logout or a different login ends it: the relay revokes that generation on its next round, and the link
-   sends nothing under another login, before or after a renewal. A renewal of the same login keeps it. `status` reports
-   the mismatch and changes nothing.
+   `loginId`). A proven logout (no saved login selection) or a different login ends it: the relay revokes that
+   generation on its next round, and the link sends nothing under another login, before or after a renewal. A renewal
+   of the same login keeps it. A login that cannot be read now (a selection that is not readable, or a selected login
+   the secret store does not give back, such as a keychain locked after sleep) is uncertain, not a logout: control stays
+   as it is, not revoked and not renewed, the relay takes no call that round and reads it again on the next. `status`
+   reports the mismatch and changes nothing.
 5. `off` revokes every live control root with its whole lineage and removes the file. It needs neither the file nor a
    readable Console login. The gateway refuses the old key on the next call (401). After the local switch, and never
    holding it, `off` tells the Console best effort (5 s, same login) so it stops taking calls for that control at once;
@@ -86,9 +91,12 @@ wakes an agent indirectly, runs as the Console member with that member's power, 
 9. The list is short and written by hand: `agents`, `chats`, `routes` and `sessions` `list`. Every
    other command is refused, including any command added later; nothing becomes eligible by default. A listed command
    must still be a `read` in production. Each listed read is run by a test through the real gateway under the control
-   key, with an empty body, against a state with secrets seeded where the state keeps them (another context's key, an adapter's configured
-   environment value), and must change no database row and no state file, return neither the control key nor a seeded
-   secret, and publish only its own audit event. Under the control key no file path named by the caller is read or
+   key, on the stores the daemon prepares at boot, with a row in every table it reads and secrets seeded where the
+   state keeps them (another context's key, an adapter's configured environment value), once with an empty body and
+   once with every filter its contract admits. It must change no database row and no state file, return neither the
+   control key nor a seeded secret, publish only its own audit event, and, cut to the contract, leave no prompt or
+   message text; on the empty body the seeded row comes back. A known write run through the same gateway is caught by
+   the same comparison (control). Under the control key no file path named by the caller is read or
    written (`assertCallerFileAccess`).
    Left off, with the reason: `daemon status` and `channels status` run `pm2` and read its process list; `agents show`
    can read a remote library catalog; `sessions info` returns adapter definitions with their environment; `cron` and

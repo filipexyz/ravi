@@ -15,7 +15,13 @@ import {
 import { notifyConsoleControlOff } from "../../console-control/console-link.js";
 import { operatorTerminalIsInteractive } from "../../permissions/break-glass.js";
 import { readCloudCredentials } from "../../cloud-auth/storage.js";
+import { CONSOLE_CONTROL_READS } from "../../console-control/eligibility.js";
 import { dbGetContext } from "../../router/router-db.js";
+
+/** What the Console sees while control is on, in the words the owner reads before turning it on: the read contract. */
+const CONSOLE_CONTROL_SEES = Object.entries(CONSOLE_CONTROL_READS)
+  .map(([name, read]) => `${name.replace(".list", "")} (${read.fields.join(", ")})`)
+  .join("; ");
 
 const OP = "console control";
 
@@ -121,8 +127,10 @@ export class ConsoleControlCommands {
           OP,
           {
             console: login.consoleUrl,
-            effect:
-              "The Console may read this installation through the few commands allowed for Console control (read-only: no changes, no keys or secrets, no file path named by the Console), through a connection this installation opens, until `ravi console control off`, a logout or another Console login. The credential lives 6 hours; the relay renews it (when less than half is left) while control is live, and a daemon stopped longer lets it lapse.",
+            effect: `The Console may read only these lists of this installation, and only these fields of each item: ${CONSOLE_CONTROL_SEES}. Nothing else comes back: no message text, chat or group titles, invite links, prompts, configuration, keys or secrets, and nothing is changed. Calls come through a connection this installation opens, until \`ravi console control off\`, a logout or another Console login. The credential lives 6 hours; the relay renews it (when less than half is left) while control is live, and a daemon stopped longer lets it lapse.`,
+            reads: Object.fromEntries(
+              Object.entries(CONSOLE_CONTROL_READS).map(([name, read]) => [name, [...read.fields]]),
+            ),
             credentialHours: CONSOLE_CONTROL_TTL_MS / 3_600_000,
             renewedWhenHoursLeft: CONSOLE_CONTROL_TTL_MS / 3_600_000 / 2,
           },

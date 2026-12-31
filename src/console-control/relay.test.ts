@@ -851,3 +851,50 @@ test("a chat whose last message carries a group invite link: the link, the text,
     expect([body, answer.body.includes(chat.id)]).toEqual([body, true]);
   }
 });
+
+test("a login that cannot be read now is uncertain: control stays as it was and comes back when the login reads again", () => {
+  const issued = issue();
+  const live = () => dbListContexts({ kind: CONSOLE_CONTROL_KIND, includeInactive: false }).map((c) => c.contextId);
+  // A keychain locked after sleep: the reader throws. Nothing is revoked, the file and the technical agent stay.
+  const locked = () => {
+    throw new Error("The selected Console login cannot be read now");
+  };
+  expect(liveConsoleControl(locked)).toBeNull();
+  expect(live()).toEqual([issued.contextId]);
+  expect(existsSync(consoleControlPath())).toBe(true);
+  expect(onDisk("console-control")).toContain('"consoleControlTechnicalAgent":true');
+  // The same login reads again: the same control is live.
+  expect(liveConsoleControl(() => login())?.contextId).toBe(issued.contextId);
+  // A proven logout (no saved selection) ends it.
+  expect(liveConsoleControl(() => null)).toBeNull();
+  expect(live()).toEqual([]);
+  expect(onDisk("console-control")).toBeNull();
+});
+
+test("the control's login reader: no selection is a logout, a selection whose login cannot be read throws", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { readControlLogin } = await import("./credential.js");
+  const state = mkdtempSync(join(tmpdir(), "ravi-control-login-"));
+  const env = { ...process.env, RAVI_STATE_DIR: state, RAVI_CLOUD_AUTH_BACKEND: "file" };
+  try {
+    // No selection at all: provably logged out.
+    expect(readControlLogin(env)).toBeNull();
+    // A selection naming a login the store does not give back: uncertain, never "logged out".
+    mkdirSync(join(state, "cloud-auth"), { recursive: true, mode: 0o700 });
+    writeFileSync(
+      join(state, "cloud-auth", "active.json"),
+      JSON.stringify({ version: 1, activeUserId: "user-1", backend: "file" }),
+      {
+        mode: 0o600,
+      },
+    );
+    expect(() => readControlLogin(env)).toThrow(/cannot be read now/);
+    // A selection that is not readable: uncertain too.
+    writeFileSync(join(state, "cloud-auth", "active.json"), "{not json", { mode: 0o600 });
+    expect(() => readControlLogin(env)).toThrow();
+  } finally {
+    rmSync(state, { recursive: true, force: true });
+  }
+});

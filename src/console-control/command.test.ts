@@ -1,5 +1,5 @@
 import "reflect-metadata";
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { ConsoleControlCommands } from "../cli/commands/console-control.js";
 import { runWithContext } from "../cli/context.js";
 import { getCliOnlyMetadata } from "../cli/decorators.js";
@@ -83,8 +83,28 @@ test("console control: `on` with a login shows the plan without --execute, and i
     } as never);
     const cli = new ConsoleControlCommands();
     const live = () => dbListContexts({ kind: CONSOLE_CONTROL_KIND, includeInactive: false }).length;
-    // Without --execute: the plan only, nothing issued.
-    expect(await code(() => cli.control("on", true, false))).toBe("WRITE_REQUIRES_EXECUTE");
+    // Without --execute: the plan only, nothing issued. The plan says exactly what the Console will see: every read on
+    // the contract, with every field it returns, and what never comes back.
+    const { CONSOLE_CONTROL_READS } = await import("./eligibility.js");
+    const printed: string[] = [];
+    const logSpy = spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+      printed.push(args.map(String).join(" "));
+    });
+    try {
+      expect(await code(() => cli.control("on", true, false))).toBe("WRITE_REQUIRES_EXECUTE");
+    } finally {
+      logSpy.mockRestore();
+    }
+    const plan = (
+      JSON.parse(printed.join("\n")) as { error: { plan: { effect: string; reads: Record<string, string[]> } } }
+    ).error.plan;
+    expect(plan.reads).toEqual(
+      Object.fromEntries(Object.entries(CONSOLE_CONTROL_READS).map(([name, read]) => [name, [...read.fields]])),
+    );
+    for (const [name, read] of Object.entries(CONSOLE_CONTROL_READS)) {
+      expect(plan.effect).toContain(`${name.replace(".list", "")} (${read.fields.join(", ")})`);
+    }
+    expect(plan.effect).toContain("no message text");
     expect(readConsoleControl()).toBeNull();
     expect(live()).toBe(0);
     // With --execute: one root, bound to this login, issued by the terminal user.
