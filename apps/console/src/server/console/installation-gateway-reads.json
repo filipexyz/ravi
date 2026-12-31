@@ -1,8 +1,85 @@
-[
-  "/api/v1/agents/list",
-  "/api/v1/chats/list",
-  "/api/v1/decisions/list",
-  "/api/v1/routes/list",
-  "/api/v1/sessions/list",
-  "/api/v1/tasks/list"
-]
+{
+  "/api/v1/agents/list": {
+    "input": [
+      "limit",
+      "offset",
+      "tag"
+    ],
+    "fields": [
+      "id",
+      "isDefault",
+      "effectiveProvider",
+      "providerSource",
+      "effectiveModel",
+      "modelSource"
+    ]
+  },
+  "/api/v1/chats/list": {
+    "input": [
+      "limit",
+      "offset",
+      "agent",
+      "type",
+      "channel",
+      "instance"
+    ],
+    "fields": [
+      "chat.id",
+      "chat.chatType",
+      "chat.channel",
+      "chat.instanceId",
+      "chat.firstSeenAt",
+      "chat.lastSeenAt",
+      "chat.createdAt",
+      "chat.updatedAt",
+      "messageCount",
+      "participantCount",
+      "lastMessage.id",
+      "lastMessage.messageType",
+      "lastMessage.actorType",
+      "lastMessage.providerTimestamp",
+      "lastMessage.ingestedAt"
+    ]
+  },
+  "/api/v1/routes/list": {
+    "input": [
+      "name",
+      "limit",
+      "offset",
+      "tag"
+    ],
+    "fields": [
+      "id",
+      "pattern",
+      "accountId",
+      "agent",
+      "channel",
+      "priority",
+      "dmScope"
+    ]
+  },
+  "/api/v1/sessions/list": {
+    "input": [
+      "limit",
+      "offset",
+      "tag",
+      "ephemeral",
+      "agent"
+    ],
+    "fields": [
+      "sessionKey",
+      "name",
+      "agentId",
+      "chatType",
+      "channel",
+      "accountId",
+      "ephemeral",
+      "expiresAt",
+      "createdAt",
+      "updatedAt",
+      "effectiveProvider",
+      "effectiveModel",
+      "tokenTotal"
+    ]
+  }
+}

@@ -3419,7 +3419,7 @@ export const installationGatewayCalls = pgTable(
     method: text("method").$type<"POST">().notNull(),
     path: text("path").notNull(),
     body: text("body"),
-    status: text("status").$type<"queued" | "delivered" | "answered" | "expired">().default("queued").notNull(),
+    status: text("status").$type<"queued" | "delivered" | "answered" | "expired" | "unknown">().default("queued").notNull(),
     answerStatus: integer("answer_status"),
     answerBody: text("answer_body"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),

@@ -52,9 +52,10 @@ export async function POST(request: NextRequest, context: RouteContext) {
   try {
     const workspace = await memberWorkspace();
     if (!workspace) return failure(403, "ORG_ACCESS_DENIED", "Not allowed to drive installations in this organization.");
+    const { id } = await context.params;
+    if (!z.string().uuid().safeParse(id).success) return failure(404, "NOT_FOUND", "No such installation.");
     const parsed = callSchema.safeParse(await request.json().catch(() => null));
     if (!parsed.success) return failure(400, "PAYLOAD_INVALID", "Expected { method, path, body? }.");
-    const { id } = await context.params;
     const { id: callId } = await queueGatewayCall({
       organizationId: workspace.organization.id,
       localInstallationId: id,
@@ -65,6 +66,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
     while (Date.now() < deadline && !request.signal.aborted) {
       const state = await readGatewayCall({
         organizationId: workspace.organization.id,
+        localInstallationId: id,
         memberUserId: workspace.user.id,
         callId,
       });
@@ -78,15 +80,21 @@ export async function POST(request: NextRequest, context: RouteContext) {
   }
 }
 
-/** GET /api/console/installations/<id>/gateway?call=<id>: the state of a call this member queued. */
-export async function GET(request: NextRequest) {
+/**
+ * GET /api/console/installations/<id>/gateway?call=<id>: the state of a call this member queued for this installation:
+ * pending, answered, expired (never picked up), or unknown (picked up, no answer in time: it may have run).
+ */
+export async function GET(request: NextRequest, context: RouteContext) {
   try {
     const workspace = await memberWorkspace();
     if (!workspace) return failure(403, "ORG_ACCESS_DENIED", "Not allowed to drive installations in this organization.");
+    const { id } = await context.params;
+    if (!z.string().uuid().safeParse(id).success) return failure(404, "NOT_FOUND", "No such installation.");
     const callId = new URL(request.url).searchParams.get("call") ?? "";
     if (!z.string().uuid().safeParse(callId).success) return failure(400, "PAYLOAD_INVALID", "call is required.");
     const state = await readGatewayCall({
       organizationId: workspace.organization.id,
+      localInstallationId: id,
       memberUserId: workspace.user.id,
       callId,
     });
