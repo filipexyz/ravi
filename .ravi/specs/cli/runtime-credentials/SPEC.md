@@ -153,7 +153,9 @@ broker, secret-shape and pool-refusal texts).
 look a credential up by the whole key (runtime provider + label + auth method + auth
 profile or source), applied in SQL before the page limit, so a credential is found
 however many homonyms or higher-priority entries precede it. After a rename,
-reconfiguring with the old label creates a second credential, so a rename of a
+reconfiguring with the old label creates a second credential (an API key one gets a
+secret of its own: the runtime secret store derives it from the credential id, so the
+renamed credential keeps its key), so a rename of a
 `claude`, `codex` or `grok` credential MUST return a `notices` entry with the exact
 setup command and the new label quoted for a POSIX shell (single quotes, a single quote
 written as `'\''`), byte for byte: `claude configure --stdin --label '<label>'`, and

@@ -59,13 +59,21 @@ export interface RuntimeHostAttachments {
   remoteSpawn?: unknown;
 }
 
+/** Whether the provider process of this agent runs on another host (SSH or a NATS worker). */
+export function attachesRemoteSpawn(
+  runtimeCapabilities: Pick<RuntimeHostAttachmentsOptions["runtimeCapabilities"], "supportsRemoteSpawn">,
+  agent: Pick<RuntimeHostAttachmentsOptions["agent"], "remote">,
+): boolean {
+  return Boolean(runtimeCapabilities.supportsRemoteSpawn && agent.remote);
+}
+
 export function buildRuntimeHostAttachments(options: RuntimeHostAttachmentsOptions): RuntimeHostAttachments {
   const attachSpec = options.runtimeCapabilities.supportsMcpServers && options.agent.specMode;
   const mcpServers: Record<string, Record<string, unknown>> = attachSpec
     ? { [SPEC_MCP_SERVER_NAME]: createSpecServer(options.sessionName, options.sessionCwd) }
     : {};
   const remoteSpawn =
-    options.runtimeCapabilities.supportsRemoteSpawn && options.agent.remote
+    attachesRemoteSpawn(options.runtimeCapabilities, options.agent) && options.agent.remote
       ? options.agent.remote.startsWith("worker:")
         ? createNatsRemoteSpawn(options.agent.remote.slice("worker:".length))
         : createRemoteSpawn(options.agent.remote, options.agent.remoteUser)

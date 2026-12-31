@@ -87,6 +87,8 @@ normative: false
 - Claude OAuth credential selection strips conflicting `ANTHROPIC_API_KEY`/`ANTHROPIC_AUTH_TOKEN` from the provider env unless a credential explicitly declares multi-auth.
 - Claude API key credential slots are opt-in or explicitly scoped, not the default Claude Code pool shape.
 - Claude remote spawn rejects credentials whose selected auth method cannot be forwarded safely.
+- A turn start for a remote agent with a selected `ravi-secret` credential not marked `remoteForward` is refused before anything is sent (SSH and NATS), and the attempt ends `abandoned`.
+- A `ravi-secret` binding resolves from the runtime secret store with an empty process environment; a missing store file rejects the credential as `missing_secret:ravi-secret:[redacted]`.
 - Codex selected credential/profile changes the app-server env signature and triggers respawn before retry.
 - Codex imported profile state is represented as a credential slot with source kind, health state, and session compatibility key.
 - Codex selected credential/profile mismatch prevents existing thread/session resume.
