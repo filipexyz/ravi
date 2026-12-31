@@ -125,7 +125,8 @@ export async function exchangeCliAuth(input: {
   const now = new Date();
   const sessionId = randomUUID();
 
-  const result = await db.transaction(async (tx) => {
+  const result = await inLineageTransaction(resolved.lineageId, lineageDeadline, input.requestId,
+    "cli.auth.exchange.denied", undefined, undefined, async (tx) => {
     if (resolved.deviceAuthorizationId) {
       await consumeCliDeviceAuthorization({
         tx,
@@ -224,7 +225,7 @@ export async function exchangeCliAuth(input: {
         tx,
       ),
     };
-  });
+    });
 
   return cliCredentialResponse(result.records, result.credentials);
 }
@@ -309,7 +310,8 @@ export async function refreshCliAuth(input: {
   });
 
   // One transaction: the rotation, the installation touch, the response's records and the audit commit together.
-  const rotated = await db.transaction(async (tx) => {
+  const rotated = await inLineageTransaction(row.cliSession.lineageId, lineageDeadline, input.requestId,
+    "cli.auth.refresh.denied", row.user.id, row.cliSession.id, async (tx) => {
     // Same lock order as revoking an installation (installation, then session): no deadlock with a revocation.
     await tx.execute(sql`select 1 from ${schema.localInstallations} where ${schema.localInstallations.id} = ${row.localInstallation.id} for update`);
     const [session] = await tx
@@ -972,11 +974,47 @@ async function confirmCliLineage(lineageId: string, requestId: string, action: s
     return await confirmLoginLineage(lineageId, getOidcConfig(), new Date(), { requireAnswer: true });
   } catch (error) {
     if (!(error instanceof OidcLineageRefusedError)) throw error;
-    await auditCliDenial({ action, requestId, reason: `lineage_${error.reason}`, ...(actorId ? { actorId } : {}),
-      ...(targetId ? { targetId } : {}) });
-    // Not confirmed (the renewal that was due got no IdP answer): the sign-in is not revoked, nothing was rotated, and
-    // a later confirmation recovers it, so the CLI keeps its login and retries.
-    if (error.reason === "expired") throw cliApiError(503, "SERVER_UNAVAILABLE", CLI_LINEAGE_UNCONFIRMED_MESSAGE);
-    throw cliApiError(401, "AUTH_EXPIRED", CLI_LINEAGE_REFUSED_MESSAGE);
+    return refuseCliLineage(error, requestId, action, actorId, targetId);
+  }
+}
+
+/** Maps a lineage that does not hold to the CLI error contract, after auditing the denial. */
+async function refuseCliLineage(error: OidcLineageRefusedError, requestId: string, action: string,
+  actorId?: string, targetId?: string): Promise<never> {
+  await auditCliDenial({ action, requestId, reason: `lineage_${error.reason}`, ...(actorId ? { actorId } : {}),
+    ...(targetId ? { targetId } : {}) });
+  // Not confirmed (the renewal that was due got no IdP answer, or the deadline passed): the sign-in is not revoked,
+  // nothing was issued or rotated, and a later confirmation recovers it, so the CLI keeps its login and retries.
+  if (error.reason === "expired") throw cliApiError(503, "SERVER_UNAVAILABLE", CLI_LINEAGE_UNCONFIRMED_MESSAGE);
+  throw cliApiError(401, "AUTH_EXPIRED", CLI_LINEAGE_REFUSED_MESSAGE);
+}
+
+/**
+ * The transaction that issues or rotates a CLI credential carrying `signedUntil`, the lineage deadline confirmed before
+ * it. The confirmation and this transaction may be far apart (the transaction can wait for rows), so before any write the
+ * lineage is read again under a shared row lock: it must not be revoked and `signedUntil` must still be ahead, and a
+ * revocation cannot commit until this transaction ends. The clock is checked again after the work, before the commit.
+ * When the lineage no longer holds, the whole transaction rolls back: 401 if revoked, 503 if the deadline passed.
+ * The shared lock is taken first: member removal revokes the lineage before the sessions, so it waits for this one.
+ */
+async function inLineageTransaction<T>(lineageId: string | null | undefined, signedUntil: Date | null, requestId: string,
+  action: string, actorId: string | undefined, targetId: string | undefined,
+  work: (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => Promise<T>): Promise<T> {
+  if (!lineageId || !signedUntil) return db.transaction(work);
+  try {
+    return await db.transaction(async (tx) => {
+      const [lineage] = await tx.select({ verifiedUntil: schema.oidcLoginLineages.verifiedUntil,
+        revokedAt: schema.oidcLoginLineages.revokedAt })
+        .from(schema.oidcLoginLineages).where(eq(schema.oidcLoginLineages.id, lineageId)).limit(1).for("share");
+      if (!lineage) throw new OidcLineageRefusedError("missing");
+      if (lineage.revokedAt) throw new OidcLineageRefusedError("revoked");
+      if (signedUntil.getTime() <= Date.now()) throw new OidcLineageRefusedError("expired");
+      const value = await work(tx);
+      if (signedUntil.getTime() <= Date.now()) throw new OidcLineageRefusedError("expired");
+      return value;
+    });
+  } catch (error) {
+    if (error instanceof OidcLineageRefusedError) return refuseCliLineage(error, requestId, action, actorId, targetId);
+    throw error;
   }
 }

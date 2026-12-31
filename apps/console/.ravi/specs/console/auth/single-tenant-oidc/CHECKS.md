@@ -99,6 +99,11 @@
       code is 409 and an expired one 401 (written `expired`) with the code row held; an
       unknown refresh token is 401 with the audit table held, and its audit row is written.
       Each is still pending while held (no 503 replaces it).
+    - P36: with the lineage row held between a CLI refresh's or exchange's confirmation and
+      its write, a deadline that passes meanwhile (controlled clock) gives 503 and a
+      revocation committed meanwhile gives 401; in both, the session's hash, JTI and status,
+      the approval (still approved), the sessions of the lineage and the audit (only the
+      denial) are unchanged.
   - `.github/workflows/standalone-e2e.yml`, step `idp-session-lifetime` (real Keycloak of
     the standalone package): the realm keeps a session 30 days idle and 365 days at most;
     a CLI refresh whose renewal is due is confirmed by Keycloak (lineage version + 1);

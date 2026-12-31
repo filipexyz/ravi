@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, setSystemTime, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
@@ -195,7 +195,7 @@ describeDb("OIDC login lineage: every credential of a sign-in ends within 300 s 
     ]));
   });
 
-  afterEach(() => { setOidcRefresherForTests(undefined); setLineageTimingForTests(undefined); refreshCalls = []; });
+  afterEach(() => { setOidcRefresherForTests(undefined); setLineageTimingForTests(undefined); setSystemTime(); refreshCalls = []; });
 
   afterAll(async () => {
     globalThis.fetch = realFetch;
@@ -825,5 +825,88 @@ describeDb("OIDC login lineage: every credential of a sign-in ends within 300 s 
     const audits = await db.select({ action: schema.auditEvents.action }).from(schema.auditEvents)
       .where(eq(schema.auditEvents.requestId, requestId));
     expect(audits.map((row) => row.action)).toEqual(["cli.auth.refresh.denied"]);
+  }, 30_000);
+
+  /**
+   * Holds the lineage row (`for update`) in another transaction, standing between a CLI request's confirmation and its
+   * write. `finish` optionally revokes the lineage in that same transaction, then commits and releases it.
+   */
+  async function holdLineage(lineageId: string) {
+    let release!: (revoke: boolean) => void;
+    const held = new Promise<boolean>((resolve) => { release = resolve; });
+    let locked!: () => void;
+    const isLocked = new Promise<void>((resolve) => { locked = resolve; });
+    const holder = db.transaction(async (tx) => {
+      await tx.execute(sql`select 1 from oidc_login_lineages where id = ${lineageId} for update`);
+      locked();
+      if (await held) {
+        await tx.update(schema.oidcLoginLineages).set({ revokedAt: new Date(), revokedReason: "test_revoked" })
+          .where(eq(schema.oidcLoginLineages.id, lineageId));
+      }
+    });
+    await isLocked;
+    return async (revoke: boolean) => { release(revoke); await holder; };
+  }
+
+  test("P36: a CLI refresh or exchange whose lineage is revoked, or whose deadline passes, after its confirmation and before its write issues and rotates nothing", async () => {
+    const lineageId = await lineageOf(await signIn(member));
+    const credentials = await exchange(await deviceLogin(member, lineageId));
+    const { sessionId } = await verifyCliAccessToken(credentials.accessToken, CLI_SECRET);
+    const sessionState = async () => {
+      const [row] = await db.select({ hash: schema.cliSessions.refreshTokenHash, jti: schema.cliSessions.accessTokenJti,
+        status: schema.cliSessions.status }).from(schema.cliSessions).where(eq(schema.cliSessions.id, sessionId));
+      return row;
+    };
+    const auditsOf = async (requestId: string) => (await db.select({ action: schema.auditEvents.action })
+      .from(schema.auditEvents).where(eq(schema.auditEvents.requestId, requestId))).map((row) => row.action).sort();
+    const sessionsOfLineage = async () => (await db.select({ id: schema.cliSessions.id }).from(schema.cliSessions)
+      .where(eq(schema.cliSessions.lineageId, lineageId))).length;
+    const before = await sessionState();
+    const sessionsBefore = await sessionsOfLineage();
+    // Unique per run: the audit table keeps rows of earlier runs on the same database.
+    const lateRequestId = `req-lineage-late-refresh-${randomUUID()}`;
+    const revokedRequestId = `req-lineage-revoked-refresh-${randomUUID()}`;
+
+    // The deadline passes while the write waits: 503, nothing rotated or issued.
+    const deviceCode = await deviceLogin(member, lineageId);
+    const signedUntil = (await lineageRow(lineageId)).verifiedUntil.getTime();
+    let finish = await holdLineage(lineageId);
+    const lateRefresh = refusal(refreshCliAuth({ body: { refreshToken: credentials.refreshToken }, requestId: lateRequestId }));
+    const lateExchange = refusal(exchange(deviceCode));
+    try {
+      expect(await stateAfter(lateRefresh, 1000)).toBe("pending");
+      expect(await stateAfter(lateExchange, 100)).toBe("pending");
+      setSystemTime(new Date(signedUntil + 1000));
+    } finally {
+      await finish(false);
+    }
+    expect(await lateRefresh).toBe("SERVER_UNAVAILABLE");
+    expect(await lateExchange).toBe("SERVER_UNAVAILABLE");
+    setSystemTime();
+    expect(await sessionState()).toEqual(before);
+    expect(await auditsOf(lateRequestId)).toEqual(["cli.auth.refresh.denied"]);
+    expect(await sessionsOfLineage()).toBe(sessionsBefore);
+    const [approval] = await db.select({ status: schema.cliDeviceAuthorizations.status }).from(schema.cliDeviceAuthorizations)
+      .where(eq(schema.cliDeviceAuthorizations.deviceCodeHash, hashToken(`cli-device:${deviceCode}`)));
+    expect(approval?.status).toBe("approved");
+
+    // The lineage is revoked while the write waits: 401, nothing rotated or issued.
+    finish = await holdLineage(lineageId);
+    const revokedRefresh = refusal(refreshCliAuth({ body: { refreshToken: credentials.refreshToken }, requestId: revokedRequestId }));
+    const revokedExchange = refusal(exchange(deviceCode));
+    try {
+      expect(await stateAfter(revokedRefresh, 1000)).toBe("pending");
+      expect(await stateAfter(revokedExchange, 100)).toBe("pending");
+    } finally {
+      await finish(true);
+    }
+    expect(await revokedRefresh).toBe("AUTH_EXPIRED");
+    expect(await revokedExchange).toBe("AUTH_EXPIRED");
+    expect(await sessionState()).toEqual(before);
+    expect(await auditsOf(revokedRequestId)).toEqual(["cli.auth.refresh.denied"]);
+    expect(await sessionsOfLineage()).toBe(sessionsBefore);
+    const [stillApproved] = await db.select({ status: schema.cliDeviceAuthorizations.status }).from(schema.cliDeviceAuthorizations)
+      .where(eq(schema.cliDeviceAuthorizations.deviceCodeHash, hashToken(`cli-device:${deviceCode}`)));
+    expect(stillApproved?.status).toBe("approved");
   }, 30_000);
 });

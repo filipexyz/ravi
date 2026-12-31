@@ -360,8 +360,10 @@ carry no lineage and are refused, so after the upgrade everyone signs in to the 
 
 The daemon's login is renewed through the Keycloak session of the browser sign-in that approved it, so it ends when that
 session ends. The installer sets the realm to keep a session 30 days idle and 365 days at most; an installation made
-before keeps Keycloak's defaults (30 minutes idle, 10 hours at most), which would log the daemon out every day. To give
-it the same values, on the host, once:
+before keeps Keycloak's defaults (30 minutes idle, 10 hours at most), which would log the daemon out every day, and
+`upgrade.sh` ends with a notice when the installation's `secrets/realm.json` was made without them. Signing out of the
+Console and confirming the logout at Keycloak also ends the daemon login approved from that browser sign-in, within 300
+seconds. To give an installed realm the new values, on the host, once:
 
 ```
 sudo docker compose -p ravi-standalone -f /opt/ravi-standalone/compose.json exec -T keycloak bash -c '/opt/keycloak/bin/kcadm.sh config credentials --config /tmp/kcadm.config --server http://localhost:8080 --realm master --user "$KC_BOOTSTRAP_ADMIN_USERNAME" --password "$KC_BOOTSTRAP_ADMIN_PASSWORD" && /opt/keycloak/bin/kcadm.sh update realms/ravi -s ssoSessionIdleTimeout=2592000 -s ssoSessionMaxLifespan=31536000 --config /tmp/kcadm.config'

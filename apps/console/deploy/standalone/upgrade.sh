@@ -513,3 +513,13 @@ set_state "done"
 log "upgraded to $IMAGE${PAGES_IMAGE:+ and $PAGES_IMAGE}"
 printf '\nThe backup taken before the upgrade is %s (sha256 %s). Keep it until you are sure of the new version; the\n' "$BACKUP" "$SUM"
 printf 'README (Upgrade) says how to remove it and the tags of this attempt (ravi-standalone-pin/*:%s).\n' "$ATTEMPT_ID"
+# Keycloak imported realm.json once, at the install: a realm made before the installer set its session lifetimes keeps
+# Keycloak's defaults (30 minutes idle, 10 hours at most), which end the Ravi daemon's login every day. The file tells
+# which realm this is; whether the operator already updated the realm by hand is not read.
+if ! python3 -I -c 'import json,sys
+realm = json.load(open(sys.argv[1]))
+sys.exit(0 if "ssoSessionIdleTimeout" in realm and "ssoSessionMaxLifespan" in realm else 1)' "$ROOT/secrets/realm.json" 2>/dev/null; then
+  printf '\nThis installation'"'"'s Keycloak realm was made before the installer set its session lifetimes. Unless you already\n'
+  printf 'updated it, Keycloak'"'"'s defaults (30 minutes idle, 10 hours at most) end the Ravi daemon'"'"'s login every day: the\n'
+  printf 'README (Upgrade, "Upgrading to the version with sign-in lineages") has the command that updates it.\n'
+fi

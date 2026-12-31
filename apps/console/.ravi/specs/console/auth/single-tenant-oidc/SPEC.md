@@ -108,8 +108,12 @@ request":
   callers wait for that renewal and never present the refresh token again. A
   revocation written during the IdP call wins. A renewal that presented the token
   and got no answer ends its claim instead of releasing it, so the grace still
-  applies. A person's CLI session is issued or rotated in one transaction (the
-  refresh locks the installation row before the session);
+  applies. A person's CLI session is issued or rotated in one transaction that,
+  before any write, reads the lineage again under a shared row lock: if it was
+  revoked, or the deadline the credential carries has passed (waits since the
+  confirmation count), the transaction writes nothing and the CLI gets 401 or
+  503; a revocation waits for that transaction to end. The clock is checked
+  again before the commit;
 - a CLI credential carries the deadline, so a CLI exchange or refresh issues or
   rotates only on an IdP answer: when a renewal is due (within 90 seconds of V or
   past it) and no answer was recorded, by this request or another one, it answers
@@ -132,12 +136,16 @@ A lineage lives only while the IdP keeps renewing its refresh token. When the
 IdP ends the session behind it (its idle timeout or maximum lifespan, a logout at
 the IdP, the person disabled), the next renewal is refused and every credential
 of that sign-in ends with it, the Ravi daemon's CLI login included (the daemon
-reports the lost login and the person approves `ravi login` again). The
+reports the lost login and the person approves `ravi login` again). Signing out
+of the Console sends the browser to the IdP's logout: confirming it there ends
+that session, so within 300 seconds the daemon login approved from that browser
+sign-in ends too. The
 standalone package's Keycloak realm keeps a session 30 days idle (the CLI
 login's own idle limit) and 365 days at most; with Keycloak's defaults (30
 minutes idle, 10 hours at most) the daemon would be logged out daily. An
 installation made before this realm setting keeps its realm until the operator
-updates it (README, Upgrade). Another IdP is used with its own session limits.
+updates it (README, Upgrade); `upgrade.sh` prints a notice when the installation's
+realm file was made without these settings. Another IdP is used with its own session limits.
 
 Other limits of the renewal, accepted as they are:
 
