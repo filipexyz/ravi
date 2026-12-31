@@ -108,12 +108,16 @@
       both. In each, the session's hash, JTI and status and the sessions of the lineage are
       unchanged and the refresh's only audit row is the denial. (Error codes; the HTTP status
       comes from the code in `cliApiError`.)
-    - P37: the interleaving found in review (an installation revocation holding the
-      installation, a CLI refresh of that installation waiting for it, then the removal of
-      the person with a pending connector consent of that installation) ends without a
-      deadlock: the removal commits while the other two wait, then the revocation, then the
-      refresh gets `AUTH_EXPIRED`; the lineage and the CLI session are revoked, the consent
-      expired, the installation revoked and the membership removed.
+    - P37: a fourth transaction holds the installation row; an installation revocation and a
+      CLI refresh of that installation both wait for it, and the person is removed (with a
+      pending connector consent of that installation). The removal commits while the two
+      still wait: the refresh holds no lock on the lineage (with a shared lock on it, as on
+      `340d3e9`, the removal stays blocked). After the barrier is released, the refresh gets
+      `AUTH_EXPIRED`, and the lineage and the CLI session are revoked, the consent expired,
+      the installation revoked and the membership removed. It does not show which of the two
+      revoked the session and expired the consent (the installation revocation does both
+      too), nor the review's literal order (the revocation already holding the installation
+      and the sessions), nor every order between a removal and an installation revocation.
   - `.github/workflows/standalone-e2e.yml`, step `idp-session-lifetime` (real Keycloak of
     the standalone package): the realm keeps a session 30 days idle and 365 days at most;
     a CLI refresh whose renewal is due is confirmed by Keycloak (lineage version + 1);
