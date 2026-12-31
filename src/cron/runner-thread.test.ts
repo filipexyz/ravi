@@ -868,6 +868,99 @@ describe("a run whose turn a daemon restart dropped", () => {
     }
   });
 
+  it("closes a run whose turn the daemon's own shutdown aborted, even after a later turn ran (35/50/65 min)", async () => {
+    const { createRuntimeBootEpoch, createRuntimeTurnAttempt, terminalizeRuntimeTurnAttempt } = await import(
+      "../runtime/crash-recovery-store.js"
+    );
+    createParent();
+    const t0 = Date.now();
+    let now = t0;
+    const clock = spyOn(Date, "now").mockImplementation(() => now);
+    const runner = new CronRunner();
+    try {
+      const job = createThreadJob({ schedule: { type: "every", every: 15 * MIN } });
+      await runner.triggerJob(job.id);
+      const first = runDispatch(job.id);
+      const run = getChildRun(first.runId)!;
+
+      // 35 min: the turn is still running as far as anyone knows; the open run holds the slot.
+      now = t0 + 35 * MIN;
+      await runner["executeJob"](dbGetCronJob(job.id)!, true);
+      expect(getChildRun(first.runId)?.status).toBe("open");
+      expect(dispatchCount(job.id)).toBe(1);
+
+      // The graceful shutdown aborts the in-flight attempt and records no logical terminal for it.
+      const attempt = (attemptId: string, startedAt: number, originKind: "cron" | "background", provenance: object) =>
+        createRuntimeTurnAttempt({
+          attemptId,
+          turnId: `turn-${attemptId}`,
+          runId: `run-${attemptId}`,
+          sessionKey: run.childSessionKey,
+          sessionName: run.childSessionName,
+          agentId: "test-agent",
+          provider: "claude",
+          model: "opus",
+          bootEpoch: "boot-shutdown",
+          startedAt,
+          lastHeartbeatAt: startedAt,
+          leaseExpiresAt: startedAt + 120_000,
+          requestBlobSha256: `request-${attemptId}`,
+          originKind,
+          source: null,
+          turnProvenance: provenance,
+          taskBarrierTaskId: null,
+          deliveryBarrier: "after_response",
+          pendingIds: [],
+          metadata: { restartTurnAuthority: { v: 1, automation: true } },
+        });
+      createRuntimeBootEpoch({
+        bootEpoch: "boot-shutdown",
+        instanceId: "instance-shutdown",
+        pid: 4242,
+        startedAt: t0 - MIN,
+        lastHeartbeatAt: t0 + 35 * MIN,
+        leaseExpiresAt: t0 + 60 * MIN,
+      });
+      attempt("attempt-cron", t0 + 5_000, "cron", {
+        origin: "cron",
+        automationId: `cron:${job.id}`,
+        cronRunId: first.runId,
+        reason: "prompt._cron",
+      });
+      terminalizeRuntimeTurnAttempt({
+        attemptId: "attempt-cron",
+        status: "aborted",
+        completedAt: t0 + 40 * MIN,
+        metadata: { terminalReason: "shutdown_all" },
+      });
+      // A detached job reports back into the session on the next boot: another origin's turn.
+      attempt("attempt-job-outcome", t0 + 41 * MIN, "background", {
+        origin: "background",
+        automationId: "job:job_1",
+        reason: "prompt._jobOutcome",
+      });
+
+      // 50 min: well inside the 120 min stale limit, the aborted run is closed and the slot runs.
+      now = t0 + 50 * MIN;
+      await runner["executeJob"](dbGetCronJob(job.id)!, true);
+      expect(getChildRun(first.runId)).toMatchObject({ status: "closed", returnState: "error" });
+      expect(getChildRun(first.runId)?.returnText).toContain("A daemon restart interrupted the run's turn");
+      expect(getCronRun(first.runId)?.status).toBe("error");
+      expect(dispatchCount(job.id)).toBe(2);
+      const second = runDispatch(job.id);
+      expect(second.runId).not.toBe(first.runId);
+
+      // 65 min: the new run has no shutdown evidence of its own; it holds the slot as usual.
+      now = t0 + 65 * MIN;
+      await runner["executeJob"](dbGetCronJob(job.id)!, true);
+      expect(getChildRun(second.runId)?.status).toBe("open");
+      expect(dispatchCount(job.id)).toBe(2);
+    } finally {
+      clock.mockRestore();
+      await runner.stop();
+    }
+  });
+
   it("keeps the run open when its session ran another turn after the recovery verdict", async () => {
     const { createRuntimeTurnAttempt } = await import("../runtime/crash-recovery-store.js");
     createParent();

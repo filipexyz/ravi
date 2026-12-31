@@ -445,6 +445,90 @@ describe("reconciliation", () => {
     );
   });
 
+  describe("a run whose turn a daemon shutdown aborted", () => {
+    const BOOT = "boot-shutdown";
+
+    /** The attempt rows a cron turn leaves: its own, aborted by the shutdown, and what ran in the session since. */
+    async function shutdownAbortedRun(id: string, originId: string, later?: "background" | "replay") {
+      const store = await import("../runtime/crash-recovery-store.js");
+      const run = openRun(id, originId);
+      const startedAt = run.createdAt + 10;
+      if (!store.getRuntimeBootEpoch(BOOT))
+        store.createRuntimeBootEpoch({
+          bootEpoch: BOOT,
+          instanceId: "local",
+          pid: 4321,
+          startedAt: run.createdAt - 100,
+          lastHeartbeatAt: startedAt,
+          leaseExpiresAt: startedAt + 10_000,
+          metadata: {},
+        });
+      const attempt = (attemptId: string, at: number, originKind: "cron" | "background", provenance: object) =>
+        store.createRuntimeTurnAttempt({
+          attemptId,
+          turnId: `turn-${attemptId}`,
+          runId: `run-${attemptId}`,
+          sessionKey: run.childSessionKey,
+          sessionName: run.childSessionName,
+          agentId: "agent-a",
+          provider: "claude",
+          model: "opus",
+          bootEpoch: BOOT,
+          startedAt: at,
+          lastHeartbeatAt: at,
+          leaseExpiresAt: at + 1_000,
+          requestBlobSha256: "request-sha",
+          userPromptSha256: "user-sha",
+          systemPromptSha256: "system-sha",
+          checkpoint: {},
+          originKind,
+          source: null,
+          turnProvenance: provenance,
+          taskBarrierTaskId: null,
+          deliveryBarrier: "after_response",
+          pendingIds: [],
+          metadata: { restartTurnAuthority: { v: 1, automation: true } },
+        });
+      const cron = { origin: "cron", automationId: `cron:${originId}`, cronRunId: id, reason: "prompt._cron" };
+      attempt(`attempt-${id}`, startedAt, "cron", cron);
+      store.terminalizeRuntimeTurnAttempt({
+        attemptId: `attempt-${id}`,
+        status: "aborted",
+        completedAt: startedAt + 5,
+        metadata: { terminalReason: "shutdown_all" },
+      });
+      if (later === "background")
+        attempt(`attempt-${id}-job`, startedAt + 100, "background", {
+          origin: "background",
+          automationId: "job:job_1",
+          reason: "prompt._jobOutcome",
+        });
+      if (later === "replay") attempt(`attempt-${id}-replay`, startedAt + 100, "cron", cron);
+      return run;
+    }
+
+    it("closes at once, so the origin's next slot runs, even after another turn ran in the session", async () => {
+      const run = await shutdownAbortedRun("r-shutdown", "job-sd", "background");
+
+      const result = await reconcileChildRuns({ releaseSource: "test" });
+
+      expect(result.staleClosed.map((closed) => closed.id)).toEqual([run.id]);
+      expect(getChildRun(run.id)).toMatchObject({ status: "closed", returnState: "error" });
+      expect(String(publishCalls[0]!.payload.prompt)).toContain("daemon restart interrupted the run's turn");
+    });
+
+    it("leaves a run open while the same run's turn ran again, or without the shutdown evidence", async () => {
+      const replayed = await shutdownAbortedRun("r-replayed", "job-rp", "replay");
+      const plain = openRun("r-plain", "job-pl");
+
+      const result = await reconcileChildRuns({ releaseSource: "test" });
+
+      expect(result.staleClosed).toEqual([]);
+      expect(getChildRun(replayed.id)).toMatchObject({ status: "open" });
+      expect(getChildRun(plain.id)).toMatchObject({ status: "open" });
+    });
+  });
+
   it("stops between runs once its runner stops", async () => {
     const first = openRun("r-stop-1");
     const second = openRun("r-stop-2", "job-2");

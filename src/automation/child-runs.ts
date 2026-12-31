@@ -31,7 +31,7 @@ import { dbPruneVisibleRun, getDb } from "../router/router-db.js";
 import { nats } from "../nats.js";
 import { deleteSession, getSession, getSessionByName } from "../router/index.js";
 import type { SessionEntry } from "../router/types.js";
-import { scheduledTurnDeferredByRestart } from "../runtime/crash-recovery-store.js";
+import { scheduledTurnAbortedByShutdown, scheduledTurnDeferredByRestart } from "../runtime/crash-recovery-store.js";
 import { logger } from "../utils/logger.js";
 
 const log = logger.child("automation:child-runs");
@@ -63,14 +63,19 @@ export const CHILD_RUN_RESTART_INTERRUPTED_TEXT =
   "A daemon restart interrupted the run's turn, and scheduled turns are not resumed; it was closed so its origin can run again.";
 
 /**
- * Whether an open run's turn was dropped by a daemon restart: the boot's turn recovery deferred
- * it to the next schedule (`defer_next_schedule`) and nothing ran in its session since. Such a
- * turn never ends, so waiting for `CHILD_RUN_STALE_MS` only holds its origin's next slots.
+ * Whether an open run's turn was dropped by a daemon restart, by either durable evidence: the boot's
+ * turn recovery deferred it to the next schedule (`defer_next_schedule`) and nothing ran in its session
+ * since, or the shutdown itself aborted this cron run's own attempt (`scheduledTurnAbortedByShutdown`),
+ * whatever else ran in the session afterwards. Such a turn never ends, so waiting for
+ * `CHILD_RUN_STALE_MS` only holds its origin's next slots.
  */
 export function childRunInterruptedByRestart(run: AutomationChildRun): boolean {
   if (run.status !== "open" || !run.childSessionKey) return false;
   try {
-    return scheduledTurnDeferredByRestart(run.childSessionKey, run.createdAt);
+    return (
+      scheduledTurnDeferredByRestart(run.childSessionKey, run.createdAt) ||
+      (run.originKind === "cron" && scheduledTurnAbortedByShutdown(run.childSessionKey, run.id, run.createdAt))
+    );
   } catch (error) {
     // Unreadable evidence never closes a run: the stale limit still does.
     log.warn("Could not read restart recovery evidence for an open run", {

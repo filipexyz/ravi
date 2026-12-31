@@ -32,6 +32,7 @@ import {
   markRuntimeBootEpochGracefulStopped,
   markRuntimeTurnAttemptSafety,
   recordRuntimeRecoveryCandidate,
+  scheduledTurnAbortedByShutdown,
   scheduledTurnDeferredByRestart,
   terminalizeRuntimeTurnAttempt,
 } from "./crash-recovery-store.js";
@@ -66,6 +67,9 @@ function createAttempt(input: {
   recoveredFromAttemptId?: string;
   startedAt?: number;
   sessionKey?: string;
+  originKind?: "human" | "cron" | "background";
+  turnProvenance?: Record<string, unknown>;
+  metadata?: Record<string, unknown>;
 }) {
   const startedAt = input.startedAt ?? 200;
   return createRuntimeTurnAttempt({
@@ -86,13 +90,13 @@ function createAttempt(input: {
     userPromptSha256: "user-sha",
     systemPromptSha256: "system-sha",
     checkpoint: { providerSessionId: "provider-session-a" },
-    originKind: "human",
+    originKind: input.originKind ?? "human",
     source: { channel: "slack", chatId: "chat-a" },
-    turnProvenance: { origin: "human", reason: "test" },
+    turnProvenance: input.turnProvenance ?? { origin: "human", reason: "test" },
     taskBarrierTaskId: "task-a",
     deliveryBarrier: "after_response",
     pendingIds: ["pending-a"],
-    metadata: { fixture: true },
+    metadata: input.metadata ?? { fixture: true },
   });
 }
 
@@ -1520,5 +1524,134 @@ describe("scheduledTurnDeferredByRestart", () => {
       }
       expect(scheduledTurnDeferredByRestart(session, 250)).toBe(false);
     }
+  });
+});
+
+describe("scheduledTurnAbortedByShutdown", () => {
+  const SESSION = "agent:dev:cron:job:run:run-1";
+  const RUN = "run-1";
+  const CRON_PROVENANCE = { origin: "cron", automationId: "cron:job", cronRunId: RUN, reason: "prompt._cron" };
+  const AUTOMATION_METADATA = { restartTurnAuthority: { v: 1, automation: true } };
+
+  /** The graceful shutdown's own terminalization of the attempt that was in flight. */
+  function shutdownAbort(attemptId: string, completedAt = 1_000) {
+    return terminalizeRuntimeTurnAttempt({
+      attemptId,
+      status: "aborted",
+      completedAt,
+      metadata: { terminalReason: "shutdown_all" },
+    });
+  }
+
+  function cronAttempt(attemptId: string, extra: { startedAt?: number; provenance?: Record<string, unknown> } = {}) {
+    return createAttempt({
+      attemptId,
+      sessionKey: SESSION,
+      startedAt: extra.startedAt ?? 300,
+      originKind: "cron",
+      turnProvenance: extra.provenance ?? CRON_PROVENANCE,
+      metadata: AUTOMATION_METADATA,
+    });
+  }
+
+  beforeEach(() => {
+    createBoot("boot-a", 100);
+  });
+
+  it("is true for the run's own attempt aborted by a shutdown under automation authority", () => {
+    cronAttempt("attempt-run");
+    expect(scheduledTurnAbortedByShutdown(SESSION, RUN, 250)).toBe(false);
+    shutdownAbort("attempt-run");
+    expect(scheduledTurnAbortedByShutdown(SESSION, RUN, 250)).toBe(true);
+    expect(scheduledTurnAbortedByShutdown(SESSION, RUN, 300)).toBe(true);
+  });
+
+  it("stays true when another origin's turn ran in the session afterwards", () => {
+    cronAttempt("attempt-run");
+    shutdownAbort("attempt-run");
+    // The run's detached job reported back into the session: it never resumed the run's own turn.
+    createAttempt({
+      attemptId: "attempt-job-outcome",
+      sessionKey: SESSION,
+      startedAt: 2_000,
+      originKind: "background",
+      turnProvenance: { origin: "background", automationId: "job:job_1", reason: "prompt._jobOutcome" },
+    });
+    expect(scheduledTurnAbortedByShutdown(SESSION, RUN, 250)).toBe(true);
+  });
+
+  it("is false once the same run's turn ran again, as a recovery or as a new attempt", () => {
+    cronAttempt("attempt-run");
+    shutdownAbort("attempt-run");
+    cronAttempt("attempt-replay", { startedAt: 2_000 });
+    expect(scheduledTurnAbortedByShutdown(SESSION, RUN, 250)).toBe(false);
+
+    const recoveredSession = "agent:dev:cron:job:run:run-2";
+    createAttempt({
+      attemptId: "attempt-first",
+      sessionKey: recoveredSession,
+      startedAt: 300,
+      originKind: "cron",
+      turnProvenance: { ...CRON_PROVENANCE, cronRunId: "run-2" },
+      metadata: AUTOMATION_METADATA,
+    });
+    shutdownAbort("attempt-first");
+    createAttempt({
+      attemptId: "attempt-recovered",
+      sessionKey: recoveredSession,
+      startedAt: 2_000,
+      recoveredFromAttemptId: "attempt-first",
+      originKind: "background",
+    });
+    expect(scheduledTurnAbortedByShutdown(recoveredSession, "run-2", 250)).toBe(false);
+  });
+
+  it("is false without the shutdown reason, the automation authority or the run's own id", () => {
+    cronAttempt("attempt-user");
+    terminalizeRuntimeTurnAttempt({
+      attemptId: "attempt-user",
+      status: "aborted",
+      completedAt: 1_000,
+      metadata: { terminalReason: "user_interrupt" },
+    });
+    expect(scheduledTurnAbortedByShutdown(SESSION, RUN, 250)).toBe(false);
+
+    const human = "agent:dev:cron:job:run:run-3";
+    createAttempt({ attemptId: "attempt-human", sessionKey: human, startedAt: 300 });
+    shutdownAbort("attempt-human");
+    expect(scheduledTurnAbortedByShutdown(human, "run-3", 250)).toBe(false);
+
+    cronAttempt("attempt-other-run", { provenance: { ...CRON_PROVENANCE, cronRunId: "other-run" } });
+    expect(scheduledTurnAbortedByShutdown(SESSION, RUN, 250)).toBe(false);
+
+    // The run's own id and the shutdown reason, but no automation authority recorded on the attempt.
+    const resumable = "agent:dev:cron:job:run:run-5";
+    createAttempt({
+      attemptId: "attempt-no-authority",
+      sessionKey: resumable,
+      startedAt: 300,
+      originKind: "cron",
+      turnProvenance: { ...CRON_PROVENANCE, cronRunId: "run-5" },
+      metadata: { restartTurnAuthority: { v: 1 } },
+    });
+    shutdownAbort("attempt-no-authority");
+    expect(scheduledTurnAbortedByShutdown(resumable, "run-5", 250)).toBe(false);
+  });
+
+  it("is false for an attempt that started before the run opened, and for one still running", () => {
+    cronAttempt("attempt-old", { startedAt: 200 });
+    shutdownAbort("attempt-old");
+    expect(scheduledTurnAbortedByShutdown(SESSION, RUN, 201)).toBe(false);
+
+    const running = "agent:dev:cron:job:run:run-4";
+    createAttempt({
+      attemptId: "attempt-running",
+      sessionKey: running,
+      startedAt: 300,
+      originKind: "cron",
+      turnProvenance: { ...CRON_PROVENANCE, cronRunId: "run-4" },
+      metadata: { ...AUTOMATION_METADATA, terminalReason: "shutdown_all" },
+    });
+    expect(scheduledTurnAbortedByShutdown(running, "run-4", 250)).toBe(false);
   });
 });
