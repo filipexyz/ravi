@@ -76,12 +76,20 @@ describe("GitHub rate limits", () => {
 
   it("returns the refusal after the attempts run out, retryable", async () => {
     let calls = 0;
+    let clock = 0;
     const request = withRateLimitPause(
       async () => {
         calls++;
         throw secondary();
       },
-      { maxAttempts: 3, now: () => 0, sleep: async () => {} },
+      // The fake clock moves only when the pause sleeps; a clock that stood still would wait forever.
+      {
+        maxAttempts: 3,
+        now: () => clock,
+        sleep: async (ms) => {
+          clock += ms;
+        },
+      },
     );
     const error = await Promise.resolve(request("a", "POST")).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(GithubError);

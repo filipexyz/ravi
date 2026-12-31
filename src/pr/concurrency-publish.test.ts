@@ -246,6 +246,8 @@ describe("publication of a large branch", () => {
     for (let file = 0; file < 9; file++) writeFileSync(join(f.cwd, "y", `f${file}.txt`), `y ${file}\n`);
     f.git(["add", "."]);
     f.git(["update-index", "--add", "--cacheinfo", `160000,${"c".repeat(40)},y/zz-sub`]);
+    // An uninitialized submodule is an empty directory: without it the worktree reads as dirty.
+    mkdirSync(join(f.cwd, "y", "zz-sub"));
     f.git(["commit", "-m", "blobs and a submodule"]);
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown) => unhandled.push(reason);
