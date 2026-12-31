@@ -291,8 +291,11 @@ async function awaitOtherRenewal(lineageId: string, version: number, budgetEnd: 
       && current.renewalClaimedUntil.getTime() + timing.graceSeconds * 1000 > Date.now();
     const left = giveUpAt - performance.now();
     if (!renewing || left <= 0) return decide(current);
+    // A sleep that runs to the give-up point is the last one: a timer can fire a little early, and a new read started
+    // with almost nothing left would lose to the budget timer and turn a stored deadline into `expired`.
+    const lastSleep = left <= LINEAGE_RENEWAL_POLL_MS;
     await new Promise((resolve) => setTimeout(resolve, Math.min(LINEAGE_RENEWAL_POLL_MS, left)));
-    if (performance.now() >= giveUpAt) return decide(current);
+    if (lastSleep || performance.now() >= giveUpAt) return decide(current);
   }
 }
 
