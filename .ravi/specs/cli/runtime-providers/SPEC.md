@@ -82,8 +82,7 @@ gateway, without TTY and without reusing `ravi setup` or `ravi login`.
    file). The resolver reads the value by the reference of the record it
    read, and an authentication failure reported by a session whose reference
    is no longer the credential's leaves the credential's status and health
-   as they are.
-   credential's status and health as they are. An existing credential with
+   as they are. An existing credential with
    the label that does not read where the command writes (another env source,
    no `ravi-secret` binding) is refused before anything is written
    (`USAGE_ERROR`, `details.field: label`).
