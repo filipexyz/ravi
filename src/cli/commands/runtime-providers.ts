@@ -4,6 +4,7 @@ import { Arg, Command, CommandAccess, Group, Option, Returns } from "../decorato
 import { ContractError, CONTRACT_EXIT_USAGE, contractFail } from "../agent-contract.js";
 import { readNonInteractiveSecret } from "../secret-input.js";
 import {
+  ClaudeConfigureBusyError,
   ClaudeCredentialConflictError,
   ClaudeSecretValueError,
   completeProviderLogin,
@@ -20,11 +21,7 @@ import {
   startDeviceLogin,
 } from "../../runtime/provider-device-login.js";
 import { RaviEnvFileError } from "../../runtime/ravi-env-file.js";
-import {
-  RuntimeCredentialIdentifierError,
-  RuntimeCredentialLabelError,
-  RuntimeCredentialRotationConflictError,
-} from "../../runtime/credential-store.js";
+import { RuntimeCredentialIdentifierError, RuntimeCredentialLabelError } from "../../runtime/credential-store.js";
 import {
   runtimeProviderConfigureReturnSchema,
   runtimeProviderLoginCompleteReturnSchema,
@@ -68,6 +65,7 @@ EXAMPLES
 ON ERROR
   USAGE_ERROR → provide --stdin or token, not both; or the value is not one
                 key (space, line break, control character, over 512 bytes)
+  USAGE_ERROR retryable → another configure holds the lock; run it again
   ENV_KEY_NOT_ALLOWED → should not happen for the two Claude keys
 
 FONTES
@@ -202,7 +200,7 @@ function failProvider(op: string, err: unknown, asJson?: boolean): never {
       diagnostic: errorDiagnostic(err, { operation: op }),
     });
   }
-  if (err instanceof RuntimeCredentialRotationConflictError) {
+  if (err instanceof ClaudeConfigureBusyError) {
     contractFail(op, "USAGE_ERROR", err.message, {
       ...{
         asJson,

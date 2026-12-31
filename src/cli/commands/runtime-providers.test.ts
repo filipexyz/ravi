@@ -316,9 +316,9 @@ describe("RuntimeProvidersCommands", () => {
     const { getRuntimeCredential, recordRuntimeCredentialFailure } = await import("../../runtime/credential-store.js");
     const commands = new RuntimeProvidersClaudeCommands();
     const first = await configureQuiet(commands, "sk-ant-api03-old-session-key-value", { agents: "main" });
-    // A session resolved the old key before the rotation.
+    // A session resolved the old key, and the reference it read it from, before the rotation.
     const oldSession = await keyFor("main");
-    expect(oldSession?.secretRevision).toBe(0);
+    expect(oldSession?.secretRefs).toHaveLength(1);
     await configureQuiet(commands, "sk-ant-api03-new-session-key-value", { agents: "main" });
     const signal = {
       kind: "auth_invalid" as const,
@@ -327,22 +327,18 @@ describe("RuntimeProvidersCommands", () => {
       scope: "credential" as const,
       source: "http" as const,
     };
-    recordRuntimeCredentialFailure(first.credential.id, signal, undefined, {
-      secretRevision: oldSession!.secretRevision!,
-    });
+    recordRuntimeCredentialFailure(first.credential.id, signal, undefined, { secretRefs: oldSession!.secretRefs! });
     expect(getRuntimeCredential(first.credential.id)?.status).toBe("healthy");
     const newSession = await keyFor("main");
     expect(newSession?.resolvedEnv).toEqual({ ANTHROPIC_API_KEY: "sk-ant-api03-new-session-key-value" });
-    recordRuntimeCredentialFailure(first.credential.id, signal, undefined, {
-      secretRevision: newSession!.secretRevision!,
-    });
+    expect(newSession?.secretRefs).not.toEqual(oldSession?.secretRefs);
+    recordRuntimeCredentialFailure(first.credential.id, signal, undefined, { secretRefs: newSession!.secretRefs! });
     expect(getRuntimeCredential(first.credential.id)?.status).toBe("invalid");
   });
 
-  it("rotates an API key under a new reference, switched with the revision in one step, and drops the old value", async () => {
+  it("rotates an API key under the next revision's reference and drops the old value", async () => {
     const { readdirSync } = await import("node:fs");
-    const { applyRuntimeCredentialRotation, getRuntimeCredential, RuntimeCredentialRotationConflictError } =
-      await import("../../runtime/credential-store.js");
+    const { getRuntimeCredential } = await import("../../runtime/credential-store.js");
     const commands = new RuntimeProvidersClaudeCommands();
     const directory = join(process.env.RAVI_STATE_DIR!, "credential-secrets");
     const first = await configureQuiet(commands, "sk-ant-api03-first-revision-value", { agents: "main" });
@@ -352,49 +348,50 @@ describe("RuntimeProvidersCommands", () => {
     expect(refOf()).not.toBe(firstRef);
     expect(readdirSync(directory)).toHaveLength(1);
     const binding = await keyFor("main");
-    expect(binding?.secretRevision).toBe(1);
+    expect(binding?.secretRefs).toEqual([refOf()]);
     expect(binding?.resolvedEnv).toEqual({ ANTHROPIC_API_KEY: "sk-ant-api03-second-revision-value" });
-
-    // A rotation that read an older revision commits nothing: the binding keeps the current value.
-    const before = refOf();
-    expect(() =>
-      applyRuntimeCredentialRotation(first.credential.id, {
-        expectedRevision: 0,
-        rebind: { targetName: "ANTHROPIC_API_KEY", secretRef: "ravi-secret:claude-stale" },
-      }),
-    ).toThrow(RuntimeCredentialRotationConflictError);
-    expect(refOf()).toBe(before);
-    expect((await keyFor("main"))?.secretRevision).toBe(1);
   });
 
-  it("lets two rotations that read the same revision interleave: the loser removes only its own value", async () => {
-    const { applyRuntimeCredentialRotation, getRuntimeCredential, RuntimeCredentialRotationConflictError } =
-      await import("../../runtime/credential-store.js");
-    const { deleteRuntimeSecret, runtimeSecretConnection, writeRuntimeSecret } = await import(
-      "../../runtime/runtime-secret-store.js"
-    );
+  it("runs one configure at a time: a second one waits, then refuses without writing anything", async () => {
+    const { existsSync, readdirSync } = await import("node:fs");
+    const { acquireKernelLock } = await import("../../cloud-auth/store-lock.js");
+    const { listRuntimeCredentials } = await import("../../runtime/credential-store.js");
+    const lock = acquireKernelLock(join(process.env.RAVI_STATE_DIR!, "runtime-provider-configure.lock"), 0);
+    expect(lock).not.toBeNull();
     const commands = new RuntimeProvidersClaudeCommands();
-    const first = await configureQuiet(commands, "sk-ant-api03-before-the-race-value", { agents: "main" });
-    const id = first.credential.id;
-    // The steps configure runs for a rotation, for two attempts that both read revision 0.
-    const refA = writeRuntimeSecret(runtimeSecretConnection("claude", id, "attempt-a"), "sk-ant-api03-attempt-a-value");
-    const refB = writeRuntimeSecret(runtimeSecretConnection("claude", id, "attempt-b"), "sk-ant-api03-attempt-b-value");
-    expect(refA).not.toBe(refB);
-    applyRuntimeCredentialRotation(id, {
-      expectedRevision: 0,
-      rebind: { targetName: "ANTHROPIC_API_KEY", secretRef: refA },
-    });
-    expect(() =>
-      applyRuntimeCredentialRotation(id, {
-        expectedRevision: 0,
-        rebind: { targetName: "ANTHROPIC_API_KEY", secretRef: refB },
-      }),
-    ).toThrow(RuntimeCredentialRotationConflictError);
-    deleteRuntimeSecret(refB);
-    expect(getRuntimeCredential(id)!.bindings[0]!.secretRef).toBe(refA);
-    const binding = await keyFor("main");
-    expect(binding?.secretRevision).toBe(1);
-    expect(binding?.resolvedEnv).toEqual({ ANTHROPIC_API_KEY: "sk-ant-api03-attempt-a-value" });
+    let thrown: unknown;
+    try {
+      await captureConsoleAsync(async () => {
+        try {
+          await commands.configure("sk-ant-api03-waits-for-the-lock", false, "main", undefined, false, true);
+        } catch (error) {
+          thrown = error;
+        }
+      });
+    } finally {
+      lock!.release();
+    }
+    const envelope = (thrown as InstanceType<typeof ContractError>).envelope();
+    expect(envelope.error.code).toBe("USAGE_ERROR");
+    expect(JSON.stringify(envelope)).toContain("retryable");
+    expect(listRuntimeCredentials({ includeDisabled: true }).total).toBe(0);
+    const directory = join(process.env.RAVI_STATE_DIR!, "credential-secrets");
+    expect(existsSync(directory) ? readdirSync(directory) : []).toEqual([]);
+    // Released: the same configure goes through.
+    const done = await configureQuiet(commands, "sk-ant-api03-waits-for-the-lock", { agents: "main" });
+    expect(done.credentialCreated).toBe(true);
+  }, 20_000);
+
+  it("sets the provider of main when --set-provider comes without --agents, also on a rotation", async () => {
+    const commands = new RuntimeProvidersClaudeCommands();
+    await configureQuiet(commands, "sk-ant-api03-set-provider-scope-one", { agents: "other" });
+    const rotated = (
+      await captureConsoleAsync(() =>
+        commands.configure("sk-ant-api03-set-provider-scope-two", false, undefined, undefined, true, true),
+      )
+    ).result as { agents: Array<{ id: string }>; credential: { agentAllowlist: string[] } };
+    expect(rotated.agents.map((agent) => agent.id)).toEqual(["main"]);
+    expect(rotated.credential.agentAllowlist).toEqual(["other"]);
   });
 
   it("refuses to rotate a credential with this label that reads its token from somewhere else", async () => {

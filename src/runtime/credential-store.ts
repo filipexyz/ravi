@@ -488,8 +488,9 @@ export function setRuntimeCredentialEnabled(id: string, enabled: boolean): Runti
 /**
  * What a rotation (the same credential configured again with a new secret) changes besides the secret:
  *
- * - the secret revision moves on, so a late authentication failure of a session that still uses the replaced
- *   secret does not touch the new one (`recordRuntimeCredentialFailure` with `secretRevision`);
+ * - the secret revision moves on (it names the next reference of a `ravi-secret` binding, see `rebind`); a late
+ *   authentication failure of a session that still uses the replaced reference does not touch the new one
+ *   (`recordRuntimeCredentialFailure` with `secretRefs`);
  * - `agentAllowlist`, when given, replaces the agents the credential serves;
  * - an enabled credential that a failed authentication left `invalid` or `needs_reauth` becomes `healthy` again,
  *   because the secret that failed is gone. A credential the operator disabled stays disabled, and quota windows,
@@ -499,11 +500,6 @@ export function applyRuntimeCredentialRotation(
   id: string,
   options: {
     agentAllowlist?: string[];
-    /**
-     * The revision the caller read before writing the new secret: a different current revision means another
-     * rotation committed in between, and nothing is changed ({@link RuntimeCredentialRotationConflictError}).
-     */
-    expectedRevision?: number;
     /** Switch the `ravi-secret` binding targeting `targetName` to `secretRef`, in the same transaction as the revision. */
     rebind?: { targetName: string; secretRef: string };
   } = {},
@@ -515,12 +511,6 @@ export function applyRuntimeCredentialRotation(
     (db) => {
       const existing = db.prepare("SELECT id FROM runtime_credentials WHERE id = ?").get(id);
       if (!existing) throw new Error(`Runtime credential not found: ${id}`);
-      if (options.expectedRevision !== undefined) {
-        const current = db
-          .prepare("SELECT revision FROM runtime_credential_secret_revisions WHERE credential_id = ?")
-          .get(id) as { revision: number } | undefined;
-        if ((current?.revision ?? 0) !== options.expectedRevision) throw new RuntimeCredentialRotationConflictError(id);
-      }
       if (options.rebind) {
         const rebound = db
           .prepare(
@@ -528,7 +518,7 @@ export function applyRuntimeCredentialRotation(
              WHERE credential_id = ? AND source_kind = 'ravi-secret' AND target_name = ?`,
           )
           .run(options.rebind.secretRef, now, id, options.rebind.targetName);
-        if (rebound.changes !== 1) throw new RuntimeCredentialRotationConflictError(id);
+        if (rebound.changes !== 1) throw new Error(`Credential ${id} has no ravi-secret binding to switch.`);
       }
       db.prepare(
         `
@@ -573,16 +563,6 @@ export function applyRuntimeCredentialRotation(
     { label: "runtime-credential-rotation" },
   );
   return getRuntimeCredential(id) ?? failMissingCredential(id);
-}
-
-/** Another rotation of the same credential committed between the caller's read and its write. Nothing changed. */
-export class RuntimeCredentialRotationConflictError extends Error {
-  constructor(readonly credentialId: string) {
-    super(
-      `Credential ${credentialId} was changed by another configure at the same time. Nothing changed; run it again.`,
-    );
-    this.name = "RuntimeCredentialRotationConflictError";
-  }
 }
 
 /** The revision of the credential's secret: 0 until it is first replaced in place, then one more per rotation. */
@@ -1095,11 +1075,11 @@ export function recordRuntimeCredentialFailure(
   signal: RuntimeCredentialFailureSignal,
   now = Date.now(),
   /**
-   * `secretRevision`: the revision the failing session resolved (`getRuntimeCredentialSecretRevision`). When it is
-   * not the current one, the secret that failed was replaced since: an authentication failure is not the current
-   * secret's, so the credential's status and health are left as they are.
+   * `secretRefs`: the `ravi-secret` references the failing session resolved its secret from. When one of them is no
+   * longer a reference of the credential's bindings, the secret that failed was replaced since (a rotation): an
+   * authentication failure is not the current secret's, so the credential's status and health are left as they are.
    */
-  options: { secretRevision?: number } = {},
+  options: { secretRefs?: readonly string[] } = {},
 ): RuntimeCredentialHealthTransition {
   ensureRuntimeCredentialTables();
   const credential = getRuntimeCredential(credentialId);
@@ -1147,14 +1127,15 @@ export function recordRuntimeCredentialFailure(
           now,
         );
       }
-      if (
-        options.secretRevision !== undefined &&
-        (signal.kind === "auth_invalid" || signal.kind === "permission_denied")
-      ) {
-        const current = db
-          .prepare("SELECT revision FROM runtime_credential_secret_revisions WHERE credential_id = ?")
-          .get(credentialId) as { revision: number } | undefined;
-        if ((current?.revision ?? 0) !== options.secretRevision) return;
+      if (options.secretRefs?.length && (signal.kind === "auth_invalid" || signal.kind === "permission_denied")) {
+        const current = new Set(
+          (
+            db
+              .prepare("SELECT secret_ref FROM runtime_credential_secret_bindings WHERE credential_id = ?")
+              .all(credentialId) as Array<{ secret_ref: string }>
+          ).map((row) => row.secret_ref),
+        );
+        if (options.secretRefs.some((ref) => !current.has(ref))) return;
       }
       const nativeProfile = credential.runtimeProvider === "codex" && credential.sourceKind === "provider-profile";
       const accountWindow =

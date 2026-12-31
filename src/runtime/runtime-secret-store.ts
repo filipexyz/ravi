@@ -18,15 +18,14 @@ const RUNTIME_SECRET_REF_PREFIX = "ravi-secret:";
 const RUNTIME_SECRET_REF_RE = /^ravi-secret:([a-z0-9][a-z0-9._-]{0,127})$/;
 
 /**
- * The connection that holds a secret of the credential with this id. Derived from the id, never from the label: a
- * label can be renamed and then reused by a new credential, and two credentials must never share one secret. A
- * rotation passes a fresh `rotationNonce`, so every attempt writes under a reference no one else writes: a stored
- * value never changes under a reference, and two concurrent rotations never touch each other's value. The binding
- * is switched to the new reference in the transaction that moves the revision on.
+ * The connection that holds revision `revision` of the secret of the credential with this id. Derived from the id,
+ * never from the label: a label can be renamed and then reused by a new credential, and two credentials must never
+ * share one secret. Each revision has its own reference and a referenced value never changes: a rotation (one at a
+ * time, under the configure lock) writes the next revision and switches the binding to it in one transaction.
  */
-export function runtimeSecretConnection(runtimeProvider: string, credentialId: string, rotationNonce?: string): string {
+export function runtimeSecretConnection(runtimeProvider: string, credentialId: string, revision = 0): string {
   const provider = runtimeProvider.toLowerCase().replace(/[^a-z0-9]/g, "") || "runtime";
-  const seed = rotationNonce ? `${credentialId}#${rotationNonce}` : credentialId;
+  const seed = revision === 0 ? credentialId : `${credentialId}#${revision}`;
   return `${provider}-${createHash("sha256").update(seed).digest("hex").slice(0, 32)}`;
 }
 

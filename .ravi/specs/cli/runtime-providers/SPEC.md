@@ -75,18 +75,21 @@ gateway, without TTY and without reusing `ravi setup` or `ravi login`.
    authentication left `invalid` or `needs_reauth` becomes `healthy`; a
    disabled credential stays disabled and the human output says so (the JSON
    carries `credential.enabled`). Quota windows and cooldowns are kept. An
-   API key is written under a reference of that rotation attempt alone and the binding
-   is switched to it in the same transaction that moves the revision on (a
-   revision another configure committed meanwhile refuses it, retryable, and
-   nothing changes); the previous value is then removed. The
-   rotation moves the credential's secret revision on: an authentication
-   failure reported by a session that resolved an older revision leaves the
+   API key is written under the reference of the credential's next secret
+   revision (a referenced value never changes) and the binding is switched to
+   it in the same transaction that moves the revision on; the previous value
+   is then removed (best effort: a failure leaves an unreferenced `0600`
+   file). The resolver reads the value by the reference of the record it
+   read, and an authentication failure reported by a session whose reference
+   is no longer the credential's leaves the credential's status and health
+   as they are.
    credential's status and health as they are. An existing credential with
    the label that does not read where the command writes (another env source,
    no `ravi-secret` binding) is refused before anything is written
    (`USAGE_ERROR`, `details.field: label`).
-9. `--set-provider` with an unknown agent is refused before any secret is
-   written.
+9. `--set-provider` sets the provider of the agents given in `agents`, or of
+   `main` when none are given (on a rotation too); an unknown agent is refused
+   before any secret is written.
 10. The result carries `secretStore` (`env` | `ravi-secret`) and
    `daemonReloadRequired`. An API key: `env: null`, `secretStore:
    "ravi-secret"`, `daemonReloadRequired: false`: the next session start
@@ -94,6 +97,11 @@ gateway, without TTY and without reusing `ravi setup` or `ravi login`.
    `daemonReloadRequired` false only when the call ran inside the daemon (a
    gateway call), whose environment it also sets.
 11. A session already started keeps the credential it resolved.
+12. One configure at a time per state directory: the whole command (reading
+   the credential, writing the store or env file, switching the binding and
+   the revision, removing the replaced value) runs under a kernel lock
+   (`flock`) of the state directory. A configure that does not get it within
+   5 s writes nothing and exits 2 with `USAGE_ERROR`, `retryable: true`.
 
 ## Write classification
 

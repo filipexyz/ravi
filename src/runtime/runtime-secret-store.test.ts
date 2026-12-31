@@ -43,13 +43,10 @@ describe("runtime-secret-store", () => {
     expect(readFileSync(join(directory, readdirSync(directory)[0]!), "utf8")).toBe("sk-ant-api03-second");
   });
 
-  it("gives two rotations of one credential distinct references, so the one that loses keeps no hold on the winner", () => {
-    expect(runtimeSecretConnection("claude", "rcred_a", "attempt-1")).not.toBe(
-      runtimeSecretConnection("claude", "rcred_a", "attempt-2"),
-    );
-    expect(runtimeSecretConnection("claude", "rcred_a", "attempt-1")).not.toBe(
-      runtimeSecretConnection("claude", "rcred_a"),
-    );
+  it("gives each revision of a credential's secret its own reference", () => {
+    expect(runtimeSecretConnection("claude", "rcred_a", 1)).not.toBe(runtimeSecretConnection("claude", "rcred_a", 2));
+    expect(runtimeSecretConnection("claude", "rcred_a", 1)).not.toBe(runtimeSecretConnection("claude", "rcred_a"));
+    expect(runtimeSecretConnection("claude", "rcred_a", 0)).toBe(runtimeSecretConnection("claude", "rcred_a"));
   });
 
   it("reads only secrets in its own namespace, never one another feature stored in the same directory", () => {

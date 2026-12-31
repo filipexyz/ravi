@@ -8,7 +8,6 @@ import {
   applyRuntimeCredentialShapeInvalid,
   getRuntimeCredential,
   getRuntimeCredentialHealth,
-  getRuntimeCredentialSecretRevision,
 } from "./credential-store.js";
 import { describeResolvedSecretShapeMismatch } from "./credential-secret-shape.js";
 import { resolveRuntimeCredentialUpstreamProvider } from "./credential-upstream.js";
@@ -394,7 +393,11 @@ function evaluateRuntimeCredentialBinding(
       ...(credential.authMethod ? { authMethod: credential.authMethod } : {}),
       ...(credential.sessionCompatibilityKey ? { sessionCompatibilityKey: credential.sessionCompatibilityKey } : {}),
       ...(credential.authProfileRef ? { authProfileRef: credential.authProfileRef } : {}),
-      secretRevision: getRuntimeCredentialSecretRevision(credential.id),
+      // The references the values above were read from, from the same record: a failure is the current secret's
+      // only while they are still the credential's (recordRuntimeCredentialFailure).
+      secretRefs: credential.bindings
+        .filter((binding) => binding.sourceKind === "ravi-secret" && binding.targetKind === "env")
+        .map((binding) => binding.secretRef),
       resolvedEnv,
       sensitiveEnvKeys: credential.sensitiveEnvKeys,
       remoteForwardEnvKeys: credential.remoteForwardEnvKeys,
