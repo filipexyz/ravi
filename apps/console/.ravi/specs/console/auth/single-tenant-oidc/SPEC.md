@@ -175,8 +175,10 @@ again.
 
 Not part of this contract:
 
-- credentials not issued from an OIDC sign-in (installation credentials, daemon
-  and operator tokens) and MCP OAuth tokens;
+- installation credentials: they belong to the organization, even when an owner
+  or admin creates one from their own CLI login, and do not follow the lineage of
+  the person who created them (they outlive that person's removal); daemon and
+  operator tokens; MCP OAuth tokens;
 - signed storage URLs already handed out: a Pages file read URL lives until its
   own expiry, at most 300 seconds after it was issued; a Pages upload policy
   900 seconds by default; an MCP upload link at most 60 minutes. These may outlive V
