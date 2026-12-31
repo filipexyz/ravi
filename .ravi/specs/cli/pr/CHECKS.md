@@ -48,8 +48,9 @@
   phase, cause and the exact rerun command, journals the cause, and reports a
   policy refusal as `PERMISSION_DENIED` that is not retryable.
 - `bun test src/pr/service.test.ts` verifies the git push transport against a
-  local bare repository: one push and no `git/blobs|trees|commits|refs` API
-  call; the repository's pre-push hook runs; a failing hook or a remote that
+  local bare repository: one push and no write to the `git/blobs|trees|commits|refs`
+  API (only the read of the pushed commit); the repository's pre-push hook runs
+  without the daemon's secrets; no tag follows the branch; a failing hook or a remote that
   refuses the push is `GIT_PUSH_FAILED` with git's lines, journaled `failed`,
   branch unchanged and no PR; a branch moved between the ref read and the push
   is refused by Git (`REMOTE_REF_CHANGED`, never forced); a deadline during the

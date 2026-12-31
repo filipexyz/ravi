@@ -130,7 +130,8 @@ a success claim.
   checkout, commit, merge, force update, fork destination or hook changes.
 - Push the exact local commit SHA to `refs/heads/<head>` with one `git push`
   (`<sha>:refs/heads/<head>`, never `--force`, never `--no-verify`, no hook or
-  `core.hooksPath` change). Git sends every missing object in one pack, byte for
+  `core.hooksPath` change, `--no-follow-tags` so only the branch moves). Git
+  sends every missing object in one pack, byte for
   byte: binary content, modes, symlinks, parent order, signatures, messages and
   timestamps are the local objects. The credential is the one `gh` already
   uses (`credential.helper=!gh auth git-credential`, set on the command only);
@@ -140,6 +141,8 @@ a success claim.
   SHA is failure, never a substitute.
 - The push and the repository's pre-push hook run in their own process group;
   a deadline stops the whole group, so no hook child outlives the publication.
+  The hook is worktree code: the push gets the environment an agent shell gets
+  (`filterAgentRuntimeBaseEnv`), never the daemon's secrets.
 - SHA-256 repositories are refused.
 - A missing commit whose author or committer e-mail has no dotted domain (for
   example `r@x`) is refused with `COMMIT_IDENTITY_INVALID` before any write; the
@@ -160,13 +163,15 @@ a success claim.
   `--expect-sha <new HEAD>`; repeat until it is accepted. The old SHA no longer
   matches.
 - Bound: 100 missing commits (the commits reachable from HEAD that neither the
-  remote branch, the base nor any `origin` remote-tracking ref reaches).
+  remote branch, the base nor the local tracking ref of the base reaches; that
+  tracking ref counts only when GitHub answers that the repository holds it).
   Exceeding it fails. The plan counts the objects and bytes of that range
   locally (`git rev-list --objects`, `--disk-usage`); it makes no GitHub call
   per object.
-- The time budget is never unbounded. It is 600 seconds, which covers the
-  pre-push hook (typecheck and focused tests), plus 1 second per 250 KiB to
-  push, at most 900 seconds. `RAVI_PR_PUBLISH_TIMEOUT_MS` in the publishing
+- The time budget is never unbounded. It is 480 seconds, which covers the
+  pre-push hook (typecheck and focused tests) and stays under the 600 seconds
+  an agent's Bash call can wait, plus 1 second per 250 KiB to push, at most 900
+  seconds. `RAVI_PR_PUBLISH_TIMEOUT_MS` in the publishing
   process replaces the computed value and obeys the same ceiling; an invalid
   value is a usage error. The push is bounded only by that budget; each GitHub
   API subprocess gets 20 seconds plus 1 second per 250 KiB it carries. The

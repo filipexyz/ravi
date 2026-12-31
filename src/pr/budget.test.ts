@@ -15,11 +15,11 @@ const MIB = 1024 * 1024;
 describe("pr publish time budget", () => {
   it("budget_scales_with_upload_size", () => {
     expect(publicationBudgetMs(0, {})).toBe(PUBLICATION_TIMEOUT_MS);
-    expect(publicationBudgetMs(1, {})).toBe(181_000);
-    expect(publicationBudgetMs(250 * 1024, {})).toBe(181_000);
-    // The publication that motivated this: 24 MiB of generated SDKs did not fit in 180s.
-    expect(publicationBudgetMs(24 * MIB, {})).toBe(279_000);
-    expect(publicationBudgetMs(LIMITS.bytes, {})).toBe(385_000);
+    // 480 s covers the pre-push hook that runs inside the push, plus 1 s per 250 KiB to push.
+    expect(publicationBudgetMs(1, {})).toBe(481_000);
+    expect(publicationBudgetMs(250 * 1024, {})).toBe(481_000);
+    expect(publicationBudgetMs(24 * MIB, {})).toBe(579_000);
+    expect(publicationBudgetMs(LIMITS.bytes, {})).toBe(685_000);
     // Never unbounded, whatever the measured size.
     expect(publicationBudgetMs(10_000 * MIB, {})).toBe(PUBLICATION_TIMEOUT_CEILING_MS);
 

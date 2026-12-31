@@ -8,7 +8,15 @@ import type { GhWatchFollowContext } from "../hooks/gh-watch.js";
 import { publicationBudgetMs, publicationTimeoutError } from "./budget.js";
 import { planSchema, prError, REPO, SHA, type PublicationPhase } from "./contracts.js";
 import { LocalGit, planPush } from "./git.js";
-import { commitSchema, findPublicationPr, GithubError, parseGithub, readRef, type GithubRequest } from "./github.js";
+import {
+  commitSchema,
+  findPublicationPr,
+  GithubError,
+  optionalRequest,
+  parseGithub,
+  readRef,
+  type GithubRequest,
+} from "./github.js";
 import { openPublicationJournal, type PublicationJournal } from "./journal.js";
 import { resolvePublicationFollowContext } from "./context.js";
 
@@ -60,7 +68,18 @@ export async function preparePublication(
     throw prError("USAGE_ERROR", "A new PR requires --title and --body-file.", {}, 2);
   if ((input.title?.length ?? 0) > 256 || (input.body?.length ?? 0) > 60_000)
     throw prError("USAGE_ERROR", "PR title or body exceeds the publication limit.", {}, 2);
-  const planned = await planPush(git, snapshot.sha, [remoteSha, baseSha]);
+  // The local tracking ref of the base usually holds the history a branch was cut from; it is excluded only when
+  // the selected repository answers that it holds that commit, never on the local ref's own word.
+  const trackedBase = (
+    await git.run(["rev-parse", "--verify", "-q", `refs/remotes/origin/${input.base}^{commit}`], true)
+  ).stdout
+    .toString("utf8")
+    .trim();
+  const trackedKnown =
+    SHA.test(trackedBase) && trackedBase !== baseSha
+      ? (await optionalRequest(request, `repos/${repo}/git/commits/${trackedBase}`)) !== null
+      : false;
+  const planned = await planPush(git, snapshot.sha, [remoteSha, baseSha, trackedKnown ? trackedBase : null]);
   const plan = planSchema.parse({
     repo,
     head: snapshot.head,
@@ -224,6 +243,7 @@ export async function executePublication(
       }
       journal.record("ref", "confirmed", { sha: plan.localSha });
       partial.uncertain = false;
+      partial.refPublished = true;
     }
     await verifyCommit();
     if ((await readRef(request, plan.repo, plan.head)) !== plan.localSha)

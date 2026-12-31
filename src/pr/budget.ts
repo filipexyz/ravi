@@ -2,9 +2,10 @@ import { prError, type PublicationTimeout } from "./contracts.js";
 
 /**
  * Budget of a publication with nothing to upload, and of the preflight that measures the upload. It covers the
- * repository's pre-push hook (typecheck and focused tests), which runs inside the push.
+ * repository's pre-push hook (typecheck and focused tests), which runs inside the push. It stays under the
+ * 600 s an agent's Bash call can wait, so a publication of a few MiB returns its result to the caller.
  */
-export const PUBLICATION_TIMEOUT_MS = 600_000;
+export const PUBLICATION_TIMEOUT_MS = 480_000;
 /** No publication, adaptive or overridden, runs longer than this. */
 export const PUBLICATION_TIMEOUT_CEILING_MS = 900_000;
 export const PUBLICATION_TIMEOUT_ENV = "RAVI_PR_PUBLISH_TIMEOUT_MS";

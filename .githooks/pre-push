@@ -115,6 +115,11 @@ while read -r _local_ref local_sha _remote_ref remote_sha; do
     echo "No base to diff against for $local_sha; focused tests skipped, PR CI runs the whole suite."
     continue
   fi
+  # Focused tests run from the worktree: a ref whose commit is not the checkout would be checked against other files.
+  if [ "$local_sha" != "$(git rev-parse HEAD)" ]; then
+    echo "Pushed commit $local_sha is not the checked-out HEAD; its focused tests are not run here, PR CI runs the whole suite."
+    continue
+  fi
   git diff --name-only --diff-filter=ACMR -z "$base" "$local_sha" | tr '\0' '\n' >> "$changed_list"
 done
 
@@ -135,11 +140,29 @@ while IFS= read -r file; do
   esac
 done < "$changed_list"
 
+# True when package.json runs this file, or a directory that contains it, under the isolated-runtime preload.
+needs_runtime_preload() {
+  [ -f package.json ] || return 1
+  grep -oE -- '--preload \./src/test/isolated-runtime-preload\.ts [^&"]*' package.json |
+    tr ' ' '\n' | sed -e 's|^\./||' | grep -v -e '^$' -e '^--preload$' -e 'isolated-runtime-preload\.ts$' |
+    while IFS= read -r covered; do
+      case "$1" in
+        "$covered" | "$covered"/* ) echo yes ;;
+        *) case "$covered" in */) case "$1" in "$covered"*) echo yes ;; esac ;; esac ;;
+      esac
+    done | grep -q yes
+}
+
 if [ -s "$tests_list" ]; then
   echo "Running focused tests (PR CI still runs the whole suite)..."
   sort -u "$tests_list" | while IFS= read -r test_file; do
     echo "  $test_file"
-    run_local_check bun test "$test_file"
+    # A file the CI suite runs under the isolated-runtime preload keeps that preload here.
+    if needs_runtime_preload "$test_file"; then
+      run_local_check bun test --preload ./src/test/isolated-runtime-preload.ts "$test_file"
+    else
+      run_local_check bun test "$test_file"
+    fi
   done
 else
   echo "No focused tests for this push; PR CI runs the whole suite."

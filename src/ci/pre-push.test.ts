@@ -281,3 +281,42 @@ printf '%s\\n' "$*" >> "$HOOK_CALL_LOG"
     rmSync(f.dir, { recursive: true, force: true });
   }
 });
+
+it("a pushed commit that is not the checkout runs no focused tests, and says so", () => {
+  const f = lightFixture();
+  try {
+    git(f.repo, ["checkout", "-q", f.base]);
+    const result = f.run(`refs/heads/x ${f.head} refs/heads/x ${f.base}\n`);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("is not the checked-out HEAD");
+    expect(f.calls()).toEqual(["run sdk:check", "run typecheck"]);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+it("keeps the isolated-runtime preload for a file the suite runs under it", () => {
+  const f = lightFixture();
+  try {
+    writeFileSync(
+      join(f.repo, "package.json"),
+      JSON.stringify({
+        scripts: { t: "bun test --preload ./src/test/isolated-runtime-preload.ts src/a.test.ts src/sub/ && x" },
+      }),
+    );
+    git(f.repo, ["add", "-A"]);
+    git(f.repo, ["commit", "-q", "-m", "scripts"]);
+    const head = git(f.repo, ["rev-parse", "HEAD"]);
+    const result = f.run(`refs/heads/x ${head} refs/heads/x ${f.base}\n`);
+    expect(result.status).toBe(0);
+    expect(f.calls()).toEqual([
+      "run sdk:check",
+      "run typecheck",
+      "test --preload ./src/test/isolated-runtime-preload.ts src/a.test.ts",
+      "test src/c.extra.test.ts",
+      "test src/d.test.ts",
+    ]);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});

@@ -44,7 +44,9 @@ REGRAS HARD
   Transport: one ordinary git push of the exact commit (never forced), with the repository's pre-push hook running;
   no GitHub API call per object. SHA-256 repositories are unsupported. Limit: ${LIMITS.commits} missing commits.
   Missing commits need a real author and committer e-mail.
-  Time budget: 600s (it covers the pre-push hook) plus 1s per 250 KiB to push, at most ${PUBLICATION_TIMEOUT_CEILING_MS / 1000}s.
+  Time budget: 480s (it covers the pre-push hook) plus 1s per 250 KiB to push, at most ${PUBLICATION_TIMEOUT_CEILING_MS / 1000}s.
+  An agent's Bash call waits at most 600s: declare that timeout; if it returns first, rerun the same command
+  with the same --expect-sha once the publication ended (a push that already moved the branch is reused).
   ${PUBLICATION_TIMEOUT_ENV}=<ms> in the publishing process replaces it, under the same ceiling.
 CONFIRMAÇÃO
   Dry-run by default. --execute publishes externally; it does not grant permissions or approve review.

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { COMMIT_IDENTITY_RECOVERY_ACTION, commitIdentityRefusalMessage, LIMITS, prError, SHA } from "./contracts.js";
 import { PUBLICATION_TIMEOUT_CEILING_MS } from "./budget.js";
+import { filterAgentRuntimeBaseEnv } from "../runtime/agent-env-policy.js";
 import { runProcess } from "./process.js";
 
 export interface GitSnapshot {
@@ -99,6 +100,8 @@ export class LocalGit {
    * One ordinary push of the exact commit to the branch, never forced, with the repository's own pre-push hook
    * running. Only the publication budget (the signal) bounds it: the hook runs typecheck and focused tests.
    * The credential is the one `gh` already uses for this publication; nothing is written to Git config.
+   * The hook and the checks it starts are worktree code: they get the environment an agent shell gets
+   * (`filterAgentRuntimeBaseEnv`), never the daemon's secrets.
    */
   async push(url: string, sha: string, head: string): Promise<{ code: number; output: string }> {
     if (!SHA.test(sha)) throw prError("GIT_FORMAT_UNSUPPORTED", "Expected a SHA-1 Git object.");
@@ -117,11 +120,12 @@ export class LocalGit {
         this.cwd,
         "push",
         "--porcelain",
+        "--no-follow-tags",
         url,
         `${sha}:refs/heads/${head}`,
       ],
       {
-        env: this.env,
+        env: { ...filterAgentRuntimeBaseEnv(this.env), GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0" },
         signal: this.signal,
         captureStderr: true,
         processGroup: true,
@@ -206,8 +210,9 @@ export interface PlannedPush {
 
 /**
  * Plans a push without any write and without one GitHub call per object: the commits are the ones reachable
- * from `head` that no known remote commit reaches (`exclude`, plus every remote-tracking ref of origin). Their
- * author and committer must have a real e-mail; a placeholder identity (r@x) refuses before anything is sent.
+ * from `head` that none of the `exclude` commits reaches. The caller passes only commits the selected
+ * repository is known to hold (read from GitHub), never a local tracking ref on its own word. Their author and
+ * committer must have a real e-mail; a placeholder identity (r@x) refuses before anything is sent.
  */
 export async function planPush(git: LocalGit, head: string, exclude: Array<string | null>): Promise<PlannedPush> {
   const known: string[] = [];
@@ -215,7 +220,7 @@ export async function planPush(git: LocalGit, head: string, exclude: Array<strin
     if (!sha || !SHA.test(sha)) continue;
     if ((await git.run(["cat-file", "-e", `${sha}^{commit}`], true)).code === 0) known.push(sha);
   }
-  const range = [head, "--not", ...known, "--remotes=origin"];
+  const range = [head, "--not", ...known];
   const log = await git.text(["log", "--format=%H%x09%ae%x09%ce", ...range]);
   const commits: string[] = [];
   const refusedIdentity: { sha: string; roles: Set<"author" | "committer"> }[] = [];

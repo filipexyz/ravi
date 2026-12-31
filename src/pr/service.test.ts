@@ -2,7 +2,16 @@ import { CliExpectedError } from "../cli/expected-error.js";
 import { runThreadMutation } from "../threads/schema-fence.js";
 import { errorDiagnostic } from "../utils/error-diagnostic.js";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { preparePublication, executePublication } from "./service.js";
@@ -366,6 +375,55 @@ describe("verified git push publication", () => {
     localHook("exit 0\n");
     expect((await publish()).remoteSha).toBe(f.sha());
     expect(f.calls.filter((call) => call.endpoint.endsWith("/pulls") && call.method === "POST")).toHaveLength(1);
+  });
+
+  it("gives the hook the environment of an agent shell, never the daemon's secrets", async () => {
+    f = publicationFixture();
+    const seen = join(f.root, "hook-env");
+    localHook(`env > "${seen}"\nexit 0\n`);
+    const secretName = "PUBLISH_FIXTURE_API_KEY";
+    const previous = process.env[secretName];
+    process.env[secretName] = ["sk", "fixture0123456789abcdef"].join("-");
+    try {
+      await publish();
+    } finally {
+      if (previous === undefined) delete process.env[secretName];
+      else process.env[secretName] = previous;
+    }
+    const env = readFileSync(seen, "utf8");
+    expect(env).not.toContain(secretName);
+    expect(env).toContain("PATH=");
+  });
+
+  it("moves only the branch, even when the repository follows tags on push", async () => {
+    f = publicationFixture();
+    f.git(["config", "push.followTags", "true"]);
+    f.git(["tag", "-a", "v9", "-m", "annotated"]);
+    await publish();
+    expect(f.git(["tag", "--list"], undefined, f.remote).toString().trim()).toBe("");
+  });
+
+  it("checks the identity of a commit a stale local tracking ref of the base reaches", async () => {
+    f = publicationFixture();
+    const base = f.git(["rev-parse", "dev"]).toString().trim();
+    f.git(["checkout", "-q", "-b", "stale", base]);
+    f.git([
+      "-c",
+      "user.name=c",
+      "-c",
+      "user.email=r@x",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "never on the selected repository",
+      "--author=a <r@x>",
+    ]);
+    const stale = f.sha();
+    f.git(["update-ref", "refs/remotes/origin/dev", stale]);
+    f.git(["checkout", "-q", "fix/publish"]);
+    f.git(["merge", "-q", "--no-edit", "stale"]);
+    await expect(publish()).rejects.toMatchObject({ code: "COMMIT_IDENTITY_INVALID" });
+    expect(remoteHead()).toBeNull();
   });
 
   it("runs the repository's pre-push hook: the push is never made with hooks off", async () => {
