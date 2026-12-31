@@ -433,7 +433,8 @@ function pushRefusal(output: string, code: number, remoteMoved: boolean): Contra
       "REMOTE_REF_CHANGED",
       "The remote branch moved to another commit; the push did not land and nothing was forced. Integrate it or choose another branch.",
     );
-  const plain = plainOutput(output);
+  // A push-protection refusal prints a link that lets anyone holding it allow the secret: never kept.
+  const plain = plainOutput(output).replace(/\S*unblock-secret\S*/g, "[push-protection unblock link removed]");
   const tail = plain.length > PUSH_OUTPUT_CHARS ? `…${plain.slice(-PUSH_OUTPUT_CHARS)}` : plain;
   const cause =
     tail ||

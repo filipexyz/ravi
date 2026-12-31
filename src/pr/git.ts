@@ -1,6 +1,7 @@
 import { COMMIT_IDENTITY_RECOVERY_ACTION, commitIdentityRefusalMessage, LIMITS, prError, SHA } from "./contracts.js";
 import { PUBLICATION_TIMEOUT_CEILING_MS } from "./budget.js";
 import { filterAgentRuntimeBaseEnv } from "../runtime/agent-env-policy.js";
+import { spawnedAutomationEnv } from "../runtime/turn-origin.js";
 import { runProcess } from "./process.js";
 
 export interface GitSnapshot {
@@ -128,7 +129,9 @@ export class LocalGit {
         `${sha}^{commit}:refs/heads/${head}`,
       ],
       {
-        env: this.env,
+        // The hook is worktree code run by the daemon: a `ravi` it calls carries the automation marker, so it is
+        // never taken for the operator's own terminal.
+        env: { ...this.env, ...spawnedAutomationEnv("job", "pr-publish") },
         signal: this.signal,
         captureStderr: true,
         processGroup: true,

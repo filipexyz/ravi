@@ -170,7 +170,10 @@ a success claim.
   the output pipes open; the publication waits at most 5 seconds for them after
   git exited. Only the last MiB of output is kept, so a long hook log never
   fails the push. The hook is worktree code: the push gets the environment an
-  agent shell gets (`filterAgentRuntimeBaseEnv`), never the daemon's secrets.
+  agent shell gets (`filterAgentRuntimeBaseEnv`), never the daemon's secrets,
+  plus the automation marker `RAVI_AUTOMATION_PRINCIPAL=automation:job:pr-publish`,
+  so a `ravi` the hook calls is never taken for the operator's terminal (the
+  hook's own `sdk:check` and typecheck run without it).
 - SHA-256 repositories are refused.
 - A missing commit whose author or committer e-mail has no dotted domain (for
   example `r@x`) is refused with `COMMIT_IDENTITY_INVALID` before any write; the
@@ -210,7 +213,8 @@ a success claim.
   push that already moved it.
 - A push that does not move the branch is `GIT_PUSH_FAILED` (not retryable,
   journaled `failed`) with the end of what git printed (the last 1,500
-  characters, terminal control sequences removed) in `details.cause` and its
+  characters, terminal control sequences and any push-protection unblock link
+  removed) in `details.cause` and its
   last lines in the message, so a failing pre-push hook or a GitHub rule (push
   protection, `GH013`) is readable without rerunning. The decision comes from
   the remote ref, not from the text: a branch that moved to another commit is

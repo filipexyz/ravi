@@ -342,7 +342,9 @@ describe("verified git push publication", () => {
 
   it("says what GitHub printed when it refuses the push, and journals a known failure", async () => {
     f = publicationFixture();
-    remoteRefuses("GH013: Repository rule violations found for refs/heads/fix/publish. Secret detected.");
+    remoteRefuses(
+      "GH013: Repository rule violations found for refs/heads/fix/publish. Secret detected. To allow it: https://github.com/o/r/security/secret-scanning/unblock-secret/2xYzFixture",
+    );
     const error = await publish().catch((caught) => caught);
     expect(error).toMatchObject({
       code: "GIT_PUSH_FAILED",
@@ -350,6 +352,9 @@ describe("verified git push publication", () => {
     });
     expect(error.message).toContain("GH013");
     expect(error.details.cause).toContain("Secret detected");
+    // The unblock link would let anyone holding it allow the secret: removed from cause, message and journal.
+    expect(JSON.stringify(error)).not.toContain("unblock-secret");
+    expect(error.details.cause).toContain("[push-protection unblock link removed]");
     expect(remoteHead()).toBeNull();
     expect(f.pr()).toBeNull();
     const rows = f.db
@@ -358,6 +363,7 @@ describe("verified git push publication", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ phase: "ref", state: "failed" });
     expect(JSON.parse(rows[0].detail_json)).toMatchObject({ errorCode: "GIT_PUSH_FAILED" });
+    expect(rows[0].detail_json).not.toContain("unblock-secret");
     expect(publicationFailureHeadline("GIT_PUSH_FAILED")).toContain("did not move the branch");
   });
 
@@ -390,6 +396,8 @@ describe("verified git push publication", () => {
     const env = readFileSync(seen, "utf8");
     expect(env).not.toContain(secretName);
     expect(env).toContain("PATH=");
+    // A ravi the hook calls is an automation, never the operator's terminal.
+    expect(env).toContain("RAVI_AUTOMATION_PRINCIPAL=automation:job:pr-publish");
   });
 
   it("moves only the branch, even when the repository follows tags on push", async () => {

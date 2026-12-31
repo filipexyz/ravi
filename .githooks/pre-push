@@ -24,6 +24,7 @@ run_local_check() {
     -u RAVI_ACCOUNT_ID \
     -u RAVI_ACTOR_AGENT_ID \
     -u RAVI_ACTOR_TYPE \
+    -u RAVI_AUTOMATION_PRINCIPAL \
     -u RAVI_AGENT_ID \
     -u RAVI_CANONICAL_CHAT_ID \
     -u RAVI_CHANNEL \
