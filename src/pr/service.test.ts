@@ -969,6 +969,54 @@ describe("verified git push publication", () => {
     expect(f.pr()!.body).not.toContain("hook");
   });
 
+  it("an exit-0 push whose branch already moved on (A to B, then C) is uncertain, stops before the PR and never forces", async () => {
+    f = publicationFixture();
+    const a = f.git(["rev-parse", "dev"]).toString().trim();
+    f.git(["push", "-q", f.remote, `${a}:refs/heads/fix/publish`]);
+    const b = f.sha();
+    // C is another writer's fast-forward on top of B, already on the remote under another name.
+    const c = f.git(["commit-tree", "-p", b, "-m", "another writer", f.tree()]).toString().trim();
+    f.git(["push", "-q", f.remote, `${c}:refs/heads/elsewhere`]);
+    let reads = 0;
+    const racing: GithubRequest = async (endpoint, method, body) => {
+      // The second read of the branch is the confirmation right after the push: C landed in between.
+      if (method === "GET" && endpoint.includes("/git/ref/heads/fix") && ++reads === 2)
+        f.git(["update-ref", "refs/heads/fix/publish", c], undefined, f.remote);
+      return await f.request(endpoint, method, body);
+    };
+    const prepared = await preparePublication(f.input(), f.request);
+    expect(prepared.plan.remoteSha).toBe(a);
+    const error = await executePublication(prepared, racing, f.options).catch((caught) => caught);
+    expect(error).toMatchObject({
+      code: "PR_PUBLICATION_INCOMPLETE",
+      details: { retryable: true, partial: { phase: "ref", refPublished: true, uncertain: true } },
+    });
+    expect(error.message).toContain(c.slice(0, 12));
+    expect(f.pr()).toBeNull();
+    const rows = f.db.query("SELECT state FROM pr_publication_events WHERE phase = 'ref'").all() as { state: string }[];
+    expect(rows.map((row) => row.state)).toEqual(["intent", "uncertain"]);
+    // The rerun sees C, which the local B does not contain: it refuses, and the branch stays at C.
+    await expect(publish()).rejects.toMatchObject({ code: "NON_FAST_FORWARD" });
+    expect(remoteHead()).toBe(c);
+  });
+
+  it("a deadline while confirming the push keeps PUBLICATION_TIMEOUT, with the push uncertain", async () => {
+    f = publicationFixture();
+    let reads = 0;
+    const slow: GithubRequest = async (endpoint, method, body) => {
+      if (method === "GET" && endpoint.includes("/git/ref/heads/fix") && ++reads === 2)
+        throw prError("PUBLICATION_TIMEOUT", "Publication exceeded its time budget.", { retryable: true });
+      return await f.request(endpoint, method, body);
+    };
+    const prepared = await preparePublication(f.input(), f.request);
+    const error = await executePublication(prepared, slow, f.options).catch((caught) => caught);
+    expect(error).toMatchObject({
+      code: "PUBLICATION_TIMEOUT",
+      details: { partial: { phase: "ref", refPublished: true, uncertain: true } },
+    });
+    expect(f.pr()).toBeNull();
+  });
+
   it("a push whose confirming read fails is uncertain, never failed, and the same command reconciles it", async () => {
     f = publicationFixture();
     let reads = 0;
@@ -983,7 +1031,7 @@ describe("verified git push publication", () => {
       code: "PR_PUBLICATION_INCOMPLETE",
       details: { retryable: true, partial: { phase: "ref", refPublished: true, uncertain: true } },
     });
-    expect(error.message).toContain("same --expect-sha");
+    expect(error.message).toContain("same arguments and --expect-sha");
     expect(remoteHead()).toBe(f.sha());
     expect(f.pr()).toBeNull();
     const rows = f.db.query("SELECT state FROM pr_publication_events WHERE phase = 'ref'").all() as { state: string }[];

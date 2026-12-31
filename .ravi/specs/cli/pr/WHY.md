@@ -31,9 +31,8 @@ cloud-modules branch (785 objects, 5.3 MiB) ran out of the 900 s ceiling with
 twice. A push sends the same objects in one pack in seconds (400 files in
 about 0.3 s against a local bare repository).
 
-The pre-push hook is now light outside GitHub Actions (SDK drift, typecheck,
-the tests next to the changed files), so a push is allowed on this host and
-the full suite stays in PR CI. `ravi pr publish` becomes a thin wrapper around
+The pre-push hook outside GitHub Actions now runs only SDK drift and typecheck,
+so a push is allowed on this host and every test stays in PR CI. `ravi pr publish` becomes a thin wrapper around
 that push (Luís, 31/12: "o pr publish deveria só empacotar o git push"): the
 same checks before (clean branch, exact SHA, identity, remote branch not
 moved), one push of the exact commit with the hook running and nothing

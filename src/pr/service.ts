@@ -236,29 +236,37 @@ export async function executePublication(
       journal.record("ref", "intent", { sha: plan.localSha });
       partial.uncertain = true;
       const pushed = await git.push(input.pushUrl ?? `https://github.com/${plan.repo}.git`, plan.localSha, plan.head);
-      // The remote ref decides, never the exit code alone: an exit 0 is confirmed only by GitHub's branch.
-      // A read that fails leaves the push uncertain, never "failed": the same command reconciles it.
+      // The remote ref decides, never the exit code alone: a push is confirmed only by GitHub's branch at the SHA.
+      // After git exited 0, a read that fails or shows another commit leaves the push uncertain, never "failed":
+      // the publication stops before the PR, and the same command reconciles it without forcing anything.
+      const uncertainPush = (cause: string) => {
+        partial.uncertain = true;
+        partial.refPublished = pushed.code === 0;
+        return prError(
+          "PR_PUBLICATION_INCOMPLETE",
+          `git push exited ${pushed.code}, but GitHub's branch was not confirmed at ${plan.localSha.slice(0, 12)} (${cause}). Stopped before the PR. Rerun the same ravi pr publish command, with the same arguments and --expect-sha: it reconciles from the same SHA and never forces the branch.`,
+          { retryable: true, cause },
+        );
+      };
       let after: string | null;
       try {
         after = await readRef(request, plan.repo, plan.head);
       } catch (error) {
-        partial.uncertain = true;
-        partial.refPublished = pushed.code === 0;
-        throw prError(
-          "PR_PUBLICATION_INCOMPLETE",
-          `git push exited ${pushed.code}, but GitHub's branch could not be read to confirm it. Rerun the same command with the same --expect-sha: it reconciles from the same SHA.`,
-          {
-            retryable: true,
-            cause: oneLine(error instanceof Error ? error.message : String(error)),
-            suggestedAction: `Rerun: ravi pr publish --repo ${plan.repo} --base ${plan.base} --expect-sha ${plan.localSha} --json --execute`,
-          },
-        );
+        // The publication deadline keeps its own code (phase and budget), with the push still uncertain.
+        if (error instanceof ContractError && error.code === "PUBLICATION_TIMEOUT") {
+          partial.refPublished = pushed.code === 0;
+          throw error;
+        }
+        throw uncertainPush(oneLine(error instanceof Error ? error.message : String(error)));
       }
       if (after !== plan.localSha) {
-        // The remote ref says the push did not land: the outcome is known, not uncertain.
+        if (pushed.code === 0)
+          throw uncertainPush(after ? `GitHub's branch is at ${after.slice(0, 12)}` : "GitHub reports no such branch");
+        // git refused and the remote ref is not at the SHA: the outcome is known, not uncertain.
         partial.uncertain = false;
         throw pushRefusal(pushed.output, pushed.code, after !== plan.remoteSha);
       }
+      partial.refPublished = true;
       journal.record("ref", "confirmed", { sha: plan.localSha });
       partial.uncertain = false;
       partial.refPublished = true;

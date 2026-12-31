@@ -152,10 +152,14 @@ a success claim.
   plan's `git log` runs with `--no-show-signature`. The
   user's global config is the operator's own and stays.
 - After the push, whatever git's exit code, read the remote branch: the push is
-  confirmed only when GitHub's branch is at the local SHA. When that read fails
-  (403, network), the push is uncertain, never failed: `PR_PUBLICATION_INCOMPLETE`
-  with `uncertain: true` (`refPublished: true` when git exited 0), journaled
-  `uncertain`, and the same command with the same `--expect-sha` reconciles it. Then read the remote
+  confirmed only when GitHub's branch is at the local SHA. After git exited 0,
+  a read that fails (403, network) or shows another commit or no branch leaves
+  the push uncertain, never failed: `PR_PUBLICATION_INCOMPLETE` with
+  `uncertain: true` and `refPublished: true`, journaled `uncertain`, stopped
+  before the PR; the same command with the same arguments and `--expect-sha`
+  reconciles it, never forcing the branch (a branch another writer advanced is
+  then `NON_FAST_FORWARD`). A publication deadline during that read keeps
+  `PUBLICATION_TIMEOUT`, with the push still uncertain. Then read the remote
   commit and require its SHA AND tree to equal the local ones before any PR
   write. An equivalent tree with a different commit SHA is failure, never a
   substitute. A write already confirmed is never reported as not having
@@ -193,7 +197,7 @@ a success claim.
   locally (`git rev-list --objects`, `--disk-usage`); it makes no GitHub call
   per object.
 - The time budget is never unbounded. It is 480 seconds, which covers the
-  pre-push hook (typecheck and focused tests) and stays under the 600 seconds
+  pre-push hook (SDK drift and typecheck) and stays under the 600 seconds
   an agent's Bash call can wait, plus 1 second per 250 KiB to push, at most 900
   seconds. `RAVI_PR_PUBLISH_TIMEOUT_MS` in the publishing
   process replaces the computed value and obeys the same ceiling; an invalid

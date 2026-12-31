@@ -60,7 +60,10 @@
   nothing pushed; the description makes no claim about the hook; a long
   refusal keeps the line at its end; a confirming read refused after the push
   is uncertain (journal `uncertain`) and a rerun with the same SHA publishes
-  once.
+  once; an exit-0 push whose branch another writer moves on (A to B, then C)
+  is uncertain, stops before the PR, and the rerun refuses with
+  `NON_FAST_FORWARD`, leaving C; a deadline during that read stays
+  `PUBLICATION_TIMEOUT`.
 - `bun test src/pr/service.test.ts` verifies that a parsed GitHub refusal body
   keeps no bypass placeholder (also through a stand-in `gh` on PATH); an API
   refusal after the push carries the phase and GitHub's message; a 5xx stays

@@ -2,7 +2,7 @@ import { prError, type PublicationTimeout } from "./contracts.js";
 
 /**
  * Budget of a publication with nothing to upload, and of the preflight that measures the upload. It covers the
- * repository's pre-push hook (typecheck and focused tests), which runs inside the push. It stays under the
+ * repository's pre-push hook (SDK drift and typecheck), which runs inside the push. It stays under the
  * 600 s an agent's Bash call can wait, so a publication of a few MiB returns its result to the caller.
  */
 export const PUBLICATION_TIMEOUT_MS = 480_000;

@@ -205,48 +205,24 @@ if [ -n "\${FAIL_ON:-}" ] && [ "$*" = "$FAIL_ON" ]; then exit 7; fi
   return { dir, repo, base, head, run, calls };
 }
 
-it("outside GitHub Actions runs only the tests next to the files the push changes", () => {
+it("outside GitHub Actions runs only sdk:check and typecheck, whatever the push changes", () => {
   const f = lightFixture();
   try {
     const result = f.run(`refs/heads/x ${f.head} refs/heads/x ${f.base}\n`);
     expect(result.status).toBe(0);
-    expect(f.calls()).toEqual([
-      "run sdk:check",
-      "run typecheck",
-      "test src/a.test.ts",
-      "test src/c.extra.test.ts",
-      "test src/d.test.ts",
-    ]);
+    expect(result.stdout).toContain("tests stay with PR CI");
+    // The push changed sources and tests; none of them runs here.
+    expect(f.calls()).toEqual(["run sdk:check", "run typecheck"]);
   } finally {
     rmSync(f.dir, { recursive: true, force: true });
   }
 });
 
-it("a new branch diffs from its merge base with origin/dev", () => {
+it("a failing typecheck blocks the push", () => {
   const f = lightFixture();
   try {
-    git(f.repo, ["update-ref", "refs/remotes/origin/dev", f.base]);
-    const zero = "0".repeat(40);
-    const result = f.run(`refs/heads/x ${f.head} refs/heads/x ${zero}\n`);
-    expect(result.status).toBe(0);
-    expect(f.calls()).toEqual([
-      "run sdk:check",
-      "run typecheck",
-      "test src/a.test.ts",
-      "test src/c.extra.test.ts",
-      "test src/d.test.ts",
-    ]);
-  } finally {
-    rmSync(f.dir, { recursive: true, force: true });
-  }
-});
-
-it("a failing focused test blocks the push", () => {
-  const f = lightFixture();
-  try {
-    const result = f.run(`refs/heads/x ${f.head} refs/heads/x ${f.base}\n`, { FAIL_ON: "test src/c.extra.test.ts" });
+    const result = f.run(`refs/heads/x ${f.head} refs/heads/x ${f.base}\n`, { FAIL_ON: "run typecheck" });
     expect(result.status).not.toBe(0);
-    expect(f.calls()).not.toContain("test src/d.test.ts");
   } finally {
     rmSync(f.dir, { recursive: true, force: true });
   }
@@ -276,94 +252,6 @@ printf '%s\\n' "$*" >> "$HOOK_CALL_LOG"
     );
     const result = f.run("", { RAVI_STATE_DIR: "/inherited/real/state" });
     expect(result.status).toBe(0);
-    expect(f.calls()).toEqual(["run sdk:check", "run typecheck"]);
-  } finally {
-    rmSync(f.dir, { recursive: true, force: true });
-  }
-});
-
-it("a pushed commit that is not the checkout runs no focused tests, and says so", () => {
-  const f = lightFixture();
-  try {
-    git(f.repo, ["checkout", "-q", f.base]);
-    const result = f.run(`refs/heads/x ${f.head} refs/heads/x ${f.base}\n`);
-    expect(result.status).toBe(0);
-    expect(result.stdout).toContain("is not the checked-out HEAD");
-    expect(f.calls()).toEqual(["run sdk:check", "run typecheck"]);
-  } finally {
-    rmSync(f.dir, { recursive: true, force: true });
-  }
-});
-
-it("leaves to CI a file the suite runs with its own runner flags, without blocking the push", () => {
-  const f = lightFixture();
-  try {
-    writeFileSync(
-      join(f.repo, "package.json"),
-      JSON.stringify({
-        scripts: {
-          t: "bun test --preload ./src/test/isolated-runtime-preload.ts src/a.test.ts && bun test src/c.extra.test.ts",
-        },
-      }),
-    );
-    git(f.repo, ["add", "-A"]);
-    git(f.repo, ["commit", "-q", "-m", "scripts"]);
-    const head = git(f.repo, ["rev-parse", "HEAD"]);
-    const result = f.run(`refs/heads/x ${head} refs/heads/x ${f.base}\n`);
-    expect(result.status).toBe(0);
-    expect(result.stdout).toContain("1 focused test file(s) run with their own runner flags in PR CI");
-    expect(f.calls()).toEqual(["run sdk:check", "run typecheck", "test src/c.extra.test.ts", "test src/d.test.ts"]);
-  } finally {
-    rmSync(f.dir, { recursive: true, force: true });
-  }
-});
-
-it("runs only sdk:check and typecheck when the selection passes the cap", () => {
-  const f = lightFixture();
-  try {
-    for (let i = 0; i < 51; i++) {
-      writeFileSync(join(f.repo, `src/m${i}.ts`), "export {};\n");
-      writeFileSync(join(f.repo, `src/m${i}.test.ts`), "// m\n");
-    }
-    git(f.repo, ["add", "-A"]);
-    git(f.repo, ["commit", "-q", "-m", "many"]);
-    const head = git(f.repo, ["rev-parse", "HEAD"]);
-    const result = f.run(`refs/heads/x ${head} refs/heads/x ${f.head}\n`);
-    expect(result.status).toBe(0);
-    expect(result.stdout).toContain("Focused tests skipped (51 focused test files, more than 50)");
-    expect(f.calls()).toEqual(["run sdk:check", "run typecheck"]);
-  } finally {
-    rmSync(f.dir, { recursive: true, force: true });
-  }
-});
-
-it("a deleted or renamed source still runs the tests that remain next to both of its paths", () => {
-  const f = lightFixture();
-  try {
-    spawnSync("mkdir", ["-p", join(f.repo, "src/y")]);
-    writeFileSync(join(f.repo, "src/y/b.test.ts"), "// y\n");
-    git(f.repo, ["add", "-A"]);
-    git(f.repo, ["commit", "-q", "-m", "y"]);
-    const base = git(f.repo, ["rev-parse", "HEAD"]);
-    git(f.repo, ["rm", "-q", "src/c.ts"]);
-    git(f.repo, ["mv", "src/b.ts", "src/y/b.ts"]);
-    git(f.repo, ["commit", "-q", "-m", "delete and rename"]);
-    const head = git(f.repo, ["rev-parse", "HEAD"]);
-    const result = f.run(`refs/heads/x ${head} refs/heads/x ${base}\n`);
-    expect(result.status).toBe(0);
-    expect(f.calls()).toEqual(["run sdk:check", "run typecheck", "test src/c.extra.test.ts", "test src/y/b.test.ts"]);
-  } finally {
-    rmSync(f.dir, { recursive: true, force: true });
-  }
-});
-
-it("with no merge base, runs only sdk:check and typecheck and says the tests stay with CI", () => {
-  const f = lightFixture();
-  try {
-    const zero = "0".repeat(40);
-    const result = f.run(`refs/heads/x ${f.head} refs/heads/x ${zero}\n`);
-    expect(result.status).toBe(0);
-    expect(result.stdout).toContain("Focused tests skipped (no merge base with origin/dev");
     expect(f.calls()).toEqual(["run sdk:check", "run typecheck"]);
   } finally {
     rmSync(f.dir, { recursive: true, force: true });

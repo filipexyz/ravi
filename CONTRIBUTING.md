@@ -176,7 +176,7 @@ cases offline after setup, run `bash scripts/check-local-biome.sh`.
 `bun install` sets `core.hooksPath` to `.githooks/`.
 
 - **pre-commit** passes staged `.ts`, `.tsx`, `.js` and `.jsx` paths to `bunx biome check` directly. It still needs the correct local dependencies before committing. Without them, Bun can fetch an unrelated package named `biome`. The root include rules above still apply.
-- **pre-push** runs light checks on your machine: `bun run sdk:check`, `bun run typecheck`, and `bun test` for each test file next to a file this push changes (a changed `foo.test.ts`, or `foo.test.ts`/`foo.*.test.ts` beside a changed, deleted or renamed `foo.ts`; a rename counts at both paths). The changed files are the diff from what the remote already has, or from the merge base with `origin/dev` for a new branch. With no merge base, or more than 50 selected test files, only `sdk:check` and typecheck run and the hook says the tests stay with CI. A test a `package.json` command runs with its own runner flags (`--preload`, `--timeout`, `--no-env-file`) is left to CI. It does not run `bun run build` or the whole suite: PR CI (Quality Gate) runs them as its path filters select (a documentation-only PR runs the docs tests instead of the shards). In GitHub Actions (`GITHUB_ACTIONS=true`) the hook keeps the full chain (`sdk:check`, `build`, `typecheck`, `test`), as the release jobs push with it. If the generated TypeScript SDK is stale, the hook regenerates it with `bun run sdk:generate`, leaves the changed files in your worktree and blocks the push until you commit them.
+- **pre-push** outside GitHub Actions runs only `bun run sdk:check` and `bun run typecheck`; every test stays with PR CI (Quality Gate), which runs them as its path filters select on every PR. In GitHub Actions (`GITHUB_ACTIONS=true`) the hook keeps the full chain (`sdk:check`, `build`, `typecheck`, `test`), as the release jobs push with it. If the generated TypeScript SDK is stale, the hook regenerates it with `bun run sdk:generate`, leaves the changed files in your worktree and blocks the push until you commit them.
 
 The pre-push checks clear selected runtime markers and Git's repository-local
 environment variables. Test fixtures that initialize their own repositories must
@@ -227,7 +227,7 @@ publish. Do not point it at real state or add credentials to get around that.
 
 The command previews by default, preserves the exact local commit/tree and
 history, creates or reuses the ready PR and verifies the CI follow. It does not
-run tests itself; the pre-push hook of the push does, lightly. Record focused
+run tests itself, and the pre-push hook it runs checks only SDK drift and types. Record focused
 validation honestly and the checks left to CI. Repeat
 the command to reconcile a partial result. A thread publisher hands CI to its
 durable parent; never close the only recipient while its checks are pending.
