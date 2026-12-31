@@ -45,7 +45,9 @@ async function captureConsoleAsync<T>(fn: () => Promise<T>): Promise<{ output: s
     if (typeof value === "string") logs.push(value);
   };
   try {
-    return { output: logs.join("\n"), result: await fn() };
+    // Run the command first: the output exists only after it finishes.
+    const result = await fn();
+    return { output: logs.join("\n"), result };
   } finally {
     console.log = originalLog;
   }
@@ -165,6 +167,8 @@ describe("RuntimeProvidersCommands", () => {
       ["sk-ant-usr-configure-rotated-key-secret", false],
     ] as const) {
       const result = await captureConsoleAsync(() => commands.configure(key, false, "main", undefined, false, true));
+      // The printed JSON payload was captured, and it holds no part of the key.
+      expect(result.output).toContain('"secretStore": "ravi-secret"');
       expect(result.output).not.toContain(key);
       const payload = result.result as {
         env: unknown;
