@@ -26,7 +26,7 @@ ravi pr publish --execute --json \
   --base dev --repo <owner/repo>
 ```
 
-3. O comando faz upload pela Git Data API, cria ou reaproveita a PR pronta (não draft) e arma o follow de CI. Confira a saída: `pr.number`, `remoteSha` igual ao SHA local, `follow.triggerId`.
+3. O comando faz um `git push` do SHA exato (o hook de pre-push roda, nunca forçado), cria ou reaproveita a PR pronta (não draft) e arma o follow de CI. Confira a saída: `pr.number`, `remoteSha` igual ao SHA local, `follow.triggerId`.
 4. Corpo da PR: as 8 seções do template (`Objective, Problem, Solution, Practical impact, What does NOT change, Validation, Risks, Rollback`, mais `Follow-ups`), cada uma com pelo menos 20 caracteres. Diga em `Validation` o que rodou local e o que ficou para o CI.
 5. A base mudou? Integre `origin/dev` por **merge**, nunca rebase: `pr publish` só aceita fast-forward.
 6. Máquina pesada: rode só o teste dos arquivos que tocou. Suíte inteira e `bun install` ficam para o CI.
@@ -37,7 +37,8 @@ ravi pr publish --execute --json \
 |---|---|
 | `PUBLICATION_TIMEOUT` (`uncertain: true`) | pode ter subido parte: confira o head por REST (`gh api repos/<r>/git/ref/heads/<branch>`) e repita o **mesmo** comando com `--expect-sha` |
 | `PR_PUBLICATION_INCOMPLETE` | confira por REST o que já existe e repita o mesmo comando, sem upload novo. Na fase `pr` ou `verify` com `head.sha`, o head da PR ainda atrasava o ref depois das releituras limitadas: o mesmo comando reconcilia. Com "put back to draft" (`partial.draftRefused`), uma pessoa devolveu a PR a rascunho: **não repita**, pergunte antes, porque o rerun a promove de novo |
-| `GITHUB_SECRET_DETECTED` (push protection, 422) | o blob tem algo com formato de token; em fixture, monte a string em tempo de execução |
+| `GIT_PUSH_FAILED` | o push não moveu a branch: o hook falhou ou o GitHub recusou (push protection, regra). O resultado traz as últimas linhas do git; corrija, commite e publique com o SHA novo. Em fixture com formato de token, monte a string em tempo de execução |
+| `LOCAL_GIT_CONFIG_REFUSED` | a config do próprio repositório (`url.*`, `http.*`, `include`, `credential.*`) muda para onde o push vai; remova essas chaves do `.git/config` e repita |
 | `REMOTE_REF_CHANGED` / `NON_FAST_FORWARD` | o GitHub devolveu outro ref ou o remoto andou: confira por REST se o head remoto já é o seu SHA (a corrida interna às vezes publica e ainda assim reclama); se não é, integre o remoto por merge ou escolha outro branch |
 | `RUNTIME_CONTEXT_INACTIVE` | o turno fechou no meio; refaça com o turno aberto |
 | 403 `mutate:pr:publish` | a sessão não tem o grant; leve ao operador, não amplie por conta própria |

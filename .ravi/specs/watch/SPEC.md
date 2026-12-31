@@ -187,7 +187,7 @@ second trigger runner.
 - Publication verification and the loaded-runner fingerprint MUST include
   cooldown and debounce settings, so a stale lossy subscription cannot report
   successful follow health. An absent debounce means zero, as in the runner.
-- The sanctioned Git Data API publication path is `ravi pr publish`, from
+- The sanctioned publication path is `ravi pr publish`, from
   the publishing Ravi session (see `cli/pr`). A raw
   `POST /pulls` alone is not a completed publication.
 - Publication MUST verify the remote branch against the local commit SHA,

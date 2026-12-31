@@ -11,6 +11,8 @@ const publishCalls: Array<{
   options?: { messageId?: string; repeatable?: boolean };
 }> = [];
 let publishFails = false;
+/** Holds every publish until released, so a test can act between two runs' closes. */
+let publishGate: Promise<void> | null = null;
 
 mock.module("../nats.js", () => ({
   connectNats: mock(async () => {}),
@@ -40,6 +42,7 @@ mock.module("../omni/session-stream.js", () => ({
       payload: Record<string, unknown>,
       options?: { messageId?: string; repeatable?: boolean },
     ) => {
+      if (publishGate) await publishGate;
       if (publishFails) throw new Error("nats down");
       publishCalls.push({ sessionName, payload, options });
     },
@@ -75,6 +78,7 @@ beforeEach(async () => {
   emittedEvents.length = 0;
   publishCalls.length = 0;
   publishFails = false;
+  publishGate = null;
 }, 20_000);
 
 afterEach(async () => {
@@ -84,13 +88,13 @@ afterEach(async () => {
 
 const PARENT_KEY = "agent:agent-a:whatsapp:main:group:120363000000000002";
 
-function openRun(id: string, originId = "job-1") {
+function openRun(id: string, originId = "job-1", originKind: "cron" | "trigger" = "cron") {
   getOrCreateSession(PARENT_KEY, "agent-a", stateDir!, { name: "grupo" });
-  const childKey = `agent:agent-a:cron:${originId}:run:${id}`;
+  const childKey = `agent:agent-a:${originKind}:${originId}:run:${id}`;
   getOrCreateSession(childKey, "agent-a", stateDir!, { name: `agent-a-run-${id}` });
   return openChildRun({
     id,
-    originKind: "cron",
+    originKind,
     originId,
     originName: "updates",
     agentId: "agent-a",
@@ -443,6 +447,205 @@ describe("reconciliation", () => {
         data: expect.objectContaining({ sessionName: run.childSessionName, source: "test" }),
       }),
     );
+  });
+
+  describe("a run whose turn a daemon shutdown aborted", () => {
+    const BOOT = "boot-shutdown";
+
+    /** The attempt rows a cron turn leaves: its own, aborted by the shutdown, and what ran in the session since. */
+    async function shutdownAbortedRun(
+      id: string,
+      originId: string,
+      later?: "background" | "replay",
+      originKind: "cron" | "trigger" = "cron",
+    ) {
+      const store = await import("../runtime/crash-recovery-store.js");
+      const run = openRun(id, originId, originKind);
+      const startedAt = run.createdAt + 10;
+      if (!store.getRuntimeBootEpoch(BOOT))
+        store.createRuntimeBootEpoch({
+          bootEpoch: BOOT,
+          instanceId: "local",
+          pid: 4321,
+          startedAt: run.createdAt - 100,
+          lastHeartbeatAt: startedAt,
+          leaseExpiresAt: startedAt + 10_000,
+          metadata: {},
+        });
+      const attempt = (attemptId: string, at: number, originKind: "cron" | "background", provenance: object) =>
+        store.createRuntimeTurnAttempt({
+          attemptId,
+          turnId: `turn-${attemptId}`,
+          runId: `run-${attemptId}`,
+          sessionKey: run.childSessionKey,
+          sessionName: run.childSessionName,
+          agentId: "agent-a",
+          provider: "claude",
+          model: "opus",
+          bootEpoch: BOOT,
+          startedAt: at,
+          lastHeartbeatAt: at,
+          leaseExpiresAt: at + 1_000,
+          requestBlobSha256: "request-sha",
+          userPromptSha256: "user-sha",
+          systemPromptSha256: "system-sha",
+          checkpoint: {},
+          originKind,
+          source: null,
+          turnProvenance: provenance,
+          taskBarrierTaskId: null,
+          deliveryBarrier: "after_response",
+          pendingIds: [],
+          metadata: { restartTurnAuthority: { v: 1, automation: true } },
+        });
+      const cron = { origin: "cron", automationId: `cron:${originId}`, cronRunId: id, reason: "prompt._cron" };
+      attempt(`attempt-${id}`, startedAt, "cron", cron);
+      store.terminalizeRuntimeTurnAttempt({
+        attemptId: `attempt-${id}`,
+        status: "aborted",
+        completedAt: startedAt + 5,
+        metadata: { terminalReason: "shutdown_all" },
+      });
+      if (later === "background")
+        attempt(`attempt-${id}-job`, startedAt + 100, "background", {
+          origin: "background",
+          automationId: "job:job_1",
+          reason: "prompt._jobOutcome",
+        });
+      if (later === "replay") attempt(`attempt-${id}-replay`, startedAt + 100, "cron", cron);
+      return run;
+    }
+
+    it("closes at once, so the origin's next slot runs, even after another turn ran in the session", async () => {
+      const run = await shutdownAbortedRun("r-shutdown", "job-sd", "background");
+
+      const result = await reconcileChildRuns({ releaseSource: "test" });
+
+      expect(result.staleClosed.map((closed) => closed.id)).toEqual([run.id]);
+      expect(getChildRun(run.id)).toMatchObject({ status: "closed", returnState: "error" });
+      expect(String(publishCalls[0]!.payload.prompt)).toContain("daemon restart interrupted the run's turn");
+    });
+
+    it("leaves a trigger's run open: the evidence is the cron run's own id", async () => {
+      const run = await shutdownAbortedRun("t-shutdown", "trig-1", "background", "trigger");
+
+      const result = await reconcileChildRuns({ releaseSource: "test" });
+
+      expect(result.staleClosed).toEqual([]);
+      expect(getChildRun(run.id)).toMatchObject({ status: "open" });
+    });
+
+    it("reads the evidence again where it closes: a run whose own turn began meanwhile stays open and alive", async () => {
+      const store = await import("../runtime/crash-recovery-store.js");
+      const first = await shutdownAbortedRun("g-first", "job-g1");
+      const second = await shutdownAbortedRun("g-second", "job-g2");
+      // Hold the first run's return: the second run's close waits behind it with its evidence already read.
+      let release!: () => void;
+      publishGate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const pass = reconcileChildRuns({ releaseSource: "test" });
+      // The first run's close is claimed at once; its return waits at the gate, the second run's claim behind it.
+      expect(getChildRun(first.id)?.status).toBe("closed");
+      // The restored prompt of the second run began: its own turn may still end it.
+      const startedAt = second.createdAt + 500;
+      store.createRuntimeTurnAttempt({
+        attemptId: "attempt-g-second-replay",
+        turnId: "turn-g-second-replay",
+        runId: "run-g-second-replay",
+        sessionKey: second.childSessionKey,
+        sessionName: second.childSessionName,
+        agentId: "agent-a",
+        provider: "claude",
+        model: "opus",
+        bootEpoch: BOOT,
+        startedAt,
+        lastHeartbeatAt: startedAt,
+        leaseExpiresAt: startedAt + 1_000,
+        requestBlobSha256: "request-sha",
+        userPromptSha256: "user-sha",
+        systemPromptSha256: "system-sha",
+        checkpoint: {},
+        originKind: "cron",
+        source: null,
+        turnProvenance: { origin: "cron", automationId: "cron:job-g2", cronRunId: second.id, reason: "prompt._cron" },
+        taskBarrierTaskId: null,
+        deliveryBarrier: "after_response",
+        pendingIds: [],
+        metadata: { restartTurnAuthority: { v: 1, automation: true } },
+      });
+      release();
+      const result = await pass;
+
+      expect(result.staleClosed.map((closed) => closed.id)).toEqual([first.id]);
+      expect(getChildRun(second.id)).toMatchObject({ status: "open" });
+      expect(
+        emittedEvents.some(
+          (event) => event.topic === "ravi.session.abort" && event.data.sessionName === second.childSessionName,
+        ),
+      ).toBe(false);
+    });
+
+    it("settles what the run's origin keeps in the write that closes it, or does not close it at all", async () => {
+      const run = await shutdownAbortedRun("s-settle", "job-s1");
+      const settled: string[] = [];
+      publishFails = true;
+
+      const first = await reconcileChildRuns({
+        releaseSource: "test",
+        settleClosed: (closing, reason) => {
+          settled.push(closing.id);
+          expect(reason).toContain("A daemon restart interrupted the run's turn");
+        },
+      });
+
+      // The settle ran in the claim, so it holds even though the return could not be published.
+      expect(settled).toEqual([run.id]);
+      expect(first.staleClosed.map((closed) => closed.id)).toEqual([run.id]);
+      expect(getChildRun(run.id)).toMatchObject({ status: "closed", returnState: "pending" });
+
+      const other = await shutdownAbortedRun("s-undo", "job-s2");
+      const refused = await reconcileChildRuns({
+        releaseSource: "test",
+        settleClosed: (closing) => {
+          if (closing.id === other.id) throw new Error("admission write failed");
+        },
+      });
+      // A settle that throws undoes the close: the run is still open for the next pass, and nothing the
+      // close would have done happened: no return, no runtime release.
+      expect(refused.staleClosed).toEqual([]);
+      expect(getChildRun(other.id)).toMatchObject({ status: "open", returnState: "none" });
+      expect(publishCalls.filter((call) => call.sessionName === other.parentSessionName)).toHaveLength(0);
+      expect(
+        emittedEvents.some(
+          (event) => event.topic === "ravi.session.abort" && event.data.sessionName === other.childSessionName,
+        ),
+      ).toBe(false);
+      const direct = await closeChildRun(
+        other,
+        { kind: "error", text: "x" },
+        {
+          claim: {
+            settle: () => {
+              throw new Error("admission write failed");
+            },
+          },
+        },
+      );
+      expect(direct).toMatchObject({ changed: false, guarded: true });
+      expect(getChildRun(other.id)).toMatchObject({ status: "open" });
+    });
+
+    it("leaves a run open while the same run's turn ran again, or without the shutdown evidence", async () => {
+      const replayed = await shutdownAbortedRun("r-replayed", "job-rp", "replay");
+      const plain = openRun("r-plain", "job-pl");
+
+      const result = await reconcileChildRuns({ releaseSource: "test" });
+
+      expect(result.staleClosed).toEqual([]);
+      expect(getChildRun(replayed.id)).toMatchObject({ status: "open" });
+      expect(getChildRun(plain.id)).toMatchObject({ status: "open" });
+    });
   });
 
   it("stops between runs once its runner stops", async () => {

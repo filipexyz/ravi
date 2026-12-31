@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Pre-push hook: mirror CI locally before remote failures.
-
+# Pre-push hook. In GitHub Actions it runs the full CI chain (build, typecheck,
+# whole suite). Everywhere else it runs only SDK drift and typecheck: every test
+# stays with PR CI, which is required on every PR.
 set -euo pipefail
 
 if ! command -v bun >/dev/null 2>&1; then
@@ -23,6 +24,7 @@ run_local_check() {
     -u RAVI_ACCOUNT_ID \
     -u RAVI_ACTOR_AGENT_ID \
     -u RAVI_ACTOR_TYPE \
+    -u RAVI_AUTOMATION_PRINCIPAL \
     -u RAVI_AGENT_ID \
     -u RAVI_CANONICAL_CHAT_ID \
     -u RAVI_CHANNEL \
@@ -44,6 +46,16 @@ run_local_check() {
     "$@"
 }
 
+hook_state_dir=""
+trap '[ -z "$hook_state_dir" ] || rm -rf "$hook_state_dir"' EXIT
+# Outside CI the checks never use the state they inherit (a daemon that runs this hook through
+# ravi pr publish has the real one): each push gets its own temporary state, removed at exit.
+# CI supplies its own isolated state through $GITHUB_ENV, which the checks keep.
+if [ "${GITHUB_ACTIONS:-}" != "true" ]; then
+  hook_state_dir="$(mktemp -d "${TMPDIR:-/tmp}/ravi-pre-push-state.XXXXXX")"
+  export RAVI_STATE_DIR="$hook_state_dir"
+fi
+
 echo "Checking generated SDK drift..."
 if ! run_local_check bun run sdk:check; then
   echo ""
@@ -61,13 +73,21 @@ if ! run_local_check bun run sdk:check; then
   exit 1
 fi
 
-echo "Running build..."
-run_local_check bun run build
+if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+  echo "Running build..."
+  run_local_check bun run build
+
+  echo "Running typecheck..."
+  run_local_check bun run typecheck
+
+  echo "Running tests..."
+  run_local_check bun run test
+
+  echo "Pre-push checks passed."
+  exit 0
+fi
 
 echo "Running typecheck..."
 run_local_check bun run typecheck
 
-echo "Running tests..."
-run_local_check bun run test
-
-echo "Pre-push checks passed."
+echo "Pre-push checks passed (tests stay with PR CI)."

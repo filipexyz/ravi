@@ -176,7 +176,7 @@ cases offline after setup, run `bash scripts/check-local-biome.sh`.
 `bun install` sets `core.hooksPath` to `.githooks/`.
 
 - **pre-commit** passes staged `.ts`, `.tsx`, `.js` and `.jsx` paths to `bunx biome check` directly. It still needs the correct local dependencies before committing. Without them, Bun can fetch an unrelated package named `biome`. The root include rules above still apply.
-- **pre-push** mirrors CI: `bun run sdk:check`, then `bun run build`, `bun run typecheck` and `bun run test`. If the generated TypeScript SDK is stale, the hook regenerates it with `bun run sdk:generate`, leaves the changed files in your worktree and blocks the push until you commit them.
+- **pre-push** outside GitHub Actions runs only `bun run sdk:check` and `bun run typecheck`; every test stays with PR CI (Quality Gate), which runs them as its path filters select on every PR. In GitHub Actions (`GITHUB_ACTIONS=true`) the hook keeps the full chain (`sdk:check`, `build`, `typecheck`, `test`), as the release jobs push with it. If the generated TypeScript SDK is stale, the hook regenerates it with `bun run sdk:generate`, leaves the changed files in your worktree and blocks the push until you commit them.
 
 The pre-push checks clear selected runtime markers and Git's repository-local
 environment variables. Test fixtures that initialize their own repositories must
@@ -194,12 +194,16 @@ If a legitimate runtime is refused after rollout, restore the previous known-goo
 
 ### Sanctioned publication on the production host
 
-The production host must not run the full build/suite required by pre-push.
-For that host's explicitly sanctioned Git Data API path, keep pre-commit active,
-run focused tests in a separate isolated runner when available, publish via the canonical CLI, and verify
-the remote tree and commit SHA against the local commit. Do not use `git push`
-with disabled hooks. Record the literal upload commands and checks left to CI
-in the PR description.
+The light pre-push hook runs on the production host too, so an ordinary
+`git push` with the hook active is a sanctioned way to push a branch there.
+The whole suite and the build are not run locally; PR CI runs them as its path
+filters select. Never push with disabled hooks.
+
+`ravi pr publish` is that same push plus the PR: it runs one ordinary
+`git push` of the exact commit (hook active, never forced), verifies the remote
+tree and commit SHA against the local commit, then creates or reuses the ready
+PR and registers its CI follow from a Ravi session. Record the literal
+publication commands and the checks left to CI in the PR description.
 
 Publish from the committed worktree with the installed `ravi`, in one of two ways.
 A Ravi session publishes through the installed daemon gateway with the session
@@ -223,8 +227,8 @@ publish. Do not point it at real state or add credentials to get around that.
 
 The command previews by default, preserves the exact local commit/tree and
 history, creates or reuses the ready PR and verifies the CI follow. It does not
-run local tests: record focused validation honestly before publishing. This command does
-not invoke git push/pre-push; disclose that and the checks left to CI. Repeat
+run tests itself, and the pre-push hook it runs checks only SDK drift and types. Record focused
+validation honestly and the checks left to CI. Repeat
 the command to reconcile a partial result. A thread publisher hands CI to its
 durable parent; never close the only recipient while its checks are pending.
 

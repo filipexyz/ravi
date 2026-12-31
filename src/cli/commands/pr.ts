@@ -32,7 +32,7 @@ const access: CommandAccessOptions = {
 };
 const HELP = `
 USE
-  Publish a committed work branch through Git Data API, then create/reuse its ready PR and CI follow.
+  Publish a committed work branch with one git push (its pre-push hook runs), then create/reuse its ready PR and CI follow.
   In a Ravi session (through the gateway/agent), CI follows that session's durable origin.
   From the operator's terminal, with the installed CLI, pass --reply-session <session>: the session whose
   chat receives the CI follow. It names a destination and grants no authority.
@@ -41,14 +41,17 @@ NÃO USE
 REGRAS HARD
   Clean named branch, github.com origin matching --repo, head distinct from base/default.
   Exact local/remote tree AND commit SHA. Only fast-forward ref updates. No hook configuration changes.
-  Missing signed/nonstandard commits, new submodules, LFS and SHA-256 repositories are unsupported.
-  Limits: ${LIMITS.commits} missing commits, ${LIMITS.objects} objects, 50 MiB total, 8 MiB per blob.
-  Time budget: 180s plus 1s per 250 KiB of measured upload, at most ${PUBLICATION_TIMEOUT_CEILING_MS / 1000}s.
+  Transport: one ordinary git push of the exact commit (never forced), with the repository's pre-push hook running;
+  no GitHub API call per object. SHA-256 repositories are unsupported. Limit: ${LIMITS.commits} missing commits.
+  Missing commits need a real author and committer e-mail.
+  Time budget: 480s (it covers the pre-push hook) plus 1s per 250 KiB to push, at most ${PUBLICATION_TIMEOUT_CEILING_MS / 1000}s.
+  An agent's Bash call waits at most 600s: declare that timeout; if it returns first, rerun the same command
+  with the same --expect-sha once the publication ended (a push that already moved the branch is reused).
   ${PUBLICATION_TIMEOUT_ENV}=<ms> in the publishing process replaces it, under the same ceiling.
 CONFIRMAÇÃO
   Dry-run by default. --execute publishes externally; it does not grant permissions or approve review.
 LIFECYCLE
-  preflight -> objects -> ref -> PR -> follow -> ready -> verified result.
+  preflight -> ref (git push) -> PR -> follow -> ready -> verified result.
   Repeating publish repairs the same PR/follow. Existing title/body are preserved.
 EXAMPLES
   ravi pr publish --repo owner/repo --base dev --title "Fix parser" --body-file /tmp/pr.md --dry-run --json
@@ -67,8 +70,10 @@ ON ERROR
   is true: a person put the PR back to draft, ask them first, a rerun finds a draft and promotes it. Naming head.sha (phase pr or
   verify), the PR head trailed the branch after a few short re-reads: the wait uploaded and edited nothing, and in verify the
   follow and any promotion of a draft are already done; rerun the same command.
-  PUBLICATION_TIMEOUT: timeout reports the phase and the objects/bytes already uploaded; rerun with the same
-  --expect-sha, objects GitHub already holds are skipped.
+  PUBLICATION_TIMEOUT: timeout reports the phase; rerun with the same --expect-sha, a push that already moved
+  the branch is reused.
+  GIT_PUSH_FAILED: the push did not move the branch (pre-push hook failed or GitHub refused it); the result
+  carries the last lines git printed. Fix, commit and rerun with the new --expect-sha.
   PUBLICATION_REQUEST_TIMEOUT: one git/GitHub request passed its own limit, not the publication budget; rerun with
   the same --expect-sha. PUBLICATION_RESPONSE_TOO_LARGE: a response passed the output limit; a rerun does not help.
   FOLLOW_RUNTIME_UNAVAILABLE: update/start Ravi's runtime; no success without its active CI producer.
@@ -78,7 +83,7 @@ OUTPUT
   description is never edited, so stale is for you to correct.
   Exits: 0 complete; 1 failed/incomplete; 2 invalid usage; 3 preview/write brake (no mutations).
 FONTES
-  src/pr; CLI and watch specifications; GitHub REST Git database and pull-request APIs.
+  src/pr; CLI and watch specifications; git push; GitHub REST refs, commits and pull-request APIs.
 `;
 
 @Group({ name: "pr", description: "Publish verified GitHub pull requests and reconcile CI follow", scope: "open" })
@@ -172,7 +177,7 @@ export class PrCommands {
             {
               ...decision.denialDetails,
               suggestedAction:
-                "Rerun the same ravi pr publish command with the same --expect-sha from a live turn and keep that turn open until it exits; objects already uploaded are skipped.",
+                "Rerun the same ravi pr publish command with the same --expect-sha from a live turn and keep that turn open until it exits; a push that already moved the branch is reused.",
             },
           );
         throw prError("PERMISSION_DENIED", "This context cannot publish the selected PR.", decision.denialDetails);

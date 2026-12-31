@@ -245,8 +245,9 @@ jobs:
         run: bash scripts/verify-whatsapp-sidecar-package.sh
 
   # The shards are slices of the `test` script (see `test:shard-N` in
-  # package.json). `bun run test` runs all shards, so local pre-push and CI cover
-  # the same set; src/ci/quality-gate-shards.test.ts fails if they ever diverge.
+  # package.json). `bun run test` runs all of them, as the pre-push hook does in
+  # GitHub Actions (outside Actions it checks only SDK drift and typecheck);
+  # src/ci/quality-gate-shards.test.ts fails if the shards and the script diverge.
   tests:
     name: Tests / shard ${{ matrix.shard }}
     # A documentation-only pull request runs `docs-tests` instead (see `changes`); `Quality Gate` requires exactly one of the two.

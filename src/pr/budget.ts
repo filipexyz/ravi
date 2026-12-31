@@ -1,7 +1,11 @@
 import { prError, type PublicationTimeout } from "./contracts.js";
 
-/** Budget of a publication with nothing to upload, and of the preflight that measures the upload. */
-export const PUBLICATION_TIMEOUT_MS = 180_000;
+/**
+ * Budget of a publication with nothing to upload, and of the preflight that measures the upload. It covers the
+ * repository's pre-push hook (SDK drift and typecheck), which runs inside the push. It stays under the
+ * 600 s an agent's Bash call can wait, so a publication of a few MiB returns its result to the caller.
+ */
+export const PUBLICATION_TIMEOUT_MS = 480_000;
 /** No publication, adaptive or overridden, runs longer than this. */
 export const PUBLICATION_TIMEOUT_CEILING_MS = 900_000;
 export const PUBLICATION_TIMEOUT_ENV = "RAVI_PR_PUBLISH_TIMEOUT_MS";
@@ -60,12 +64,14 @@ const mib = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
 export function publicationTimeoutError(timeout: PublicationTimeout, details: Record<string, unknown> = {}) {
   const progress =
     timeout.objectCount === null || timeout.uploadBytes === null
-      ? "before the upload size was measured; this attempt uploaded nothing"
+      ? timeout.phase === "ref"
+        ? "while git push ran (the branch may already be on GitHub)"
+        : "before the upload size was measured; this attempt uploaded nothing"
       : `after uploading ${timeout.objectsUploaded} of ${timeout.objectCount} objects (${mib(timeout.bytesUploaded)} of ${mib(timeout.uploadBytes)})`;
   return prError(
     "PUBLICATION_TIMEOUT",
     `Publication exceeded its ${Math.round(timeout.budgetMs / 1000)}s budget in phase ${timeout.phase}, ${progress}. ` +
-      `Rerun with the same --expect-sha: objects GitHub already holds are skipped. ` +
+      `Rerun with the same --expect-sha: a push that already moved the branch is reused. ` +
       `${PUBLICATION_TIMEOUT_ENV} in the environment of the process that publishes (the daemon, for a session turn) ` +
       `raises the budget up to ${PUBLICATION_TIMEOUT_CEILING_MS / 1000}s.`,
     { ...details, retryable: true, timeout },

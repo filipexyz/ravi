@@ -29,7 +29,7 @@ system instead of creating a parallel automation runtime.
 
 ## Why API Publication Is Explicit And Ready
 
-The Git Data API publication path does not necessarily execute `gh pr create`
+The `ravi pr publish` path does not execute `gh pr create`
 through a Ravi command approval hook. Observing that command cannot establish
 ownership of every PR. The publication finalizer calls the existing follow
 primitive directly and reports success only after the producer and subscription
