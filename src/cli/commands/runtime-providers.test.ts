@@ -339,6 +339,34 @@ describe("RuntimeProvidersCommands", () => {
     expect(getRuntimeCredential(first.credential.id)?.status).toBe("invalid");
   });
 
+  it("rotates an API key under a new reference, switched with the revision in one step, and drops the old value", async () => {
+    const { readdirSync } = await import("node:fs");
+    const { applyRuntimeCredentialRotation, getRuntimeCredential, RuntimeCredentialRotationConflictError } =
+      await import("../../runtime/credential-store.js");
+    const commands = new RuntimeProvidersClaudeCommands();
+    const directory = join(process.env.RAVI_STATE_DIR!, "credential-secrets");
+    const first = await configureQuiet(commands, "sk-ant-api03-first-revision-value", { agents: "main" });
+    const refOf = () => getRuntimeCredential(first.credential.id)!.bindings[0]!.secretRef;
+    const firstRef = refOf();
+    await configureQuiet(commands, "sk-ant-api03-second-revision-value", { agents: "main" });
+    expect(refOf()).not.toBe(firstRef);
+    expect(readdirSync(directory)).toHaveLength(1);
+    const binding = await keyFor("main");
+    expect(binding?.secretRevision).toBe(1);
+    expect(binding?.resolvedEnv).toEqual({ ANTHROPIC_API_KEY: "sk-ant-api03-second-revision-value" });
+
+    // A rotation that read an older revision commits nothing: the binding keeps the current value.
+    const before = refOf();
+    expect(() =>
+      applyRuntimeCredentialRotation(first.credential.id, {
+        expectedRevision: 0,
+        rebind: { targetName: "ANTHROPIC_API_KEY", secretRef: "ravi-secret:claude-stale" },
+      }),
+    ).toThrow(RuntimeCredentialRotationConflictError);
+    expect(refOf()).toBe(before);
+    expect((await keyFor("main"))?.secretRevision).toBe(1);
+  });
+
   it("refuses to rotate a credential with this label that reads its token from somewhere else", async () => {
     const { existsSync, readFileSync } = await import("node:fs");
     const { getRaviEnvFilePath } = await import("../../runtime/ravi-env-file.js");

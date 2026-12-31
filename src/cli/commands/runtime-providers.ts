@@ -20,7 +20,11 @@ import {
   startDeviceLogin,
 } from "../../runtime/provider-device-login.js";
 import { RaviEnvFileError } from "../../runtime/ravi-env-file.js";
-import { RuntimeCredentialIdentifierError, RuntimeCredentialLabelError } from "../../runtime/credential-store.js";
+import {
+  RuntimeCredentialIdentifierError,
+  RuntimeCredentialLabelError,
+  RuntimeCredentialRotationConflictError,
+} from "../../runtime/credential-store.js";
 import {
   runtimeProviderConfigureReturnSchema,
   runtimeProviderLoginCompleteReturnSchema,
@@ -194,6 +198,16 @@ function failProvider(op: string, err: unknown, asJson?: boolean): never {
         asJson,
         exitCode: CONTRACT_EXIT_USAGE,
         details: { field: "token", suggestedAction: "Paste one Claude OAuth token or Anthropic API key, alone" },
+      },
+      diagnostic: errorDiagnostic(err, { operation: op }),
+    });
+  }
+  if (err instanceof RuntimeCredentialRotationConflictError) {
+    contractFail(op, "USAGE_ERROR", err.message, {
+      ...{
+        asJson,
+        exitCode: CONTRACT_EXIT_USAGE,
+        details: { retryable: true, suggestedAction: "Run the same configure again" },
       },
       diagnostic: errorDiagnostic(err, { operation: op }),
     });

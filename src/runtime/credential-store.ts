@@ -497,7 +497,16 @@ export function setRuntimeCredentialEnabled(id: string, enabled: boolean): Runti
  */
 export function applyRuntimeCredentialRotation(
   id: string,
-  options: { agentAllowlist?: string[] } = {},
+  options: {
+    agentAllowlist?: string[];
+    /**
+     * The revision the caller read before writing the new secret: a different current revision means another
+     * rotation committed in between, and nothing is changed ({@link RuntimeCredentialRotationConflictError}).
+     */
+    expectedRevision?: number;
+    /** Switch the `ravi-secret` binding targeting `targetName` to `secretRef`, in the same transaction as the revision. */
+    rebind?: { targetName: string; secretRef: string };
+  } = {},
 ): RuntimeCredentialRecord {
   ensureRuntimeCredentialTables();
   const now = Date.now();
@@ -506,6 +515,21 @@ export function applyRuntimeCredentialRotation(
     (db) => {
       const existing = db.prepare("SELECT id FROM runtime_credentials WHERE id = ?").get(id);
       if (!existing) throw new Error(`Runtime credential not found: ${id}`);
+      if (options.expectedRevision !== undefined) {
+        const current = db
+          .prepare("SELECT revision FROM runtime_credential_secret_revisions WHERE credential_id = ?")
+          .get(id) as { revision: number } | undefined;
+        if ((current?.revision ?? 0) !== options.expectedRevision) throw new RuntimeCredentialRotationConflictError(id);
+      }
+      if (options.rebind) {
+        const rebound = db
+          .prepare(
+            `UPDATE runtime_credential_secret_bindings SET secret_ref = ?, updated_at = ?
+             WHERE credential_id = ? AND source_kind = 'ravi-secret' AND target_name = ?`,
+          )
+          .run(options.rebind.secretRef, now, id, options.rebind.targetName);
+        if (rebound.changes !== 1) throw new RuntimeCredentialRotationConflictError(id);
+      }
       db.prepare(
         `
         INSERT INTO runtime_credential_secret_revisions (credential_id, revision, updated_at) VALUES (?, 1, ?)
@@ -549,6 +573,16 @@ export function applyRuntimeCredentialRotation(
     { label: "runtime-credential-rotation" },
   );
   return getRuntimeCredential(id) ?? failMissingCredential(id);
+}
+
+/** Another rotation of the same credential committed between the caller's read and its write. Nothing changed. */
+export class RuntimeCredentialRotationConflictError extends Error {
+  constructor(readonly credentialId: string) {
+    super(
+      `Credential ${credentialId} was changed by another configure at the same time. Nothing changed; run it again.`,
+    );
+    this.name = "RuntimeCredentialRotationConflictError";
+  }
 }
 
 /** The revision of the credential's secret: 0 until it is first replaced in place, then one more per rotation. */

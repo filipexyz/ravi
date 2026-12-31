@@ -74,7 +74,11 @@ gateway, without TTY and without reusing `ravi setup` or `ravi login`.
    it serves, and are kept when omitted; an enabled credential that a failed
    authentication left `invalid` or `needs_reauth` becomes `healthy`; a
    disabled credential stays disabled and the human output says so (the JSON
-   carries `credential.enabled`). Quota windows and cooldowns are kept. The
+   carries `credential.enabled`). Quota windows and cooldowns are kept. An
+   API key is written under the next revision's own reference and the binding
+   is switched to it in the same transaction that moves the revision on (a
+   revision another configure committed meanwhile refuses it, retryable, and
+   nothing changes); the previous value is then removed. The
    rotation moves the credential's secret revision on: an authentication
    failure reported by a session that resolved an older revision leaves the
    credential's status and health as they are. An existing credential with

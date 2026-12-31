@@ -9,6 +9,7 @@ import {
   applyRuntimeCredentialRotation,
   assertRuntimeCredentialLabelPrintable,
   createRuntimeCredential,
+  getRuntimeCredentialSecretRevision,
   listRuntimeCredentials,
   serializeRuntimeCredential,
 } from "./credential-store.js";
@@ -22,7 +23,12 @@ import {
   requireAuthorizedLogin,
 } from "./provider-device-login.js";
 import { setRaviEnvKey, type RaviEnvMutation } from "./ravi-env-file.js";
-import { runtimeSecretConnection, runtimeSecretConnectionFromRef, writeRuntimeSecret } from "./runtime-secret-store.js";
+import {
+  deleteRuntimeSecret,
+  runtimeSecretConnection,
+  runtimeSecretConnectionFromRef,
+  writeRuntimeSecret,
+} from "./runtime-secret-store.js";
 
 export type ProviderAuthAgentResult = {
   id: string;
@@ -145,21 +151,19 @@ export function configureClaudeAuth(input: {
   const providerAgents = normalizeAgentIds(requestedAgents ?? existing?.agentAllowlist);
   if (setProvider) assertAgentsExist(providerAgents);
 
-  // A rotation keeps the reference the credential already reads. A new credential gets a connection of its own
-  // id, so a renamed credential and a new one created under its old label never share a secret.
-  const existingConnection = existing?.bindings
-    .map((item) =>
-      item.sourceKind === "ravi-secret" && item.targetName === "ANTHROPIC_API_KEY"
-        ? runtimeSecretConnectionFromRef(item.secretRef)
-        : null,
-    )
-    .find((connection): connection is string => connection !== null);
+  // The reference the credential reads today, for an API-key rotation.
+  const existingRef = existing?.bindings.find(
+    (item) =>
+      item.sourceKind === "ravi-secret" &&
+      item.targetName === "ANTHROPIC_API_KEY" &&
+      runtimeSecretConnectionFromRef(item.secretRef) !== null,
+  )?.secretRef;
   // An existing credential must read the place this command writes; otherwise the rotation would report the new
   // secret while the credential keeps resolving another one (a credential made by `runtime credentials add`).
   if (
     existing &&
     !(apiKey
-      ? existingConnection
+      ? existingRef
       : existing.bindings.some(
           (item) =>
             item.sourceKind === "env" &&
@@ -176,13 +180,19 @@ export function configureClaudeAuth(input: {
   let env: RaviEnvMutation | null = null;
   let binding: RuntimeCredentialInput["bindings"][number];
   const credentialId = existing?.id ?? `rcred_${randomUUID()}`;
+  // The revision read now: the rotation commits only if no other one committed since.
+  const currentRevision = existing ? getRuntimeCredentialSecretRevision(existing.id) : 0;
   if (apiKey) {
-    const secretRef = writeRuntimeSecret(existingConnection ?? runtimeSecretConnection("claude", credentialId), token);
+    // A stored value never changes under a reference: a new credential gets the connection of its id, and a
+    // rotation writes the new value under the next revision's connection and switches the binding to it in the
+    // same transaction that moves the revision on (applyRuntimeCredentialRotation). A session therefore always
+    // resolves a value together with the revision it belongs to.
+    const connection = runtimeSecretConnection("claude", credentialId, existing ? currentRevision + 1 : 0);
     binding = {
       sourceKind: "ravi-secret",
       targetKind: "env",
       targetName: "ANTHROPIC_API_KEY",
-      secretRef,
+      secretRef: writeRuntimeSecret(connection, token),
       sourceHint: "ravi runtime secret store",
       sensitive: true,
       remoteForward: false,
@@ -200,19 +210,33 @@ export function configureClaudeAuth(input: {
     };
   }
 
-  const record = existing
-    ? applyRuntimeCredentialRotation(existing.id, requestedAgents ? { agentAllowlist: requestedAgents } : {})
-    : createRuntimeCredential({
-        id: credentialId,
-        label,
-        runtimeProvider: "claude",
-        upstreamProvider: "anthropic",
-        authMethod,
-        sourceKind,
-        ...(apiKey ? { priority: CLAUDE_API_KEY_DEFAULT_PRIORITY } : {}),
-        agentAllowlist: requestedAgents ?? ["main"],
-        bindings: [binding],
+  let record: RuntimeCredentialRecord;
+  if (existing) {
+    try {
+      record = applyRuntimeCredentialRotation(existing.id, {
+        ...(requestedAgents ? { agentAllowlist: requestedAgents } : {}),
+        expectedRevision: currentRevision,
+        ...(apiKey ? { rebind: { targetName: "ANTHROPIC_API_KEY", secretRef: binding.secretRef } } : {}),
       });
+    } catch (error) {
+      // The binding still reads the previous value: the one just written is unreferenced.
+      if (apiKey) removeRuntimeSecretQuietly(binding.secretRef);
+      throw error;
+    }
+    if (apiKey && existingRef && existingRef !== binding.secretRef) removeRuntimeSecretQuietly(existingRef);
+  } else {
+    record = createRuntimeCredential({
+      id: credentialId,
+      label,
+      runtimeProvider: "claude",
+      upstreamProvider: "anthropic",
+      authMethod,
+      sourceKind,
+      ...(apiKey ? { priority: CLAUDE_API_KEY_DEFAULT_PRIORITY } : {}),
+      agentAllowlist: requestedAgents ?? ["main"],
+      bindings: [binding],
+    });
+  }
   return {
     env,
     secretStore: apiKey ? "ravi-secret" : "env",
@@ -320,6 +344,15 @@ export function upsertRuntimeCredential(input: RuntimeCredentialInput): {
   const existing = findCredential(input);
   if (existing) return { record: existing, created: false };
   return { record: createRuntimeCredential(input), created: true };
+}
+
+/** Removes a stored value no binding reads any more. A failure only leaves an unreferenced 0600 file behind. */
+function removeRuntimeSecretQuietly(secretRef: string): void {
+  try {
+    deleteRuntimeSecret(secretRef);
+  } catch {
+    // no-cause: the store throws one fixed error; an unreferenced file is harmless and the configure result stands.
+  }
 }
 
 function assertAgentsExist(agentIds: string[]): void {

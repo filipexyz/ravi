@@ -11,19 +11,22 @@
  */
 
 import { createHash } from "node:crypto";
-import { fileSecretRef, readFileSecret, writeFileSecret } from "../credentials/file-backend.js";
+import { deleteFileSecret, fileSecretRef, readFileSecret, writeFileSecret } from "../credentials/file-backend.js";
 
 const RUNTIME_SECRET_PROVIDER = "ravi-runtime";
 const RUNTIME_SECRET_REF_PREFIX = "ravi-secret:";
 const RUNTIME_SECRET_REF_RE = /^ravi-secret:([a-z0-9][a-z0-9._-]{0,127})$/;
 
 /**
- * The connection that holds the secret of the credential with this id. Derived from the id, never from the label:
- * a label can be renamed and then reused by a new credential, and two credentials must never share one secret.
+ * The connection that holds revision `revision` of the secret of the credential with this id. Derived from the id,
+ * never from the label: a label can be renamed and then reused by a new credential, and two credentials must never
+ * share one secret. Each revision has its own connection, so a stored value never changes under a reference: a
+ * rotation writes the new value under a new reference and then switches the binding to it in one transaction.
  */
-export function runtimeSecretConnection(runtimeProvider: string, credentialId: string): string {
+export function runtimeSecretConnection(runtimeProvider: string, credentialId: string, revision = 0): string {
   const provider = runtimeProvider.toLowerCase().replace(/[^a-z0-9]/g, "") || "runtime";
-  return `${provider}-${createHash("sha256").update(credentialId).digest("hex").slice(0, 32)}`;
+  const seed = revision === 0 ? credentialId : `${credentialId}#${revision}`;
+  return `${provider}-${createHash("sha256").update(seed).digest("hex").slice(0, 32)}`;
 }
 
 export function isRuntimeSecretRef(secretRef: string): boolean {
@@ -48,4 +51,11 @@ export function readRuntimeSecret(secretRef: string): string {
   const match = RUNTIME_SECRET_REF_RE.exec(secretRef);
   if (!match) throw new Error("Invalid runtime secret reference.");
   return readFileSecret(fileSecretRef(RUNTIME_SECRET_PROVIDER, match[1]));
+}
+
+/** Removes the secret a `ravi-secret:` reference names. Best effort: returns false when it was already gone. */
+export function deleteRuntimeSecret(secretRef: string): boolean {
+  const match = RUNTIME_SECRET_REF_RE.exec(secretRef);
+  if (!match) throw new Error("Invalid runtime secret reference.");
+  return deleteFileSecret(fileSecretRef(RUNTIME_SECRET_PROVIDER, match[1]));
 }
