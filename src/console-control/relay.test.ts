@@ -768,7 +768,7 @@ test("an empty round is never followed by another poll sooner than the idle floo
   expect(asked[2]! - asked[1]!).toBeGreaterThanOrEqual(190);
 });
 
-test("a control file that cannot be written leaves no live root behind", async () => {
+test("a control file that cannot be written leaves no live root and no technical agent behind", async () => {
   const { mkdirSync, writeFileSync: writeFile, rmSync: remove } = await import("node:fs");
   const path = `${consoleControlPath()}.${process.pid}.tmp`;
   // A non-empty directory where the temporary file goes: the write fails after the root was created.
@@ -777,6 +777,7 @@ test("a control file that cannot be written leaves no live root behind", async (
   try {
     expect(() => issue()).toThrow("control stays off");
     expect(dbListContexts({ kind: CONSOLE_CONTROL_KIND, includeInactive: false })).toHaveLength(0);
+    expect(onDisk("console-control")).toBeNull();
   } finally {
     remove(path, { recursive: true, force: true });
   }

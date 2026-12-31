@@ -249,6 +249,7 @@ function issueUnlocked(issuedBy: string, binding: ConsoleControlBinding, env: No
   } catch (error) {
     // A root nobody can find through the file must not stay live.
     revokeRuntimeContext(record.contextId, { cascade: true, reason: "console-control-publish-failed" });
+    deleteTechnicalAgent();
     try {
       rmSync(temp, { force: true });
     } catch {
