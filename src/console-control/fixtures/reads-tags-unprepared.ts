@@ -20,13 +20,11 @@ import { consoleControlRefusal } from "../eligibility.js";
 // The stores the daemon prepares in `initializeRuntimeState`; the tag store is prepared later, and here it was not.
 await (await import("../../db/runtime-state.js")).initializeRuntimeState();
 const db = getDb();
-// A legacy tag table: a tag migration adds columns and writes its marker.
+// A legacy tag table (no `source`, `created_by`, `updated_by`): a tag migration adds those columns, creates the other
+// tag tables and writes its marker, so any write shows in the state below.
 db.exec(`CREATE TABLE IF NOT EXISTS tag_definitions (
   id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, label TEXT NOT NULL, description TEXT,
   kind TEXT NOT NULL DEFAULT 'user', metadata_json TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`);
-db.query(
-  "INSERT OR IGNORE INTO tag_definitions (id, slug, label, kind, metadata_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-).run("tag-legacy", "legacy-probe", "Legacy probe", "system", JSON.stringify({ permissions: ["view:agents:*"] }), 1, 1);
 
 const tagState = () => {
   const tables = db
