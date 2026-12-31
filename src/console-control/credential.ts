@@ -24,7 +24,7 @@ import { getRaviStateDir } from "../utils/paths.js";
 import { buildAgentRuntimePermissionsDefaults } from "../permissions/agent-default-capabilities-provider.js";
 import { CONSOLE_CONTROL_KIND } from "./kind.js";
 import type { CloudCredentials } from "../cloud-auth/types.js";
-import { readCloudCredentials } from "../cloud-auth/storage.js";
+import { readCloudCredentialsForUser, readSelectedCloudAuthUserIdStrict } from "../cloud-auth/storage.js";
 import { acquireKernelLock } from "../cloud-auth/store-lock.js";
 
 export { CONSOLE_CONTROL_KIND };
@@ -295,12 +295,26 @@ function revokeUnlocked(env: NodeJS.ProcessEnv, keep?: string): string[] {
 }
 
 /**
+ * The Console login as control sees it: the login when it can be read, null only when there is provably none (no saved
+ * selection: a logout). A selection that cannot be read, or a selected login the secret store does not give back now (a
+ * keychain locked after sleep, a prompt denied, a helper that failed), throws: that is not a logout.
+ */
+export function readControlLogin(env: NodeJS.ProcessEnv = process.env): CloudCredentials | null {
+  const userId = readSelectedCloudAuthUserIdStrict(env);
+  if (!userId) return null;
+  const credentials = readCloudCredentialsForUser(userId, env);
+  if (!credentials) throw new Error("The selected Console login cannot be read now");
+  return credentials;
+}
+
+/**
  * The control credential the relay may use now: live, and still bound to the Console login the owner consented to. A
- * logout or a different login (another account, organization, installation or Console) ends control here, so the
- * owner must run `ravi console control on` again for the new login.
+ * proven logout or a different login (another account, organization, installation or Console) ends control here, so
+ * the owner must run `ravi console control on` again for the new login. A login that cannot be read now is uncertain,
+ * not a logout: control stays as it is (not revoked, not renewed) and this round returns null, so the relay tries again.
  */
 export function liveConsoleControl(
-  login: () => CloudCredentials | null = () => readCloudCredentials(),
+  login: () => CloudCredentials | null = () => readControlLogin(),
   env: NodeJS.ProcessEnv = process.env,
 ): ConsoleControlState | null {
   const control = readConsoleControl(env);
@@ -310,13 +324,23 @@ export function liveConsoleControl(
     if (file) endControlGeneration(env, file.contextId, "console-control-ended");
     return null;
   }
-  const current = login();
+  let current: CloudCredentials | null;
+  try {
+    current = login();
+  } catch {
+    // no-cause: A login that cannot be read is uncertain; nothing is revoked and the next round reads it again.
+    return null;
+  }
   if (current && sameBinding(control.binding, loginBinding(current))) {
     const renewed = renewConsoleControl(control);
     if (!renewed) endControlGeneration(env, control.contextId, "console-control-ended");
     return renewed;
   }
-  endControlGeneration(env, control.contextId, "console-control-login-changed");
+  endControlGeneration(
+    env,
+    control.contextId,
+    current ? "console-control-login-changed" : "console-control-logged-out",
+  );
   return null;
 }
 
