@@ -369,8 +369,9 @@ seconds. To give an installed realm the new values, on the host, once:
 sudo docker compose -p ravi-standalone -f /opt/ravi-standalone/compose.json exec -T keycloak bash -c '/opt/keycloak/bin/kcadm.sh config credentials --config /tmp/kcadm.config --server http://localhost:8080 --realm master --user "$KC_BOOTSTRAP_ADMIN_USERNAME" --password "$KC_BOOTSTRAP_ADMIN_PASSWORD" && /opt/keycloak/bin/kcadm.sh update realms/ravi -s ssoSessionIdleTimeout=2592000 -s ssoSessionMaxLifespan=31536000 --config /tmp/kcadm.config'
 ```
 
-Changing `RAVI_AUTH_SECRET` also ends every sign-in: the sealed Keycloak refresh tokens no longer open, each lineage is
-revoked on its next use, and everyone signs in again.
+Changing `RAVI_AUTH_SECRET` also ends every sign-in: the sealed Keycloak refresh tokens no longer open. Each affected
+lineage is revoked when its next due renewal attempts to open the sealed refresh token and fails, and everyone signs in
+again.
 
 ### The state of an attempt
 

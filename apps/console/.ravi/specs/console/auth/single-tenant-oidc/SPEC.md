@@ -78,7 +78,8 @@ that code becomes, carry the lineage. After a sign-in's lineage is revoked
 (member removal, re-admission, an IdP refresh refused with `invalid_grant`,
 `invalid_client`, `unauthorized_client` or `access_denied`, an IdP answer for
 another subject, or a sealed refresh token that no longer opens because
-`RAVI_AUTH_SECRET` changed, which revokes every lineage on its next use), none of those
+`RAVI_AUTH_SECRET` changed: each affected lineage is revoked when its next due
+renewal attempts to open the sealed refresh token and fails), none of those
 credentials is renewed or accepted after V, where V is the last successful IdP
 confirmation plus 300 seconds. A confirmation counts from the instant its IdP
 request was sent (the code exchange at sign-in, the refresh afterwards), never
