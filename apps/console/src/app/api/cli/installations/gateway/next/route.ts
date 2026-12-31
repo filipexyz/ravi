@@ -26,13 +26,16 @@ export async function GET(request: NextRequest) {
     const wait = Math.min(Math.max(Number(url.searchParams.get("wait") ?? 0) || 0, 0), NEXT_WAIT_MAX_SECONDS);
     const deadline = Date.now() + wait * 1000;
     while (true) {
+      if (request.signal.aborted) return cliNoContent();
       const call = await takeNextGatewayCall({
         organizationId: auth.organization.id,
         localInstallationId: auth.localInstallation.id,
         controlId,
       });
+      // This control was ended or replaced: the wait stops, and the link stays as the newer state left it.
+      if (call === "ended") return cliNoContent();
       if (call) return cliSuccess(call);
-      if (Date.now() + POLL_INTERVAL_MS > deadline || request.signal.aborted) return cliNoContent();
+      if (Date.now() + POLL_INTERVAL_MS > deadline) return cliNoContent();
       await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
     }
   } catch (error) {

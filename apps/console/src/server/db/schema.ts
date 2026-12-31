@@ -3402,6 +3402,22 @@ export const installationGatewayLinks = pgTable("installation_gateway_links", {
   lastPollAt: timestamp("last_poll_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
+/**
+ * Control generations an installation ended (`off`) or replaced (a new control id): a poll for one of them never
+ * creates or renews the link again, even if it was in flight when the generation ended.
+ */
+export const installationGatewayEndedControls = pgTable(
+  "installation_gateway_ended_controls",
+  {
+    localInstallationId: uuid("local_installation_id")
+      .notNull()
+      .references(() => localInstallations.id, { onDelete: "cascade" }),
+    controlId: text("control_id").notNull(),
+    endedAt: timestamp("ended_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.localInstallationId, t.controlId] })],
+);
+
 export const installationGatewayCalls = pgTable(
   "installation_gateway_calls",
   {

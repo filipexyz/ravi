@@ -133,7 +133,7 @@
     "casesWithoutQueries": []
   },
   "apps/console/src/server/console/installation-gateway.db.test.ts": {
-    "cases": 16,
+    "cases": 20,
     "casesWithoutQueries": []
   },
   "apps/console/src/server/console/knowledge/audience.db.test.ts": {

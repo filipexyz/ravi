@@ -9,6 +9,7 @@ import {
   DELIVERED_MAX_MS,
   endGatewayControl,
   LINK_FRESH_MS,
+  lockInstallationGateway,
   queueGatewayCall,
   readGatewayCall,
   recordGatewayAnswer,
@@ -51,7 +52,7 @@ async function deliverOne(controlId: string, now: Date, call = whoami): Promise<
     now,
   });
   const delivered = await takeNextGatewayCall({ organizationId: orgA, localInstallationId: installA, controlId, now });
-  expect(delivered?.id).toBe(id);
+  expect(delivered === "ended" ? delivered : delivered?.id).toBe(id);
   return id;
 }
 
@@ -374,5 +375,163 @@ describeDb("installation gateway relay queue", () => {
     const id = await deliverOne("ctx_where", now);
     await expect(read(id, now, installA2)).rejects.toMatchObject({ status: 404 });
     expect(await read(id, now)).toEqual({ state: "pending" });
+  });
+
+  const chatsCall = { method: "POST" as const, path: "/api/v1/chats/list", body: "{}" };
+
+  test("the Console checks every key at every level, and stores the validated answer serialized again, never the text sent", async () => {
+    const refusedBody = JSON.stringify({ success: false, error: { code: "ANSWER_REFUSED" } });
+    for (const body of [
+      // A field the read does not name, holding an empty object (no leaf to check).
+      JSON.stringify({ total: 1, items: [{ chat: { id: "c1" }, name: {} }] }),
+      // An unknown key under a branch the read names, empty too.
+      JSON.stringify({ total: 1, items: [{ chat: { id: "c1", extra: {} } }] }),
+      // A literal dotted key is not the nested path.
+      JSON.stringify({ total: 1, items: [{ "chat.id": "c1" }] }),
+      // Third-party text as the name of an empty object.
+      JSON.stringify({ total: 1, items: [{ chat: { id: "c1" }, [SENTINEL]: {} }] }),
+      // A scalar where the read names a branch.
+      JSON.stringify({ total: 1, items: [{ chat: SENTINEL }] }),
+    ]) {
+      const now = new Date();
+      const id = await deliverOne("ctx_tree", now, chatsCall);
+      await recordGatewayAnswer({ organizationId: orgA, localInstallationId: installA, callId: id, status: 200, body, now });
+      expect([body, await read(id, now)]).toEqual([body, { state: "answered", status: 502, body: refusedBody }]);
+    }
+    // A repeated key: the parse keeps the last `items`, which keeps to the contract; the first, with message text, is
+    // dropped, and what is stored and read back is the parsed answer serialized again.
+    const duplicated = `{"total":1,"items":[{"chat":{"id":"c1"},"lastMessage":{"id":"m1","content":"${SENTINEL}"}}],"items":[{"chat":{"id":"c1"}}]}`;
+    const now = new Date();
+    const id = await deliverOne("ctx_tree", now, chatsCall);
+    await recordGatewayAnswer({
+      organizationId: orgA,
+      localInstallationId: installA,
+      callId: id,
+      status: 200,
+      body: duplicated,
+      now,
+    });
+    expect(await read(id, now)).toEqual({
+      state: "answered",
+      status: 200,
+      body: JSON.stringify({ total: 1, items: [{ chat: { id: "c1" } }] }),
+    });
+    // Nested metadata the read names comes back as it was.
+    const nested = JSON.stringify({
+      total: 1,
+      items: [
+        {
+          chat: { id: "c2", chatType: "group", channel: "whatsapp" },
+          messageCount: 3,
+          lastMessage: { id: "m2", messageType: "text", actorType: "contact" },
+        },
+      ],
+    });
+    const second = await deliverOne("ctx_tree", now, chatsCall);
+    await recordGatewayAnswer({
+      organizationId: orgA,
+      localInstallationId: installA,
+      callId: second,
+      status: 200,
+      body: nested,
+      now,
+    });
+    expect(await read(second, now)).toEqual({ state: "answered", status: 200, body: nested });
+    // The column never holds the dropped text.
+    expect(await storedBodies()).not.toContain(SENTINEL);
+  });
+
+  async function callCount(): Promise<number> {
+    return (
+      await db
+        .select({ id: schema.installationGatewayCalls.id })
+        .from(schema.installationGatewayCalls)
+        .where(eq(schema.installationGatewayCalls.localInstallationId, installA))
+    ).length;
+  }
+
+  async function linkOf(localInstallationId = installA) {
+    const [link] = await db
+      .select()
+      .from(schema.installationGatewayLinks)
+      .where(eq(schema.installationGatewayLinks.localInstallationId, localInstallationId));
+    return link ?? null;
+  }
+
+  test("a poll that was waiting when control ended never brings the link back: member calls are refused, nothing is queued", async () => {
+    expect(await takeNextGatewayCall({ organizationId: orgA, localInstallationId: installA, controlId: "ctx_wait_off" })).toBeNull();
+    // The owner turns control off while that poll waits; the notice arrives and is confirmed.
+    await endGatewayControl({ organizationId: orgA, localInstallationId: installA, controlId: "ctx_wait_off" });
+    // The same wait wakes up and polls again for the ended control.
+    expect(await takeNextGatewayCall({ organizationId: orgA, localInstallationId: installA, controlId: "ctx_wait_off" })).toBe(
+      "ended",
+    );
+    expect(await linkOf()).toBeNull();
+    const before = await callCount();
+    await expect(
+      queueGatewayCall({ organizationId: orgA, localInstallationId: installA, memberUserId: member, call: whoami }),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(await callCount()).toBe(before);
+  });
+
+  test("a newer control replaces the link and the older one is remembered: a late poll for it changes nothing", async () => {
+    await takeNextGatewayCall({ organizationId: orgA, localInstallationId: installA, controlId: "ctx_gen_old" });
+    await takeNextGatewayCall({ organizationId: orgA, localInstallationId: installA, controlId: "ctx_gen_new" });
+    expect(await takeNextGatewayCall({ organizationId: orgA, localInstallationId: installA, controlId: "ctx_gen_old" })).toBe(
+      "ended",
+    );
+    expect((await linkOf())?.controlId).toBe("ctx_gen_new");
+    const { id } = await queueGatewayCall({
+      organizationId: orgA,
+      localInstallationId: installA,
+      memberUserId: member,
+      call: whoami,
+    });
+    const [row] = await db
+      .select({ controlId: schema.installationGatewayCalls.controlId })
+      .from(schema.installationGatewayCalls)
+      .where(eq(schema.installationGatewayCalls.id, id));
+    expect(row?.controlId).toBe("ctx_gen_new");
+    await endGatewayControl({ organizationId: orgA, localInstallationId: installA, controlId: "ctx_gen_new" });
+  });
+
+  test("an off that lands between a member call's read of the link and its insert is seen: 409, nothing queued", async () => {
+    await takeNextGatewayCall({ organizationId: orgA, localInstallationId: installA, controlId: "ctx_race_off" });
+    const before = await callCount();
+    let locked!: () => void;
+    const lockHeld = new Promise<void>((resolve) => {
+      locked = resolve;
+    });
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // An `off` in progress: it holds the installation's lock, then ends the control.
+    const off = db.transaction(async (tx) => {
+      await lockInstallationGateway(tx, installA);
+      locked();
+      await released;
+      await tx
+        .insert(schema.installationGatewayEndedControls)
+        .values({ localInstallationId: installA, controlId: "ctx_race_off" })
+        .onConflictDoNothing();
+      await tx.delete(schema.installationGatewayLinks).where(eq(schema.installationGatewayLinks.localInstallationId, installA));
+    });
+    await lockHeld;
+    const queued = queueGatewayCall({
+      organizationId: orgA,
+      localInstallationId: installA,
+      memberUserId: member,
+      call: whoami,
+    }).then(
+      () => "queued",
+      (error: { status?: number }) => error.status,
+    );
+    // The member call is now waiting on the lock; the off commits.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    release();
+    await off;
+    expect(await queued).toBe(409);
+    expect(await callCount()).toBe(before);
   });
 });

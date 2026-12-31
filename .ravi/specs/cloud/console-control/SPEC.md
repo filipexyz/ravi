@@ -128,5 +128,6 @@ wakes an agent indirectly, runs as the Console member with that member's power, 
 
 ## Not part of this contract
 
-- The Console routes that queue calls and the member roles that may send them (Console side).
+- The Console routes that queue calls and the member roles that may send them: they are the Console's contract,
+  `console/installation-gateway` in `apps/console/.ravi/specs/`.
 - Recording the Console member in the gateway's audit event; the relay logs it (`console.relay.call`).
