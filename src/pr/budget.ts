@@ -13,8 +13,9 @@ export const PUBLICATION_REQUEST_TIMEOUT_MS = 20_000;
 const extraMs = (bytes: number) => Math.ceil(Math.max(0, bytes) / PUBLICATION_BYTES_PER_EXTRA_SECOND) * 1000;
 
 /**
- * Total time budget of one publication: the base plus one second per 250 KiB the preflight measured,
- * never above the ceiling. The operator's override replaces the adaptive value and obeys the same ceiling.
+ * The upload's adaptive budget: the base plus one second per 250 KiB the preflight measured, never above
+ * the ceiling. The whole publication adds it to the preflight's time (`publicationTotalBudgetMs`). The
+ * operator's override replaces the whole budget and obeys the same ceiling.
  */
 export function publicationBudgetMs(uploadBytes: number, env: NodeJS.ProcessEnv = process.env): number {
   const override = env[PUBLICATION_TIMEOUT_ENV]?.trim();

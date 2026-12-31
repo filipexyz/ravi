@@ -52,6 +52,23 @@
   `failed`, with no bypass placeholder in the error, the journal or the parsed
   body (also through a stand-in `gh` on PATH); any other refusal carries the
   phase, the object and GitHub's message; a 5xx stays retryable and uncertain.
+- `bun test src/pr/concurrency-publish.test.ts` verifies, against real Git
+  databases and a GitHub stand-in with latency: an 846-object branch publishes
+  with 4 to 8 requests in flight (the policy is 8, fixed in the test) in
+  dependency order; a failure at the 300th upload is uncertain, moves no ref,
+  and the rerun plans none of the objects GitHub accepted; after the first
+  upload failure at most 8 uploads started; a push-protection refusal and a
+  502 together (both orders) lead with `GITHUB_SECRET_DETECTED`, make the
+  attempt uncertain and journal each object's own outcome; after the first
+  failed read no read is sent and no rejection is unhandled; a new submodule is
+  refused before its tree's entries are read; a secondary rate limit is waited
+  out and the publication completes.
+- `bun test src/pr/rate-limit.test.ts src/pr/budget.test.ts` verifies the
+  rate-limit headers, the order of waits, the shared pause, the attempt cap,
+  the deadline that ends a wait, the preflight's budget, the total budget
+  (120 s + 250 KiB = 301 s, saturation at 900 s) and the override.
+- `bun test src/pr/service.test.ts` verifies that a tree GitHub creates with
+  another SHA is journaled `failed` with both IDs, never `confirmed`.
 - `bun test src/hooks/gh-pr-publish.test.ts src/hooks/gh-watch.test.ts`
   verifies PR reuse/ready, conflicts and existing follow reconciliation.
 - `bun test src/hooks/gh-pr-publish.test.ts` (block "PR head.sha trailing the

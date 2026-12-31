@@ -43,12 +43,45 @@ export function parseGithubErrorBody(text: string): GithubErrorBody {
   ];
   return { message, secretTokenTypes };
 }
+/** What a refusal's headers say about waiting: `retry-after` seconds, or the reset time when nothing remains. */
+export interface GithubRateLimit {
+  retryAfterSeconds: number | null;
+  remaining: number | null;
+  resetEpochSeconds: number | null;
+}
+const NO_RATE_LIMIT: GithubRateLimit = { retryAfterSeconds: null, remaining: null, resetEpochSeconds: null };
+/** Read the rate-limit headers of a response header block; anything malformed reads as absent. */
+export function parseRateLimitHeaders(block: string): GithubRateLimit {
+  const header = (name: string) => {
+    const match = new RegExp(`^${name}:[ \\t]*(\\d{1,12})[ \\t]*\\r?$`, "im").exec(block);
+    return match ? Number(match[1]) : null;
+  };
+  return {
+    retryAfterSeconds: header("retry-after"),
+    remaining: header("x-ratelimit-remaining"),
+    resetEpochSeconds: header("x-ratelimit-reset"),
+  };
+}
 export class GithubError extends Error {
   constructor(
     readonly status: number,
     readonly body: GithubErrorBody = NO_BODY,
+    readonly rateLimit: GithubRateLimit = NO_RATE_LIMIT,
   ) {
     super(body.message ? `GitHub request failed (${status}): ${body.message}` : `GitHub request failed (${status}).`);
+  }
+  /**
+   * GitHub's primary or secondary rate limit: a 429, or a 403 that says so (its message, a `retry-after`
+   * header, or nothing remaining). The request was not processed; waiting and sending it again is the answer.
+   */
+  get rateLimited(): boolean {
+    if (this.status === 429) return true;
+    if (this.status !== 403) return false;
+    return (
+      this.rateLimit.retryAfterSeconds !== null ||
+      this.rateLimit.remaining === 0 ||
+      /rate limit/i.test(this.body.message ?? "")
+    );
   }
   /** GitHub push protection: the content holds something that matches a real secret pattern. */
   get secretDetected(): boolean {
@@ -56,7 +89,7 @@ export class GithubError extends Error {
   }
   /** A refusal of this exact request; repeating it gets the same answer and nothing was written. */
   get definitive(): boolean {
-    return this.status >= 400 && this.status < 500 && this.status !== 408 && this.status !== 429;
+    return this.status >= 400 && this.status < 500 && this.status !== 408 && !this.rateLimited;
   }
 }
 /**
@@ -89,7 +122,11 @@ export function githubClient(signal?: AbortSignal): GithubRequest {
       );
     const status = Number(header[1]);
     if (status < 200 || status >= 300 || result.code !== 0)
-      throw new GithubError(status, parseGithubErrorBody(raw.slice(header[0].length)));
+      throw new GithubError(
+        status,
+        parseGithubErrorBody(raw.slice(header[0].length)),
+        parseRateLimitHeaders(header[0]),
+      );
     try {
       return JSON.parse(raw.slice(header[0].length));
     } catch {

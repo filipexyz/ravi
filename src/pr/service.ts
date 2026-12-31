@@ -194,6 +194,8 @@ export async function executePublication(
   };
   const uploaded = { objects: 0, bytes: 0 };
   let currentObject: { objectType: string; sha: string; path?: string } | undefined;
+  // Set when uploads failed: how many, and how many without a definite answer.
+  let objectOutcomes: { failed: number; uncertain: number } | undefined;
   const auditedRequest: GithubRequest = async (endpoint, method, body) => {
     if (method === "GET") return await request(endpoint, method, body);
     options.authorize();
@@ -220,8 +222,16 @@ export async function executePublication(
     partial.phase = "objects";
     // Up to PUBLICATION_CONCURRENCY uploads at once. Each object starts only after every object it names
     // that is also being uploaded was confirmed: blobs before their trees, trees before their commit,
-    // parents before children. The plan already lists objects in that order.
+    // parents before children. The order is checked for the whole plan before anything is sent.
     const planned = new Set(objects.map((object) => object.sha));
+    const needs = new Map<string, string[]>();
+    const listed = new Set<string>();
+    for (const object of objects) {
+      const before = objectDependencies(object).filter((sha) => planned.has(sha) && sha !== object.sha);
+      if (before.some((sha) => !listed.has(sha))) throw new Error("Publication plan is not in dependency order.");
+      needs.set(object.sha, before);
+      listed.add(object.sha);
+    }
     const confirmed = new Map<string, Promise<void>>();
     const limit = concurrencyLimit(concurrency);
     const failures: {
@@ -233,6 +243,7 @@ export async function executePublication(
       const detail = { objectType: object.type, sha: object.sha, ...(object.path ? { path: object.path } : {}) };
       let started = false;
       try {
+        // After the first failure no upload starts; the ones already sent finish.
         if (failures.length) return;
         options.authorize();
         resolvePublicationFollowContext(input.context);
@@ -243,7 +254,7 @@ export async function executePublication(
           oidSchema,
           await request(`repos/${plan.repo}/git/${plural}`, "POST", object.payload),
         );
-        journal.record("objects", "confirmed", detail);
+        // GitHub answered: whatever follows, the outcome of this request is known.
         started = false;
         if (created.sha !== object.sha)
           throw prError(
@@ -251,34 +262,50 @@ export async function executePublication(
             "GitHub created an object with a different SHA. The branch has not been moved.",
             { objectType: object.type, expectedSha: object.sha, actualSha: created.sha },
           );
+        journal.record("objects", "confirmed", detail);
         uploaded.objects++;
         uploaded.bytes += object.bytes;
       } catch (error) {
         // A request that started and did not get a definite answer may have written: the outcome is unknown.
         const uncertain = started && !(error instanceof GithubError && error.definitive);
         failures.push({ error, object: detail, uncertain });
+        try {
+          // Each failed object keeps its own outcome, so no refusal is hidden behind another failure.
+          journal.record("objects", uncertain ? "uncertain" : "failed", {
+            ...detail,
+            errorCode: objectFailureCode(error),
+            ...(error instanceof GithubError ? { status: error.status } : {}),
+            ...(error instanceof ContractError && typeof error.details?.actualSha === "string"
+              ? { actualSha: error.details.actualSha }
+              : {}),
+          });
+        } catch (journalError) {
+          // no-cause: The upload's own error is rethrown below; a journal that cannot record its outcome
+          // leaves the intent row without one (uncertain by construction, never a success), and the
+          // attempt's final row is tried again by the caller.
+          void journalError;
+        }
         throw error;
       }
     };
     for (const object of objects) {
-      const needs = objectDependencies(object).filter((sha) => planned.has(sha) && sha !== object.sha);
-      const waits = needs.map((sha) => {
-        const before = confirmed.get(sha);
-        if (!before) throw new Error("Publication plan is not in dependency order.");
-        return before;
-      });
-      confirmed.set(
-        object.sha,
-        Promise.all(waits).then(() => limit(() => upload(object))),
+      const run = Promise.all(needs.get(object.sha)!.map((sha) => confirmed.get(sha)!)).then(() =>
+        limit(() => upload(object)),
       );
+      // Observed at once: a dependency that failed never leaves a rejection without a handler.
+      // no-cause: The upload's own failure is in `failures` and rethrown after every upload settles.
+      run.catch((error: unknown) => error);
+      confirmed.set(object.sha, run);
     }
     // Every upload settles before the result is read, so the journal holds each object's final state.
     await Promise.allSettled(confirmed.values());
     if (failures.length) {
-      // An uncertain write outranks a definite refusal: the attempt as a whole is then uncertain.
-      const primary = failures.find((failure) => failure.uncertain) ?? failures[0]!;
+      // The failure a person must act on leads (an authority or audit refusal, a secret, a GitHub
+      // refusal); the attempt as a whole is uncertain when any write had no definite answer.
+      const primary = [...failures].sort((a, b) => failureRank(a) - failureRank(b))[0]!;
       currentObject = primary.object;
-      partial.uncertain = primary.uncertain;
+      partial.uncertain = failures.some((failure) => failure.uncertain);
+      objectOutcomes = { failed: failures.length, uncertain: failures.filter((failure) => failure.uncertain).length };
       throw primary.error;
     }
     currentObject = undefined;
@@ -417,8 +444,17 @@ export async function executePublication(
         : error instanceof GithubError
           ? githubRefusal(error, partial.phase, currentObject)
           : unexpectedPublicationFailure(error, partial.phase, plan);
-    // GitHub answered this request with a refusal: nothing was written, so the outcome is known.
-    if (error instanceof GithubError && error.definitive) partial.uncertain = false;
+    // GitHub answered this request with a refusal: nothing was written, so the outcome is known. When
+    // uploads failed together, their own outcomes already decided it.
+    if (!objectOutcomes && error instanceof GithubError && error.definitive) partial.uncertain = false;
+    const others = objectOutcomes && objectOutcomes.failed > 1 ? objectOutcomes : undefined;
+    const message = others
+      ? `${failure.message} ${others.failed - 1} other object upload(s) also failed` +
+        (others.uncertain
+          ? `, ${others.uncertain} of all ${others.failed} without a definite answer (GitHub may hold them); `
+          : "; ") +
+        "each one is in the publication journal. A rerun with the same --expect-sha skips what GitHub already holds."
+      : failure.message;
     try {
       journal.record(partial.phase, partial.uncertain ? "uncertain" : "failed", {
         errorCode: failure.code,
@@ -436,10 +472,28 @@ export async function executePublication(
     // Same for a ready PR a person put back to draft: the typed flag crosses the gateway, the remote text does not.
     const refused = z.object({ draftRefused: z.literal(true) }).safeParse(failure.details?.partial);
     if (failure.code === "PR_PUBLICATION_INCOMPLETE" && refused.success) Object.assign(partial, refused.data);
-    throw prError(failure.code, failure.message, { ...failure.details, partial }, failure.exitCode);
+    throw prError(failure.code, message, { ...failure.details, partial }, failure.exitCode);
   } finally {
     journal.close();
   }
+}
+
+/** The error code an object's own journal row carries. */
+function objectFailureCode(error: unknown): string {
+  if (error instanceof GithubError) return error.secretDetected ? "GITHUB_SECRET_DETECTED" : "GITHUB_REQUEST_FAILED";
+  if (error instanceof ContractError) return error.code;
+  return "PUBLICATION_FAILED";
+}
+
+/** Which failed upload leads the error: the one a person must act on first. */
+function failureRank(failure: { error: unknown; uncertain: boolean }): number {
+  const { error } = failure;
+  if (error instanceof ContractError) return error.code === "PUBLICATION_TIMEOUT" ? 4 : 0;
+  if (error instanceof GithubError) {
+    if (error.secretDetected) return 1;
+    if (error.definitive) return 2;
+  }
+  return failure.uncertain ? 3 : 4;
 }
 
 /** Objects this one names: a tree's entries, a commit's tree and parents. */

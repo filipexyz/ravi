@@ -602,6 +602,9 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // Large branch: bounded concurrency, dependency order and the rerun that skips accepted objects.
     "src/pr/concurrency-publish.test.ts",
     "src/pr/concurrency.test.ts",
+    // GitHub rate limits: the pause, its order of waits and the deadline that ends it.
+    "src/pr/rate-limit.test.ts",
+    "src/pr/budget.test.ts",
     "src/pr/journal.test.ts",
     "src/pr/context.test.ts",
     "src/pr/follow-health.test.ts",

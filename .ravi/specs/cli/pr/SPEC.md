@@ -155,12 +155,54 @@ a success claim.
 - Bounds: 100 missing commits, 5,000 objects, 50 MiB total, 8 MiB per blob.
   Exceeding them fails.
 - The time budget scales with the upload and is never unbounded. The preflight
-  runs on 180 seconds; once it has measured the upload, the same deadline
-  becomes 180 seconds plus 1 second per 250 KiB, at most 900 seconds.
-  `RAVI_PR_PUBLISH_TIMEOUT_MS` in the publishing process replaces the computed
-  value and obeys the same ceiling; an invalid value is a usage error. Each
-  subprocess gets 20 seconds plus 1 second per 250 KiB it carries. The journal
-  lease and the gateway client outlive the budget they wait for.
+  only reads (local Git, GitHub GETs) and runs within the 900-second ceiling;
+  once it has measured the upload, the deadline becomes the time the preflight
+  took plus 180 seconds plus 1 second per 250 KiB, the whole publication at
+  most 900 seconds. `RAVI_PR_PUBLISH_TIMEOUT_MS` in the publishing process
+  replaces the whole budget, the preflight's included, and obeys the same
+  ceiling; an invalid value is a usage error. Each subprocess gets 20 seconds
+  plus 1 second per 250 KiB it carries: a `gh api` request its body (a blob
+  read, the largest blob), a batched local Git read the bytes it may return.
+  The journal lease (taken after the preflight) and the gateway client outlive
+  the budget they wait for.
+- GitHub requests run with bounded concurrency: at most 8 in flight, in the
+  preflight and in the upload. The preflight lists each missing commit's root
+  tree once (`git ls-tree -r -t`), asks GitHub only about objects not already
+  known (a tree GitHub holds covers its subtree), and reads sizes and contents
+  of the missing objects in one `git cat-file --batch-check` and one
+  `git cat-file --batch`, each object hashed and compared with its SHA. The
+  blob and byte limits refuse before any tree or blob content is read (commits
+  are still read one by one while their ancestry is walked); a new submodule is
+  refused before any entry of its tree is asked about.
+- The upload keeps dependency order: an object is sent only after every
+  planned object it names was confirmed (blobs before their trees, trees before
+  their commit, parents before children). The whole plan's order is checked
+  before anything is sent. An object is journaled `confirmed` only after the
+  SHA GitHub returned equals the local one; a different SHA is journaled
+  `failed` with both IDs.
+- After the first failure, in the preflight or the upload, no new request
+  starts; the requests already in flight are drained (they settle before the
+  publication reports), and no rejection is left without a handler. Every
+  failed upload keeps its own journal row: `uncertain` when it started and had
+  no definite answer, `failed` when GitHub refused it. The attempt is
+  `uncertain` when any upload was uncertain, even if another was refused; the
+  error leads with the failure a person must act on (an authority, audit or
+  object-identity refusal, then a push-protection refusal, then another GitHub refusal, then
+  an uncertain one, then a timeout) and says how many other uploads failed and
+  how many had no definite answer.
+- A rate-limit refusal (HTTP 429, or a 403 that carries `retry-after`,
+  `x-ratelimit-remaining: 0` or a rate-limit message) is not a refusal: the
+  request was not processed. The publication pauses all its requests and sends
+  the refused one again, waiting `retry-after` seconds, else until
+  `x-ratelimit-reset` when nothing remains, else one minute doubled per refusal
+  of the same request, as GitHub's REST rate-limit documentation prescribes;
+  at most 6 attempts per request, after which the refusal is returned as
+  retryable. The wait never outlives the publication: when the deadline ends
+  first the result is `PUBLICATION_TIMEOUT`, whose message says to rerun with
+  the same `--expect-sha`. GitHub documents a secondary limit of 80
+  content-creating requests per minute and 500 per hour; on 31/12/2026 a
+  serial publication created 647 Git objects in 15 minutes without a refusal,
+  so the Git Data API was not observed to enforce the hourly figure.
 - `PUBLICATION_TIMEOUT` MUST carry `timeout`: phase, budget, objects and bytes
   GitHub confirmed in this attempt, and the measured totals (null before the
   preflight measured them). A rerun for the same SHA MUST skip objects GitHub

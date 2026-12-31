@@ -17,6 +17,7 @@ import {
 } from "../../pr/budget.js";
 import { PUBLICATION_CONCURRENCY } from "../../pr/concurrency.js";
 import { githubClient, GithubError } from "../../pr/github.js";
+import { withRateLimitPause } from "../../pr/rate-limit.js";
 import { LocalGit, utf8 } from "../../pr/git.js";
 import { preparePublication, executePublication, githubRefusal } from "../../pr/service.js";
 import { resolvePublicationCaller, resolvePublicationContext } from "../../pr/context.js";
@@ -47,7 +48,8 @@ REGRAS HARD
   Limits: ${LIMITS.commits} missing commits, ${LIMITS.objects} objects, 50 MiB total, 8 MiB per blob.
   Time budget: the read-only preflight runs within ${PUBLICATION_TIMEOUT_CEILING_MS / 1000}s; the upload then gets 180s plus 1s per
   250 KiB measured, added to the preflight's time; the whole publication at most ${PUBLICATION_TIMEOUT_CEILING_MS / 1000}s.
-  GitHub requests run ${PUBLICATION_CONCURRENCY} at a time, objects in dependency order.
+  GitHub requests run ${PUBLICATION_CONCURRENCY} at a time, objects in dependency order. A GitHub rate limit pauses the
+  publication and the refused request is sent again, within the same budget.
   ${PUBLICATION_TIMEOUT_ENV}=<ms> in the publishing process replaces the whole budget, under the same ceiling.
 CONFIRMAÇÃO
   Dry-run by default. --execute publishes externally; it does not grant permissions or approve review.
@@ -211,7 +213,8 @@ export class PrCommands {
     const preflightBudgetMs = publicationPreflightBudgetMs();
     const deadline = createPublicationDeadline(preflightBudgetMs);
     signal = deadline.signal;
-    const request = this.dependencies.github(signal);
+    // GitHub's rate limits pause the publication (within its deadline) instead of failing it.
+    const request = withRateLimitPause(this.dependencies.github(signal), { signal });
     const measure = async () => {
       try {
         return await preparePublication(

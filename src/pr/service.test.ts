@@ -248,6 +248,17 @@ describe("verified Git Data API publication", () => {
       details: { partial: { phase: "objects", refPublished: false } },
     });
     expect(mutations().some((call) => call.endpoint.includes("/git/refs"))).toBe(false);
+    // The tree is never journaled as confirmed: its row says what GitHub created instead.
+    const rows = f.db
+      .query(
+        "SELECT state,detail_json FROM pr_publication_events WHERE phase='objects' AND detail_json LIKE '%\"objectType\":\"tree\"%'",
+      )
+      .all() as { state: string; detail_json: string }[];
+    expect(rows.map((row) => row.state)).toEqual(["intent", "failed"]);
+    expect(JSON.parse(rows[1]!.detail_json)).toMatchObject({
+      errorCode: "GIT_OBJECT_MISMATCH",
+      actualSha: "f".repeat(40),
+    });
   });
 
   // 01/12: a test fixture shaped like a Slack token was refused by GitHub push protection on blob
@@ -339,8 +350,11 @@ describe("verified Git Data API publication", () => {
     const rows = f.db
       .query("SELECT phase,state,detail_json FROM pr_publication_events WHERE state IN ('failed','uncertain')")
       .all() as { phase: string; state: string; detail_json: string }[];
-    expect(rows).toHaveLength(1);
+    // The object's own row, then the attempt's: both say what GitHub refused, neither carries a placeholder.
+    expect(rows).toHaveLength(2);
     expect(rows[0]).toMatchObject({ phase: "objects", state: "failed" });
+    expect(rows[1]).toMatchObject({ phase: "objects", state: "failed" });
+    expect(rows[1].detail_json).not.toContain(PLACEHOLDER);
     expect(JSON.parse(rows[0].detail_json)).toMatchObject({ errorCode: "GITHUB_SECRET_DETECTED" });
     expect(rows[0].detail_json).toContain("src/fixtures/token.test.txt");
     expect(rows[0].detail_json).not.toContain(PLACEHOLDER);

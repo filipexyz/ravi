@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { COMMIT_IDENTITY_RECOVERY_ACTION, commitIdentityRefusalMessage, LIMITS, prError, SHA } from "./contracts.js";
 import { commitSchema, oidSchema, optionalRequest, parseGithub, type GithubRequest } from "./github.js";
+import { publicationRequestTimeoutMs } from "./budget.js";
 import { concurrencyLimit, PUBLICATION_CONCURRENCY } from "./concurrency.js";
 import { runProcess } from "./process.js";
 
@@ -46,7 +47,8 @@ export class LocalGit {
     const result = await runProcess(
       "git",
       ["--no-optional-locks", "--no-replace-objects", "-c", "core.fsmonitor=false", "-C", this.cwd, ...args],
-      { env: this.env, signal: this.signal, input, maxBytes },
+      // A batched read carries `maxBytes`: its deadline grows with them, like a GitHub request's.
+      { env: this.env, signal: this.signal, input, maxBytes, timeoutMs: publicationRequestTimeoutMs(maxBytes ?? 0) },
     );
     if (result.code && !allowFailure)
       throw prError(
@@ -325,51 +327,73 @@ export async function planObjects(
   const missing = new Map<string, "tree" | "blob">();
   const visits = new Map<string, Promise<void>>();
   let stopped: unknown;
+  // A failure is recorded inside the request's own slot, before the slot passes to a waiting request:
+  // once one request failed, no request that was still queued is sent.
+  const stop = (error: unknown) => {
+    stopped ??= error;
+    return error;
+  };
   const visit = (type: "tree" | "blob", sha: string): Promise<void> => {
     if (known.has(sha)) return Promise.resolve();
     const pending = visits.get(sha);
     if (pending) return pending;
     const run = (async () => {
       if (stopped) throw stopped;
-      const remote = await limit(() => {
+      const exists = await limit(async () => {
         if (stopped) throw stopped;
-        return optionalRequest(request, `repos/${repo}/git/${type === "tree" ? "trees" : "blobs"}/${sha}`);
+        try {
+          const remote = await optionalRequest(
+            request,
+            `repos/${repo}/git/${type === "tree" ? "trees" : "blobs"}/${sha}`,
+          );
+          if (remote !== null && parseGithub(oidSchema, remote).sha !== sha)
+            throw prError("GIT_OBJECT_MISMATCH", "Remote object identity does not match.", {
+              expectedSha: sha,
+              objectType: type,
+            });
+          return remote !== null;
+        } catch (error) {
+          throw stop(error);
+        }
       });
-      if (remote !== null) {
-        if (parseGithub(oidSchema, remote).sha !== sha)
-          throw prError("GIT_OBJECT_MISMATCH", "Remote object identity does not match.", {
-            expectedSha: sha,
-            objectType: type,
-          });
+      if (exists) {
         known.add(sha);
         return;
       }
       missing.set(sha, type);
       if (missing.size + commits.length > LIMITS.objects)
-        throw prError(
-          "PUBLICATION_LIMIT",
-          "Publication exceeds the object or byte limit; split the branch into smaller publications.",
+        throw stop(
+          prError(
+            "PUBLICATION_LIMIT",
+            "Publication exceeds the object or byte limit; split the branch into smaller publications.",
+          ),
         );
       if (type === "blob") return;
       const entries = children.get(sha);
-      if (!entries) throw prError("LOCAL_GIT_INVALID", "A tree of the published history is missing from its listing.");
-      await Promise.all(
-        entries.map((entry) => {
-          if (entry.type !== "commit") return visit(entry.type, entry.sha);
-          if (!known.has(entry.sha))
-            throw prError("GIT_FORMAT_UNSUPPORTED", "Publishing new submodules is unsupported.");
-          return undefined;
-        }),
-      );
-    })().catch((error: unknown) => {
-      // The first failure stops the walk: no more requests start, and the visits still queued throw it.
-      stopped ??= error;
-      throw error;
-    });
+      if (!entries)
+        throw stop(prError("LOCAL_GIT_INVALID", "A tree of the published history is missing from its listing."));
+      // A new submodule is refused before any child request starts.
+      if (entries.some((entry) => entry.type === "commit" && !known.has(entry.sha)))
+        throw stop(prError("GIT_FORMAT_UNSUPPORTED", "Publishing new submodules is unsupported."));
+      await Promise.all(entries.flatMap((entry) => (entry.type === "commit" ? [] : [visit(entry.type, entry.sha)])));
+    })();
+    // Every visit is observed here, so none can end as an unhandled rejection; callers still see its error.
+    // no-cause: The rejection stays on `run` for every caller; this handler only records it as the stop.
+    run.catch((error: unknown) => stop(error));
     visits.set(sha, run);
     return run;
   };
-  await Promise.all(commits.map((commit) => visit("tree", commit.parsed.tree)));
+  const roots = commits.map((commit) => visit("tree", commit.parsed.tree));
+  try {
+    await Promise.all(roots);
+  } catch (error) {
+    // Drain: every read already sent settles before the publication reports the failure.
+    for (let size = -1; size !== visits.size; ) {
+      size = visits.size;
+      await Promise.allSettled(visits.values());
+    }
+    throw error;
+  }
   // Sizes first, so a limit refuses before any content is read; then every missing object in one read.
   const ids = [...missing.keys()];
   const sizes = await git.batchCheck(ids);

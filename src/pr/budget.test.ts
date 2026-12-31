@@ -2,7 +2,9 @@ import { describe, expect, it } from "bun:test";
 import {
   createPublicationDeadline,
   publicationBudgetMs,
+  publicationPreflightBudgetMs,
   publicationRequestTimeoutMs,
+  publicationTotalBudgetMs,
   PUBLICATION_TIMEOUT_CEILING_MS,
   PUBLICATION_TIMEOUT_ENV,
   PUBLICATION_TIMEOUT_MS,
@@ -57,5 +59,32 @@ describe("pr publish time budget", () => {
     spent.setBudget(60_000);
     expect(spent.signal.aborted).toBe(true);
     spent.dispose();
+  });
+
+  it("the preflight runs within the ceiling; the upload's budget adds to the time it took", () => {
+    expect(publicationPreflightBudgetMs({})).toBe(PUBLICATION_TIMEOUT_CEILING_MS);
+    // 120 s of preflight and 250 KiB measured: 120 + 180 + 1 s.
+    expect(publicationTotalBudgetMs(120_000, 250 * 1024, {})).toBe(301_000);
+    // A preflight longer than the old 180 s is admissible; the whole publication still saturates at the ceiling.
+    expect(publicationTotalBudgetMs(181_000, 0, {})).toBe(361_000);
+    expect(publicationTotalBudgetMs(800_000, 250 * 1024, {})).toBe(PUBLICATION_TIMEOUT_CEILING_MS);
+    expect(publicationTotalBudgetMs(-5, 0, {})).toBe(PUBLICATION_TIMEOUT_MS);
+  });
+
+  it("the override replaces the whole budget, the preflight's included, under the ceiling", () => {
+    const env = { [PUBLICATION_TIMEOUT_ENV]: "300000" };
+    expect(publicationPreflightBudgetMs(env)).toBe(300_000);
+    expect(publicationTotalBudgetMs(120_000, 10 * MIB, env)).toBe(300_000);
+    expect(publicationTotalBudgetMs(0, 0, { [PUBLICATION_TIMEOUT_ENV]: "3600000" })).toBe(
+      PUBLICATION_TIMEOUT_CEILING_MS,
+    );
+    expect(() => publicationPreflightBudgetMs({ [PUBLICATION_TIMEOUT_ENV]: "soon" })).toThrow();
+  });
+
+  it("the deadline reports the time elapsed since the publication started", () => {
+    const deadline = createPublicationDeadline(60_000);
+    expect(deadline.elapsedMs()).toBeGreaterThanOrEqual(0);
+    expect(deadline.elapsedMs()).toBeLessThan(5_000);
+    deadline.dispose();
   });
 });
