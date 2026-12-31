@@ -13,6 +13,9 @@
  * - `sessions info`: it returns adapter definitions, including configured environment values;
  * - `cron list|show`, `triggers list|show`: they return stored messages and shell commands verbatim;
  * - `instances list|show`: channel instance configuration;
+ * - `tasks list`, `decisions list`: the first task read of a process can run the task schema migrations, which write
+ *   (backfilled columns, inserted links); a read with an effect is off. They come back in a slice of their own, with
+ *   the task schema prepared at boot and a read that refuses, without writing, when it is not;
  * - everything that writes, reads host files, reads a provider transcript, fetches, or returns a link or code that
  *   grants access.
  * Writing comes back in its own slice, where every effect the Console starts runs as the Console member, with that
@@ -20,15 +23,85 @@
  */
 import type { CommandRegistryEntry } from "../cli/registry-snapshot.js";
 
+/**
+ * The gateway commands the Console may run under control, with what it may send and get back (`reads.ts` applies it).
+ * Nothing else: the list is the keys of this record.
+ */
+export type ConsoleRead = {
+  /** The gateway path the Console calls. */
+  path: string;
+  /** Body keys the Console may send (option and argument names of the command). */
+  input: readonly string[];
+  /** Where the list sits in the command's answer, and where its total sits. */
+  list: string;
+  total: string;
+  /** Item fields that come back, as dotted paths to scalar values. */
+  fields: readonly string[];
+};
+
+export const CONSOLE_CONTROL_READS: Readonly<Record<string, ConsoleRead>> = Object.freeze({
+  "agents.list": {
+    path: "/api/v1/agents/list",
+    input: ["limit", "offset", "tag"],
+    list: "items",
+    total: "total",
+    fields: ["id", "isDefault", "effectiveProvider", "providerSource", "effectiveModel", "modelSource"],
+  },
+  "chats.list": {
+    path: "/api/v1/chats/list",
+    input: ["limit", "offset", "agent", "type", "channel", "instance"],
+    list: "items",
+    total: "total",
+    fields: [
+      "chat.id",
+      "chat.chatType",
+      "chat.channel",
+      "chat.instanceId",
+      "chat.firstSeenAt",
+      "chat.lastSeenAt",
+      "chat.createdAt",
+      "chat.updatedAt",
+      "messageCount",
+      "participantCount",
+      "lastMessage.id",
+      "lastMessage.messageType",
+      "lastMessage.actorType",
+      "lastMessage.providerTimestamp",
+      "lastMessage.ingestedAt",
+    ],
+  },
+  "routes.list": {
+    path: "/api/v1/routes/list",
+    input: ["name", "limit", "offset", "tag"],
+    list: "items",
+    total: "total",
+    fields: ["id", "pattern", "accountId", "agent", "channel", "priority", "dmScope"],
+  },
+  "sessions.list": {
+    path: "/api/v1/sessions/list",
+    input: ["limit", "offset", "tag", "ephemeral", "agent"],
+    list: "items",
+    total: "total",
+    fields: [
+      "sessionKey",
+      "name",
+      "agentId",
+      "chatType",
+      "channel",
+      "accountId",
+      "ephemeral",
+      "expiresAt",
+      "createdAt",
+      "updatedAt",
+      "effectiveProvider",
+      "effectiveModel",
+      "tokenTotal",
+    ],
+  },
+});
+
 /** The gateway commands, by full name, the Console may run under control. Nothing else. */
-export const CONSOLE_CONTROL_ALLOWLIST: readonly string[] = Object.freeze([
-  "agents.list",
-  "chats.list",
-  "decisions.list",
-  "routes.list",
-  "sessions.list",
-  "tasks.list",
-]);
+export const CONSOLE_CONTROL_ALLOWLIST: readonly string[] = Object.freeze(Object.keys(CONSOLE_CONTROL_READS));
 
 const ALLOWED: ReadonlySet<string> = new Set(CONSOLE_CONTROL_ALLOWLIST);
 

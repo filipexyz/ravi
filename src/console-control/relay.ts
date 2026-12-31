@@ -9,6 +9,7 @@
 import type { CommandRegistryEntry } from "../cli/registry-snapshot.js";
 import { liveConsoleControl, type ConsoleControlBinding, type ConsoleControlState } from "./credential.js";
 import { consoleControlRefusal } from "./eligibility.js";
+import { consoleReadForPath, projectReadAnswer, readErrorBody, refuseReadInput } from "./reads.js";
 
 /** One gateway call queued in the Console for this installation. */
 export interface RelayCall {
@@ -45,7 +46,10 @@ export type GatewayDispatch = (request: Request) => Promise<Response>;
 export type GatewayLookup = (pathname: string) => CommandRegistryEntry | undefined;
 
 export const RELAY_MAX_BODY = 65_536;
+/** The largest answer body the Console takes, measured as it travels (JSON-escaped inside the envelope). */
 export const RELAY_MAX_ANSWER = 8 * 1024 * 1024;
+/** The largest gateway answer the relay reads before cutting it to the contract. */
+export const RELAY_MAX_GATEWAY_ANSWER = 32 * 1024 * 1024;
 
 /** A call older than this never runs: it was queued for a moment that has passed. */
 export const RELAY_CALL_MAX_AGE_MS = 120_000;
@@ -57,54 +61,41 @@ export const RELAY_CONTROL_CHECK_MS = 1_000;
 /** How long the relay waits for the Console to take an answer. */
 export const RELAY_ANSWER_TIMEOUT_MS = 30_000;
 
-const REFUSAL_MESSAGES: Record<Exclude<ReturnType<typeof consoleControlRefusal>, null>, string> = {
-  "not-allowed": "Console control runs only a short list of reads for now; run this at the host terminal",
-  "not-available": "This command is not available through Console control",
-};
-
-function refusal(code: string, message: string, status = 403): RelayAnswer {
-  return { status, body: JSON.stringify({ success: false, error: { code, message } }) };
+/** A refusal as the Console gets it: the status and the code, never text. */
+function refusal(code: string, status = 403): RelayAnswer {
+  return { status, body: readErrorBody(code) };
 }
 
 /** Why a call cannot go to the gateway, or null when it may. Checked before anything is dispatched. */
 export function refuseRelayCall(call: RelayCall, lookup: GatewayLookup): RelayAnswer | null {
   // Gateway commands are POST; anything else never reaches the gateway.
-  if (call.method !== "POST") return refusal("INVALID_REQUEST", "Only POST gateway calls are relayed", 405);
+  if (call.method !== "POST") return refusal("INVALID_REQUEST", 405);
+  // The body carries the input; a path with a query string, or that is not a plain gateway path, is not relayed.
   if (
     typeof call.path !== "string" ||
     !call.path.startsWith("/api/v1/") ||
-    /[\r\n#\\]|\/\/|\/\.\.?(\/|$|\?)/.test(call.path)
+    /[\r\n#\\?]|\/\/|\/\.\.?(\/|$)/.test(call.path)
   )
-    return refusal("INVALID_REQUEST", "Invalid gateway path", 400);
+    return refusal("INVALID_REQUEST", 400);
   if (call.body !== undefined && (typeof call.body !== "string" || Buffer.byteLength(call.body) > RELAY_MAX_BODY))
-    return refusal("PAYLOAD_TOO_LARGE", "Request body too large", 413);
-  // The gateway reads a caller working directory from the body's protocol fields; the Console has none on this host.
-  if (call.body !== undefined && bodyNamesCwd(call.body))
-    return refusal("INVALID_REQUEST", "A Console call carries no working directory", 400);
+    return refusal("PAYLOAD_TOO_LARGE", 413);
   // The same eligibility rule the Console's catalog uses (`eligibility.ts`), on the command the path names.
-  const cmd = lookup(call.path.split("?")[0]!);
-  if (!cmd) return refusal("NOT_FOUND", "No such gateway command", 404);
-  const refused = consoleControlRefusal(cmd);
-  if (refused) return refusal("CONSOLE_CONTROL_REFUSED", REFUSAL_MESSAGES[refused]);
+  const cmd = lookup(call.path);
+  if (!cmd) return refusal("NOT_FOUND", 404);
+  if (consoleControlRefusal(cmd)) return refusal("CONSOLE_CONTROL_REFUSED");
+  // Only the read's own input keys go to the gateway (`reads.ts`): no free-text search, no raw data, no working
+  // directory or other protocol field.
+  const read = consoleReadForPath(call.path);
+  if (!read) return refusal("CONSOLE_CONTROL_REFUSED");
+  if (refuseReadInput(read, call.body)) return refusal("INVALID_REQUEST", 400);
   return null;
-}
-
-function bodyNamesCwd(body: string): boolean {
-  try {
-    const parsed: unknown = JSON.parse(body);
-    return typeof parsed === "object" && parsed !== null && Object.hasOwn(parsed, "cwd");
-  } catch {
-    // no-cause: A body that is not JSON carries no protocol field; the gateway refuses it as a usage error.
-    return false;
-  }
 }
 
 /** Why this call does not belong to the control credential in use now, or null when it does. */
 export function staleRelayCall(call: RelayCall, control: ConsoleControlState, now = Date.now()): RelayAnswer | null {
-  if (call.controlId !== control.contextId)
-    return refusal("CONSOLE_CONTROL_STALE", "This call was sent for an earlier Console control", 409);
+  if (call.controlId !== control.contextId) return refusal("CONSOLE_CONTROL_STALE", 409);
   if (!Number.isFinite(call.createdAt) || call.createdAt < now - RELAY_CALL_MAX_AGE_MS || call.createdAt > now + 30_000)
-    return refusal("CALL_EXPIRED", "This call is too old to run", 410);
+    return refusal("CALL_EXPIRED", 410);
   return null;
 }
 
@@ -187,15 +178,20 @@ export class ConsoleGatewayRelay {
       const type = response.headers.get("content-type") ?? "";
       if (type && !/^(application\/json|text\/)/i.test(type)) {
         await response.body?.cancel();
-        return refusal("ANSWER_NOT_RELAYED", "Binary answers are not relayed through Console control", 502);
+        return refusal("ANSWER_NOT_RELAYED", 502);
       }
-      const body = await response.text();
-      if (Buffer.byteLength(body) > RELAY_MAX_ANSWER)
-        return refusal("ANSWER_TOO_LARGE", "The answer is larger than the relay carries", 502);
-      return { status: response.status, body };
+      const raw = await response.text();
+      if (Buffer.byteLength(raw) > RELAY_MAX_GATEWAY_ANSWER) return refusal("ANSWER_TOO_LARGE", 502);
+      // Only what the read's contract names leaves the host (`reads.ts`).
+      const read = consoleReadForPath(call.path);
+      if (!read) return refusal("CONSOLE_CONTROL_REFUSED");
+      const answer = projectReadAnswer(read, response.status, raw);
+      // One ceiling on both sides: the answer's body as it travels, escaped inside the JSON envelope.
+      if (Buffer.byteLength(JSON.stringify(answer.body)) > RELAY_MAX_ANSWER) return refusal("ANSWER_TOO_LARGE", 502);
+      return answer;
     } catch {
       // no-cause: The gateway logs its own failure; the Console only learns that the command may have run, never why.
-      return refusal("EXECUTION_UNKNOWN", "The command may have run; check before repeating", 503);
+      return refusal("EXECUTION_UNKNOWN", 503);
     }
   }
 

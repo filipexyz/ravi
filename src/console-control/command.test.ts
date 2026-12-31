@@ -44,7 +44,7 @@ test("console control: invalid state, and `on` without a Console login, change n
     expect(await code(() => cli.control("maybe", true))).toBe("INVALID_STATE");
     expect(await code(() => cli.control("on", true, true))).toBe("CONSOLE_LOGIN_REQUIRED");
     expect(readConsoleControl()).toBeNull();
-    const status = cli.control("status", true);
+    const status = await cli.control("status", true);
     expect(status).toMatchObject({ success: true, enabled: false, contextId: null });
   } finally {
     restore();
@@ -97,7 +97,7 @@ test("console control: `on` with a login shows the plan without --execute, and i
       loginId: "login-cmd",
     });
     expect(live()).toBe(1);
-    expect(cli.control("status", true)).toMatchObject({ enabled: true, loginMatches: true });
+    expect(await cli.control("status", true)).toMatchObject({ enabled: true, loginMatches: true });
     deleteCloudCredentials();
   } finally {
     restore();

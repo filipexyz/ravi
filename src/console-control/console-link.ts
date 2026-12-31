@@ -1,6 +1,6 @@
 /**
  * HTTP link to the Console for the gateway relay, signed in with this installation's own Console login (`ravi login`).
- * Two calls, both outbound: wait for the next gateway call, and return its answer. A login that expired is renewed once
+ * Calls, all outbound: wait for the next gateway call, return its answer, and tell the Console control is off. A login that expired is renewed once
  * through the shared refresh path (the same one the inbox uses).
  */
 import { z } from "zod";
@@ -12,6 +12,9 @@ import type { ConsoleRelayLink, RelayAnswer, RelayCall } from "./relay.js";
 
 export const RELAY_NEXT_PATH = "/api/cli/installations/gateway/next";
 export const RELAY_ANSWER_PATH = "/api/cli/installations/gateway/answer";
+export const RELAY_OFF_PATH = "/api/cli/installations/gateway/off";
+/** How long `off` waits for the Console to hear it; it never holds the local switch. */
+export const RELAY_OFF_TIMEOUT_MS = 5_000;
 const LONG_POLL_SECONDS = 25;
 
 const callSchema = z
@@ -79,6 +82,12 @@ export class HttpConsoleRelayLink implements ConsoleRelayLink {
     if (!response.ok) throw new Error(`Console relay answer failed with HTTP ${response.status}`);
   }
 
+  /** Tell the Console this control generation ended, so it stops taking calls for it now instead of after the link ages. */
+  async off(controlId: string, binding: ConsoleControlBinding, signal: AbortSignal): Promise<void> {
+    const response = await this.call("POST", RELAY_OFF_PATH, JSON.stringify({ control: controlId }), binding, signal);
+    if (!response.ok) throw new Error(`Console relay off failed with HTTP ${response.status}`);
+  }
+
   private async call(
     method: string,
     path: string,
@@ -114,5 +123,25 @@ export class HttpConsoleRelayLink implements ConsoleRelayLink {
     if (!current) throw new LoginRequiredError();
     pinned(current);
     return send(credentials.accessToken);
+  }
+}
+
+/**
+ * Best effort, after the local switch is already off: true when the Console heard it. Without the network, or under
+ * another login, the Console stops on its own when the link ages (`LINK_FRESH_MS` on the Console) and every call queued
+ * meanwhile ends without running.
+ */
+export async function notifyConsoleControlOff(
+  controlId: string,
+  binding: ConsoleControlBinding,
+  link: Pick<HttpConsoleRelayLink, "off"> = new HttpConsoleRelayLink(),
+): Promise<boolean> {
+  try {
+    await link.off(controlId, binding, AbortSignal.timeout(RELAY_OFF_TIMEOUT_MS));
+    return true;
+  } catch (error) {
+    // no-cause: The local switch is already off; the Console's own deadline covers a notice that did not arrive.
+    void error;
+    return false;
   }
 }
