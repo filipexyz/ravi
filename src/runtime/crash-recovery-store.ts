@@ -1614,6 +1614,46 @@ export function scheduledTurnDeferredByRestart(sessionKey: string, since: number
   return Boolean(row);
 }
 
+/**
+ * Whether a daemon shutdown aborted this cron run's own turn: an attempt that started at or after `since`,
+ * carries the run id in its turn provenance, ended `aborted` with the terminal reason `shutdown_all` and ran
+ * under automation authority (`restartTurnAuthority.automation`), which a restart never resumes. The shutdown
+ * records no logical terminal for such a turn, and nothing recovers it, so its run can be closed.
+ *
+ * Unlike {@link scheduledTurnDeferredByRestart}, a later attempt in the session does not hide the evidence (a
+ * detached job's outcome turn, a human message): only a later attempt of the SAME run could have resumed it.
+ */
+export function scheduledTurnAbortedByShutdown(sessionKey: string, runId: string, since: number): boolean {
+  const row = getDb()
+    .prepare(
+      `SELECT 1 AS found
+       FROM runtime_turn_attempts a
+       WHERE a.session_key = ?
+         AND a.status = 'aborted'
+         AND a.started_at >= ?
+         AND json_extract(CASE WHEN json_valid(a.metadata_json) THEN a.metadata_json END, '$.terminalReason') = 'shutdown_all'
+         AND json_extract(CASE WHEN json_valid(a.metadata_json) THEN a.metadata_json END, '$.restartTurnAuthority.automation') = 1
+         AND json_extract(CASE WHEN json_valid(a.turn_provenance_json) THEN a.turn_provenance_json END, '$.cronRunId') = ?
+         AND NOT EXISTS (
+           SELECT 1 FROM runtime_turn_attempts b
+           WHERE b.session_key = a.session_key
+             AND b.attempt_id <> a.attempt_id
+             AND (b.started_at > a.started_at OR (b.started_at = a.started_at AND b.attempt_id > a.attempt_id))
+             AND (
+               b.recovered_from_attempt_id = a.attempt_id
+               OR json_extract(CASE WHEN json_valid(b.turn_provenance_json) THEN b.turn_provenance_json END, '$.cronRunId') = ?
+               -- A later attempt whose provenance cannot be read proves nothing: it may be the run's own.
+               OR (b.turn_provenance_json IS NOT NULL AND NOT json_valid(b.turn_provenance_json))
+             )
+         )
+       LIMIT 1`,
+    )
+    .get(requiredText(sessionKey, "sessionKey"), since, requiredText(runId, "runId"), runId) as {
+    found: number;
+  } | null;
+  return Boolean(row);
+}
+
 function promptQueueFingerprint(input: {
   dedupeKey: string;
   sessionKey: string;

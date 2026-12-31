@@ -68,6 +68,7 @@ import {
   getChildRun,
   listOpenChildRuns,
   openChildRun,
+  pruneClosedChildRuns,
   reconcileChildRuns,
   releaseChildRunRuntime,
 } from "../automation/child-runs.js";
@@ -196,6 +197,7 @@ export class CronRunner {
         reconcileChildRuns({
           isRunning: () => this.running,
           releaseSource: "cron-runner",
+          settleClosed: (run, reason) => this.settleCronAdmissionWithRun(run, reason),
           onAbandoned: async (run) => {
             // Cron: the run's admitted owner, even after the job changed hands or a one-shot was deleted.
             // Trigger: its stored owner (a deleted trigger owes nobody a message; the inbox keeps the record).
@@ -1148,7 +1150,23 @@ export class CronRunner {
         ? CHILD_RUN_RESTART_INTERRUPTED_TEXT
         : `The run did not end within ${THREAD_RUN_STALE_MS / 60_000} min; it was closed so the job can run again.`;
       try {
-        await closeChildRun(run, { kind: "error", text: reason });
+        const closed = await closeChildRun(
+          run,
+          { kind: "error", text: reason },
+          {
+            claim: {
+              // Read again in the claiming write: the run's own turn may have begun again since.
+              ...(interrupted ? { guard: () => childRunInterruptedByRestart(run) } : {}),
+              settle: () => this.settleCronAdmissionWithRun(run, reason),
+            },
+          },
+        );
+        // A claim that did not hold (the guard read false, or the write was undone) closed nothing: the run
+        // keeps holding the slot, its runtime is not released and its admission is left alone.
+        if (closed.guarded) {
+          stillOpen = true;
+          continue;
+        }
       } catch (error) {
         log.warn("Failed to return a stale run's error to its parent", {
           runId: run.id,
@@ -1203,6 +1221,25 @@ export class CronRunner {
   }
 
   /**
+   * The admission half of closing a cron run the reconciliation gave up on. It runs inside the write that
+   * closes the run's child, so a crash between the two can never leave the child closed and the admission
+   * `pending` for good (nothing would look at a closed child again). The failure notice stays owed: the
+   * run is `error` and unreported, which `failUnsettledCronRun` and the failure-report loop both deliver.
+   */
+  private settleCronAdmissionWithRun(run: AutomationChildRun, reason: string): void {
+    if (run.originKind !== "cron") return;
+    const admitted = getCronRun(run.id);
+    if (!admitted || admitted.status !== "pending" || admitted.turn_status) return;
+    const now = Date.now();
+    settleCronRun(
+      run.id,
+      admitted.session_name,
+      buildCronTurnOutcomeState({ kind: "failed", error: reason }, { dispatchedAt: admitted.admitted_at, now }),
+      now,
+    );
+  }
+
+  /**
    * A cron run closed without its turn's outcome (stale: its turn's end never seen, or its thread
    * never started): its admission fails, so the job is not held by it (a one-shot is deleted only
    * when nothing is pending) and its owner hears of the failure as of any other.
@@ -1210,7 +1247,18 @@ export class CronRunner {
   private async failUnsettledCronRun(run: AutomationChildRun, reason: string): Promise<void> {
     if (run.originKind !== "cron") return;
     const admitted = getCronRun(run.id);
-    if (!admitted || admitted.status !== "pending") return;
+    if (!admitted) return;
+    // Settled in the write that closed the run (`settleCronAdmissionWithRun`): its owner is still owed the notice,
+    // and the job's closed runs are still trimmed (the turn-outcome path that did it is not taken for this run).
+    if (admitted.status === "error") {
+      try {
+        if (!admitted.reported) await reportCronOutcome(admitted);
+      } finally {
+        pruneClosedChildRuns(run.originKind, run.originId);
+      }
+      return;
+    }
+    if (admitted.status !== "pending") return;
     await this.recordTurnOutcome({
       kind: "failed",
       sessionName: admitted.session_name,
