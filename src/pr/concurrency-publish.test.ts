@@ -21,7 +21,10 @@ afterEach(async () => {
 const DIRS = 40;
 const FILES = 20;
 
-/** A branch whose one commit adds 800 files in 40 directories: 842 objects to upload. */
+/**
+ * The fixture's branch (one commit: a blob, a tree, a commit) plus a commit that adds 800 files in 40
+ * directories: 800 blobs, 40 directory trees, the `big` tree, a new root tree and the commit.
+ */
 function largeBranch() {
   f = publicationFixture();
   for (let dir = 0; dir < DIRS; dir++) {
@@ -67,7 +70,7 @@ describe("publication of a large branch", () => {
     const started = Date.now();
     const prepared = await preparePublication(f.input(), github.request);
     const preflightMs = Date.now() - started;
-    expect(prepared.plan.objectCount).toBe(DIRS * FILES + DIRS + 2 + 1);
+    expect(prepared.plan.objectCount).toBe(3 + DIRS * FILES + DIRS + 2 + 1);
     // Every planned tree comes after the blobs and trees it names; the commit comes last.
     const seen = new Set<string>();
     for (const object of prepared.objects) {
