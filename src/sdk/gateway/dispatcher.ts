@@ -57,6 +57,7 @@ import { contractErrorResponse, json, returnShapeError, type JsonIssue } from ".
 import { gatewayRequestContext, withGatewayRequest } from "./request-context.js";
 import { logGatewayFailure } from "./diagnostics.js";
 import { enforceReturnContract, reportReturnContractViolation } from "./return-contract.js";
+import { CONSOLE_CONTROL_KIND } from "../../console-control/kind.js";
 
 export interface DispatchOptions {
   /** Allow `superadmin`-scoped commands. Off by default. */
@@ -99,6 +100,8 @@ export interface AuditEvent {
   agentId: string | null;
   /** The command ran in a trigger's own session: its audit event fires no trigger. */
   fromTriggerOwnSession?: boolean;
+  /** The command ran under the Console control credential: its audit event fires no trigger either. */
+  fromConsoleControl?: boolean;
 }
 
 export interface DispatchResult {
@@ -385,18 +388,28 @@ interface AuditLineage {
   agentId: string | null;
   /** The context belongs to a trigger's own session. */
   fromTriggerOwnSession: boolean;
+  /** The context is the Console control credential. */
+  fromConsoleControl: boolean;
   /** Carried with the lineage so that every event of the request has it; it says nothing about the context. */
   callerDeclaredProcessCost?: CliProcessCost;
 }
 
 function extractLineage(record: ContextRecord | null | undefined): AuditLineage {
-  if (!record) return { contextId: null, parentContextId: null, agentId: null, fromTriggerOwnSession: false };
+  if (!record)
+    return {
+      contextId: null,
+      parentContextId: null,
+      agentId: null,
+      fromTriggerOwnSession: false,
+      fromConsoleControl: false,
+    };
   const parentContextId = typeof record.metadata?.parentContextId === "string" ? record.metadata.parentContextId : null;
   return {
     contextId: record.contextId,
     parentContextId,
     agentId: record.agentId ?? null,
     fromTriggerOwnSession: isTriggerOwnSessionKey(record.sessionKey),
+    fromConsoleControl: record.kind === CONSOLE_CONTROL_KIND,
   };
 }
 
@@ -425,6 +438,7 @@ function buildAuditEvent(
     parentContextId: lineage.parentContextId,
     agentId: lineage.agentId,
     ...(lineage.fromTriggerOwnSession ? { fromTriggerOwnSession: true } : {}),
+    ...(lineage.fromConsoleControl ? { fromConsoleControl: true } : {}),
   };
 }
 
@@ -693,6 +707,7 @@ async function emitDispatchAudit(event: AuditEvent, override: DispatchOptions["e
     // The command ran inside the caller's context, but this event is built
     // outside it, so the session it ran in is said here.
     fromTriggerOwnSession: event.fromTriggerOwnSession,
+    fromConsoleControl: event.fromConsoleControl,
     closeLazyConnection: false,
   });
   return true;

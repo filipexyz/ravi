@@ -247,6 +247,11 @@ describe("triggers native automation support", () => {
     });
     expect(shouldRetryTriggerTopic("topic.remove", true, new Set(), new Map())).toBe(false);
     expect(isTriggerOriginatedEvent("custom.topic", { _turnProvenance: { origin: "trigger" } })).toBe(true);
+    // A command run under the Console control credential is audited but never turned into agent work by a trigger.
+    expect(
+      isTriggerOriginatedEvent("ravi._cli.cli.sessions.list", { _turnProvenance: { origin: "console-control" } }),
+    ).toBe(true);
+    expect(isTriggerOriginatedEvent("ravi._cli.cli.sessions.list", { tool: "sessions_list" })).toBe(false);
   });
 
   it("records filter rejects only for the current topic and filter, and resets them on edit", () => {

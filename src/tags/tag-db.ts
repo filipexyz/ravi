@@ -279,6 +279,11 @@ function applyTagSchemaMigrations(): void {
   }
 }
 
+/** Whether this process prepared the tag store (schema and its migration marker) for the current database. Reads nothing. */
+export function isTagSchemaReady(): boolean {
+  return schemaReady && schemaDbPath === getRaviDbPath();
+}
+
 export function ensureTagSchema(): void {
   const dbPath = getRaviDbPath();
   if (schemaReady && schemaDbPath === dbPath) return;

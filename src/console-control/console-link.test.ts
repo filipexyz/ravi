@@ -1,0 +1,123 @@
+import { expect, test } from "bun:test";
+import type { CloudCredentials } from "../cloud-auth/types.js";
+import { loginBinding } from "./credential.js";
+import {
+  HttpConsoleRelayLink,
+  LoginChangedError,
+  LoginRequiredError,
+  RELAY_ANSWER_PATH,
+  RELAY_NEXT_PATH,
+} from "./console-link.js";
+
+const login = (token: string, loginId = "login-1"): CloudCredentials => ({
+  loginId,
+  version: 1,
+  consoleUrl: "https://console.example.test/",
+  installationId: "inst-1",
+  accessToken: token,
+  refreshToken: `r-${token}`,
+  accessTokenExpiresAt: null,
+  scopes: [],
+  createdAt: "2026-12-30T00:00:00.000Z",
+  updatedAt: "2026-12-30T00:00:00.000Z",
+});
+
+const binding = loginBinding(login("t1"));
+
+function fakeFetch(responses: Response[], seen: { url: string; auth: string | null; method: string; body?: string }[]) {
+  return (async (url: string | URL | Request, init?: RequestInit) => {
+    const headers = new Headers(init?.headers);
+    seen.push({
+      url: String(url),
+      auth: headers.get("authorization"),
+      method: init?.method ?? "GET",
+      body: init?.body ? String(init.body) : undefined,
+    });
+    return responses.shift() ?? new Response(null, { status: 500 });
+  }) as unknown as typeof fetch;
+}
+
+test("next waits on the Console with the installation login and returns null when nothing is queued", async () => {
+  const seen: { url: string; auth: string | null; method: string }[] = [];
+  const link = new HttpConsoleRelayLink({
+    credentials: () => login("t1"),
+    fetch: fakeFetch([new Response(null, { status: 204 })], seen),
+  });
+  expect(await link.next(new AbortController().signal, "ctx_1", binding)).toBeNull();
+  expect(seen[0]).toMatchObject({ auth: "Bearer t1", method: "GET" });
+  expect(seen[0]!.url).toBe(`https://console.example.test${RELAY_NEXT_PATH}?wait=25&control=ctx_1`);
+});
+
+test("next parses a call; an expired login is renewed once and the call repeated", async () => {
+  const seen: { url: string; auth: string | null; method: string }[] = [];
+  const call = {
+    id: "c1",
+    controlId: "ctx_1",
+    createdAt: 1,
+    method: "POST",
+    path: "/api/v1/context/whoami",
+    body: "{}",
+    member: "m1",
+    extra: "x",
+  };
+  let refreshed = 0;
+  const link = new HttpConsoleRelayLink({
+    credentials: () => login("old"),
+    fetch: fakeFetch([new Response(null, { status: 401 }), Response.json(call)], seen),
+    refresh: async () => {
+      refreshed += 1;
+      return login("new");
+    },
+  });
+  expect(await link.next(new AbortController().signal, "ctx_1", binding)).toEqual({
+    id: "c1",
+    controlId: "ctx_1",
+    createdAt: 1,
+    method: "POST",
+    path: "/api/v1/context/whoami",
+    body: "{}",
+    member: "m1",
+  });
+  expect(refreshed).toBe(1);
+  expect(seen.map((s) => s.auth)).toEqual(["Bearer old", "Bearer new"]);
+});
+
+test("answer posts the status and body back; a refused answer is an error", async () => {
+  const seen: { url: string; auth: string | null; method: string; body?: string }[] = [];
+  const link = new HttpConsoleRelayLink({
+    credentials: () => login("t1"),
+    fetch: fakeFetch([new Response(null, { status: 204 }), new Response(null, { status: 500 })], seen),
+  });
+  await link.answer("c1", { status: 200, body: "{}" }, binding, new AbortController().signal);
+  expect(seen[0]).toMatchObject({ method: "POST", url: `https://console.example.test${RELAY_ANSWER_PATH}` });
+  expect(JSON.parse(seen[0]!.body!)).toEqual({ id: "c1", status: 200, body: "{}" });
+  await expect(link.answer("c2", { status: 200, body: "{}" }, binding, new AbortController().signal)).rejects.toThrow(
+    "HTTP 500",
+  );
+});
+
+test("without a Console login the link refuses before any network call", async () => {
+  const seen: { url: string; auth: string | null; method: string }[] = [];
+  const link = new HttpConsoleRelayLink({ credentials: () => null, fetch: fakeFetch([], seen) });
+  await expect(link.next(new AbortController().signal, "ctx_1", binding)).rejects.toBeInstanceOf(LoginRequiredError);
+  expect(seen).toEqual([]);
+});
+
+test("nothing is sent under another login, before or after a renewal", async () => {
+  const seen: { url: string; auth: string | null; method: string }[] = [];
+  const other = new HttpConsoleRelayLink({ credentials: () => login("t2", "login-2"), fetch: fakeFetch([], seen) });
+  await expect(other.next(new AbortController().signal, "ctx_1", binding)).rejects.toBeInstanceOf(LoginChangedError);
+  await expect(
+    other.answer("c1", { status: 200, body: "{}" }, binding, new AbortController().signal),
+  ).rejects.toBeInstanceOf(LoginChangedError);
+  expect(seen).toEqual([]);
+  const renewedElsewhere = new HttpConsoleRelayLink({
+    credentials: () => login("old"),
+    fetch: fakeFetch([new Response(null, { status: 401 })], seen),
+    refresh: async () => login("new", "login-2"),
+  });
+  await expect(renewedElsewhere.next(new AbortController().signal, "ctx_1", binding)).rejects.toBeInstanceOf(
+    LoginChangedError,
+  );
+  expect(seen.map((s) => s.auth)).toEqual(["Bearer old"]);
+});
