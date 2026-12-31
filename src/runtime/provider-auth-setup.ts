@@ -20,6 +20,7 @@ import {
   requireAuthorizedLogin,
 } from "./provider-device-login.js";
 import { setRaviEnvKey, type RaviEnvMutation } from "./ravi-env-file.js";
+import { runtimeSecretConnection, runtimeSecretConnectionFromRef, writeRuntimeSecret } from "./runtime-secret-store.js";
 
 export type ProviderAuthAgentResult = {
   id: string;
@@ -30,7 +31,12 @@ export type ProviderAuthAgentResult = {
 type SerializedRuntimeCredential = ReturnType<typeof serializeRuntimeCredential>;
 
 export type ClaudeConfigureResult = {
-  env: RaviEnvMutation;
+  /** The env-file write, for an OAuth token; null for an API key, which never touches the env file. */
+  env: RaviEnvMutation | null;
+  /** Where the secret went: the Ravi env file, or Ravi's runtime secret store. */
+  secretStore: "env" | "ravi-secret";
+  /** Whether the daemon must reload before a new session sees the secret. Always false for the secret store. */
+  daemonReloadRequired: boolean;
   credential: SerializedRuntimeCredential;
   credentialCreated: boolean;
   agents: ProviderAuthAgentResult[];
@@ -44,21 +50,17 @@ export type ProviderLoginCompleteResult = {
 };
 
 /**
- * The two Claude secrets this command accepts, told apart by shape (`classifyAnthropicSecretShape`): an OAuth token
- * (`sk-ant-oat…`) goes to `CLAUDE_CODE_OAUTH_TOKEN` as a `claude-oauth` credential; any other `sk-ant-` key is an
- * Anthropic API key and goes to `ANTHROPIC_API_KEY` as an `api-key` credential. A value with neither shape keeps the
- * OAuth path it always had.
- */
-const CLAUDE_AUTH_TARGETS = {
-  oauth: { envKey: "CLAUDE_CODE_OAUTH_TOKEN", authMethod: "claude-oauth", defaultLabel: "claude-oauth" },
-  "api-key": { envKey: "ANTHROPIC_API_KEY", authMethod: "api-key", defaultLabel: "claude-api-key" },
-} as const;
-
-/**
- * Stores a Claude secret and attaches it to the runtime credential pool. Run through the gateway, the command runs
- * inside the daemon (`cli/host-cli-gateway.ts`), and the env write also sets the daemon's own `process.env`
- * (`ravi-env-file.ts`): the next session start resolves the credential from it, with no daemon restart. A session
- * already started keeps the credential it resolved (reset it to switch).
+ * Stores a Claude secret and attaches it to the runtime credential pool, told apart by shape
+ * (`classifyAnthropicSecretShape`):
+ *
+ * - an OAuth token (`sk-ant-oat…`), or a value with neither shape, keeps the path it always had:
+ *   `CLAUDE_CODE_OAUTH_TOKEN` in the Ravi env file, a `claude-oauth` credential bound to that variable;
+ * - any other `sk-ant-` key is an Anthropic API key and goes only to Ravi's own runtime secret store
+ *   (`runtime-secret-store.ts`), with an `api-key` credential bound to `ravi-secret:<connection>` that the
+ *   resolver reads on every session start. Neither the env file nor the daemon's environment gets it, so the
+ *   next session uses the key with no daemon restart, from the gateway or the operator's CLI alike.
+ *
+ * A session already started keeps the credential it resolved (reset it to switch).
  */
 export function configureClaudeAuth(input: {
   token: string;
@@ -69,34 +71,64 @@ export function configureClaudeAuth(input: {
 }): ClaudeConfigureResult {
   const token = input.token.trim();
   if (!token) throw new Error("Claude token or API key must not be empty.");
-  // Refuse a bad label (checked raw, before trim or the default) before the token is written to the
-  // env file: a refusal leaves nothing behind.
+  // Refuse a bad label (checked raw, before trim or the default) before the token is written anywhere:
+  // a refusal leaves nothing behind.
   if (input.label !== undefined) assertRuntimeCredentialLabelPrintable(input.label);
-  const target = CLAUDE_AUTH_TARGETS[classifyAnthropicSecretShape(token) === "api-key" ? "api-key" : "oauth"];
-  const label = input.label?.trim() || target.defaultLabel;
-  const env = setRaviEnvKey(target.envKey, token, input.env ?? process.env);
+  const apiKey = classifyAnthropicSecretShape(token) === "api-key";
+  const label = input.label?.trim() || (apiKey ? "claude-api-key" : "claude-oauth");
   const agentIds = normalizeAgentIds(input.agents);
+
+  let env: RaviEnvMutation | null = null;
+  let binding: RuntimeCredentialInput["bindings"][number];
+  if (apiKey) {
+    // A credential found again (same label, possibly renamed since it was created) keeps the reference it
+    // already reads: the new key overwrites that one, so a rotation never leaves the credential on the old value.
+    const existing = listRuntimeCredentials({
+      runtimeProvider: "claude",
+      label,
+      authMethod: "api-key",
+      sourceKind: "ravi-secret",
+      includeDisabled: true,
+      limit: 1,
+    }).items[0];
+    const existingConnection = existing?.bindings
+      .map((item) => (item.sourceKind === "ravi-secret" ? runtimeSecretConnectionFromRef(item.secretRef) : null))
+      .find((connection): connection is string => connection !== null);
+    const secretRef = writeRuntimeSecret(existingConnection ?? runtimeSecretConnection("claude", label), token);
+    binding = {
+      sourceKind: "ravi-secret",
+      targetKind: "env",
+      targetName: "ANTHROPIC_API_KEY",
+      secretRef,
+      sourceHint: "ravi runtime secret store",
+      sensitive: true,
+      remoteForward: false,
+    };
+  } else {
+    env = setRaviEnvKey("CLAUDE_CODE_OAUTH_TOKEN", token, input.env ?? process.env);
+    binding = {
+      sourceKind: "env",
+      targetKind: "env",
+      targetName: "CLAUDE_CODE_OAUTH_TOKEN",
+      secretRef: "env:CLAUDE_CODE_OAUTH_TOKEN",
+      sourceHint: "CLAUDE_CODE_OAUTH_TOKEN",
+      sensitive: true,
+      remoteForward: false,
+    };
+  }
   const credential = upsertRuntimeCredential({
     label,
     runtimeProvider: "claude",
     upstreamProvider: "anthropic",
-    authMethod: target.authMethod,
-    sourceKind: "env",
+    authMethod: apiKey ? "api-key" : "claude-oauth",
+    sourceKind: binding.sourceKind,
     agentAllowlist: agentIds,
-    bindings: [
-      {
-        sourceKind: "env",
-        targetKind: "env",
-        targetName: target.envKey,
-        secretRef: `env:${target.envKey}`,
-        sourceHint: target.envKey,
-        sensitive: true,
-        remoteForward: false,
-      },
-    ],
+    bindings: [binding],
   });
   return {
     env,
+    secretStore: apiKey ? "ravi-secret" : "env",
+    daemonReloadRequired: env?.daemonReloadRequired ?? false,
     credential: serializeRuntimeCredential(credential.record, { includeBindings: true }),
     credentialCreated: credential.created,
     agents: maybeSetAgentProviders("claude", agentIds, input.setProvider === true),

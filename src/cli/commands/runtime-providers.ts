@@ -30,12 +30,13 @@ const CLAUDE_CONFIGURE_HELP = `
 USE
   Store a Claude secret on a closed box and attach it as a runtime credential
   (agents main). Told apart by shape:
-    sk-ant-oat…        → claude-oauth → CLAUDE_CODE_OAUTH_TOKEN
-    any other sk-ant-  → api-key      → ANTHROPIC_API_KEY
-  Gateway-ready: no TTY. Through the gateway the command runs inside the
-  daemon and the next session start uses the secret: no daemon restart
-  (env.daemonReloadRequired=false). A session already started keeps its
-  credential; reset it to switch.
+    sk-ant-oat…        → claude-oauth   → CLAUDE_CODE_OAUTH_TOKEN in the env file
+    any other sk-ant-  → claude-api-key → Ravi's runtime secret store only
+  An API key never touches the env file or the daemon environment: the next
+  session start reads it from the store, with no daemon restart
+  (secretStore=ravi-secret, daemonReloadRequired=false). Configuring the same
+  label again rotates the key in place. A session already started keeps its
+  credential; reset it to switch. Gateway-ready: no TTY.
 
 DO NOT USE
   Do not use ravi setup or ravi login. Those are the interactive wizard and
@@ -44,7 +45,8 @@ DO NOT USE
 REGRAS HARD
   • Token is read from --stdin (CLI) or the redacted token body field (gateway).
   • The token is never echoed, logged, or returned.
-  • Env write uses runtime.env.set (allowlist + mode 0600).
+  • OAuth env write uses runtime.env.set (allowlist + mode 0600); API keys go to
+    the credential file store (0700/0600 under the Ravi state directory).
 
 EXAMPLES
   printf '%s' "$TOKEN" | ravi runtime providers claude configure --stdin --json

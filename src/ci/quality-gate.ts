@@ -507,6 +507,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/runtime/pi-tool-permissions.test.ts",
     // Closed-box provider auth: allowlisted env file + Codex/Grok device login.
     "src/runtime/ravi-env-file.test.ts",
+    // Runtime secret store: model keys kept by Ravi, resolved at session start with no env file or restart.
+    "src/runtime/runtime-secret-store.test.ts",
     "src/runtime/provider-device-login.test.ts",
     // Provider auth-stub detection on the assistant-message path.
     "src/runtime/provider-login-stub.test.ts",

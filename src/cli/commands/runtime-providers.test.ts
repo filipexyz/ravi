@@ -142,46 +142,101 @@ describe("RuntimeProvidersCommands", () => {
     expect(JSON.stringify(payload.credential)).not.toContain(token);
   });
 
-  it("stores an Anthropic API key as an api-key credential the next session start resolves, with no restart", async () => {
-    const { readFileSync } = await import("node:fs");
+  it("stores an Anthropic API key only in the credential store, and the next session start resolves it", async () => {
+    const { existsSync, readFileSync } = await import("node:fs");
     const { getRaviEnvFilePath } = await import("../../runtime/ravi-env-file.js");
-    const { previewRuntimeCredentialResolution } = await import("../../runtime/credential-resolver.js");
-    // A gateway call runs the command inside the daemon, on the daemon's own environment.
-    resetDaemonProcessForTests(true);
+    const { resolveRuntimeCredentialAttemptBinding } = await import("../../runtime/credential-resolver.js");
     const commands = new RuntimeProvidersClaudeCommands();
+    const envFile = () => (existsSync(getRaviEnvFilePath()) ? readFileSync(getRaviEnvFilePath(), "utf8") : "");
+    const resolveKey = async () => {
+      const resolution = await resolveRuntimeCredentialAttemptBinding({
+        runtimeProvider: "claude",
+        agentId: "main",
+        refreshPool: false,
+        env: {},
+      });
+      return resolution.attemptBinding;
+    };
+
     // sk-ant-usr: an API key without the api03 prefix must still be read as an API key, not an OAuth token.
-    for (const [key, label] of [
-      ["sk-ant-api03-configure-api-key-secret", "claude-api-key"],
-      ["sk-ant-usr-configure-user-key-secret", "claude-user-key"],
+    let credentialId = "";
+    for (const [key, created] of [
+      ["sk-ant-api03-configure-api-key-secret", true],
+      ["sk-ant-usr-configure-rotated-key-secret", false],
     ] as const) {
-      const result = await captureConsoleAsync(() =>
-        commands.configure(key, false, "main", label === "claude-api-key" ? undefined : label, false, true),
-      );
+      const result = await captureConsoleAsync(() => commands.configure(key, false, "main", undefined, false, true));
       expect(result.output).not.toContain(key);
       const payload = result.result as {
-        env: { key: string; redacted: boolean; value: string; daemonReloadRequired: boolean };
+        env: unknown;
+        secretStore: string;
+        daemonReloadRequired: boolean;
         credential: { id: string; label: string; authMethod: string; agentAllowlist: string[] };
         credentialCreated: boolean;
       };
-      expect(payload.env).toMatchObject({
-        key: "ANTHROPIC_API_KEY",
-        redacted: true,
-        value: "[REDACTED]",
-        daemonReloadRequired: false,
+      expect(payload).toMatchObject({ env: null, secretStore: "ravi-secret", daemonReloadRequired: false });
+      expect(payload.credential).toMatchObject({
+        label: "claude-api-key",
+        authMethod: "api-key",
+        agentAllowlist: ["main"],
       });
-      expect(payload.credential).toMatchObject({ label, authMethod: "api-key", agentAllowlist: ["main"] });
-      expect(payload.credentialCreated).toBe(true);
+      // The same label rotates the key in place: one credential, the new value.
+      expect(payload.credentialCreated).toBe(created);
+      if (created) credentialId = payload.credential.id;
+      else expect(payload.credential.id).toBe(credentialId);
       expect(JSON.stringify(payload)).not.toContain(key);
-      expect(process.env.ANTHROPIC_API_KEY).toBe(key);
-      const file = readFileSync(getRaviEnvFilePath(), "utf8");
-      expect(file).toContain(`ANTHROPIC_API_KEY=${key}`);
-      expect(file).not.toContain("CLAUDE_CODE_OAUTH_TOKEN");
 
-      // What a session start in this daemon would bind, from the same process environment: the new credential.
-      const preview = previewRuntimeCredentialResolution({ runtimeProvider: "claude", agentId: "main" });
-      expect(preview.selected?.authMethod).toBe("api-key");
-      expect(preview.selected?.bindings.map((binding) => binding.secretRef)).toEqual(["env:ANTHROPIC_API_KEY"]);
+      // Neither the env file nor any process environment holds the key.
+      expect(process.env.ANTHROPIC_API_KEY).toBeUndefined();
+      expect(envFile()).not.toContain("ANTHROPIC_API_KEY");
+      expect(envFile()).not.toContain(key);
+
+      // A session start resolving with an empty environment gets the key from the store: no restart, no env.
+      const binding = await resolveKey();
+      expect(binding?.credentialId).toBe(credentialId);
+      expect(binding?.authMethod).toBe("api-key");
+      expect(binding?.resolvedEnv).toEqual({ ANTHROPIC_API_KEY: key });
     }
+  });
+
+  it("rotates a renamed API-key credential in place, on the reference it already reads", async () => {
+    const { renameRuntimeCredential } = await import("../../runtime/credential-rename.js");
+    const { resolveRuntimeCredentialAttemptBinding } = await import("../../runtime/credential-resolver.js");
+    const commands = new RuntimeProvidersClaudeCommands();
+    const first = (
+      await captureConsoleAsync(() =>
+        commands.configure("sk-ant-api03-before-rename-secret", false, "main", undefined, false, true),
+      )
+    ).result as { credential: { id: string } };
+    renameRuntimeCredential(first.credential.id, "claude-renamed");
+    const second = (
+      await captureConsoleAsync(() =>
+        commands.configure("sk-ant-api03-after-rename-secret", false, "main", "claude-renamed", false, true),
+      )
+    ).result as { credential: { id: string }; credentialCreated: boolean };
+    expect(second.credentialCreated).toBe(false);
+    expect(second.credential.id).toBe(first.credential.id);
+    const resolution = await resolveRuntimeCredentialAttemptBinding({
+      runtimeProvider: "claude",
+      agentId: "main",
+      refreshPool: false,
+      env: {},
+    });
+    expect(resolution.attemptBinding?.resolvedEnv).toEqual({ ANTHROPIC_API_KEY: "sk-ant-api03-after-rename-secret" });
+  });
+
+  it("refuses to resolve a ravi-secret binding whose stored value is gone, without leaking storage details", async () => {
+    const { readdirSync, unlinkSync } = await import("node:fs");
+    const { previewRuntimeCredentialResolution } = await import("../../runtime/credential-resolver.js");
+    const commands = new RuntimeProvidersClaudeCommands();
+    await captureConsoleAsync(() =>
+      commands.configure("sk-ant-api03-missing-file-secret", false, "main", undefined, false, true),
+    );
+    const directory = join(process.env.RAVI_STATE_DIR!, "credential-secrets");
+    for (const file of readdirSync(directory)) unlinkSync(join(directory, file));
+    const preview = previewRuntimeCredentialResolution({ runtimeProvider: "claude", agentId: "main", env: {} });
+    expect(preview.selected).toBeNull();
+    expect(preview.rejected.map((item) => item.reason)).toEqual(["missing_secret:ravi-secret:[redacted]"]);
+    expect(JSON.stringify(preview.rejected)).not.toContain(directory);
   });
 
   it("keeps an OAuth token on the claude-oauth path and says a reload is needed outside the daemon", async () => {
@@ -190,9 +245,12 @@ describe("RuntimeProvidersCommands", () => {
     const result = await captureConsoleAsync(() => commands.configure(token, false, undefined, undefined, false, true));
     const payload = result.result as {
       env: { key: string; daemonReloadRequired: boolean };
+      secretStore: string;
+      daemonReloadRequired: boolean;
       credential: { label: string; authMethod: string };
     };
     expect(payload.env).toMatchObject({ key: "CLAUDE_CODE_OAUTH_TOKEN", daemonReloadRequired: true });
+    expect(payload).toMatchObject({ secretStore: "env", daemonReloadRequired: true });
     expect(payload.credential).toMatchObject({ label: "claude-oauth", authMethod: "claude-oauth" });
     expect(process.env.ANTHROPIC_API_KEY).toBeUndefined();
   });

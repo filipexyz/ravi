@@ -11,6 +11,7 @@ import {
 } from "./credential-store.js";
 import { describeResolvedSecretShapeMismatch } from "./credential-secret-shape.js";
 import { resolveRuntimeCredentialUpstreamProvider } from "./credential-upstream.js";
+import { isRuntimeSecretRef, readRuntimeSecret } from "./runtime-secret-store.js";
 import type {
   RuntimeCredentialAttemptBinding,
   RuntimeCredentialRecord,
@@ -404,6 +405,20 @@ function resolveSecretBinding(
   binding: RuntimeCredentialSecretBinding,
   env: Record<string, string | undefined>,
 ): { ok: true; value: string } | { ok: false; reason: string; detail: string } {
+  if (binding.sourceKind === "ravi-secret" && isRuntimeSecretRef(binding.secretRef)) {
+    try {
+      const value = readRuntimeSecret(binding.secretRef).trim();
+      if (value) return { ok: true, value };
+    } catch {
+      // no-cause: the store throws one fixed error; the rejection below names the binding without storage details.
+    }
+    return {
+      ok: false,
+      reason: `missing_secret:${redactSecretRef(binding.secretRef)}`,
+      detail: "the secret Ravi stored for this credential is missing or unreadable; configure it again",
+    };
+  }
+
   if (binding.sourceKind !== "env" || !binding.secretRef.startsWith("env:")) {
     return {
       ok: false,
