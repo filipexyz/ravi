@@ -354,7 +354,8 @@ describe("verified git push publication", () => {
     expect(error.details.cause).toContain("Secret detected");
     // The unblock link would let anyone holding it allow the secret: removed from cause, message and journal.
     expect(JSON.stringify(error)).not.toContain("unblock-secret");
-    expect(error.details.cause).toContain("[push-protection unblock link removed]");
+    expect(error.details.cause).not.toContain("2xYzFixture");
+    expect(error.details.cause).toContain("To allow it:");
     expect(remoteHead()).toBeNull();
     expect(f.pr()).toBeNull();
     const rows = f.db
