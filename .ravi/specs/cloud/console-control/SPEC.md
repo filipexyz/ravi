@@ -57,7 +57,9 @@ wakes an agent indirectly, runs as the Console member with that member's power, 
    mark and no tools in one write transaction (row, mark and profile land together or not at all), and works in its own folder of the state directory (`console-control-agent/`, 0700,
    created by Ravi; anything else already sitting there, a link included, is refused). It goes away with `off`, with another
    login detected by the relay (under the lock, and only for the generation the relay observed: an `on` that landed
-   meanwhile is never touched), with a control file that could not be written, and with the next `on`. An expired or
+   meanwhile is never touched), with the Console answering that its generation ended (410 `CONTROL_ENDED`, same
+   condition), with an `on` that failed after preparing it (refused, unreachable, cancelled, or a publish that failed),
+   and with the next `on`. An expired or
    revoked key only stops serving: the relay cleans nothing then (a second look could see a newer `on`). The mark is
    read again and the agent's data deleted in one write transaction,
    so an agent the normal agent commands replaced or unmarked meanwhile is kept. An agent of that name Ravi did not
@@ -69,12 +71,19 @@ wakes an agent indirectly, runs as the Console member with that member's power, 
    Console. The Console owns the order of control generations: `on` first prepares the credential and writes the file
    with no generation (not live: the relay ignores it), then asks the Console for the current generation and activates
    the next one by compare-and-set, and only then publishes the file with the generation the Console assigned. The
-   control lock is held for the two local steps, never across the network, so `off` is never blocked by a slow Console.
+   control lock is held for the local steps, never across the network, so `off` is never blocked by a slow Console.
+   Two `on` on the same host never overlap: each holds its own on-lock (a separate file lock) for its whole run, and a
+   second `on` meanwhile waits up to 5 s and then fails, changing nothing; `off` does not take it. After the Console answered the current generation and
+   before activating, `on` checks under the control lock that its prepared control is still the one on file, live and
+   unpublished; when an `off` replaced it meanwhile, `on` stops there, without asking the Console to activate anything.
    A lost answer is repeated once with the same request (the Console answers it with the same generation). When the
    Console refuses (`CONTROL_SUPERSEDED`: another `on` for this installation won) or cannot be reached, `on` fails, the
    prepared credential is revoked and nothing is live; after a lost answer it also tells the Console to end that exact
-   generation, best effort. When an `off` or another `on` on this host replaced the prepared control while waiting, the
-   publish step refuses and `on` ends its own activation on the Console. A version 1 file (before generations) is read
+   generation, best effort. When an `off` replaced the prepared control while the Console activated, the publish step
+   refuses and `on` ends its own activation on the Console. When the publish step itself fails after the activation
+   (the file cannot be written), `on` fails with the cause, revokes the prepared root first (even when the file can no
+   longer be read or removed), removes the file and agent if the file still names it, and tells the Console to end that
+   exact generation, outside the lock, best effort. A version 1 file (before generations) is read
    as control off; `off` and the next `on` still revoke its root by kind.
 4. Control is bound to the Console login that was current at `on` (Console URL, installation, organization, user,
    `loginId`). A proven logout (no saved login selection) or a different login ends it: the relay revokes that

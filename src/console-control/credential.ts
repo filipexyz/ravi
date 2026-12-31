@@ -334,12 +334,40 @@ export function publishConsoleControl(
  * names it. A control another run published meanwhile is not touched.
  */
 export function abandonConsoleControl(prepared: PreparedConsoleControl, env: NodeJS.ProcessEnv = process.env): void {
+  // The root dies first and needs no lock: even when the file or the agent cannot be cleaned up, the key stops serving.
+  revokeRuntimeContext(prepared.contextId, { cascade: true, reason: "console-control-activation-failed" });
   withControlLock(env, () => {
-    revokeRuntimeContext(prepared.contextId, { cascade: true, reason: "console-control-activation-failed" });
     if (readFile(consoleControlPath(env))?.contextId !== prepared.contextId) return;
     rmSync(consoleControlPath(env), { force: true });
     deleteTechnicalAgent();
   });
+}
+
+/**
+ * Before `on` asks the Console to activate: is this attempt's prepared control still the one on file, still live and not
+ * published? Read under the control lock, after the Console answered the current generation. An `off` (or another
+ * `on`) that replaced it while the Console was being read stops this attempt before any activation.
+ */
+export function preparedConsoleControlStands(
+  prepared: PreparedConsoleControl,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return withControlLock(env, () => {
+    const file = readFile(consoleControlPath(env));
+    if (!file || file.contextId !== prepared.contextId || file.generation !== null) return false;
+    const record = resolveRuntimeContextById(file.contextId);
+    return Boolean(record && record.kind === CONSOLE_CONTROL_KIND && record.expiresAt && record.expiresAt > Date.now());
+  });
+}
+
+/** One `on` at a time per installation, held for the whole run (network included); `off` never takes it. */
+export function acquireConsoleControlOnLock(
+  env: NodeJS.ProcessEnv = process.env,
+  waitMs = LOCK_WAIT_MS,
+): { release(): void } {
+  const lock = acquireKernelLock(`${consoleControlPath(env)}.on.lock`, waitMs);
+  if (!lock) throw new Error("Another `ravi console control on` is running; try again");
+  return lock;
 }
 
 /**

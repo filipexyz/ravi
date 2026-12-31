@@ -19,6 +19,14 @@ import {
   takeNextGatewayCall,
 } from "./installation-gateway";
 import { parseGenerationParam } from "./installation-gateway-http";
+import { memberMayDriveInstallations } from "./installation-gateway-member";
+import { roleIdFor, testRole } from "./authorization/test-helpers";
+import { DEFAULT_CLI_SCOPES } from "@/server/cli/config";
+import { signCliAccessToken } from "@/server/cli/tokens";
+import { GET as stateRoute } from "@/app/api/cli/installations/gateway/state/route";
+import { POST as activateRoute } from "@/app/api/cli/installations/gateway/activate/route";
+import { GET as nextRoute } from "@/app/api/cli/installations/gateway/next/route";
+import { POST as offRoute } from "@/app/api/cli/installations/gateway/off/route";
 
 // Console control relay: the Console owns the order of control generations (compare-and-set on `on`), a poll serves only
 // the active generation and its control id, `off` ends only the exact generation, and a call is delivered once, only to
@@ -36,6 +44,7 @@ const whoami = { method: "POST" as const, path: "/api/v1/sessions/list", body: "
 // An answer in the read's contract: total and items with named scalar fields only.
 const listed = JSON.stringify({ total: 1, items: [{ sessionKey: "agent:main:main", agentId: "main", ephemeral: false }] });
 const SENTINEL = "sentinel-third-party-text-7d1f";
+const CLI_SECRET = "installation-gateway-test-secret-".padEnd(48, "x");
 
 /** A fresh installation of organization A: every case starts from generation 0. */
 async function freshInstall(): Promise<string> {
@@ -649,4 +658,92 @@ describeDb("installation gateway relay queue", () => {
     expect(rows.every((row) => row.generation === 1)).toBe(true);
   });
 
+
+  // The CLI routes, through a real CLI session of the installation's owner (the same check every route makes).
+  async function ownerSession(): Promise<{ token: string; localInstallationId: string }> {
+    const userId = randomUUID();
+    await db.insert(schema.users).values({ id: userId, primaryEmail: `gw-owner-${userId.slice(0, 8)}@relay.test`, displayName: "O" });
+    await db.insert(schema.organizationMemberships).values({
+      organizationId: orgA,
+      userId,
+      roleId: await roleIdFor(orgA, "owner", "organization"),
+    });
+    const localInstallationId = randomUUID();
+    await db.insert(schema.localInstallations).values({ id: localInstallationId, organizationId: orgA, userId, name: "cli" });
+    const sessionId = randomUUID();
+    const signed = await signCliAccessToken({
+      secret: CLI_SECRET,
+      sessionId,
+      localInstallationId,
+      organizationId: orgA,
+      userId,
+      scopes: [...DEFAULT_CLI_SCOPES],
+    });
+    await db.insert(schema.cliSessions).values({
+      id: sessionId,
+      localInstallationId,
+      organizationId: orgA,
+      userId,
+      refreshTokenHash: `gw-refresh-${randomUUID()}`,
+      accessTokenJti: signed.accessTokenJti,
+      scopesJson: [...DEFAULT_CLI_SCOPES],
+      expiresAt: new Date(Date.now() + 3_600_000),
+    });
+    return { token: signed.accessToken, localInstallationId };
+  }
+
+  const cli = (token: string, path: string, init: { method?: string; body?: unknown } = {}) =>
+    new Request(`https://console.test/api/cli/installations/gateway/${path}`, {
+      method: init.method ?? "GET",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "x-request-id": "req-gw" },
+      ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+    }) as never;
+
+  async function answer(response: Response): Promise<string> {
+    const text = await response.text();
+    const code = text ? ((JSON.parse(text) as { error?: { code?: string } }).error?.code ?? text) : "";
+    return `${response.status} ${code}`.trim();
+  }
+
+  test("the CLI routes: state, activate, poll and off answer the protocol's statuses through a real session", async () => {
+    process.env.RAVI_CLI_ACCESS_TOKEN_SECRET = CLI_SECRET;
+    const { token, localInstallationId } = await ownerSession();
+    expect(await (await stateRoute(cli(token, "state"))).json()).toEqual({ generation: 0 });
+    expect(await (await activateRoute(cli(token, "activate", { method: "POST", body: { control: "ctx_r1", expected: 0 } }))).json()).toEqual({
+      generation: 1,
+    });
+    expect(await answer(await activateRoute(cli(token, "activate", { method: "POST", body: { control: "ctx_r9", expected: 0 } })))).toBe(
+      "409 CONTROL_SUPERSEDED",
+    );
+    // An accepted poll with nothing queued.
+    expect(await answer(await nextRoute(cli(token, "next?control=ctx_r1&generation=1&wait=0")))).toBe("204");
+    // The next on replaces it: a poll of the replaced generation is told it ended, never served nor written.
+    expect(await (await activateRoute(cli(token, "activate", { method: "POST", body: { control: "ctx_r2", expected: 1 } }))).json()).toEqual({
+      generation: 2,
+    });
+    const before = JSON.stringify(await stateOf(localInstallationId));
+    expect(await answer(await nextRoute(cli(token, "next?control=ctx_r1&generation=1&wait=0")))).toBe("410 CONTROL_ENDED");
+    expect(JSON.stringify(await stateOf(localInstallationId))).toBe(before);
+    expect(await answer(await nextRoute(cli(token, "next?control=ctx_r2&generation=3&wait=0")))).toBe("409 CONFLICT");
+    for (const query of ["control=ctx_r2&generation=2&generation=2", "control=ctx_r2&generation=02", "control=ctx_r2"])
+      expect(await answer(await nextRoute(cli(token, `next?${query}&wait=0`)))).toBe("400 PAYLOAD_INVALID");
+    // Off names the exact generation; a future one is refused; the ended generation's next poll is told it ended.
+    expect(await answer(await offRoute(cli(token, "off", { method: "POST", body: { control: "ctx_r2", generation: 3 } })))).toBe(
+      "409 CONFLICT",
+    );
+    expect(await answer(await offRoute(cli(token, "off", { method: "POST", body: { control: "ctx_r2", generation: 2 } })))).toBe("204");
+    expect(await answer(await offRoute(cli(token, "off", { method: "POST", body: { control: "ctx_r2" } })))).toBe("400 PAYLOAD_INVALID");
+    expect(await answer(await nextRoute(cli(token, "next?control=ctx_r2&generation=2&wait=0")))).toBe("410 CONTROL_ENDED");
+  });
+
+  test("only an active member whose role holds organization.installations.control may queue calls", () => {
+    expect(memberMayDriveInstallations({ status: "active", role: testRole("owner", "organization") })).toBe(true);
+    for (const key of ["admin", "member", "developer"])
+      expect(memberMayDriveInstallations({ status: "active", role: testRole(key, "organization") })).toBe(false);
+    expect(memberMayDriveInstallations({ status: "suspended", role: testRole("owner", "organization") })).toBe(false);
+    const granted = testRole("member", "organization");
+    const withAction = { ...granted, actions: new Set([...granted.actions, "organization.installations.control"]) };
+    expect(memberMayDriveInstallations({ status: "active", role: withAction as never })).toBe(true);
+    expect(memberMayDriveInstallations({ status: "active", role: null })).toBe(false);
+  });
 });

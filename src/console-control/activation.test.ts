@@ -6,6 +6,7 @@ import type { CloudCredentials } from "../cloud-auth/types.js";
 import { turnConsoleControlOn, type ActivationLink } from "./activation.js";
 import { ControlEndedError, ControlSupersededError } from "./console-link.js";
 import {
+  acquireConsoleControlOnLock,
   CONSOLE_CONTROL_KIND,
   consoleControlPath,
   issueConsoleControl,
@@ -40,6 +41,23 @@ const binding = loginBinding(login());
 const liveContexts = () =>
   dbListContexts({ kind: CONSOLE_CONTROL_KIND, includeInactive: false }).map((c) => c.contextId);
 
+/** Control roots still serving, as a second connection reads them from the registry file. */
+function liveOnDisk(): string[] {
+  const { Database } = require("bun:sqlite") as typeof import("bun:sqlite");
+  const { getRaviDbPath } = require("../router/router-db.js") as typeof import("../router/router-db.js");
+  const db = new Database(getRaviDbPath(), { readonly: true });
+  try {
+    return db
+      .query<{ context_id: string }, [string, number]>(
+        "SELECT context_id FROM contexts WHERE kind = ? AND (revoked_at IS NULL OR revoked_at = 0) AND (expires_at IS NULL OR expires_at = 0 OR expires_at > ?)",
+      )
+      .all(CONSOLE_CONTROL_KIND, Date.now())
+      .map((row) => row.context_id);
+  } finally {
+    db.close();
+  }
+}
+
 /** A Console that keeps one generation per installation and answers like the real routes. */
 class FakeConsole implements ActivationLink {
   generation = 0;
@@ -50,7 +68,9 @@ class FakeConsole implements ActivationLink {
   failActivate = 0;
   loseAnswer = 0;
   beforeActivate?: () => void;
+  beforeState?: () => void;
   async state() {
+    this.beforeState?.();
     return this.generation;
   }
   async activate(controlId: string, expected: number) {
@@ -238,4 +258,106 @@ test("a call of another generation is stale and never runs", async () => {
   };
   expect(staleRelayCall(call, a)?.status).toBe(409);
   expect(staleRelayCall({ ...call, generation: 9 }, a)).toBeNull();
+});
+
+test("B8 an off that lands while the Console answers the generation cancels this on before any activation", async () => {
+  const console = new FakeConsole();
+  console.generation = 7;
+  // The owner's off lands after `on` prepared and while the Console is reading the generation.
+  console.beforeState = () => {
+    turnConsoleControlOff();
+  };
+  const outcome = await turnConsoleControlOn({ issuedBy: "terminal:test", binding, link: console });
+  expect(outcome).toEqual({ ok: false, reason: "replaced-locally", consoleNotified: null });
+  // No compare-and-set was ever sent: the generation the Console holds is untouched.
+  expect(console.activations).toBe(0);
+  expect(console.generation).toBe(7);
+  expect(readConsoleControl()).toBeNull();
+  expect(liveContexts()).toEqual([]);
+});
+
+test("B8 a cancelled on never replaces a control published after the cancellation", async () => {
+  const console = new FakeConsole();
+  console.generation = 7;
+  let newer: string | null = null;
+  // Off lands, then a newer control is published on this host (as another `on` would leave it), all before A asks.
+  console.beforeState = () => {
+    console.beforeState = undefined;
+    turnConsoleControlOff();
+    newer = issueConsoleControl("terminal:other", binding, process.env, 8).contextId;
+    console.generation = 8;
+    console.controlId = newer;
+    console.active = true;
+  };
+  const outcome = await turnConsoleControlOn({ issuedBy: "terminal:test", binding, link: console });
+  expect(outcome).toMatchObject({ ok: false, reason: "replaced-locally" });
+  expect(console.activations).toBe(0);
+  // The newer control is still the one on file and on the Console, and nothing ended it.
+  expect(newer).not.toBeNull();
+  expect(readConsoleControl()?.contextId).toBe(newer as unknown as string);
+  expect(console).toMatchObject({ generation: 8, controlId: newer, active: true });
+  expect(console.offs).toEqual([]);
+});
+
+test("B8 one on at a time: a second on while the first waits for the Console is refused, off stays free", async () => {
+  const console = new FakeConsole();
+  let second: unknown = "not run";
+  let offRan = false;
+  console.beforeState = () => {
+    console.beforeState = undefined;
+    try {
+      acquireConsoleControlOnLock(process.env, 100).release();
+      second = "acquired";
+    } catch (error) {
+      second = (error as Error).message;
+    }
+    turnConsoleControlOff();
+    offRan = true;
+  };
+  await turnConsoleControlOn({ issuedBy: "terminal:test", binding, link: console });
+  expect(second).toContain("Another `ravi console control on` is running");
+  expect(offRan).toBe(true);
+  // Released after the run: the next on can take it.
+  acquireConsoleControlOnLock().release();
+});
+
+test("B9 a publish that fails after the Console activated revokes the root, cleans up and ends that generation", async () => {
+  const { mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+  const console = new FakeConsole();
+  console.generation = 3;
+  const blocker = `${consoleControlPath()}.${process.pid}.tmp`;
+  // The Console commits the activation; then the local write of the publish step fails.
+  console.beforeActivate = () => {
+    mkdirSync(blocker, { recursive: true });
+    writeFileSync(`${blocker}/x`, "x");
+  };
+  try {
+    const outcome = await turnConsoleControlOn({ issuedBy: "terminal:test", binding, link: console });
+    expect(outcome).toMatchObject({ ok: false, reason: "local-error", consoleNotified: true });
+    expect((outcome as { cause: unknown }).cause).toBeInstanceOf(Error);
+    // The key stops serving (as a second connection reads the registry), and nothing is left that reads as control.
+    expect(liveContexts()).toEqual([]);
+    expect(liveOnDisk()).toEqual([]);
+    expect(existsSync(consoleControlPath())).toBe(false);
+    expect(readConsoleControl()).toBeNull();
+    // The exact generation activated is ended on the Console.
+    expect(console.offs).toEqual([`${console.offs[0]!.split("@")[0]}@4`]);
+    expect(console.active).toBe(false);
+  } finally {
+    rmSync(blocker, { recursive: true, force: true });
+  }
+});
+
+test("B9 the root is revoked even when the prepared file no longer reads as this attempt's", async () => {
+  const { writeFileSync } = await import("node:fs");
+  const console = new FakeConsole();
+  // After the Console activated, the prepared file is unreadable: publishing finds no attempt to publish, and the cleanup
+  // cannot match the file. The root it issued still stops serving and the generation is still ended.
+  console.beforeActivate = () => writeFileSync(consoleControlPath(), "not json\n");
+  const outcome = await turnConsoleControlOn({ issuedBy: "terminal:test", binding, link: console });
+  expect(outcome).toMatchObject({ ok: false, reason: "replaced-locally", consoleNotified: true });
+  expect(liveContexts()).toEqual([]);
+  expect(liveOnDisk()).toEqual([]);
+  expect(readConsoleControl()).toBeNull();
+  expect(console.active).toBe(false);
 });

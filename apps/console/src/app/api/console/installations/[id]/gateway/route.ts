@@ -3,13 +3,13 @@ import { z } from "zod";
 
 import { isConsoleMutationOrigin } from "@/lib/auth/console-origin";
 import { getConsoleApiAuthState } from "@/lib/auth/session";
-import { roleAllows } from "@/server/console/authorization";
 import {
   CALL_MAX_BODY,
   InstallationGatewayError,
   queueGatewayCall,
   readGatewayCall,
 } from "@/server/console/installation-gateway";
+import { memberMayDriveInstallations } from "@/server/console/installation-gateway-member";
 import { getConsoleWorkspace } from "@/server/console/workspace";
 
 export const runtime = "nodejs";
@@ -35,9 +35,7 @@ async function memberWorkspace() {
   const auth = await getConsoleApiAuthState();
   if (!auth) return null;
   const workspace = await getConsoleWorkspace(auth);
-  if (workspace.membership.status !== "active") return null;
-  if (!roleAllows(workspace.membership.role, "organization.installations.control")) return null;
-  return workspace;
+  return memberMayDriveInstallations(workspace.membership) ? workspace : null;
 }
 
 /**

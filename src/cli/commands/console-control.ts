@@ -155,17 +155,22 @@ export class ConsoleControlCommands {
             ? "Another `ravi console control on` for this installation was activated first; nothing was turned on here. Run it again to take over."
             : outcome.reason === "replaced-locally"
               ? "Console control was turned off (or on again) on this host while this one waited for the Console; this one was not turned on."
-              : "The Console could not activate control; nothing was turned on. Check `ravi login` and the network, then run it again.";
+              : outcome.reason === "local-error"
+                ? "The Console activated control but it could not be saved on this host; it was ended on both sides and nothing is on. Run it again."
+                : "The Console could not activate control; nothing was turned on. Check `ravi login` and the network, then run it again.";
         contractFail(OP, outcome.reason === "superseded" ? "CONTROL_SUPERSEDED" : "CONTROL_NOT_ACTIVATED", message, {
           asJson,
           exitCode: CONTRACT_EXIT_ERROR,
           details:
             outcome.reason === "unreachable"
               ? { consoleStatus: outcome.status, consoleCode: outcome.code }
-              : outcome.reason === "replaced-locally"
+              : outcome.reason === "replaced-locally" || outcome.reason === "local-error"
                 ? { consoleNotified: outcome.consoleNotified }
                 : {},
-          diagnostic: errorDiagnostic(`console control on: ${outcome.reason}`, { operation: OP }),
+          diagnostic: errorDiagnostic(
+            outcome.reason === "local-error" ? outcome.cause : `console control on: ${outcome.reason}`,
+            { operation: OP },
+          ),
         });
       }
     }
