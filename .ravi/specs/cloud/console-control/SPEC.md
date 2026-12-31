@@ -75,18 +75,18 @@ wakes an agent indirectly, runs as the Console member with that member's power, 
    a string of at most 200 characters, a number or a boolean. No read takes a free-text search (`chats --query`),
    raw provider data (`--include-raw`), field selection, live state or a protocol field such as `cwd`.
    Everything else is answered with a refusal and never dispatched.
-13. What comes back is the read's contract (`CONSOLE_CONTROL_READS` in `eligibility.ts`, applied by `reads.ts`):
-    `{ total, items }` with only the `fields` the read names, and only where the value is a string, number, boolean or
-    null. `chats list` returns chat metadata only: no message content, media link, title, chat metadata or provenance, so
-    a group invite link that arrived as the last message never leaves the host. Message text, titles, questions and answers, configuration, provenance and pagination commands never leave the
-    host. An error keeps its status and code only; an answer that is not the expected JSON becomes an error. The answer
-    body, measured as it travels (JSON-escaped in the answer envelope), is at most 8 MiB on both sides; larger becomes the
-    short error `ANSWER_TOO_LARGE`. The Console holds a copy of the contract, checked equal by a test, and refuses without
-    storing an answer outside it.
-8. The list is short and written by hand: `agents`, `chats`, `routes` and `sessions` `list`. Every
+8. What comes back is the read's contract (`CONSOLE_CONTROL_READS` in `eligibility.ts`, applied by `reads.ts`):
+   `{ total, items }` with only the `fields` the read names, and only where the value is a string, number, boolean or
+   null. `chats list` returns chat metadata only: no message content, media link, title, chat metadata or provenance, so
+   a group invite link that arrived as the last message never leaves the host. Message text, titles, questions and answers, configuration, provenance and pagination commands never leave the
+   host. An error keeps its status and code only; an answer that is not the expected JSON becomes an error. The answer
+   body, measured as it travels (JSON-escaped in the answer envelope), is at most 8 MiB on both sides; larger becomes the
+   short error `ANSWER_TOO_LARGE`. The Console holds a copy of the contract, checked equal by a test, and refuses without
+   storing an answer outside it.
+9. The list is short and written by hand: `agents`, `chats`, `routes` and `sessions` `list`. Every
    other command is refused, including any command added later; nothing becomes eligible by default. A listed command
    must still be a `read` in production. Each listed read is run by a test through the real gateway under the control
-   key, against a state with secrets seeded where the state keeps them (another context's key, an adapter's configured
+   key, with an empty body, against a state with secrets seeded where the state keeps them (another context's key, an adapter's configured
    environment value), and must change no database row and no state file, return neither the control key nor a seeded
    secret, and publish only its own audit event. Under the control key no file path named by the caller is read or
    written (`assertCallerFileAccess`).
@@ -96,14 +96,14 @@ wakes an agent indirectly, runs as the Console member with that member's power, 
    first task read of a process, run the task schema migrations, which write. No read on the list reaches the task
    schema. Tasks and decisions come back in a slice of their own, with the task schema prepared at boot and a read that
    refuses, without writing, when it is not.
-12. A command run under the control key is audited with provenance `console-control`, and no trigger turns that audit
+10. A command run under the control key is audited with provenance `console-control`, and no trigger turns that audit
     event into agent work.
-9. The same allowlist holds wherever the control key authenticates: the shared command authorization refuses any command
+11. The same allowlist holds wherever the control key authenticates: the shared command authorization refuses any command
    off the list for a `console-control` context, so the key used directly on the gateway gets the same answer
    as through the relay.
-10. Behind the allowlist, the control identity is a remote caller: break-glass grants, owner claim codes, shell cron jobs
+12. Behind the allowlist, the control identity is a remote caller: break-glass grants, owner claim codes, shell cron jobs
     and shell triggers refuse it.
-11. A gateway failure after dispatch is answered as "may have run" and is not retried by the relay.
+13. A gateway failure after dispatch is answered as "may have run" and is not retried by the relay.
 
 ## Not part of this contract
 
