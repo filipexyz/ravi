@@ -941,8 +941,9 @@ describeDb("OIDC login lineage: every credential of a sign-in ends within 300 s 
       organizationId, provider: "google", requestedByUserId: leaver.id, tokenHash: randomUUID() });
     const ownerWorkspace = await getConsoleWorkspace(await authOf(await signIn(owner)));
 
-    // The order of the deadlock found in review: the installation revocation holds the installation, the refresh waits
-    // for it, then the removal runs. The installation row is held first so that order is fixed.
+    // A fourth transaction holds the installation row; the installation revocation and the refresh both wait for it
+    // while the removal runs. This is not the review's literal order (the revocation already holding the installation and
+    // the sessions): it shows the removal is not blocked by the refresh, which no longer locks the lineage.
     const release = await holdRowLock("local_installations", installationId);
     let revokedInstallation: Promise<unknown>;
     let refreshed: Promise<string | null>;
