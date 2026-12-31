@@ -170,3 +170,32 @@ test("off names the exact generation", async () => {
   await link.off("ctx_9", 8, binding, new AbortController().signal);
   expect(JSON.parse(seen[0]!.body!)).toEqual({ control: "ctx_9", generation: 8 });
 });
+
+test("a renewal that outlasts the caller's deadline ends the caller's wait; the renewal itself runs on", async () => {
+  const seen: { url: string; auth: string | null; method: string }[] = [];
+  let finishRenewal!: (credentials: CloudCredentials) => void;
+  let renewalSettled = false;
+  const renewal = new Promise<CloudCredentials>((resolve) => {
+    finishRenewal = resolve;
+  }).finally(() => {
+    renewalSettled = true;
+  });
+  const link = new HttpConsoleRelayLink({
+    credentials: () => login("old"),
+    fetch: fakeFetch([new Response(null, { status: 401 })], seen),
+    refresh: () => renewal,
+  });
+  const started = Date.now();
+  const outcome = await link.state(binding, AbortSignal.timeout(100)).then(
+    () => "answered",
+    (error: unknown) => (error as { name?: string }).name ?? "error",
+  );
+  expect(outcome).toBe("TimeoutError");
+  expect(Date.now() - started).toBeLessThan(2_000);
+  expect(seen.length).toBe(1);
+  // The shared renewal was not cancelled: it still settles on its own.
+  expect(renewalSettled).toBe(false);
+  finishRenewal(login("new"));
+  await renewal;
+  expect(renewalSettled).toBe(true);
+});

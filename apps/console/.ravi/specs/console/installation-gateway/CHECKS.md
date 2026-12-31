@@ -18,7 +18,7 @@ mode: checks
   (`installation-gateway.db.test.ts`, "the Console checks every key at every level").
 - Two activations from the same expectation MUST give one generation g0+1 and one `409 CONTROL_SUPERSEDED`, in both
   orders of commit (`installation-gateway.db.test.ts`, "A1").
-- A repeated activation MUST return the same generation without renewing anything; a late activation from an older
+- A repeated activation MUST return the same generation without renewing anything while that control is active, and MUST be refused once an `off` ended it; a late activation from an older
   expectation MUST be refused and the newer generation MUST keep serving (`installation-gateway.db.test.ts`, "A2").
 - A poll of a replaced generation MUST end and write nothing; the active generation MUST be refused admission past 60 s
   without a poll and accepted after it polls again (`installation-gateway.db.test.ts`, "A3").

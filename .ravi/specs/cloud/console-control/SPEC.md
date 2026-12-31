@@ -83,7 +83,10 @@ wakes an agent indirectly, runs as the Console member with that member's power, 
    refuses and `on` ends its own activation on the Console. When the publish step itself fails after the activation
    (the file cannot be written), `on` fails with the cause, revokes the prepared root first (even when the file can no
    longer be read or removed), removes the file and agent if the file still names it, and tells the Console to end that
-   exact generation, outside the lock, best effort. A version 1 file (before generations) is read
+   exact generation, outside the lock, best effort. Every failed `on` reports whether its prepared credential was revoked;
+   when it was not, `on` says the credential may still be valid and points to `ravi console control off`. Waits on the
+   Console (reading the generation, activating it, and any login renewal they trigger) end at their own deadline; a
+   renewal already under way runs on and stores its rotated token. A version 1 file (before generations) is read
    as control off; `off` and the next `on` still revoke its root by kind.
 4. Control is bound to the Console login that was current at `on` (Console URL, installation, organization, user,
    `loginId`). A proven logout (no saved login selection) or a different login ends it: the relay revokes that

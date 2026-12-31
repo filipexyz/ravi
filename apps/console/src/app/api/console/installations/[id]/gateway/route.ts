@@ -9,6 +9,7 @@ import {
   queueGatewayCall,
   readGatewayCall,
 } from "@/server/console/installation-gateway";
+import { MEMBER_CALL_MAX_BYTES, readBoundedJson } from "@/server/console/installation-gateway-http";
 import { memberMayDriveInstallations } from "@/server/console/installation-gateway-member";
 import { getConsoleWorkspace } from "@/server/console/workspace";
 
@@ -52,7 +53,12 @@ export async function POST(request: NextRequest, context: RouteContext) {
     if (!workspace) return failure(403, "ORG_ACCESS_DENIED", "Not allowed to drive installations in this organization.");
     const { id } = await context.params;
     if (!z.string().uuid().safeParse(id).success) return failure(404, "NOT_FOUND", "No such installation.");
-    const parsed = callSchema.safeParse(await request.json().catch(() => null));
+    const read = await readBoundedJson(request, MEMBER_CALL_MAX_BYTES);
+    if (!read.ok)
+      return read.status === 413
+        ? failure(413, "PAYLOAD_INVALID", "Request body too large.")
+        : failure(400, "PAYLOAD_INVALID", "Expected { method, path, body? }.");
+    const parsed = callSchema.safeParse(read.value);
     if (!parsed.success) return failure(400, "PAYLOAD_INVALID", "Expected { method, path, body? }.");
     const { id: callId } = await queueGatewayCall({
       organizationId: workspace.organization.id,

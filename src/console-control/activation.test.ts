@@ -1,5 +1,5 @@
 import "reflect-metadata";
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { dbListContexts } from "../router/router-db.js";
 import type { CloudCredentials } from "../cloud-auth/types.js";
@@ -131,7 +131,7 @@ test("a superseded activation leaves nothing live: no file, no root", async () =
     console.beforeActivate = undefined;
   };
   const outcome = await turnConsoleControlOn({ issuedBy: "terminal:test", binding, link: console });
-  expect(outcome).toEqual({ ok: false, reason: "superseded" });
+  expect(outcome).toEqual({ ok: false, reason: "superseded", cleanupError: null });
   expect(existsSync(consoleControlPath())).toBe(false);
   expect(liveContexts()).toEqual([]);
   // Nothing was sent to end the winner.
@@ -268,7 +268,7 @@ test("B8 an off that lands while the Console answers the generation cancels this
     turnConsoleControlOff();
   };
   const outcome = await turnConsoleControlOn({ issuedBy: "terminal:test", binding, link: console });
-  expect(outcome).toEqual({ ok: false, reason: "replaced-locally", consoleNotified: null });
+  expect(outcome).toEqual({ ok: false, reason: "replaced-locally", consoleNotified: null, cleanupError: null });
   // No compare-and-set was ever sent: the generation the Console holds is untouched.
   expect(console.activations).toBe(0);
   expect(console.generation).toBe(7);
@@ -360,4 +360,46 @@ test("B9 the root is revoked even when the prepared file no longer reads as this
   expect(liveOnDisk()).toEqual([]);
   expect(readConsoleControl()).toBeNull();
   expect(console.active).toBe(false);
+});
+
+test("a check before activating that cannot be read ends the prepared control and activates nothing", async () => {
+  const credential = await import("./credential.js");
+  const console = new FakeConsole();
+  const busy = spyOn(credential, "preparedConsoleControlStands").mockImplementation(() => {
+    throw new Error("Console control is being changed by another command; try again");
+  });
+  try {
+    const outcome = await turnConsoleControlOn({ issuedBy: "terminal:test", binding, link: console });
+    expect(outcome).toMatchObject({ ok: false, reason: "local-error", consoleNotified: null, cleanupError: null });
+    expect((outcome as { cause: unknown }).cause).toBeInstanceOf(Error);
+  } finally {
+    busy.mockRestore();
+  }
+  expect(console.activations).toBe(0);
+  expect(liveContexts()).toEqual([]);
+  expect(liveOnDisk()).toEqual([]);
+  expect(existsSync(consoleControlPath())).toBe(false);
+});
+
+test("a prepared credential that could not be revoked is reported, so the operator can run off", async () => {
+  const credential = await import("./credential.js");
+  const console = new FakeConsole();
+  console.beforeActivate = () => {
+    throw new ControlSupersededError();
+  };
+  const failing = spyOn(credential, "abandonConsoleControl").mockImplementation(() => {
+    throw new Error("registry write failed");
+  });
+  let outcome: Awaited<ReturnType<typeof turnConsoleControlOn>>;
+  try {
+    outcome = await turnConsoleControlOn({ issuedBy: "terminal:test", binding, link: console });
+  } finally {
+    failing.mockRestore();
+  }
+  expect(outcome).toMatchObject({ ok: false, reason: "superseded" });
+  expect((outcome as { cleanupError: unknown }).cleanupError).toBeInstanceOf(Error);
+  // What the failed cleanup left is what `off` revokes.
+  expect(liveContexts().length).toBe(1);
+  turnConsoleControlOff();
+  expect(liveContexts()).toEqual([]);
 });

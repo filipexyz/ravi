@@ -133,8 +133,9 @@
     "casesWithoutQueries": []
   },
   "apps/console/src/server/console/installation-gateway.db.test.ts": {
-    "cases": 28,
+    "cases": 30,
     "casesWithoutQueries": [
+      "installation gateway relay queue > a body past the cap is refused while it streams in: nothing beyond the cap is read",
       "installation gateway relay queue > only an active member whose role holds organization.installations.control may queue calls"
     ]
   },

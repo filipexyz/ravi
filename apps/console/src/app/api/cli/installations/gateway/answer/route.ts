@@ -3,9 +3,9 @@ import { z } from "zod";
 
 import { authenticateCliRequest } from "@/server/cli/auth";
 import { cliApiError } from "@/server/cli/errors";
-import { cliFailure, cliNoContent, readJsonBody, requestIdFrom } from "@/server/cli/http";
+import { cliFailure, cliNoContent, requestIdFrom } from "@/server/cli/http";
 import { ANSWER_MAX_ENVELOPE, recordGatewayAnswer } from "@/server/console/installation-gateway";
-import { asCliGatewayError } from "@/server/console/installation-gateway-http";
+import { asCliGatewayError, readBoundedCliJson } from "@/server/console/installation-gateway-http";
 
 export const runtime = "nodejs";
 
@@ -23,7 +23,7 @@ export async function POST(request: NextRequest) {
   try {
     const auth = await authenticateCliRequest(request, requestId, { actor: "executor" });
     const parsed = answerSchema.safeParse(
-      await readJsonBody(request, requestId, { maxBytes: ANSWER_MAX_ENVELOPE }),
+      await readBoundedCliJson(request, ANSWER_MAX_ENVELOPE),
     );
     if (!parsed.success) throw cliApiError(400, "PAYLOAD_INVALID");
     await recordGatewayAnswer({

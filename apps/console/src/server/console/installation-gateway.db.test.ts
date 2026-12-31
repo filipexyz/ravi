@@ -18,7 +18,7 @@ import {
   recordGatewayAnswer,
   takeNextGatewayCall,
 } from "./installation-gateway";
-import { parseGenerationParam } from "./installation-gateway-http";
+import { MEMBER_CALL_MAX_BYTES, parseGenerationParam, readBoundedJson } from "./installation-gateway-http";
 import { memberMayDriveInstallations } from "./installation-gateway-member";
 import { roleIdFor, testRole } from "./authorization/test-helpers";
 import { DEFAULT_CLI_SCOPES } from "@/server/cli/config";
@@ -734,6 +734,49 @@ describeDb("installation gateway relay queue", () => {
     expect(await answer(await offRoute(cli(token, "off", { method: "POST", body: { control: "ctx_r2", generation: 2 } })))).toBe("204");
     expect(await answer(await offRoute(cli(token, "off", { method: "POST", body: { control: "ctx_r2" } })))).toBe("400 PAYLOAD_INVALID");
     expect(await answer(await nextRoute(cli(token, "next?control=ctx_r2&generation=2&wait=0")))).toBe("410 CONTROL_ENDED");
+  });
+
+  test("a body past the cap is refused while it streams in: nothing beyond the cap is read", async () => {
+    // A finite stream twice the cap, all whitespace: read to the end it would parse as invalid JSON (400), not 413.
+    let pulled = 0;
+    const chunk = new Uint8Array(64 * 1024).fill(0x20);
+    const chunks = Math.ceil((2 * MEMBER_CALL_MAX_BYTES) / chunk.byteLength);
+    const oversized = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled += 1;
+        if (pulled > chunks) controller.close();
+        else controller.enqueue(chunk);
+      },
+    });
+    const request = new Request("https://console.test/x", { method: "POST", body: oversized, duplex: "half" } as RequestInit);
+    expect(await readBoundedJson(request, MEMBER_CALL_MAX_BYTES)).toEqual({ ok: false, status: 413 });
+    // 420 KiB in 64 KiB chunks: the reader stops at the chunk that crosses the cap, plus at most the stream's lookahead.
+    expect(pulled).toBeLessThanOrEqual(Math.ceil(MEMBER_CALL_MAX_BYTES / chunk.byteLength) + 2);
+    // A declared length past the cap is refused before reading; a legal body parses.
+    const declared = new Request("https://console.test/x", {
+      method: "POST",
+      body: "{}",
+      headers: { "content-length": String(MEMBER_CALL_MAX_BYTES + 1) },
+    });
+    expect(await readBoundedJson(declared, MEMBER_CALL_MAX_BYTES)).toEqual({ ok: false, status: 413 });
+    const legal = new Request("https://console.test/x", { method: "POST", body: JSON.stringify({ a: 1 }) });
+    expect(await readBoundedJson(legal, MEMBER_CALL_MAX_BYTES)).toEqual({ ok: true, value: { a: 1 } });
+    expect(await readBoundedJson(new Request("https://console.test/x", { method: "POST", body: "{" }), 1024)).toEqual({
+      ok: false,
+      status: 400,
+    });
+  });
+
+  test("the CLI activate route refuses a body past its cap with 413 and writes nothing", async () => {
+    process.env.RAVI_CLI_ACCESS_TOKEN_SECRET = CLI_SECRET;
+    const { token, localInstallationId } = await ownerSession();
+    const big = new Request("https://console.test/api/cli/installations/gateway/activate", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ control: "ctx_big", expected: 0, pad: "x".repeat(4096) }),
+    }) as never;
+    expect(await answer(await activateRoute(big))).toBe("413 PAYLOAD_INVALID");
+    expect(await stateOf(localInstallationId)).toBeNull();
   });
 
   test("only an active member whose role holds organization.installations.control may queue calls", () => {

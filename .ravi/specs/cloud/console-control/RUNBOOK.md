@@ -8,6 +8,8 @@
 - `on` failed with `CONTROL_SUPERSEDED`: another `on` for this installation won at the Console. Nothing is live here.
 - `on` failed with `CONTROL_NOT_ACTIVATED`: the Console could not be reached, an `off` cancelled it, or the file could
   not be written (the message says which). Nothing is live; run `on --execute` again.
+- `on` failed and says the credential prepared here could not be revoked (`credentialRevoked: false`): run
+  `ravi console control off`, which revokes every control root.
 - `on` failed with "Another `ravi console control on` is running": a second `on` waited 5 s for the first. Let the first
   finish, then check `status`.
 - Off: `ravi console control off`. Takes effect at the next call; a call already dispatched finishes.

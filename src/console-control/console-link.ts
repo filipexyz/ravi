@@ -212,13 +212,46 @@ export class HttpConsoleRelayLink implements ConsoleRelayLink {
       });
     const first = await send(credentials.accessToken);
     if (first.status !== 401) return first;
-    credentials = pinned(await this.refresh(credentials));
+    // The renewal is shared and may wait on its lock; the caller stops waiting at its own deadline, while the renewal
+    // runs on and stores any rotated token for the next caller.
+    credentials = pinned(await untilAborted(this.refresh(credentials), signal));
     // The renewal took time: the login selected now must still be the consented one, not only the renewed object.
     const current = this.credentials();
     if (!current) throw new LoginRequiredError();
     pinned(current);
     return send(credentials.accessToken);
   }
+}
+
+/** Waits for `work` until `signal` aborts; the work itself is not cancelled and settles on its own. */
+export function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  // The caller stopped waiting; the shared work still settles, and its outcome belongs to whoever waits on it next.
+  const settleUnwatched = () =>
+    work.catch((error: unknown) => {
+      // no-cause: Nobody waits on this outcome any more; the renewal records its own result in the login store.
+      void error;
+    });
+  if (signal.aborted) {
+    settleUnwatched();
+    return Promise.reject(signal.reason);
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      settleUnwatched();
+      reject(signal.reason);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    work.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
 }
 
 /**

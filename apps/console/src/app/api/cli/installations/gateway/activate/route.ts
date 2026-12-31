@@ -3,9 +3,9 @@ import { z } from "zod";
 
 import { authenticateCliRequest } from "@/server/cli/auth";
 import { cliApiError } from "@/server/cli/errors";
-import { cliFailure, cliSuccess, readJsonBody, requestIdFrom } from "@/server/cli/http";
+import { cliFailure, cliSuccess, requestIdFrom } from "@/server/cli/http";
 import { activateGatewayControl, GENERATION_MAX } from "@/server/console/installation-gateway";
-import { asCliGatewayError } from "@/server/console/installation-gateway-http";
+import { asCliGatewayError, readBoundedCliJson } from "@/server/console/installation-gateway-http";
 
 export const runtime = "nodejs";
 
@@ -23,7 +23,7 @@ export async function POST(request: NextRequest) {
   const requestId = requestIdFrom(request);
   try {
     const auth = await authenticateCliRequest(request, requestId, { actor: "executor" });
-    const parsed = activateSchema.safeParse(await readJsonBody(request, requestId, { maxBytes: 1024 }));
+    const parsed = activateSchema.safeParse(await readBoundedCliJson(request, 1024));
     if (!parsed.success) throw cliApiError(400, "PAYLOAD_INVALID");
     return cliSuccess(
       await activateGatewayControl({

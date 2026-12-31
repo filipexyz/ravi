@@ -43,11 +43,14 @@ did not delegate.
 2. A call is a POST to one of the reads in `installation-gateway-reads.json`, a copy of the installation's
    `CONSOLE_CONTROL_READS` checked equal by a test. Its body is a JSON object of that read's `input` keys only (a string
    of at most 200 characters, a number or a boolean), at most 64 KiB, with no query string. Anything else is refused
-   before it is stored: 400 for the shape or input, 403 for a path off the list.
+   before it is stored: 400 for the shape or input, 403 for a path off the list. Every gateway route counts the request
+   body's bytes as they arrive and answers 413 as soon as the count passes its cap (420 KiB for a member's call, 1 KiB
+   for activate and off, the answer envelope for an answer), without reading the rest.
 3. The Console owns the order of control generations, one row per installation (`installation_gateway_state`). `on`
    reads the current generation (`/gateway/state`, 0 when never activated) and activates the next one
    (`/gateway/activate`, its own `ravi login`) by compare-and-set: from `expected` g0 to g0+1 for its control id. The same
-   request repeated after it succeeded returns the same generation and changes nothing. Anything else (another
+   request repeated after it succeeded returns the same generation and changes nothing, while that control is still
+   active; once an `off` ended it, the repeat is `409 CONTROL_SUPERSEDED`. Anything else (another
    activation won, or the expectation is stale) is `409 CONTROL_SUPERSEDED` and writes nothing; the Console never applies
    an activation with an expectation it did not receive. Activation ends the calls of earlier generations (queued
    `expired`, delivered `unknown`). One winner per expectation: two activations from different expectations may both
@@ -63,7 +66,7 @@ did not delegate.
    accepted poll; otherwise 409. Every write of an installation's state and calls (activation, poll, `off`, answer, a
    member's call and the expiry done while reading a call) takes one lock per installation, keyed by its canonical UUID,
    so any spelling of the id waits on the same lock; instants compared after that lock are read from the database clock.
-   A queued call is delivered once. A queued call older than 120 s (inclusive) ends `expired`; a delivered call not
+   A queued call is delivered once. A queued call older than 120 s ends `expired` (at exactly 120 s it is still queued); a delivered call not
    answered within 120 s, or whose generation was replaced or ended, ends `unknown` (it may have run). Nothing goes back
    to the queue.
 6. The installation's answer is recorded only for a call delivered to it, of the active generation, within the delivery

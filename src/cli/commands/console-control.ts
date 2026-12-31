@@ -150,25 +150,38 @@ export class ConsoleControlCommands {
         binding: loginBinding(login),
       });
       if (!outcome.ok) {
-        const message =
+        const base =
           outcome.reason === "superseded"
             ? "Another `ravi console control on` for this installation was activated first; nothing was turned on here. Run it again to take over."
             : outcome.reason === "replaced-locally"
               ? "Console control was turned off (or on again) on this host while this one waited for the Console; this one was not turned on."
               : outcome.reason === "local-error"
-                ? "The Console activated control but it could not be saved on this host; it was ended on both sides and nothing is on. Run it again."
+                ? outcome.consoleNotified === null
+                  ? "This host could not check its prepared control before asking the Console; nothing was turned on. Run it again."
+                  : outcome.consoleNotified
+                    ? "The Console activated control but it could not be saved on this host; it was ended on both sides and nothing is on. Run it again."
+                    : "The Console activated control but it could not be saved on this host; it was ended here, but the Console did not confirm ending it (that control cannot run anything, since this host never polls for it). Run it again."
                 : "The Console could not activate control; nothing was turned on. Check `ravi login` and the network, then run it again.";
+        const message =
+          outcome.cleanupError === null
+            ? base
+            : `${base} The credential prepared here could not be revoked and may still be valid: run \`ravi console control off\`.`;
         contractFail(OP, outcome.reason === "superseded" ? "CONTROL_SUPERSEDED" : "CONTROL_NOT_ACTIVATED", message, {
           asJson,
           exitCode: CONTRACT_EXIT_ERROR,
-          details:
-            outcome.reason === "unreachable"
+          details: {
+            ...(outcome.reason === "unreachable"
               ? { consoleStatus: outcome.status, consoleCode: outcome.code }
               : outcome.reason === "replaced-locally" || outcome.reason === "local-error"
                 ? { consoleNotified: outcome.consoleNotified }
-                : {},
+                : {}),
+            credentialRevoked: outcome.cleanupError === null,
+            ...(outcome.cleanupError === null ? {} : { suggestedAction: "Run `ravi console control off`." }),
+          },
           diagnostic: errorDiagnostic(
-            outcome.reason === "local-error" ? outcome.cause : `console control on: ${outcome.reason}`,
+            outcome.reason === "local-error" || outcome.reason === "unreachable"
+              ? (outcome.cause ?? outcome.cleanupError ?? `console control on: ${outcome.reason}`)
+              : (outcome.cleanupError ?? `console control on: ${outcome.reason}`),
             { operation: OP },
           ),
         });
