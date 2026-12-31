@@ -110907,11 +110907,11 @@ export const RuntimeProvidersClaudeConfigureInputSchema = {
   "additionalProperties": false,
   "properties": {
     "agents": {
-      "description": "Comma-separated agent allowlist (default: main)",
+      "description": "Comma-separated agent allowlist (default: main; a rotation keeps its agents unless given)",
       "type": "string"
     },
     "label": {
-      "description": "Credential label (default: claude-oauth)",
+      "description": "Credential label (default: claude-oauth, or claude-api-key for an API key)",
       "type": "string"
     },
     "setProvider": {

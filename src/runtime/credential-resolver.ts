@@ -401,6 +401,22 @@ function evaluateRuntimeCredentialBinding(
   };
 }
 
+/**
+ * Provider env keys of a resolved credential whose value Ravi keeps on this host only: a `ravi-secret` binding not
+ * marked for remote forwarding. A provider process on another host must not receive them; the start is refused
+ * instead of sending the key or falling back to the remote host's own login.
+ */
+export function runtimeCredentialLocalOnlyTargets(
+  bindings: readonly Pick<
+    RuntimeCredentialSecretBinding,
+    "sourceKind" | "targetKind" | "targetName" | "remoteForward"
+  >[],
+): string[] {
+  return bindings
+    .filter((binding) => binding.sourceKind === "ravi-secret" && binding.targetKind === "env" && !binding.remoteForward)
+    .map((binding) => binding.targetName);
+}
+
 function resolveSecretBinding(
   binding: RuntimeCredentialSecretBinding,
   env: Record<string, string | undefined>,

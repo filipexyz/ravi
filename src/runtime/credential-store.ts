@@ -477,6 +477,64 @@ export function setRuntimeCredentialEnabled(id: string, enabled: boolean): Runti
   return getRuntimeCredential(id) ?? failMissingCredential(id);
 }
 
+/**
+ * What a rotation (the same credential configured again with a new secret) changes besides the secret:
+ *
+ * - `agentAllowlist`, when given, replaces the agents the credential serves;
+ * - an enabled credential that a failed authentication left `invalid` or `needs_reauth` becomes `healthy` again,
+ *   because the secret that failed is gone. A credential the operator disabled stays disabled, and quota windows,
+ *   cooldowns and exhaustion stay as they are: they belong to the account, not to the secret's value.
+ */
+export function applyRuntimeCredentialRotation(
+  id: string,
+  options: { agentAllowlist?: string[] } = {},
+): RuntimeCredentialRecord {
+  ensureRuntimeCredentialTables();
+  const now = Date.now();
+  executeWrite(
+    getDb(),
+    (db) => {
+      const existing = db.prepare("SELECT id FROM runtime_credentials WHERE id = ?").get(id);
+      if (!existing) throw new Error(`Runtime credential not found: ${id}`);
+      if (options.agentAllowlist !== undefined) {
+        db.prepare("UPDATE runtime_credentials SET agent_allowlist_json = ?, updated_at = ? WHERE id = ?").run(
+          stringifyList(options.agentAllowlist),
+          now,
+          id,
+        );
+      }
+      const reactivated = db
+        .prepare(
+          `
+          UPDATE runtime_credentials
+          SET status = 'healthy',
+              last_error_code = NULL,
+              last_error_reason = NULL,
+              last_error_message_redacted = NULL,
+              reset_at = NULL,
+              updated_at = ?
+          WHERE id = ? AND enabled = 1 AND status IN ('invalid', 'needs_reauth')
+        `,
+        )
+        .run(now, id);
+      if (reactivated.changes > 0) {
+        db.prepare(
+          `
+          UPDATE runtime_credential_health
+          SET consecutive_failures = 0,
+              last_failure_kind = NULL,
+              last_failure_confidence = NULL,
+              updated_at = ?
+          WHERE credential_id = ? AND last_failure_kind IN ('auth_invalid', 'permission_denied')
+        `,
+        ).run(now, id);
+      }
+    },
+    { label: "runtime-credential-rotation" },
+  );
+  return getRuntimeCredential(id) ?? failMissingCredential(id);
+}
+
 export const RUNTIME_CREDENTIAL_LABEL_MAX_LENGTH = 80;
 
 /** A runtime provider, upstream provider or auth method that does not follow the identifier grammar. */

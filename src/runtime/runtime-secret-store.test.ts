@@ -21,10 +21,11 @@ describe("runtime-secret-store", () => {
   });
 
   it("stores a secret under the reference it returns and reads the latest value back", () => {
-    const connection = runtimeSecretConnection("claude", "claude-api-key");
+    // One connection per credential id: stable for the same id, distinct for another one.
+    const connection = runtimeSecretConnection("claude", "rcred_a");
     expect(connection).toMatch(/^claude-[a-f0-9]{32}$/);
-    expect(runtimeSecretConnection("claude", "claude-api-key")).toBe(connection);
-    expect(runtimeSecretConnection("claude", "other-label")).not.toBe(connection);
+    expect(runtimeSecretConnection("claude", "rcred_a")).toBe(connection);
+    expect(runtimeSecretConnection("claude", "rcred_b")).not.toBe(connection);
 
     const ref = writeRuntimeSecret(connection, "sk-ant-api03-first");
     expect(ref).toBe(`ravi-secret:${connection}`);

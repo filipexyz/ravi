@@ -228,6 +228,157 @@ describe("RuntimeProvidersCommands", () => {
     expect(resolution.attemptBinding?.resolvedEnv).toEqual({ ANTHROPIC_API_KEY: "sk-ant-api03-after-rename-secret" });
   });
 
+  async function configureQuiet(
+    commands: InstanceType<typeof RuntimeProvidersClaudeCommands>,
+    token: string,
+    options: { agents?: string; label?: string; setProvider?: boolean } = {},
+  ) {
+    return (
+      await captureConsoleAsync(() =>
+        commands.configure(token, false, options.agents, options.label, options.setProvider ?? false, true),
+      )
+    ).result as {
+      credential: { id: string; label: string; enabled: boolean; priority: number; agentAllowlist: string[] };
+      credentialCreated: boolean;
+    };
+  }
+
+  async function keyFor(agentId: string, env: Record<string, string | undefined> = {}) {
+    const { resolveRuntimeCredentialAttemptBinding } = await import("../../runtime/credential-resolver.js");
+    const resolution = await resolveRuntimeCredentialAttemptBinding({ runtimeProvider: "claude", agentId, env });
+    return resolution.attemptBinding;
+  }
+
+  it("gives a new credential under a renamed credential's old label a secret of its own", async () => {
+    const { renameRuntimeCredential } = await import("../../runtime/credential-rename.js");
+    const commands = new RuntimeProvidersClaudeCommands();
+    const first = await configureQuiet(commands, "sk-ant-api03-renamed-credential-key", { agents: "main" });
+    renameRuntimeCredential(first.credential.id, "claude-cliente");
+    // The default label again: no credential has it now, so this one is new and must not touch the renamed one.
+    const second = await configureQuiet(commands, "sk-ant-api03-new-credential-key", { agents: "other" });
+    expect(second.credentialCreated).toBe(true);
+    expect(second.credential.id).not.toBe(first.credential.id);
+    expect((await keyFor("main"))?.resolvedEnv).toEqual({ ANTHROPIC_API_KEY: "sk-ant-api03-renamed-credential-key" });
+    expect((await keyFor("other"))?.resolvedEnv).toEqual({ ANTHROPIC_API_KEY: "sk-ant-api03-new-credential-key" });
+  });
+
+  it("applies the agents a rotation asks for, and keeps them when it asks for none", async () => {
+    const commands = new RuntimeProvidersClaudeCommands();
+    await configureQuiet(commands, "sk-ant-api03-agents-first-key", { agents: "main" });
+    const moved = await configureQuiet(commands, "sk-ant-api03-agents-second-key", { agents: "other" });
+    expect(moved.credentialCreated).toBe(false);
+    expect(moved.credential.agentAllowlist).toEqual(["other"]);
+    expect(await keyFor("main")).toBeNull();
+    expect((await keyFor("other"))?.resolvedEnv).toEqual({ ANTHROPIC_API_KEY: "sk-ant-api03-agents-second-key" });
+    const kept = await configureQuiet(commands, "sk-ant-api03-agents-third-key");
+    expect(kept.credential.agentAllowlist).toEqual(["other"]);
+  });
+
+  it("refuses an unknown agent for --set-provider before the stored key changes", async () => {
+    const commands = new RuntimeProvidersClaudeCommands();
+    await configureQuiet(commands, "sk-ant-api03-set-provider-kept-key", { agents: "main" });
+    let thrown: unknown;
+    await captureConsoleAsync(async () => {
+      try {
+        await commands.configure("sk-ant-api03-set-provider-new-key", false, "ghost", undefined, true, true);
+      } catch (error) {
+        thrown = error;
+      }
+    });
+    expect((thrown as InstanceType<typeof ContractError>).code).toBe("AGENT_NOT_FOUND");
+    expect((await keyFor("main"))?.resolvedEnv).toEqual({ ANTHROPIC_API_KEY: "sk-ant-api03-set-provider-kept-key" });
+  });
+
+  it("makes a credential a 401 left invalid usable again when a new key is configured", async () => {
+    const { getDb } = await import("../../router/router-db.js");
+    const commands = new RuntimeProvidersClaudeCommands();
+    const first = await configureQuiet(commands, "sk-ant-api03-rejected-by-provider", { agents: "main" });
+    // What a 401 on the first turn leaves (credential-store statusForFailure: auth_invalid -> invalid).
+    getDb()
+      .prepare("UPDATE runtime_credentials SET status = 'invalid', last_error_reason = 'auth_invalid' WHERE id = ?")
+      .run(first.credential.id);
+    getDb()
+      .prepare(
+        `INSERT INTO runtime_credential_health (credential_id, last_failure_at, consecutive_failures, request_count,
+           last_failure_kind, updated_at) VALUES (?, ?, 1, 1, 'auth_invalid', ?)
+         ON CONFLICT(credential_id) DO UPDATE SET consecutive_failures = 1, last_failure_kind = 'auth_invalid'`,
+      )
+      .run(first.credential.id, Date.now(), Date.now());
+    expect(await keyFor("main")).toBeNull();
+
+    const rotated = await configureQuiet(commands, "sk-ant-api03-replacement-key-ok", { agents: "main" });
+    expect(rotated.credential.id).toBe(first.credential.id);
+    // A normal session start, pool refresh included, now uses the new key.
+    expect((await keyFor("main"))?.resolvedEnv).toEqual({ ANTHROPIC_API_KEY: "sk-ant-api03-replacement-key-ok" });
+  });
+
+  it("keeps a disabled credential disabled and says so", async () => {
+    const { setRuntimeCredentialEnabled } = await import("../../runtime/credential-store.js");
+    const commands = new RuntimeProvidersClaudeCommands();
+    const first = await configureQuiet(commands, "sk-ant-api03-disabled-first-key", { agents: "main" });
+    setRuntimeCredentialEnabled(first.credential.id, false);
+    const result = await captureConsoleAsync(() =>
+      commands.configure("sk-ant-api03-disabled-second-key", false, undefined, undefined, false, false),
+    );
+    expect(result.output).toContain("is disabled");
+    expect(result.output).not.toContain("configured");
+    expect((result.result as { credential: { enabled: boolean } }).credential.enabled).toBe(false);
+    expect(await keyFor("main")).toBeNull();
+  });
+
+  it("prefers a usable OAuth credential over an API key, in either configuration order", async () => {
+    const oauth = "sk-ant-oat01-preferred-subscription-token";
+    const orders = [
+      ["api", "oauth"],
+      ["oauth", "api"],
+    ] as const;
+    const commands = new RuntimeProvidersClaudeCommands();
+    for (const [index, order] of orders.entries()) {
+      for (const kind of order) {
+        const configured = await configureQuiet(
+          commands,
+          kind === "api" ? `sk-ant-api03-billed-fallback-key-${index}` : oauth,
+          { agents: "main", label: `${kind}-${index}` },
+        );
+        expect(configured.credential.priority).toBe(kind === "api" ? -10 : 0);
+      }
+      expect((await keyFor("main", { CLAUDE_CODE_OAUTH_TOKEN: oauth }))?.authMethod).toBe("claude-oauth");
+      // No OAuth token where the credential reads it: an API key serves.
+      expect((await keyFor("main", {}))?.authMethod).toBe("api-key");
+    }
+  });
+
+  it("refuses an API key value that cannot be one, before anything is written and without echoing it", async () => {
+    const { existsSync, readdirSync } = await import("node:fs");
+    const { listRuntimeCredentials } = await import("../../runtime/credential-store.js");
+    const commands = new RuntimeProvidersClaudeCommands();
+    const directory = join(process.env.RAVI_STATE_DIR!, "credential-secrets");
+    for (const value of [
+      "sk-ant-api03-has a-space-inside-value",
+      "sk-ant-api03-two\nsk-ant-api03-keys-pasted",
+      "sk-ant-api03-control\u0007-character-value",
+      "sk-ant-api03-non-ascii-ç-character-value",
+      `sk-ant-api03-${"a".repeat(600)}`,
+      "sk-ant-api03-short",
+      "sk-ant-oatX-not-a-real-oauth-token",
+    ]) {
+      let thrown: unknown;
+      await captureConsoleAsync(async () => {
+        try {
+          await commands.configure(value, false, undefined, undefined, false, true);
+        } catch (error) {
+          thrown = error;
+        }
+      });
+      expect(thrown).toBeInstanceOf(ContractError);
+      const envelope = (thrown as InstanceType<typeof ContractError>).envelope();
+      expect(envelope.error.code).toBe("USAGE_ERROR");
+      expect(JSON.stringify(envelope)).not.toContain(value.slice(14));
+      expect(listRuntimeCredentials({ includeDisabled: true }).total).toBe(0);
+      expect(existsSync(directory) ? readdirSync(directory) : []).toEqual([]);
+    }
+  });
+
   it("refuses to resolve a ravi-secret binding whose stored value is gone, without leaking storage details", async () => {
     const { readdirSync, unlinkSync } = await import("node:fs");
     const { previewRuntimeCredentialResolution } = await import("../../runtime/credential-resolver.js");

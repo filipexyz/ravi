@@ -3,7 +3,11 @@ import "reflect-metadata";
 import { Arg, Command, CommandAccess, Group, Option, Returns } from "../decorators.js";
 import { ContractError, CONTRACT_EXIT_USAGE, contractFail } from "../agent-contract.js";
 import { readNonInteractiveSecret } from "../secret-input.js";
-import { completeProviderLogin, configureClaudeAuth } from "../../runtime/provider-auth-setup.js";
+import {
+  ClaudeSecretValueError,
+  completeProviderLogin,
+  configureClaudeAuth,
+} from "../../runtime/provider-auth-setup.js";
 import {
   type DeviceLoginDeps,
   type DeviceLoginProvider,
@@ -35,7 +39,10 @@ USE
   An API key never touches the env file or the daemon environment: the next
   session start reads it from the store, with no daemon restart
   (secretStore=ravi-secret, daemonReloadRequired=false). Configuring the same
-  label again rotates the key in place. A session already started keeps its
+  label again rotates the key in place (agents replaced only when given; a
+  credential a failed login left invalid becomes usable again; a disabled one
+  stays disabled and the result says so). An API key is created with priority
+  -10: a usable OAuth credential wins. A session already started keeps its
   credential; reset it to switch. Gateway-ready: no TTY.
 
 DO NOT USE
@@ -51,10 +58,11 @@ REGRAS HARD
 EXAMPLES
   printf '%s' "$TOKEN" | ravi runtime providers claude configure --stdin --json
   POST /api/v1/runtime/providers/claude/configure
-    { "token":"...", "json":true, "setProvider":true, "agents":"main" }
+    { "token":"...", "setProvider":true, "agents":"main" }
 
 ON ERROR
-  USAGE_ERROR → provide --stdin or token, not both
+  USAGE_ERROR → provide --stdin or token, not both; or the value is not one
+                key (space, line break, control character, over 512 bytes)
   ENV_KEY_NOT_ALLOWED → should not happen for the two Claude keys
 
 FONTES
@@ -175,6 +183,16 @@ function failProvider(op: string, err: unknown, asJson?: boolean): never {
         asJson,
         exitCode: CONTRACT_EXIT_USAGE,
         details: { suggestedAction: "Use a --label without line breaks, control or bidi characters" },
+      },
+      diagnostic: errorDiagnostic(err, { operation: op }),
+    });
+  }
+  if (err instanceof ClaudeSecretValueError) {
+    contractFail(op, "USAGE_ERROR", err.message, {
+      ...{
+        asJson,
+        exitCode: CONTRACT_EXIT_USAGE,
+        details: { field: "token", suggestedAction: "Paste one Claude OAuth token or Anthropic API key, alone" },
       },
       diagnostic: errorDiagnostic(err, { operation: op }),
     });
@@ -372,9 +390,15 @@ export class RuntimeProvidersClaudeCommands {
     token?: string,
     @Option({ flags: "--stdin", description: "Read the token from redirected stdin (CLI; no TTY)" })
     fromStdin?: boolean,
-    @Option({ flags: "--agents <list>", description: "Comma-separated agent allowlist (default: main)" })
+    @Option({
+      flags: "--agents <list>",
+      description: "Comma-separated agent allowlist (default: main; a rotation keeps its agents unless given)",
+    })
     agents?: string,
-    @Option({ flags: "--label <label>", description: "Credential label (default: claude-oauth)" })
+    @Option({
+      flags: "--label <label>",
+      description: "Credential label (default: claude-oauth, or claude-api-key for an API key)",
+    })
     label?: string,
     @Option({ flags: "--set-provider", description: "Also run agents.set <id> provider claude" })
     setProvider = false,
@@ -385,14 +409,17 @@ export class RuntimeProvidersClaudeCommands {
       const nextToken = await readSecret({ provided: token, fromStdin, maxBytes: 8192 });
       const payload = configureClaudeAuth({
         token: nextToken,
-        agents: splitAgents(agents),
+        ...(agents === undefined ? {} : { agents: splitAgents(agents) }),
         setProvider,
         label,
         env: this.deps.env,
       });
       printPayload(payload, asJson, () => {
         console.log(
-          `Claude ${payload.credential.authMethod} configured. credential=${payload.credential.id} created=${payload.credentialCreated}`,
+          payload.credential.enabled
+            ? `Claude ${payload.credential.authMethod} configured. credential=${payload.credential.id} created=${payload.credentialCreated}`
+            : `Claude ${payload.credential.authMethod} stored, but credential ${payload.credential.id} is disabled: ` +
+                `no session uses it until \`ravi runtime credentials enable ${payload.credential.id}\`.`,
         );
       });
       return payload;

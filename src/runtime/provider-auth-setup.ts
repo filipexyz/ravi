@@ -3,8 +3,10 @@
  * a runtime credential pool entry (and optionally `agents.set provider`).
  */
 
+import { randomUUID } from "node:crypto";
 import { getAgent, updateAgent } from "../router/config.js";
 import {
+  applyRuntimeCredentialRotation,
   assertRuntimeCredentialLabelPrintable,
   createRuntimeCredential,
   listRuntimeCredentials,
@@ -49,6 +51,49 @@ export type ProviderLoginCompleteResult = {
   agents: ProviderAuthAgentResult[];
 };
 
+/** A Claude secret value refused before anything is written. The message never contains the value. */
+export class ClaudeSecretValueError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ClaudeSecretValueError";
+  }
+}
+
+/** Longest API key accepted, in bytes. Anthropic keys are around a hundred ASCII characters. */
+export const CLAUDE_API_KEY_MAX_BYTES = 512;
+const CLAUDE_API_KEY_MIN_LENGTH = 20;
+/** Printable ASCII with no space: what an API key is made of. */
+const CLAUDE_API_KEY_VALUE_RE = /^[\x21-\x7e]+$/;
+/** The prefix reserved for OAuth tokens, also when the classifier did not read the value as one. */
+const OAUTH_RESERVED_PREFIX_RE = /^sk-ant-oat/i;
+
+/** Pool priority of an API-key credential configured here: below the OAuth default (0), so a subscription wins. */
+export const CLAUDE_API_KEY_DEFAULT_PRIORITY = -10;
+
+/**
+ * Refuses an API key value that cannot be one, before anything is written: internal spaces, line breaks or control
+ * characters (two pasted keys, a stray newline), a value over {@link CLAUDE_API_KEY_MAX_BYTES} or under 20
+ * characters, and a value with the OAuth prefix the classifier did not read as an OAuth token (`sk-ant-oatX…`).
+ */
+export function assertClaudeApiKeyValue(value: string): void {
+  if (OAUTH_RESERVED_PREFIX_RE.test(value)) {
+    throw new ClaudeSecretValueError(
+      "The value starts with sk-ant-oat, the OAuth token prefix, but is not a valid OAuth token. Paste the whole token.",
+    );
+  }
+  if (Buffer.byteLength(value, "utf8") > CLAUDE_API_KEY_MAX_BYTES) {
+    throw new ClaudeSecretValueError(`The API key is longer than ${CLAUDE_API_KEY_MAX_BYTES} bytes. Paste one key.`);
+  }
+  if (value.length < CLAUDE_API_KEY_MIN_LENGTH) {
+    throw new ClaudeSecretValueError("The API key is too short. Paste the whole key.");
+  }
+  if (!CLAUDE_API_KEY_VALUE_RE.test(value)) {
+    throw new ClaudeSecretValueError(
+      "The API key contains a space, a line break or another control or non-ASCII character. Paste one key, alone.",
+    );
+  }
+}
+
 /**
  * Stores a Claude secret and attaches it to the runtime credential pool, told apart by shape
  * (`classifyAnthropicSecretShape`):
@@ -58,43 +103,50 @@ export type ProviderLoginCompleteResult = {
  * - any other `sk-ant-` key is an Anthropic API key and goes only to Ravi's own runtime secret store
  *   (`runtime-secret-store.ts`), with an `api-key` credential bound to `ravi-secret:<connection>` that the
  *   resolver reads on every session start. Neither the env file nor the daemon's environment gets it, so the
- *   next session uses the key with no daemon restart, from the gateway or the operator's CLI alike.
+ *   next session uses the key with no daemon restart, from the gateway or the operator's CLI alike. The credential
+ *   is created with priority {@link CLAUDE_API_KEY_DEFAULT_PRIORITY}: an OAuth credential the pool can use wins.
  *
- * A session already started keeps the credential it resolved (reset it to switch).
+ * The same label again is a rotation of that credential: the new value replaces the old one in the place the
+ * credential already reads, `agents` (when given) replace the agents it serves, and a credential a failed
+ * authentication left unusable becomes usable again (`applyRuntimeCredentialRotation`). A disabled credential stays
+ * disabled: the result says so. A session already started keeps the credential it resolved (reset it to switch).
+ *
+ * Every refusal (label, value, unknown agent for `setProvider`) happens before anything is written.
  */
 export function configureClaudeAuth(input: {
   token: string;
+  /** Agents the credential serves. Omitted: `main` for a new credential, unchanged for a rotation. */
   agents?: string[];
   setProvider?: boolean;
   label?: string;
   env?: NodeJS.ProcessEnv;
 }): ClaudeConfigureResult {
   const token = input.token.trim();
-  if (!token) throw new Error("Claude token or API key must not be empty.");
+  if (!token) throw new ClaudeSecretValueError("Claude token or API key must not be empty.");
   // Refuse a bad label (checked raw, before trim or the default) before the token is written anywhere:
   // a refusal leaves nothing behind.
   if (input.label !== undefined) assertRuntimeCredentialLabelPrintable(input.label);
   const apiKey = classifyAnthropicSecretShape(token) === "api-key";
+  if (apiKey) assertClaudeApiKeyValue(token);
   const label = input.label?.trim() || (apiKey ? "claude-api-key" : "claude-oauth");
-  const agentIds = normalizeAgentIds(input.agents);
+  const requestedAgents = input.agents === undefined ? undefined : normalizeAgentIds(input.agents);
+  const authMethod = apiKey ? "api-key" : "claude-oauth";
+  const sourceKind = apiKey ? "ravi-secret" : "env";
+  const existing = findCredential({ runtimeProvider: "claude", label, authMethod, sourceKind });
+  const setProvider = input.setProvider === true;
+  const providerAgents = normalizeAgentIds(requestedAgents ?? existing?.agentAllowlist);
+  if (setProvider) assertAgentsExist(providerAgents);
 
   let env: RaviEnvMutation | null = null;
   let binding: RuntimeCredentialInput["bindings"][number];
+  const credentialId = existing?.id ?? `rcred_${randomUUID()}`;
   if (apiKey) {
-    // A credential found again (same label, possibly renamed since it was created) keeps the reference it
-    // already reads: the new key overwrites that one, so a rotation never leaves the credential on the old value.
-    const existing = listRuntimeCredentials({
-      runtimeProvider: "claude",
-      label,
-      authMethod: "api-key",
-      sourceKind: "ravi-secret",
-      includeDisabled: true,
-      limit: 1,
-    }).items[0];
+    // A rotation keeps the reference the credential already reads. A new credential gets a connection of its own
+    // id, so a renamed credential and a new one created under its old label never share a secret.
     const existingConnection = existing?.bindings
       .map((item) => (item.sourceKind === "ravi-secret" ? runtimeSecretConnectionFromRef(item.secretRef) : null))
       .find((connection): connection is string => connection !== null);
-    const secretRef = writeRuntimeSecret(existingConnection ?? runtimeSecretConnection("claude", label), token);
+    const secretRef = writeRuntimeSecret(existingConnection ?? runtimeSecretConnection("claude", credentialId), token);
     binding = {
       sourceKind: "ravi-secret",
       targetKind: "env",
@@ -116,22 +168,27 @@ export function configureClaudeAuth(input: {
       remoteForward: false,
     };
   }
-  const credential = upsertRuntimeCredential({
-    label,
-    runtimeProvider: "claude",
-    upstreamProvider: "anthropic",
-    authMethod: apiKey ? "api-key" : "claude-oauth",
-    sourceKind: binding.sourceKind,
-    agentAllowlist: agentIds,
-    bindings: [binding],
-  });
+
+  const record = existing
+    ? applyRuntimeCredentialRotation(existing.id, requestedAgents ? { agentAllowlist: requestedAgents } : {})
+    : createRuntimeCredential({
+        id: credentialId,
+        label,
+        runtimeProvider: "claude",
+        upstreamProvider: "anthropic",
+        authMethod,
+        sourceKind,
+        ...(apiKey ? { priority: CLAUDE_API_KEY_DEFAULT_PRIORITY } : {}),
+        agentAllowlist: requestedAgents ?? ["main"],
+        bindings: [binding],
+      });
   return {
     env,
     secretStore: apiKey ? "ravi-secret" : "env",
     daemonReloadRequired: env?.daemonReloadRequired ?? false,
-    credential: serializeRuntimeCredential(credential.record, { includeBindings: true }),
-    credentialCreated: credential.created,
-    agents: maybeSetAgentProviders("claude", agentIds, input.setProvider === true),
+    credential: serializeRuntimeCredential(record, { includeBindings: true }),
+    credentialCreated: !existing,
+    agents: maybeSetAgentProviders("claude", providerAgents, setProvider),
   };
 }
 
@@ -202,14 +259,17 @@ export function completeProviderLogin(
   };
 }
 
-/** Finds a credential by label + auth method + profile/source, else creates it. Exported for tests. */
-export function upsertRuntimeCredential(input: RuntimeCredentialInput): {
-  record: RuntimeCredentialRecord;
-  created: boolean;
-} {
+/** The credential with this provider, label, auth method and profile or source, if any (disabled included). */
+function findCredential(input: {
+  runtimeProvider: RuntimeCredentialInput["runtimeProvider"];
+  label: string;
+  authMethod?: string;
+  sourceKind?: RuntimeCredentialInput["sourceKind"];
+  authProfileRef?: string;
+}): RuntimeCredentialRecord | undefined {
   // The whole key (provider + label + auth method + profile or source) is applied in SQL before the
   // page limit, so a credential is found however many homonyms or higher-priority entries precede it.
-  const existing = listRuntimeCredentials({
+  return listRuntimeCredentials({
     runtimeProvider: input.runtimeProvider,
     label: input.label,
     // An absent component is NULL, never a wildcard: a request without a method or source must not reuse a
@@ -219,8 +279,22 @@ export function upsertRuntimeCredential(input: RuntimeCredentialInput): {
     includeDisabled: true,
     limit: 1,
   }).items[0];
+}
+
+/** Finds a credential by label + auth method + profile/source, else creates it. Exported for tests. */
+export function upsertRuntimeCredential(input: RuntimeCredentialInput): {
+  record: RuntimeCredentialRecord;
+  created: boolean;
+} {
+  const existing = findCredential(input);
   if (existing) return { record: existing, created: false };
   return { record: createRuntimeCredential(input), created: true };
+}
+
+function assertAgentsExist(agentIds: string[]): void {
+  for (const id of agentIds) {
+    if (!getAgent(id)) throw new Error(`Agent not found: ${id}`);
+  }
 }
 
 function maybeSetAgentProviders(provider: string, agentIds: string[], enabled: boolean): ProviderAuthAgentResult[] {

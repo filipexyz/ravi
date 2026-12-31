@@ -132,9 +132,9 @@ Credentials that require multiple secret values MUST use multiple `secretBinding
 - `exec:/path/to/helper` for a helper that prints one credential value to stdout.
 - `keychain:<service>/<account>` for OS credential stores.
 - `file:/path` for provider-owned auth profile files or directories such as `CODEX_HOME`, not for raw API keys unless the file is explicitly managed as a secret file.
-- `ravi-secret:<id>` for a future Ravi secret store.
+- `ravi-secret:<connection>` for Ravi's runtime secret store (`src/runtime/runtime-secret-store.ts`). The value is kept by the credential file backend (`src/credentials/file-backend.ts`: directory `0700`, file `0600`, owner checked, no symlink, one link) under the provider `ravi-runtime`; the reference names a connection, and the file is derived from it inside that namespace, so a `ravi-secret:` binding cannot reach a secret another feature stored. The connection is derived from the credential id, never from its label. The resolver reads it on every session start (a missing or unreadable value rejects the credential with `missing_secret:ravi-secret:[redacted]`, without storage details), so a stored secret is used by the next session with no daemon restart. `runtime providers claude configure` is its only writer today, for Anthropic API keys. The broker does not yet refuse the `ravi-runtime` provider for its own connections (convention between writers; follow-up).
 
-If a CLI accepts a raw secret value, it MUST store it in a secret backend and write only secret binding/ref metadata to the router database. A plaintext local file fallback MUST require explicit operator opt-in, file mode `0600`, and redacted CLI output.
+If a CLI accepts a raw secret value, it MUST store it in a secret backend and write only secret binding/ref metadata to the router database. The runtime secret store above is that backend for runtime credentials, chosen by the command that accepts the value (`runtime providers claude configure`): it is the managed store, not a fallback. A plaintext local file fallback, meaning any other place a command would write a raw value as a file, MUST require explicit operator opt-in, file mode `0600`, and redacted CLI output.
 
 Ravi MAY import or reference provider-native auth stores, but it MUST model them as explicit credential slots. Importing `~/.codex/auth.json`, Claude Code OAuth storage, OS keychain credentials, or another external profile MUST NOT become invisible process-env magic. The imported or referenced slot needs a credential id, source kind, redacted fingerprint, health state, and session compatibility key.
 
@@ -311,13 +311,13 @@ Claude credential slots MAY map to:
 - cloud-provider credentials for Bedrock, Vertex, or Foundry
 - an `apiKeyHelper` profile
 
-For runtime provider `claude`, Ravi SHOULD prefer `CLAUDE_CODE_OAUTH_TOKEN` slots by default because Claude Code usage in Ravi is primarily subscription/OAuth-based. `ANTHROPIC_API_KEY` slots MUST be opt-in, lower default priority, or scoped to agents/models that explicitly require direct Anthropic API key behavior.
+For runtime provider `claude`, Ravi SHOULD prefer `CLAUDE_CODE_OAUTH_TOKEN` slots by default because Claude Code usage in Ravi is primarily subscription/OAuth-based. `ANTHROPIC_API_KEY` slots MUST be opt-in, lower default priority, or scoped to agents/models that explicitly require direct Anthropic API key behavior. `runtime providers claude configure` creates an API-key slot with priority -10, below the default 0 of an OAuth slot: when both are usable for the agent, the OAuth slot is selected, whatever the order they were configured in.
 
 Claude managed credential binding MUST be auth-method exclusive. When selecting an OAuth slot, Ravi MUST remove conflicting Claude auth env such as `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` from the provider env unless the credential binding explicitly declares a multi-auth method. When selecting an API-key/token/cloud slot, Ravi MUST similarly avoid carrying a process-level `CLAUDE_CODE_OAUTH_TOKEN` unless that method is intentional. This prevents the sanitized process env from accidentally overriding the selected credential.
 
 Ravi MUST record the selected Claude auth method in redacted attempt metadata.
 
-Claude remote execution MUST be credential-aware. SSH/NATS remote spawn boundaries MUST forward only the selected credential binding's allowed `remoteForwardEnvKeys`. If a selected Claude credential uses `ANTHROPIC_AUTH_TOKEN`, cloud-provider credentials, or `apiKeyHelper`, the remote spawn implementation MUST either support that auth method explicitly or mark the credential ineligible for remote agents.
+Claude remote execution MUST be credential-aware. SSH/NATS remote spawn boundaries MUST forward only the selected credential binding's allowed `remoteForwardEnvKeys`. A selected credential with a `ravi-secret` binding not marked `remoteForward` is refused at the start of a turn whose provider runs on another host (`agent.remote`, SSH or a NATS worker), before anything is sent, and its reserved attempt is released: the key never leaves this host and the remote host's own login is not used silently. Env-bound slots keep the remote spawn's own forwarding list (known gap: it does not read `remoteForwardEnvKeys` yet). If a selected Claude credential uses `ANTHROPIC_AUTH_TOKEN`, cloud-provider credentials, or `apiKeyHelper`, the remote spawn implementation MUST either support that auth method explicitly or mark the credential ineligible for remote agents.
 
 ### Codex
 
