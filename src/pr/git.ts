@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { COMMIT_IDENTITY_RECOVERY_ACTION, commitIdentityRefusalMessage, LIMITS, prError, SHA } from "./contracts.js";
 import { commitSchema, oidSchema, optionalRequest, parseGithub, type GithubRequest } from "./github.js";
+import { concurrencyLimit, PUBLICATION_CONCURRENCY } from "./concurrency.js";
 import { runProcess } from "./process.js";
 
 export interface GitObject {
@@ -41,11 +42,11 @@ export class LocalGit {
     this.env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
     Object.assign(this.env, { GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0" });
   }
-  async run(args: string[], allowFailure = false) {
+  async run(args: string[], allowFailure = false, input?: string, maxBytes?: number) {
     const result = await runProcess(
       "git",
       ["--no-optional-locks", "--no-replace-objects", "-c", "core.fsmonitor=false", "-C", this.cwd, ...args],
-      { env: this.env, signal: this.signal },
+      { env: this.env, signal: this.signal, input, maxBytes },
     );
     if (result.code && !allowFailure)
       throw prError(
@@ -102,6 +103,61 @@ export class LocalGit {
     }
     if (start !== bytes.length) throw prError("GIT_FORMAT_UNSUPPORTED", "Truncated Git tree output.");
     return entries;
+  }
+  /** Type and size of each object, from one `git cat-file --batch-check`. */
+  async batchCheck(shas: string[]): Promise<Map<string, { type: string; size: number }>> {
+    const result = new Map<string, { type: string; size: number }>();
+    if (!shas.length) return result;
+    for (const sha of shas) if (!SHA.test(sha)) throw prError("GIT_FORMAT_UNSUPPORTED", "Expected a SHA-1 Git object.");
+    const lines = (await this.run(["cat-file", "--batch-check"], false, `${shas.join("\n")}\n`)).stdout
+      .toString("ascii")
+      .split("\n");
+    for (const [index, sha] of shas.entries()) {
+      const match = /^([a-f0-9]{40}) (blob|tree|commit|tag) (\d+)$/.exec(lines[index] ?? "");
+      if (!match || match[1] !== sha)
+        throw prError(
+          "LOCAL_GIT_INVALID",
+          "Cannot read the requested worktree or Git object. Check branch, local history and origin.",
+        );
+      result.set(sha, { type: match[2]!, size: Number(match[3]) });
+    }
+    return result;
+  }
+  /** The content of each object, from one `git cat-file --batch`, each checked against its identity. */
+  async batchRead(shas: string[], sizes: Map<string, { type: string; size: number }>): Promise<Map<string, Buffer>> {
+    const result = new Map<string, Buffer>();
+    if (!shas.length) return result;
+    let total = 0;
+    for (const sha of shas) total += sizes.get(sha)!.size;
+    if (total > LIMITS.bytes)
+      throw prError(
+        "PUBLICATION_LIMIT",
+        "Publication exceeds the object or byte limit; split the branch into smaller publications.",
+      );
+    const out = (
+      await this.run(["cat-file", "--batch"], false, `${shas.join("\n")}\n`, total + shas.length * 128 + 1024)
+    ).stdout;
+    let at = 0;
+    for (const sha of shas) {
+      const newline = out.indexOf(10, at);
+      const header = newline < 0 ? "" : out.subarray(at, newline).toString("ascii");
+      const match = /^([a-f0-9]{40}) (blob|tree|commit|tag) (\d+)$/.exec(header);
+      const size = match ? Number(match[3]) : -1;
+      if (!match || match[1] !== sha || newline + 1 + size >= out.length + 1)
+        throw prError(
+          "LOCAL_GIT_INVALID",
+          "Cannot read the requested worktree or Git object. Check branch, local history and origin.",
+        );
+      const bytes = Buffer.from(out.subarray(newline + 1, newline + 1 + size));
+      if (bytes.length !== size || gitHash(match[2]!, bytes) !== sha)
+        throw prError("GIT_OBJECT_MISMATCH", "Local Git object does not match its identity.", {
+          expectedSha: sha,
+          objectType: match[2],
+        });
+      result.set(sha, bytes);
+      at = newline + 1 + size + 1;
+    }
+    return result;
   }
   async isAncestor(ancestor: string, head: string): Promise<boolean> {
     const { code } = await this.run(["merge-base", "--is-ancestor", ancestor, head], true);
@@ -175,6 +231,7 @@ export async function planObjects(
   request: GithubRequest,
   repo: string,
   head: string,
+  concurrency = PUBLICATION_CONCURRENCY,
 ): Promise<GitObject[]> {
   const known = new Set<string>();
   const seen = new Set<string>();
@@ -238,22 +295,103 @@ export async function planObjects(
       suggestedAction: COMMIT_IDENTITY_RECOVERY_ACTION,
     });
   }
-  const walkObject = async (type: "tree" | "blob", sha: string, path = ""): Promise<void> => {
-    if (known.has(sha)) return;
-    const remote = await optionalRequest(request, `repos/${repo}/git/${type === "tree" ? "trees" : "blobs"}/${sha}`);
-    if (remote !== null) {
-      if (parseGithub(oidSchema, remote).sha !== sha)
-        throw prError("GIT_OBJECT_MISMATCH", "Remote object identity does not match.", {
-          expectedSha: sha,
-          objectType: type,
-        });
-      known.add(sha);
-      return;
+  // Every tree of every missing commit, from one recursive listing per root tree: no `git ls-tree` per tree.
+  const children = new Map<string, TreeEntry[]>();
+  const firstPath = new Map<string, string>();
+  for (const commit of commits) {
+    const root = commit.parsed.tree;
+    if (children.has(root) || known.has(root)) continue;
+    children.set(root, []);
+    // Paths whose tree is listed for the first time here; a tree already indexed elsewhere keeps its entries.
+    const filling = new Map<string, string>([["", root]]);
+    for (const entry of await git.tree(root, true)) {
+      const slash = entry.path.lastIndexOf("/");
+      const parentPath = slash < 0 ? "" : entry.path.slice(0, slash);
+      const parent = filling.get(parentPath);
+      if (!firstPath.has(entry.sha)) firstPath.set(entry.sha, entry.path);
+      if (entry.type === "tree" && parent !== undefined && !children.has(entry.sha)) {
+        children.set(entry.sha, []);
+        filling.set(entry.path, entry.sha);
+      }
+      if (parent !== undefined)
+        children
+          .get(parent)!
+          .push({ mode: entry.mode, type: entry.type, sha: entry.sha, path: entry.path.slice(slash + 1) });
     }
-    const bytes = await git.object(type, sha);
+  }
+  // Ask GitHub which of those objects it lacks, a bounded number of requests at a time. A tree GitHub
+  // already holds covers its whole subtree, so nothing below it is asked about.
+  const limit = concurrencyLimit(concurrency);
+  const missing = new Map<string, "tree" | "blob">();
+  const visits = new Map<string, Promise<void>>();
+  let stopped: unknown;
+  const visit = (type: "tree" | "blob", sha: string): Promise<void> => {
+    if (known.has(sha)) return Promise.resolve();
+    const pending = visits.get(sha);
+    if (pending) return pending;
+    const run = (async () => {
+      if (stopped) throw stopped;
+      const remote = await limit(() => {
+        if (stopped) throw stopped;
+        return optionalRequest(request, `repos/${repo}/git/${type === "tree" ? "trees" : "blobs"}/${sha}`);
+      });
+      if (remote !== null) {
+        if (parseGithub(oidSchema, remote).sha !== sha)
+          throw prError("GIT_OBJECT_MISMATCH", "Remote object identity does not match.", {
+            expectedSha: sha,
+            objectType: type,
+          });
+        known.add(sha);
+        return;
+      }
+      missing.set(sha, type);
+      if (missing.size + commits.length > LIMITS.objects)
+        throw prError(
+          "PUBLICATION_LIMIT",
+          "Publication exceeds the object or byte limit; split the branch into smaller publications.",
+        );
+      if (type === "blob") return;
+      const entries = children.get(sha);
+      if (!entries) throw prError("LOCAL_GIT_INVALID", "A tree of the published history is missing from its listing.");
+      await Promise.all(
+        entries.map((entry) => {
+          if (entry.type !== "commit") return visit(entry.type, entry.sha);
+          if (!known.has(entry.sha))
+            throw prError("GIT_FORMAT_UNSUPPORTED", "Publishing new submodules is unsupported.");
+          return undefined;
+        }),
+      );
+    })().catch((error: unknown) => {
+      // The first failure stops the walk: no more requests start, and the visits still queued throw it.
+      stopped ??= error;
+      throw error;
+    });
+    visits.set(sha, run);
+    return run;
+  };
+  await Promise.all(commits.map((commit) => visit("tree", commit.parsed.tree)));
+  // Sizes first, so a limit refuses before any content is read; then every missing object in one read.
+  const ids = [...missing.keys()];
+  const sizes = await git.batchCheck(ids);
+  for (const sha of ids) {
+    const info = sizes.get(sha)!;
+    if (info.type !== missing.get(sha))
+      throw prError("GIT_OBJECT_MISMATCH", "Local Git object type differs from its tree entry.", {
+        expectedSha: sha,
+        objectType: missing.get(sha),
+      });
+    if (info.type === "blob" && info.size > LIMITS.blobBytes)
+      throw prError("PUBLICATION_LIMIT", "A blob exceeds the publication size limit.");
+  }
+  const contents = await git.batchRead(ids, sizes);
+  const emitted = new Set<string>();
+  const emit = (sha: string) => {
+    const type = missing.get(sha);
+    if (!type || emitted.has(sha)) return;
+    emitted.add(sha);
+    const bytes = contents.get(sha)!;
+    const path = firstPath.get(sha);
     if (type === "blob") {
-      if (bytes.length > LIMITS.blobBytes)
-        throw prError("PUBLICATION_LIMIT", "A blob exceeds the publication size limit.");
       if (bytes.subarray(0, 100).toString("utf8").startsWith("version https://git-lfs.github.com/spec/v1"))
         throw prError("GIT_FORMAT_UNSUPPORTED", "Uploading missing Git LFS objects is unsupported.");
       add({
@@ -263,19 +401,15 @@ export async function planObjects(
         payload: { content: bytes.toString("base64"), encoding: "base64" },
         ...(path ? { path } : {}),
       });
-    } else {
-      const entries = await git.tree(sha);
-      for (const entry of entries) {
-        if (entry.type === "commit") {
-          if (!known.has(entry.sha))
-            throw prError("GIT_FORMAT_UNSUPPORTED", "Publishing new submodules is unsupported.");
-        } else await walkObject(entry.type, entry.sha, path ? `${path}/${entry.path}` : entry.path);
-      }
-      add({ type, sha, bytes: bytes.length, payload: { tree: entries }, ...(path ? { path } : {}) });
+      return;
     }
+    const entries = children.get(sha)!;
+    for (const entry of entries) if (entry.type !== "commit") emit(entry.sha);
+    add({ type, sha, bytes: bytes.length, payload: { tree: entries }, ...(path ? { path } : {}) });
   };
+  // Dependency order: every blob before the trees that name it, every tree before its commit, parents first.
   for (const commit of commits) {
-    await walkObject("tree", commit.parsed.tree);
+    emit(commit.parsed.tree);
     add({ type: "commit", sha: commit.sha, bytes: commit.bytes.length, payload: commit.parsed.payload });
   }
   return objects;

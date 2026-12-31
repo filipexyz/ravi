@@ -18,6 +18,8 @@ import {
   type GithubRequest,
 } from "./github.js";
 import { openPublicationJournal, type PublicationJournal } from "./journal.js";
+import { concurrencyLimit, PUBLICATION_CONCURRENCY } from "./concurrency.js";
+import type { GitObject } from "./git.js";
 import { resolvePublicationFollowContext } from "./context.js";
 
 export interface PublicationInput {
@@ -33,6 +35,7 @@ export async function preparePublication(
   input: PublicationInput,
   request: GithubRequest,
   git = new LocalGit(input.cwd),
+  concurrency?: number,
 ) {
   if (!REPO.test(input.repo) || !input.base || (input.expectSha !== undefined && !SHA.test(input.expectSha)))
     throw prError("USAGE_ERROR", "Provide --repo owner/repo, --base branch and optionally a full --expect-sha.", {}, 2);
@@ -66,7 +69,7 @@ export async function preparePublication(
     throw prError("USAGE_ERROR", "A new PR requires --title and --body-file.", {}, 2);
   if ((input.title?.length ?? 0) > 256 || (input.body?.length ?? 0) > 60_000)
     throw prError("USAGE_ERROR", "PR title or body exceeds the publication limit.", {}, 2);
-  const objects = await planObjects(git, request, repo, snapshot.sha);
+  const objects = await planObjects(git, request, repo, snapshot.sha, concurrency);
   const plan = planSchema.parse({
     repo,
     head: snapshot.head,
@@ -150,9 +153,15 @@ export async function executePublication(
       GhPrPublicationDeps,
       "request" | "phase" | "onPr" | "onPrObserved" | "knownReady" | "beforeFollow" | "afterFollow"
     >;
+    /** Uploads in flight at once (default PUBLICATION_CONCURRENCY). */
+    concurrency?: number;
+    /** The whole publication's budget, reported in a timeout (default: the adaptive budget of the upload). */
+    budgetMs?: number;
   },
 ) {
   const { input, plan, git, objects } = prepared;
+  const concurrency = options.concurrency ?? PUBLICATION_CONCURRENCY;
+  const budgetMs = options.budgetMs ?? publicationBudgetMs(plan.uploadBytes);
   try {
     options.authorize();
   } catch (error) {
@@ -161,7 +170,7 @@ export async function executePublication(
       throw publicationTimeoutError(
         {
           phase: "preflight",
-          budgetMs: publicationBudgetMs(plan.uploadBytes),
+          budgetMs,
           objectsUploaded: 0,
           objectCount: plan.objectCount,
           bytesUploaded: 0,
@@ -209,23 +218,70 @@ export async function executePublication(
   try {
     resolvePublicationFollowContext(input.context);
     partial.phase = "objects";
-    for (const object of objects) {
-      currentObject = { objectType: object.type, sha: object.sha, ...(object.path ? { path: object.path } : {}) };
-      const plural = object.type === "tree" ? "trees" : `${object.type}s`;
-      const created = parseGithub(
-        oidSchema,
-        await auditedRequest(`repos/${plan.repo}/git/${plural}`, "POST", object.payload),
-      );
-      if (created.sha !== object.sha)
-        throw prError(
-          "GIT_OBJECT_MISMATCH",
-          "GitHub created an object with a different SHA. The branch has not been moved.",
-          { objectType: object.type, expectedSha: object.sha, actualSha: created.sha },
+    // Up to PUBLICATION_CONCURRENCY uploads at once. Each object starts only after every object it names
+    // that is also being uploaded was confirmed: blobs before their trees, trees before their commit,
+    // parents before children. The plan already lists objects in that order.
+    const planned = new Set(objects.map((object) => object.sha));
+    const confirmed = new Map<string, Promise<void>>();
+    const limit = concurrencyLimit(concurrency);
+    const failures: {
+      error: unknown;
+      object: { objectType: string; sha: string; path?: string };
+      uncertain: boolean;
+    }[] = [];
+    const upload = async (object: (typeof objects)[number]) => {
+      const detail = { objectType: object.type, sha: object.sha, ...(object.path ? { path: object.path } : {}) };
+      let started = false;
+      try {
+        if (failures.length) return;
+        options.authorize();
+        resolvePublicationFollowContext(input.context);
+        journal.record("objects", "intent", detail);
+        started = true;
+        const plural = object.type === "tree" ? "trees" : `${object.type}s`;
+        const created = parseGithub(
+          oidSchema,
+          await request(`repos/${plan.repo}/git/${plural}`, "POST", object.payload),
         );
-      uploaded.objects++;
-      uploaded.bytes += object.bytes;
-      currentObject = undefined;
+        journal.record("objects", "confirmed", detail);
+        started = false;
+        if (created.sha !== object.sha)
+          throw prError(
+            "GIT_OBJECT_MISMATCH",
+            "GitHub created an object with a different SHA. The branch has not been moved.",
+            { objectType: object.type, expectedSha: object.sha, actualSha: created.sha },
+          );
+        uploaded.objects++;
+        uploaded.bytes += object.bytes;
+      } catch (error) {
+        // A request that started and did not get a definite answer may have written: the outcome is unknown.
+        const uncertain = started && !(error instanceof GithubError && error.definitive);
+        failures.push({ error, object: detail, uncertain });
+        throw error;
+      }
+    };
+    for (const object of objects) {
+      const needs = objectDependencies(object).filter((sha) => planned.has(sha) && sha !== object.sha);
+      const waits = needs.map((sha) => {
+        const before = confirmed.get(sha);
+        if (!before) throw new Error("Publication plan is not in dependency order.");
+        return before;
+      });
+      confirmed.set(
+        object.sha,
+        Promise.all(waits).then(() => limit(() => upload(object))),
+      );
     }
+    // Every upload settles before the result is read, so the journal holds each object's final state.
+    await Promise.allSettled(confirmed.values());
+    if (failures.length) {
+      // An uncertain write outranks a definite refusal: the attempt as a whole is then uncertain.
+      const primary = failures.find((failure) => failure.uncertain) ?? failures[0]!;
+      currentObject = primary.object;
+      partial.uncertain = primary.uncertain;
+      throw primary.error;
+    }
+    currentObject = undefined;
     await verifyCommit();
     partial.phase = "ref";
     const current = await git.snapshot(plan.repo);
@@ -351,7 +407,7 @@ export async function executePublication(
         ? error.code === "PUBLICATION_TIMEOUT"
           ? publicationTimeoutError({
               phase: partial.phase,
-              budgetMs: publicationBudgetMs(plan.uploadBytes),
+              budgetMs,
               objectsUploaded: uploaded.objects,
               objectCount: plan.objectCount,
               bytesUploaded: uploaded.bytes,
@@ -384,6 +440,16 @@ export async function executePublication(
   } finally {
     journal.close();
   }
+}
+
+/** Objects this one names: a tree's entries, a commit's tree and parents. */
+function objectDependencies(object: GitObject): string[] {
+  if (object.type === "tree")
+    return ((object.payload.tree as { type: string; sha: string }[]) ?? [])
+      .filter((entry) => entry.type !== "commit")
+      .map((entry) => entry.sha);
+  if (object.type === "commit") return [object.payload.tree as string, ...((object.payload.parents as string[]) ?? [])];
+  return [];
 }
 
 const publicationLog = logger.child("pr-publish");

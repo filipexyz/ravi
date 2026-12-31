@@ -9,11 +9,13 @@ import { buildAuditContextProvenance } from "../../permissions/audit-provenance.
 import { resultSchema, prError, PUBLICATION_CONTEXT_REQUIRED_MESSAGE, LIMITS } from "../../pr/contracts.js";
 import {
   createPublicationDeadline,
-  publicationBudgetMs,
+  publicationPreflightBudgetMs,
+  publicationTotalBudgetMs,
   publicationTimeoutError,
   PUBLICATION_TIMEOUT_CEILING_MS,
   PUBLICATION_TIMEOUT_ENV,
 } from "../../pr/budget.js";
+import { PUBLICATION_CONCURRENCY } from "../../pr/concurrency.js";
 import { githubClient, GithubError } from "../../pr/github.js";
 import { LocalGit, utf8 } from "../../pr/git.js";
 import { preparePublication, executePublication, githubRefusal } from "../../pr/service.js";
@@ -43,8 +45,10 @@ REGRAS HARD
   Exact local/remote tree AND commit SHA. Only fast-forward ref updates. No hook configuration changes.
   Missing signed/nonstandard commits, new submodules, LFS and SHA-256 repositories are unsupported.
   Limits: ${LIMITS.commits} missing commits, ${LIMITS.objects} objects, 50 MiB total, 8 MiB per blob.
-  Time budget: 180s plus 1s per 250 KiB of measured upload, at most ${PUBLICATION_TIMEOUT_CEILING_MS / 1000}s.
-  ${PUBLICATION_TIMEOUT_ENV}=<ms> in the publishing process replaces it, under the same ceiling.
+  Time budget: the read-only preflight runs within ${PUBLICATION_TIMEOUT_CEILING_MS / 1000}s; the upload then gets 180s plus 1s per
+  250 KiB measured, added to the preflight's time; the whole publication at most ${PUBLICATION_TIMEOUT_CEILING_MS / 1000}s.
+  GitHub requests run ${PUBLICATION_CONCURRENCY} at a time, objects in dependency order.
+  ${PUBLICATION_TIMEOUT_ENV}=<ms> in the publishing process replaces the whole budget, under the same ceiling.
 CONFIRMAÇÃO
   Dry-run by default. --execute publishes externally; it does not grant permissions or approve review.
 LIFECYCLE
@@ -202,8 +206,10 @@ export class PrCommands {
         );
       }
     }
-    // The preflight runs on the base budget; once it has measured the upload, the same deadline grows with it.
-    const deadline = createPublicationDeadline(publicationBudgetMs(0));
+    // The preflight only reads and runs within the ceiling; once it has measured the upload, the upload gets
+    // its own adaptive budget on top of the time the preflight took, the whole publication still under the ceiling.
+    const preflightBudgetMs = publicationPreflightBudgetMs();
+    const deadline = createPublicationDeadline(preflightBudgetMs);
     signal = deadline.signal;
     const request = this.dependencies.github(signal);
     const measure = async () => {
@@ -219,7 +225,7 @@ export class PrCommands {
           throw publicationTimeoutError(
             {
               phase: "preflight",
-              budgetMs: publicationBudgetMs(0),
+              budgetMs: preflightBudgetMs,
               objectsUploaded: 0,
               objectCount: null,
               bytesUploaded: 0,
@@ -232,12 +238,14 @@ export class PrCommands {
     };
     try {
       const prepared = await measure();
-      deadline.setBudget(publicationBudgetMs(prepared.plan.uploadBytes));
+      const budgetMs = publicationTotalBudgetMs(deadline.elapsedMs(), prepared.plan.uploadBytes);
+      deadline.setBudget(budgetMs);
       await this.dependencies.health();
       if (!execute) contractDryRun("pr publish", prepared.plan, { asJson });
       const provenance = buildAuditContextProvenance(context);
       const result = await this.dependencies.execute(prepared, request, {
         authorize,
+        budgetMs,
         provenance: {
           actor: provenance?.actorPrincipal ?? (context ? `agent:${context.agentId}` : "local-operator"),
           executorAgentId: context?.agentId ?? null,

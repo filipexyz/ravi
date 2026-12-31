@@ -1,6 +1,6 @@
 import { prError, type PublicationTimeout } from "./contracts.js";
 
-/** Budget of a publication with nothing to upload, and of the preflight that measures the upload. */
+/** Budget of the upload once the preflight has measured it, with nothing to upload. */
 export const PUBLICATION_TIMEOUT_MS = 180_000;
 /** No publication, adaptive or overridden, runs longer than this. */
 export const PUBLICATION_TIMEOUT_CEILING_MS = 900_000;
@@ -32,6 +32,38 @@ export function publicationBudgetMs(uploadBytes: number, env: NodeJS.ProcessEnv 
   return Math.min(PUBLICATION_TIMEOUT_MS + extraMs(uploadBytes), PUBLICATION_TIMEOUT_CEILING_MS);
 }
 
+function overrideMs(env: NodeJS.ProcessEnv): number | null {
+  return env[PUBLICATION_TIMEOUT_ENV]?.trim() ? publicationBudgetMs(0, env) : null;
+}
+
+/**
+ * The preflight only reads (Git locally, GitHub with GETs), and its length follows the number of
+ * objects, unknown until it walks them. It is bounded by the ceiling, or by the operator's override,
+ * which is always the budget of the whole publication.
+ */
+export function publicationPreflightBudgetMs(env: NodeJS.ProcessEnv = process.env): number {
+  return overrideMs(env) ?? PUBLICATION_TIMEOUT_CEILING_MS;
+}
+
+/**
+ * The whole publication's budget once the preflight took `preflightMs` and measured `uploadBytes`:
+ * the preflight's time plus the adaptive upload budget, never above the ceiling. The override replaces
+ * it, under the same ceiling.
+ */
+export function publicationTotalBudgetMs(
+  preflightMs: number,
+  uploadBytes: number,
+  env: NodeJS.ProcessEnv = process.env,
+): number {
+  return (
+    overrideMs(env) ??
+    Math.min(
+      Math.max(0, Math.ceil(preflightMs)) + publicationBudgetMs(uploadBytes, env),
+      PUBLICATION_TIMEOUT_CEILING_MS,
+    )
+  );
+}
+
 /** Deadline of one GitHub request that carries `bytes`, at the same assumed rate. */
 export function publicationRequestTimeoutMs(bytes: number): number {
   return PUBLICATION_REQUEST_TIMEOUT_MS + extraMs(bytes);
@@ -51,7 +83,12 @@ export function createPublicationDeadline(initialMs: number) {
     timer.unref?.();
   };
   setBudget(initialMs);
-  return { signal: controller.signal as AbortSignal, setBudget, dispose: () => clearTimeout(timer) };
+  return {
+    signal: controller.signal as AbortSignal,
+    setBudget,
+    elapsedMs: () => Date.now() - startedAt,
+    dispose: () => clearTimeout(timer),
+  };
 }
 
 const mib = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;

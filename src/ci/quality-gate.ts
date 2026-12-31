@@ -599,6 +599,9 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
   ],
   "src/pr/": [
     "src/pr/service.test.ts",
+    // Large branch: bounded concurrency, dependency order and the rerun that skips accepted objects.
+    "src/pr/concurrency-publish.test.ts",
+    "src/pr/concurrency.test.ts",
     "src/pr/journal.test.ts",
     "src/pr/context.test.ts",
     "src/pr/follow-health.test.ts",
