@@ -247,6 +247,10 @@
     "cases": 2,
     "casesWithoutQueries": []
   },
+  "apps/console/src/server/console/managed-runtime.db.test.ts": {
+    "cases": 7,
+    "casesWithoutQueries": []
+  },
   "apps/console/src/server/console/meetings/sharing.db.test.ts": {
     "cases": 5,
     "casesWithoutQueries": []

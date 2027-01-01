@@ -1,4 +1,4 @@
-import { and, eq, isNull, notInArray, or } from "drizzle-orm";
+import { and, eq, notInArray } from "drizzle-orm";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 
@@ -352,38 +352,71 @@ export async function requestRuntimeLease(input: {
   };
 }
 
+type Executor = typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/**
+ * Runs `work` on the lease the token names, inside one transaction that holds the lease row's lock. The lease is
+ * read after the lock is taken and its usability is decided on that read, so a claim, a validation, an event batch and
+ * a revocation never act on a copy another one has already changed. An expiry is stored in the same transaction
+ * before the refusal is raised.
+ */
+async function withLockedLease<T>(
+  leaseToken: string,
+  options: { allowTerminal?: boolean },
+  work: (tx: Executor, lease: typeof schema.runtimeLeases.$inferSelect, now: Date) => Promise<T>,
+): Promise<T> {
+  const outcome = await db.transaction(async (tx) => {
+    const [lease] = await tx
+      .select()
+      .from(schema.runtimeLeases)
+      .where(eq(schema.runtimeLeases.leaseTokenHash, hashRuntimeToken(leaseToken)))
+      .limit(1)
+      .for("update");
+    if (!lease) return { refusal: new ManagedRuntimeError(401, "runtime_lease_invalid") };
+
+    const now = new Date();
+    const usability = leaseUsability(lease, now, options);
+    if (!usability.ok) {
+      if (usability.markExpired) {
+        await tx
+          .update(schema.runtimeLeases)
+          .set({ status: "expired", updatedAt: now })
+          .where(eq(schema.runtimeLeases.id, lease.id));
+      }
+      return { refusal: new ManagedRuntimeError(usability.httpStatus, usability.code) };
+    }
+    return { value: await work(tx, lease, now) };
+  });
+  if ("refusal" in outcome) throw outcome.refusal;
+  return outcome.value;
+}
+
 export async function claimRuntimeLease(input: {
   body: unknown;
   requestId: string;
 }) {
   const parsed = parse(runtimeLeaseClaimSchema, input.body);
   await assertRuntimeHostUsable(parsed.hostId);
-  const lease = await resolveUsableLeaseByToken(parsed.leaseToken);
-  const now = new Date();
-  const sandboxId = boundSandboxId(lease.sandboxId, parsed.sandboxId);
-  const [updated] = await db
-    .update(schema.runtimeLeases)
-    .set({
-      hostId: parsed.hostId,
-      sandboxId,
-      status: "booting",
-      claimedAt: lease.claimedAt ?? now,
-      updatedAt: now,
-    })
-    .where(
-      and(
-        eq(schema.runtimeLeases.id, lease.id),
-        notInArray(schema.runtimeLeases.status, [...TERMINAL_LEASE_STATUSES]),
-        sandboxBindingGuard(sandboxId),
-      ),
-    )
-    .returning();
+  return withLockedLease(parsed.leaseToken, {}, async (tx, lease, now) => {
+    const sandboxId = boundSandboxId(lease.sandboxId, parsed.sandboxId);
+    const [updated] = await tx
+      .update(schema.runtimeLeases)
+      .set({
+        hostId: parsed.hostId,
+        sandboxId,
+        status: "booting",
+        claimedAt: lease.claimedAt ?? now,
+        updatedAt: now,
+      })
+      .where(eq(schema.runtimeLeases.id, lease.id))
+      .returning();
 
-  if (!updated) throw new ManagedRuntimeError(409, "runtime_lease_claim_failed");
-  return {
-    version: 1 as const,
-    lease: runtimeLeaseView(updated),
-  };
+    if (!updated) throw new ManagedRuntimeError(409, "runtime_lease_claim_failed");
+    return {
+      version: 1 as const,
+      lease: runtimeLeaseView(updated),
+    };
+  });
 }
 
 export async function validateRuntimeLease(input: {
@@ -391,28 +424,22 @@ export async function validateRuntimeLease(input: {
   requestId: string;
 }): Promise<RuntimeLeaseBootstrap> {
   const parsed = parse(runtimeLeaseValidateSchema, input.body);
-  const lease = await resolveUsableLeaseByToken(parsed.leaseToken);
-  const now = new Date();
-  const sandboxId = boundSandboxId(lease.sandboxId, parsed.sandboxId);
-  const [updated] = await db
-    .update(schema.runtimeLeases)
-    .set({
-      sandboxId,
-      status: "running",
-      startedAt: lease.startedAt ?? now,
-      updatedAt: now,
-    })
-    .where(
-      and(
-        eq(schema.runtimeLeases.id, lease.id),
-        notInArray(schema.runtimeLeases.status, [...TERMINAL_LEASE_STATUSES]),
-        sandboxBindingGuard(sandboxId),
-      ),
-    )
-    .returning();
+  const { updated, session } = await withLockedLease(parsed.leaseToken, {}, async (tx, lease, now) => {
+    const sandboxId = boundSandboxId(lease.sandboxId, parsed.sandboxId);
+    const [row] = await tx
+      .update(schema.runtimeLeases)
+      .set({
+        sandboxId,
+        status: "running",
+        startedAt: lease.startedAt ?? now,
+        updatedAt: now,
+      })
+      .where(eq(schema.runtimeLeases.id, lease.id))
+      .returning();
 
-  if (!updated) throw new ManagedRuntimeError(409, "runtime_lease_validate_failed");
-  const session = await ensureManagedRuntimeSessionForLease(updated, now);
+    if (!row) throw new ManagedRuntimeError(409, "runtime_lease_validate_failed");
+    return { updated: row, session: await ensureManagedRuntimeSessionForLease(row, now, tx) };
+  });
   const image = await getRuntimeImage(updated.imageId);
 
   return {
@@ -423,63 +450,82 @@ export async function validateRuntimeLease(input: {
   };
 }
 
+/**
+ * Revokes a lease. A revoked lease stays revoked (repeating the call returns it unchanged); a lease that already
+ * finished or expired keeps the state it finished with.
+ */
 export async function revokeRuntimeLease(input: {
   body: unknown;
   requestId: string;
 }) {
   const parsed = parse(runtimeLeaseRevokeSchema, input.body);
-  const now = new Date();
-  const [lease] = await db
-    .update(schema.runtimeLeases)
-    .set({
-      status: "revoked",
-      failureCode: parsed.failureCode ?? null,
-      revokedAt: now,
-      updatedAt: now,
-    })
-    .where(eq(schema.runtimeLeases.id, parsed.leaseId))
-    .returning();
+  const lease = await db.transaction(async (tx) => {
+    const [locked] = await tx
+      .select()
+      .from(schema.runtimeLeases)
+      .where(eq(schema.runtimeLeases.id, parsed.leaseId))
+      .limit(1)
+      .for("update");
+    if (!locked) throw new ManagedRuntimeError(404, "runtime_lease_not_found");
+    if (locked.status === "revoked") return locked;
+    if ((TERMINAL_LEASE_STATUSES as readonly string[]).includes(locked.status)) {
+      throw new ManagedRuntimeError(409, `runtime_lease_${locked.status}`);
+    }
 
-  if (!lease) throw new ManagedRuntimeError(404, "runtime_lease_not_found");
-  await updateManagedRuntimeSessionForLease(lease, now);
+    const now = new Date();
+    const [revoked] = await tx
+      .update(schema.runtimeLeases)
+      .set({
+        status: "revoked",
+        failureCode: parsed.failureCode ?? null,
+        revokedAt: now,
+        updatedAt: now,
+      })
+      .where(eq(schema.runtimeLeases.id, locked.id))
+      .returning();
+    if (!revoked) throw new ManagedRuntimeError(409, "runtime_lease_revoke_failed");
+    await updateManagedRuntimeSessionForLease(revoked, now, tx);
+    return revoked;
+  });
   return {
     version: 1 as const,
     lease: runtimeLeaseView(lease),
   };
 }
 
+/**
+ * Records event batches for a lease. The lease, its session and the events move together under the lease row lock:
+ * a lease that stopped being usable records nothing; a finished lease takes only repeats of events it already has;
+ * the events name the lease's own sandbox; and the final status comes from the terminal events this call actually
+ * inserted, moving a lease that is not terminal yet.
+ */
 export async function ingestManagedRuntimeEvents(input: {
   body: unknown;
   requestId: string;
 }) {
   const parsed = parse(managedRuntimeEventsIngestSchema, input.body);
-  const lease = await resolveUsableLeaseByToken(parsed.leaseToken, {
-    allowTerminal: true,
-  });
-  // The events name the sandbox the lease is bound to, the one the session names too; another one is refused.
-  const sandboxId = boundSandboxId(lease.sandboxId, parsed.sandboxId);
-  if (sandboxId !== lease.sandboxId) throw new ManagedRuntimeError(409, "runtime_lease_sandbox_unbound");
-  const now = new Date();
-  const session = await ensureManagedRuntimeSessionForLease(lease, now);
-  const terminalEvent = parsed.events.find((event) => TERMINAL_EVENT_TYPES.has(event.eventType));
-  const terminalStatus = terminalEvent?.eventType.includes("failed") ? "failed" : "completed";
+  const outcome = await withLockedLease(parsed.leaseToken, { allowTerminal: true }, async (tx, lease, now) => {
+    const sandboxId = boundSandboxId(lease.sandboxId, parsed.sandboxId);
+    if (sandboxId !== lease.sandboxId) throw new ManagedRuntimeError(409, "runtime_lease_sandbox_unbound");
+    const session = await ensureManagedRuntimeSessionForLease(lease, now, tx);
 
-  // One transaction under the lease row lock: a revocation or an expiry that lands meanwhile is seen here, so
-  // nothing is recorded for a lease that stopped being usable, and the final status only moves a lease that is
-  // still running.
-  const outcome = await db.transaction(async (tx) => {
-    const [locked] = await tx
-      .select()
-      .from(schema.runtimeLeases)
-      .where(eq(schema.runtimeLeases.id, lease.id))
-      .limit(1)
-      .for("update");
-    if (!locked) throw new ManagedRuntimeError(401, "runtime_lease_invalid");
-    const usability = leaseUsability(locked, new Date(), { allowTerminal: true });
-    if (!usability.ok) throw new ManagedRuntimeError(usability.httpStatus, usability.code);
+    if (lease.status === "completed" || lease.status === "failed") {
+      const known = new Set(
+        (
+          await tx
+            .select({ sourceEventId: schema.managedRuntimeEvents.sourceEventId })
+            .from(schema.managedRuntimeEvents)
+            .where(eq(schema.managedRuntimeEvents.sessionId, session.id))
+        ).map((row) => row.sourceEventId),
+      );
+      const repeatsOnly = parsed.events.every((event) => event.sourceEventId != null && known.has(event.sourceEventId));
+      if (!repeatsOnly) throw new ManagedRuntimeError(409, `runtime_lease_${lease.status}`);
+      return { accepted: 0, duplicates: parsed.events.length, finished: undefined, session };
+    }
 
     let accepted = 0;
     let duplicates = 0;
+    let insertedTerminal: string | undefined;
     for (const event of parsed.events) {
       const [row] = await tx
         .insert(schema.managedRuntimeEvents)
@@ -488,7 +534,7 @@ export async function ingestManagedRuntimeEvents(input: {
           sessionId: session.id,
           leaseId: lease.id,
           hostId: lease.hostId,
-          sandboxId: locked.sandboxId,
+          sandboxId: lease.sandboxId,
           sourceEventId: event.sourceEventId ?? null,
           eventType: event.eventType,
           sequence: event.sequence,
@@ -498,15 +544,21 @@ export async function ingestManagedRuntimeEvents(input: {
         .onConflictDoNothing()
         .returning({ id: schema.managedRuntimeEvents.id });
 
-      if (row) accepted += 1;
-      else duplicates += 1;
+      if (row) {
+        accepted += 1;
+        if (!insertedTerminal && TERMINAL_EVENT_TYPES.has(event.eventType)) insertedTerminal = event.eventType;
+      } else duplicates += 1;
     }
 
     let finished: typeof schema.runtimeLeases.$inferSelect | undefined;
-    if (terminalEvent) {
+    if (insertedTerminal) {
       [finished] = await tx
         .update(schema.runtimeLeases)
-        .set({ status: terminalStatus, completedAt: now, updatedAt: now })
+        .set({
+          status: insertedTerminal.includes("failed") ? "failed" : "completed",
+          completedAt: now,
+          updatedAt: now,
+        })
         .where(
           and(
             eq(schema.runtimeLeases.id, lease.id),
@@ -514,18 +566,17 @@ export async function ingestManagedRuntimeEvents(input: {
           ),
         )
         .returning();
+      if (finished) await updateManagedRuntimeSessionForLease(finished, now, tx);
     }
-    return { accepted, duplicates, finished };
+    return { accepted, duplicates, finished, session };
   });
-
-  if (outcome.finished) await updateManagedRuntimeSessionForLease(outcome.finished, now);
 
   return {
     version: 1 as const,
     accepted: outcome.accepted,
     duplicates: outcome.duplicates,
-    leaseId: lease.id,
-    managedRuntimeSessionId: session.id,
+    leaseId: outcome.session.leaseId,
+    managedRuntimeSessionId: outcome.session.id,
   };
 }
 
@@ -610,59 +661,24 @@ export function boundSandboxId(current: string | null, requested: string | null 
   throw new ManagedRuntimeError(409, "runtime_lease_sandbox_mismatch");
 }
 
-function sandboxBindingGuard(sandboxId: string | null) {
-  const column = schema.runtimeLeases.sandboxId;
-  return sandboxId === null ? isNull(column) : or(isNull(column), eq(column, sandboxId));
-}
-
-async function resolveUsableLeaseByToken(
-  leaseToken: string,
-  options: { allowTerminal?: boolean } = {},
-) {
-  const [lease] = await db
-    .select()
-    .from(schema.runtimeLeases)
-    .where(eq(schema.runtimeLeases.leaseTokenHash, hashRuntimeToken(leaseToken)))
-    .limit(1);
-
-  if (!lease) throw new ManagedRuntimeError(401, "runtime_lease_invalid");
-
-  const now = new Date();
-  const usability = leaseUsability(lease, now, options);
-  if (!usability.ok) {
-    if (usability.markExpired) {
-      await db
-        .update(schema.runtimeLeases)
-        .set({ status: "expired", updatedAt: now })
-        .where(
-          and(
-            eq(schema.runtimeLeases.id, lease.id),
-            notInArray(schema.runtimeLeases.status, [...TERMINAL_LEASE_STATUSES]),
-          ),
-        );
-    }
-    throw new ManagedRuntimeError(usability.httpStatus, usability.code);
-  }
-
-  return lease;
-}
-
 async function ensureManagedRuntimeSessionForLease(
   lease: typeof schema.runtimeLeases.$inferSelect,
   now: Date,
+  exec: Executor = db,
 ) {
-  const [existing] = await db
+  const [existing] = await exec
     .select()
     .from(schema.managedRuntimeSessions)
     .where(eq(schema.managedRuntimeSessions.leaseId, lease.id))
-    .limit(1);
+    .limit(1)
+    .for("update");
 
   if (existing) {
-    const [updated] = await db
+    const [updated] = await exec
       .update(schema.managedRuntimeSessions)
       .set({
-        hostId: lease.hostId,
-        sandboxId: lease.sandboxId,
+        hostId: lease.hostId ?? existing.hostId,
+        sandboxId: lease.sandboxId ?? existing.sandboxId,
         status: lease.status === "running" ? "active" : existing.status,
         startedAt: existing.startedAt ?? lease.startedAt ?? now,
         updatedAt: now,
@@ -672,7 +688,7 @@ async function ensureManagedRuntimeSessionForLease(
     return updated ?? existing;
   }
 
-  const [session] = await db
+  const [session] = await exec
     .insert(schema.managedRuntimeSessions)
     .values({
       organizationId: lease.organizationId,
@@ -696,6 +712,7 @@ async function ensureManagedRuntimeSessionForLease(
 async function updateManagedRuntimeSessionForLease(
   lease: typeof schema.runtimeLeases.$inferSelect,
   now: Date,
+  exec: Executor = db,
 ) {
   const sessionStatus =
     lease.status === "completed"
@@ -709,7 +726,7 @@ async function updateManagedRuntimeSessionForLease(
             : null;
   if (!sessionStatus) return;
 
-  await db
+  await exec
     .update(schema.managedRuntimeSessions)
     .set({
       status: sessionStatus,
