@@ -74,6 +74,7 @@ printf '%s\\n' "$*" >> "$HOOK_CALL_LOG"
         env: {
           ...process.env,
           PATH: `${dir}:${process.env.PATH}`,
+          GITHUB_ACTIONS: "true",
           RAVI_STATE_DIR: stateDir,
           EXPECTED_STATE_DIR: stateDir,
           HOOK_CALL_LOG: log,
@@ -121,18 +122,138 @@ printf '%s\\n' "$*" >> "$HOOK_CALL_LOG"
         GIT_PREFIX: "wrong-prefix/",
         RAVI_CONTEXT_KEY: "synthetic-context",
         RAVI_SESSION_NAME: "synthetic-session",
+        GITHUB_ACTIONS: "",
       },
+      input: "",
       timeout: 10_000,
     });
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
-    expect(readFileSync(log, "utf8").trim().split("\n")).toEqual([
-      "run sdk:check",
-      "run build",
-      "run typecheck",
-      "run test",
-    ]);
+    // Outside GitHub Actions the hook is light: no build and no whole suite.
+    expect(readFileSync(log, "utf8").trim().split("\n")).toEqual(["run sdk:check", "run typecheck"]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+const HOOK = resolve(import.meta.dir, "../../.githooks/pre-push");
+
+function git(cwd: string, args: string[]): string {
+  const result = spawnSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      GIT_DIR: undefined,
+      GIT_WORK_TREE: undefined,
+      GIT_INDEX_FILE: undefined,
+      GIT_AUTHOR_NAME: "Fixture",
+      GIT_AUTHOR_EMAIL: "fixture@example.test",
+      GIT_COMMITTER_NAME: "Fixture",
+      GIT_COMMITTER_EMAIL: "fixture@example.test",
+    },
+  });
+  if (result.status !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+  return result.stdout.trim();
+}
+
+function lightFixture() {
+  const dir = mkdtempSync(join(tmpdir(), "ravi-pre-push-light-"));
+  const repo = join(dir, "repo");
+  git(dir, ["init", "-q", "-b", "dev", repo]);
+  const write = (path: string, body: string) => {
+    const full = join(repo, path);
+    spawnSync("mkdir", ["-p", join(full, "..")]);
+    writeFileSync(full, body);
+  };
+  write("src/a.ts", "export const a = 1;\n");
+  write("src/a.test.ts", "// a\n");
+  write("src/b.ts", "export const b = 1;\n");
+  write("src/c.ts", "export const c = 1;\n");
+  write("src/c.extra.test.ts", "// c\n");
+  write("src/untouched.test.ts", "// untouched\n");
+  write("docs/readme.md", "x\n");
+  git(repo, ["add", "-A"]);
+  git(repo, ["commit", "-q", "-m", "base"]);
+  const base = git(repo, ["rev-parse", "HEAD"]);
+  write("src/a.ts", "export const a = 2;\n");
+  write("src/b.ts", "export const b = 2;\n");
+  write("src/c.ts", "export const c = 2;\n");
+  write("src/d.test.ts", "// d\n");
+  write("docs/readme.md", "y\n");
+  git(repo, ["add", "-A"]);
+  git(repo, ["commit", "-q", "-m", "change"]);
+  const head = git(repo, ["rev-parse", "HEAD"]);
+  const log = join(dir, "calls");
+  writeFileSync(
+    join(dir, "bun"),
+    `#!/bin/sh
+printf '%s\\n' "$*" >> "$HOOK_CALL_LOG"
+if [ -n "\${FAIL_ON:-}" ] && [ "$*" = "$FAIL_ON" ]; then exit 7; fi
+`,
+    { mode: 0o755 },
+  );
+  const run = (input: string, extraEnv: Record<string, string> = {}) =>
+    spawnSync("bash", [HOOK], {
+      cwd: repo,
+      encoding: "utf8",
+      input,
+      env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, HOOK_CALL_LOG: log, GITHUB_ACTIONS: "", ...extraEnv },
+      timeout: 20_000,
+    });
+  const calls = () => readFileSync(log, "utf8").trim().split("\n");
+  return { dir, repo, base, head, run, calls };
+}
+
+it("outside GitHub Actions runs only sdk:check and typecheck, whatever the push changes", () => {
+  const f = lightFixture();
+  try {
+    const result = f.run(`refs/heads/x ${f.head} refs/heads/x ${f.base}\n`);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("tests stay with PR CI");
+    // The push changed sources and tests; none of them runs here.
+    expect(f.calls()).toEqual(["run sdk:check", "run typecheck"]);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+it("a failing typecheck blocks the push", () => {
+  const f = lightFixture();
+  try {
+    const result = f.run(`refs/heads/x ${f.head} refs/heads/x ${f.base}\n`, { FAIL_ON: "run typecheck" });
+    expect(result.status).not.toBe(0);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+it("inside GitHub Actions keeps the full chain whatever the push changes", () => {
+  const f = lightFixture();
+  try {
+    const result = f.run(`refs/heads/x ${f.head} refs/heads/x ${f.base}\n`, { GITHUB_ACTIONS: "true" });
+    expect(result.status).toBe(0);
+    expect(f.calls()).toEqual(["run sdk:check", "run build", "run typecheck", "run test"]);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+it("outside GitHub Actions the checks never use the state the hook inherits", () => {
+  const f = lightFixture();
+  try {
+    writeFileSync(
+      join(f.dir, "bun"),
+      `#!/bin/sh
+test "\${RAVI_STATE_DIR:-}" != "/inherited/real/state" || exit 9
+printf '%s\\n' "$*" >> "$HOOK_CALL_LOG"
+`,
+      { mode: 0o755 },
+    );
+    const result = f.run("", { RAVI_STATE_DIR: "/inherited/real/state" });
+    expect(result.status).toBe(0);
+    expect(f.calls()).toEqual(["run sdk:check", "run typecheck"]);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
   }
 });

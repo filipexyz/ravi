@@ -20,6 +20,27 @@ incorrectly rejects working follows. Reusing the persistence serializer on both
 sides compares the actual destination contract without widening stored data or
 weakening verification of a missing or different destination.
 
+## Decision (2026-12-31): publish with git push
+
+The Git Data API transport existed only because `git push` ran a pre-push
+chain (build and the whole suite) this host must not run, and skipping hooks
+is forbidden. It sent one GitHub request per commit, tree and blob, each in
+its own `gh` process: about 1.4 s per object. On 31/12 the Console
+cloud-modules branch (785 objects, 5.3 MiB) ran out of the 900 s ceiling with
+647 objects accepted, after the preflight alone had run out of its 180 s
+twice. A push sends the same objects in one pack in seconds (400 files in
+about 0.3 s against a local bare repository).
+
+The pre-push hook outside GitHub Actions now runs only SDK drift and typecheck,
+so a push is allowed on this host and every test stays in PR CI. `ravi pr publish` becomes a thin wrapper around
+that push (Luís, 31/12: "o pr publish deveria só empacotar o git push"): the
+same checks before (clean branch, exact SHA, identity, remote branch not
+moved), one push of the exact commit with the hook running and nothing
+forced, then the remote commit and tree checked, the PR, its follow and ready.
+The object-level byte checks were the price of rebuilding commits through the
+API; Git transports the local objects themselves, so the remote commit SHA and
+tree equal to the local ones are the whole proof.
+
 ## Decision (2026-11-15): the operator's terminal publishes again
 
 The decision below removed publication from the operator's terminal. It

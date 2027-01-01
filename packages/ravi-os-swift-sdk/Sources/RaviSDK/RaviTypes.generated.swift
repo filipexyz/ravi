@@ -29560,20 +29560,26 @@ public struct RuntimeProvidersClaudeConfigureReturn: Codable, Sendable {
   public var agents: [RaviJSON]
   public var credential: RaviJSON
   public var credentialCreated: Bool
+  public var daemonReloadRequired: Bool
   public var env: RaviJSON
+  public var secretStore: String
 
-  public init(agents: [RaviJSON], credential: RaviJSON, credentialCreated: Bool, env: RaviJSON) {
+  public init(agents: [RaviJSON], credential: RaviJSON, credentialCreated: Bool, daemonReloadRequired: Bool, env: RaviJSON, secretStore: String) {
     self.agents = agents
     self.credential = credential
     self.credentialCreated = credentialCreated
+    self.daemonReloadRequired = daemonReloadRequired
     self.env = env
+    self.secretStore = secretStore
   }
 
   enum CodingKeys: String, CodingKey {
     case agents = "agents"
     case credential = "credential"
     case credentialCreated = "credentialCreated"
+    case daemonReloadRequired = "daemonReloadRequired"
     case env = "env"
+    case secretStore = "secretStore"
   }
 }
 

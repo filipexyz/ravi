@@ -191,6 +191,14 @@ export function ensureRuntimeCredentialTables(): void {
     );
     CREATE INDEX IF NOT EXISTS idx_runtime_credential_bindings_credential ON runtime_credential_secret_bindings(credential_id);
 
+    -- One row per credential whose secret was replaced in place (a rotation): the revision a session resolved is
+    -- compared with it, so an authentication failure of a replaced secret leaves the current one alone.
+    CREATE TABLE IF NOT EXISTS runtime_credential_secret_revisions (
+      credential_id TEXT PRIMARY KEY REFERENCES runtime_credentials(id) ON DELETE CASCADE,
+      revision INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS runtime_credential_health (
       credential_id TEXT PRIMARY KEY REFERENCES runtime_credentials(id) ON DELETE CASCADE,
       last_success_at INTEGER,
@@ -475,6 +483,95 @@ export function setRuntimeCredentialEnabled(id: string, enabled: boolean): Runti
     { label: "runtime-credential-enabled" },
   );
   return getRuntimeCredential(id) ?? failMissingCredential(id);
+}
+
+/**
+ * What a rotation (the same credential configured again with a new secret) changes besides the secret:
+ *
+ * - the secret revision moves on (it names the next reference of a `ravi-secret` binding, see `rebind`); a late
+ *   authentication failure of a session that still uses the replaced reference does not touch the new one
+ *   (`recordRuntimeCredentialFailure` with `secretRefs`);
+ * - `agentAllowlist`, when given, replaces the agents the credential serves;
+ * - an enabled credential that a failed authentication left `invalid` or `needs_reauth` becomes `healthy` again,
+ *   because the secret that failed is gone. A credential the operator disabled stays disabled, and quota windows,
+ *   cooldowns and exhaustion stay as they are: they belong to the account, not to the secret's value.
+ */
+export function applyRuntimeCredentialRotation(
+  id: string,
+  options: {
+    agentAllowlist?: string[];
+    /** Switch the `ravi-secret` binding targeting `targetName` to `secretRef`, in the same transaction as the revision. */
+    rebind?: { targetName: string; secretRef: string };
+  } = {},
+): RuntimeCredentialRecord {
+  ensureRuntimeCredentialTables();
+  const now = Date.now();
+  executeWrite(
+    getDb(),
+    (db) => {
+      const existing = db.prepare("SELECT id FROM runtime_credentials WHERE id = ?").get(id);
+      if (!existing) throw new Error(`Runtime credential not found: ${id}`);
+      if (options.rebind) {
+        const rebound = db
+          .prepare(
+            `UPDATE runtime_credential_secret_bindings SET secret_ref = ?, updated_at = ?
+             WHERE credential_id = ? AND source_kind = 'ravi-secret' AND target_name = ?`,
+          )
+          .run(options.rebind.secretRef, now, id, options.rebind.targetName);
+        if (rebound.changes !== 1) throw new Error(`Credential ${id} has no ravi-secret binding to switch.`);
+      }
+      db.prepare(
+        `
+        INSERT INTO runtime_credential_secret_revisions (credential_id, revision, updated_at) VALUES (?, 1, ?)
+        ON CONFLICT(credential_id) DO UPDATE SET revision = revision + 1, updated_at = excluded.updated_at
+      `,
+      ).run(id, now);
+      if (options.agentAllowlist !== undefined) {
+        db.prepare("UPDATE runtime_credentials SET agent_allowlist_json = ?, updated_at = ? WHERE id = ?").run(
+          stringifyList(options.agentAllowlist),
+          now,
+          id,
+        );
+      }
+      const reactivated = db
+        .prepare(
+          `
+          UPDATE runtime_credentials
+          SET status = 'healthy',
+              last_error_code = NULL,
+              last_error_reason = NULL,
+              last_error_message_redacted = NULL,
+              reset_at = NULL,
+              updated_at = ?
+          WHERE id = ? AND enabled = 1 AND status IN ('invalid', 'needs_reauth')
+        `,
+        )
+        .run(now, id);
+      if (reactivated.changes > 0) {
+        db.prepare(
+          `
+          UPDATE runtime_credential_health
+          SET consecutive_failures = 0,
+              last_failure_kind = NULL,
+              last_failure_confidence = NULL,
+              updated_at = ?
+          WHERE credential_id = ? AND last_failure_kind IN ('auth_invalid', 'permission_denied')
+        `,
+        ).run(now, id);
+      }
+    },
+    { label: "runtime-credential-rotation" },
+  );
+  return getRuntimeCredential(id) ?? failMissingCredential(id);
+}
+
+/** The revision of the credential's secret: 0 until it is first replaced in place, then one more per rotation. */
+export function getRuntimeCredentialSecretRevision(id: string): number {
+  ensureRuntimeCredentialTables();
+  const row = getDb()
+    .prepare("SELECT revision FROM runtime_credential_secret_revisions WHERE credential_id = ?")
+    .get(id) as { revision: number } | undefined;
+  return row?.revision ?? 0;
 }
 
 export const RUNTIME_CREDENTIAL_LABEL_MAX_LENGTH = 80;
@@ -977,6 +1074,12 @@ export function recordRuntimeCredentialFailure(
   credentialId: string,
   signal: RuntimeCredentialFailureSignal,
   now = Date.now(),
+  /**
+   * `secretRefs`: the `ravi-secret` references the failing session resolved its secret from. When one of them is no
+   * longer a reference of the credential's bindings, the secret that failed was replaced since (a rotation): an
+   * authentication failure is not the current secret's, so the credential's status and health are left as they are.
+   */
+  options: { secretRefs?: readonly string[] } = {},
 ): RuntimeCredentialHealthTransition {
   ensureRuntimeCredentialTables();
   const credential = getRuntimeCredential(credentialId);
@@ -1023,6 +1126,16 @@ export function recordRuntimeCredentialFailure(
           providerHealth.reason ?? null,
           now,
         );
+      }
+      if (options.secretRefs?.length && (signal.kind === "auth_invalid" || signal.kind === "permission_denied")) {
+        const current = new Set(
+          (
+            db
+              .prepare("SELECT secret_ref FROM runtime_credential_secret_bindings WHERE credential_id = ?")
+              .all(credentialId) as Array<{ secret_ref: string }>
+          ).map((row) => row.secret_ref),
+        );
+        if (options.secretRefs.some((ref) => !current.has(ref))) return;
       }
       const nativeProfile = credential.runtimeProvider === "codex" && credential.sourceKind === "provider-profile";
       const accountWindow =

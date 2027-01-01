@@ -21298,7 +21298,8 @@ export type RuntimeProvidersClaudeConfigureReturn = {
     weight: number | null;
   };
   credentialCreated: boolean;
-  env: {
+  daemonReloadRequired: boolean;
+  env: ({
     action: "set" | "unset";
     daemonReloadRequired: boolean;
     key: string;
@@ -21310,7 +21311,8 @@ export type RuntimeProvidersClaudeConfigureReturn = {
     secret: boolean;
     value: string | null;
     warnings?: string[];
-  };
+  }) | null;
+  secretStore: "env" | "ravi-secret";
 };
 
 /** Input shape for `runtime.providers.codex.login.cancel`. */

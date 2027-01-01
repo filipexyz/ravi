@@ -63,7 +63,12 @@ function command() {
     context: () => f.input().context,
     github: () => f.request,
     health: async () => {},
-    execute: (plan, request, options) => executePublication(plan, request, { ...f.options, ...options }),
+    // The push goes to the fixture's bare repository; the CLI itself never takes a push URL from its caller.
+    execute: (plan, request, options) =>
+      executePublication({ ...plan, input: { ...plan.input, pushUrl: f.remote } }, request, {
+        ...f.options,
+        ...options,
+      }),
   });
 }
 async function invoke(execute = false, dryRun = false, allowed = true) {

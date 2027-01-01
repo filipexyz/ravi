@@ -10,8 +10,8 @@
 4. Regenerate SDK artifacts only when the production registry projection changes
    the output. Never hand-edit generated clients to conceal generator drift.
 5. Validate the spec tree and generated drift in isolation/CI. On the production
-   host, use the coordinated focused-test slot and sanctioned Git Data API
-   publication path, retaining pre-commit hooks. Do not run the full build/suite.
+   host, use the coordinated focused-test slot and `ravi pr publish` (a push
+   with the light pre-push hook), retaining hooks. Do not run the full build/suite.
 6. Verify the PR Quality Gate on its exact head SHA and its active CI follow.
    Record focused checks and root typecheck limitations in the PR description.
 

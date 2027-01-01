@@ -2320,7 +2320,9 @@ export const runtimeProviderLoginReturnSchema = z
 
 export const runtimeProviderConfigureReturnSchema = z
   .object({
-    env: runtimeEnvMutationReturnSchema,
+    env: runtimeEnvMutationReturnSchema.nullable(),
+    secretStore: z.enum(["env", "ravi-secret"]),
+    daemonReloadRequired: z.boolean(),
     credential: runtimeProviderCredentialSchema,
     credentialCreated: z.boolean(),
     agents: z.array(runtimeProviderAgentResultSchema),

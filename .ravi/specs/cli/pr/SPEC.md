@@ -23,8 +23,12 @@ normative: true
 
 # Verified PR publication
 
-`ravi pr publish` uploads the current committed branch through Git Data API,
-creates or reuses its ready PR, and reconciles CI follow. Upload, verification,
+`ravi pr publish` pushes the current committed branch with one ordinary `git push`
+(the repository's pre-push hook runs, nothing is forced), creates or reuses its
+ready PR, and reconciles CI follow. It MUST NOT upload objects one GitHub API
+call at a time: until 31/12 it did, and a 785-object branch ran out of the
+900-second ceiling after 647 objects (Luís: "o pr publish deveria só empacotar
+o git push"). Push, verification,
 PR reconciliation and follow are internal helpers, not separate public commands.
 After successful `ravi pr publish --execute`, agents MUST verify the returned
 ready PR and active CI follow. They MUST NOT repeat PR creation or follow
@@ -124,16 +128,53 @@ a success claim.
 - Require a clean named SHA-1 work branch, github.com origin matching repo,
   existing base, and head distinct from base/default. No implicit fetch,
   checkout, commit, merge, force update, fork destination or hook changes.
-- Read immutable Git objects (`cat-file`, NUL-delimited `ls-tree`), not the
-  working tree or space-split raw diffs. Recompute object hashes locally.
-  Preserve binary bytes, modes, symlinks, parent order, message and identity
-  timestamps including offsets. Create complete missing trees bottom-up.
-- Only reuse GitHub objects whose returned IDs match. Verify every created
-  blob/tree/commit ID and final tree AND commit SHA before changing refs.
-  An equivalent tree with a different commit SHA is failure, never a substitute.
-- Missing signed/noncanonical commits, non-UTF-8 paths/messages, new gitlinks,
-  LFS pointer uploads, SHA-256 repos and new root history are refused in v1.
-  Existing remote ancestry may contain these commits without reconstruction.
+- Push the exact local commit SHA to `refs/heads/<head>` with one `git push`
+  to `https://github.com/<repo>.git` (`<sha>^{commit}:refs/heads/<head>`, so a
+  local branch or tag named like the SHA cannot stand in for it; never
+  `--force`, never `--no-verify`, no hook or `core.hooksPath` change,
+  `--no-follow-tags` so only the branch moves, `--recurse-submodules=no` so no
+  submodule is pushed). The branch name comes from the
+  full `HEAD` ref (`refs/heads/<head>`), never its `--short` abbreviation. Git
+  sends every missing object in one pack, byte for byte: binary content, modes,
+  symlinks, parent order, signatures, messages and timestamps are the local
+  objects. The credential is `gh`'s own login (`credential.helper=!gh auth
+  git-credential`, set on the command only); the REST calls and the push run
+  with the same filtered environment, so they use one credential source (a
+  `GH_TOKEN` in the daemon environment reaches neither). Nothing is written to
+  Git config.
+- The repository's own Git config (local or worktree scope) that rewrites or
+  reroutes the push (`url.*`, `http.*`, `include*`, `credential.*`,
+  `protocol.*`, `core.askPass`, `core.sshCommand`, a `remote.<name>` whose name
+  looks like a URL or a path) is refused with `LOCAL_GIT_CONFIG_REFUSED` at the
+  start of the preflight, before any command that reads history, and again
+  before the push. Every git call of a publication runs with the filtered
+  environment (no `RAVI_*`, no `GIT_*` override, no daemon secret), and the
+  plan's `git log` runs with `--no-show-signature`. The
+  user's global config is the operator's own and stays.
+- After the push, whatever git's exit code, read the remote branch: the push is
+  confirmed only when GitHub's branch is at the local SHA. After git exited 0,
+  a read that fails (403, network) or shows another commit or no branch leaves
+  the push uncertain, never failed: `PR_PUBLICATION_INCOMPLETE` with
+  `uncertain: true` and `refPublished: true`, journaled `uncertain`, stopped
+  before the PR; the same command with the same arguments and `--expect-sha`
+  reconciles it, never forcing the branch (a branch another writer advanced is
+  then `NON_FAST_FORWARD`). A publication deadline during that read keeps
+  `PUBLICATION_TIMEOUT`, with the push still uncertain. Then read the remote
+  commit and require its SHA AND tree to equal the local ones before any PR
+  write. An equivalent tree with a different commit SHA is failure, never a
+  substitute. A write already confirmed is never reported as not having
+  happened: messages and headlines follow `partial.refPublished` and
+  `partial.prNumber` (a PR already published is named, never denied).
+- The push and the repository's pre-push hook run in their own process group;
+  a deadline stops the whole group. A descendant that left the group can keep
+  the output pipes open; the publication waits at most 5 seconds for them after
+  git exited. Only the last MiB of output is kept, so a long hook log never
+  fails the push. The hook is worktree code: the push gets the environment an
+  agent shell gets (`filterAgentRuntimeBaseEnv`), never the daemon's secrets,
+  plus the automation marker `RAVI_AUTOMATION_PRINCIPAL=automation:job:pr-publish`,
+  so a `ravi` the hook calls is never taken for the operator's terminal (the
+  hook's own `sdk:check` and typecheck run without it).
+- SHA-256 repositories are refused.
 - A missing commit whose author or committer e-mail has no dotted domain (for
   example `r@x`) is refused with `COMMIT_IDENTITY_INVALID` before any write; the
   details carry the SHA of the first refused commit and, only when every refused
@@ -152,27 +193,41 @@ a success claim.
   the refused commits with your own identity and publish the new HEAD with
   `--expect-sha <new HEAD>`; repeat until it is accepted. The old SHA no longer
   matches.
-- Bounds: 100 missing commits, 5,000 objects, 50 MiB total, 8 MiB per blob.
-  Exceeding them fails.
-- The time budget scales with the upload and is never unbounded. The preflight
-  runs on 180 seconds; once it has measured the upload, the same deadline
-  becomes 180 seconds plus 1 second per 250 KiB, at most 900 seconds.
-  `RAVI_PR_PUBLISH_TIMEOUT_MS` in the publishing process replaces the computed
-  value and obeys the same ceiling; an invalid value is a usage error. Each
-  subprocess gets 20 seconds plus 1 second per 250 KiB it carries. The journal
-  lease and the gateway client outlive the budget they wait for.
-- `PUBLICATION_TIMEOUT` MUST carry `timeout`: phase, budget, objects and bytes
-  GitHub confirmed in this attempt, and the measured totals (null before the
-  preflight measured them). A rerun for the same SHA MUST skip objects GitHub
-  already holds, so each attempt uploads only what is still missing.
+- Bound: 100 missing commits (the commits reachable from HEAD that neither the
+  remote branch, the base nor the local tracking ref of the base reaches; that
+  tracking ref counts only when GitHub answers that the repository holds it).
+  Exceeding it fails. The plan counts the objects and bytes of that range
+  locally (`git rev-list --objects`, `--disk-usage`); it makes no GitHub call
+  per object.
+- The time budget is never unbounded. It is 480 seconds, which covers the
+  pre-push hook (SDK drift and typecheck) and stays under the 600 seconds
+  an agent's Bash call can wait, plus 1 second per 250 KiB to push, at most 900
+  seconds. `RAVI_PR_PUBLISH_TIMEOUT_MS` in the publishing
+  process replaces the computed value and obeys the same ceiling; an invalid
+  value is a usage error. The push is bounded only by that budget; each GitHub
+  API subprocess gets 20 seconds plus 1 second per 250 KiB it carries. The
+  journal lease and the gateway client outlive the budget they wait for.
+- `PUBLICATION_TIMEOUT` MUST carry `timeout`: phase and budget. A timeout while
+  the push ran is phase `ref` with null totals and says the branch may already
+  be on GitHub; a rerun for the same SHA reads the remote branch and reuses a
+  push that already moved it.
+- A push that does not move the branch is `GIT_PUSH_FAILED` (not retryable,
+  journaled `failed`) with the end of what git printed (the last 1,500
+  characters, terminal control sequences and any push-protection unblock link
+  removed) in `details.cause` and its
+  last lines in the message, so a failing pre-push hook or a GitHub rule (push
+  protection, `GH013`) is readable without rerunning. The decision comes from
+  the remote ref, not from the text: a branch that moved to another commit is
+  `REMOTE_REF_CHANGED`.
 - `PUBLICATION_TIMEOUT` MUST mean the publication deadline ended, including
   between the preflight and the first write. A subprocess stopped by its own
   limit MUST fail with `PUBLICATION_REQUEST_TIMEOUT`, and one stopped by the
   output cap with `PUBLICATION_RESPONSE_TOO_LARGE`; neither may report the
   budget as expired nor recommend raising `RAVI_PR_PUBLISH_TIMEOUT_MS`.
-- Advance refs only with `force:false`; re-read before/after. GitHub has no
-  expected-old-SHA parameter: this detects races but does not promise CAS.
-  A same-SHA ref still requires PR/follow reconciliation and final verification.
+- Read the remote branch before the push; if it moved since the plan, stop
+  without pushing. A plain push is refused by Git when the branch moved in
+  between (not a fast-forward); nothing is forced. A same-SHA ref still requires
+  PR/follow reconciliation and final verification.
 
 ## Failure and recovery
 
@@ -208,10 +263,9 @@ a success claim.
   load the follow it just wrote. Five seconds was not enough under load (#1122:
   `FOLLOW_RUNTIME_UNAVAILABLE`, passed on rerun). A runtime that never loads it
   still fails, retryable.
-- Object upload is not transactional. A failed upload can leave unreachable
-  objects; do not delete them or roll back someone else's ref. Rerun the same
-  command, preferably with `--expect-sha`, observing actual remote state.
-- Tree/SHA divergence stops before a ref mutation. Local head changes, remote
+- Do not roll back someone else's ref. Rerun the same command, preferably with
+  `--expect-sha`, observing actual remote state.
+- Tree/SHA divergence stops before any PR write. Local head changes, remote
   branch movement and non-fast-forward updates fail explicitly.
 - Reuse the unique open PR for this repo/head/base. Another base, multiple open
   matches or only closed/merged PRs is conflict. Never retarget or reopen.
@@ -226,15 +280,14 @@ a success claim.
   retryable: repeating the same publication gives the same refusal. A reason
   hidden behind "rerun the same publication" is what hid, on 24/11, a
   deterministic refusal of the follow in every thread turn.
-- A GitHub refusal MUST carry the phase, the object (type and file path when it
-  is a blob) and GitHub's own message, in the message, `details.cause` and the
-  journal row. A definitive 4xx refusal (not 408/429) is not retryable and is
+- A GitHub API refusal MUST carry the phase and GitHub's own message, in the
+  message, `details.cause` and the journal row. A definitive 4xx refusal (not 408/429) is not retryable and is
   journaled `failed`, not `uncertain`: GitHub answered and nothing was written.
-  A secret-scanning push-protection refusal is `GITHUB_SECRET_DETECTED`, naming
-  the file and the token type; the bypass placeholders GitHub returns MUST NOT
-  leave the GitHub client. On 01/12 a test fixture shaped like a Slack token
-  read as "HTTP 422 ... check repository rules and credentials" and was retried
-  four times. Test fixtures build token-shaped strings at runtime.
+  A secret-scanning refusal of an API request is `GITHUB_SECRET_DETECTED`; the
+  bypass placeholders GitHub returns MUST NOT leave the GitHub client. A push
+  that push protection refuses is `GIT_PUSH_FAILED` with GitHub's lines. On
+  01/12 a test fixture shaped like a Slack token was retried four times. Test
+  fixtures build token-shaped strings at runtime.
 - Reconcile through `ensureGhWatchFollow`, with a local active CI producer,
   using its local-only path without requiring or creating a Console watch,
   enabled correctly routed trigger and live runner confirmation of the loaded
@@ -251,7 +304,7 @@ a success claim.
   flag (literal true), without forwarding remote diagnostic text.
 - Preflight MUST validate durable publisher ownership before any GitHub call,
   using read-only lifecycle/session access so preview cannot bootstrap state.
-  Execute MUST revalidate the original publisher before object/ref/PR writes,
+  Execute MUST revalidate the original publisher before the push and PR writes,
   before follow registration and before success. A thread closing or being
   pruned is safe while its saved lifecycle and durable parent remain; missing
   or ambiguous lineage MUST fail closed. When the publisher is the child of an
@@ -290,5 +343,6 @@ Ready only makes a PR eligible for review. Record independent review against
 the current SHA in the PR and respect the repository's actual required checks.
 Review Gate is retired; publication MUST NOT introduce a review check/ruleset.
 This command cannot approve, resolve discussions, merge or alter rulesets.
-New PR descriptions disclose Git Data API transport and that this command did
-not run git push/pre-push; the author supplies honest local/CI validation.
+New PR descriptions carry `Publication: ravi pr publish; head <sha>.` and make
+no claim about the pre-push hook: what the hook printed is part of git's
+output. The author supplies honest local/CI validation.

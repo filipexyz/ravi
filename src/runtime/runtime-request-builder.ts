@@ -80,6 +80,7 @@ import {
   readRuntimeCredentialSessionMetadata,
   isRuntimeCredentialSessionCompatible,
   resolveRuntimeCredentialAttemptBinding,
+  runtimeCredentialLocalOnlyTargets,
   serializeRuntimeCredentialAttemptBinding,
 } from "./credential-resolver.js";
 import {
@@ -90,7 +91,7 @@ import {
   reserveRuntimeCredentialAttempt,
 } from "./credential-store.js";
 import { describeRuntimeCredentialOutage, RuntimeCredentialUnavailableError } from "./credential-unavailable.js";
-import { buildRuntimeHostAttachments } from "./runtime-host-attachments.js";
+import { attachesRemoteSpawn, buildRuntimeHostAttachments } from "./runtime-host-attachments.js";
 import { resolveObservationAllowedTools } from "./observation-plane.js";
 import { guardNativeToolCalls, readInitialNativeDynamicTools } from "./native-tools.js";
 import { prepareRuntimeProviderBootstrap } from "./runtime-provider-bootstrap.js";
@@ -781,6 +782,26 @@ async function buildRuntimeStartRequestInternal(
       },
       now,
     });
+  }
+  // A secret Ravi keeps on this host only (remoteForward=false) never goes to a provider on another host: the start
+  // is refused before anything is sent, and the reserved attempt is released.
+  const localOnlyTargets = credentialResolution.attemptBinding
+    ? runtimeCredentialLocalOnlyTargets(credentialResolution.attemptBinding.bindings)
+    : [];
+  if (localOnlyTargets.length > 0 && attachesRemoteSpawn(runtimeCapabilities, agent)) {
+    const credential = credentialResolution.attemptBinding;
+    if (credential?.attemptId) {
+      completeRuntimeCredentialAttempt(credential.attemptId, {
+        status: "abandoned",
+        metadata: { reason: "local_only_secret_on_remote_agent" },
+      });
+      credential.attemptId = undefined;
+    }
+    throw new Error(
+      `Agent ${agent.id} runs its provider on another host, and credential ${credential?.label ?? "selected"} ` +
+        `keeps ${localOnlyTargets.join(", ")} on this host only. Give the agent a credential its remote host may ` +
+        "receive, or run it locally.",
+    );
   }
   if (credentialResolution.attemptBinding) {
     (toolContext as Record<string, unknown>).runtimeCredential = serializeRuntimeCredentialAttemptBinding(
