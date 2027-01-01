@@ -1,4 +1,5 @@
-import { afterAll, afterEach, describe, expect, test } from "bun:test";
+import { spawn } from "node:child_process";
+import { afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, closeSync, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type RequestListener, type Server } from "node:http";
 import { tmpdir } from "node:os";
@@ -13,25 +14,6 @@ const GRANT_ID = "22222222-2222-4222-8222-222222222222";
 const ATTEMPT_ID = "33333333-3333-4333-8333-333333333333";
 const CONNECTION_ID = "44444444-4444-4444-8444-444444444444";
 const CAPABILITY = "A".repeat(43);
-
-// The broker accepts an inherited capability descriptor only in 3..1024. `openSync` hands out the lowest free
-// number, so opening it while the file loads, before any test of the shared bun process leaks descriptors,
-// keeps the number in range whatever runs in the same shard.
-const inheritedCapability = (() => {
-  const dir = mkdtempSync(join(tmpdir(), "ravi-hub-model-broker-fd-"));
-  const path = join(dir, "capability");
-  writeFileSync(path, `${CAPABILITY}\n`, { mode: 0o600 });
-  return { dir, fd: openSync(path, "r") };
-})();
-
-afterAll(() => {
-  try {
-    closeSync(inheritedCapability.fd);
-  } catch {
-    // The broker closes the inherited descriptor after reading it.
-  }
-  rmSync(inheritedCapability.dir, { recursive: true, force: true });
-});
 
 afterEach(async () => {
   if (server) await new Promise<void>((resolve) => server!.close(() => resolve()));
@@ -198,14 +180,46 @@ describe("HubModelBroker adapter", () => {
         );
       });
     });
-    const capabilityFd = inheritedCapability.fd;
-    expect(capabilityFd, "capability descriptor must stay inside the broker's 3..1024 window").toBeLessThanOrEqual(
-      1_024,
+    const capabilityPath = join(root!, "capability");
+    writeFileSync(capabilityPath, `${CAPABILITY}\n`, { mode: 0o600 });
+    const capabilityFd = openSync(capabilityPath, "r");
+    // The broker only accepts an inherited descriptor numbered 3..1024, and the number `openSync` returns in this
+    // shared test process depends on how many descriptors earlier suites leaked. A child process gets the file
+    // at descriptor 3 whatever this process holds, which is also how the supervised broker inherits it.
+    const childScript = join(root!, "child.ts");
+    writeFileSync(
+      childScript,
+      [
+        `import { createHubModelBroker } from ${JSON.stringify(new URL("./hub-model-broker.ts", import.meta.url).pathname)};`,
+        "const input = JSON.parse(process.env.BROKER_TEST_INPUT!);",
+        "const broker = createHubModelBroker({ socketPath: process.env.BROKER_TEST_SOCKET!, skipSocketSecurityCheck: true });",
+        "await broker.resolveRoute(input.resolve);",
+        "await broker.reportAttempt(input.feedback);",
+      ].join("\n"),
     );
-    const broker = createHubModelBroker({ capabilityFd, socketPath, skipSocketSecurityCheck: true });
-
-    await broker.resolveRoute(resolveInput());
-    await broker.reportAttempt({ ...feedbackInput("none"), outcome: "abandoned" });
+    const child = spawn(process.execPath, [childScript], {
+      stdio: ["ignore", "pipe", "pipe", capabilityFd],
+      env: {
+        PATH: process.env.PATH ?? "",
+        RAVI_IDENTITYD_CAPABILITY_FD: "3",
+        BROKER_TEST_SOCKET: socketPath,
+        BROKER_TEST_INPUT: JSON.stringify({
+          resolve: resolveInput(),
+          feedback: { ...feedbackInput("none"), outcome: "abandoned" },
+        }),
+      },
+    });
+    let output = "";
+    child.stdout?.on("data", (chunk) => {
+      output += chunk;
+    });
+    child.stderr?.on("data", (chunk) => {
+      output += chunk;
+    });
+    const exitCode = await new Promise<number | null>((resolve) => child.on("close", resolve));
+    closeSync(capabilityFd);
+    expect(output).toBe("");
+    expect(exitCode).toBe(0);
 
     expect(authorizations).toEqual([`Bearer ${CAPABILITY}`, `Bearer ${CAPABILITY}`]);
   });
