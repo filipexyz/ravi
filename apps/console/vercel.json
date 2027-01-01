@@ -1,9 +1,9 @@
 {
   "buildCommand": "bun run deploy:build:cloud",
-  "ignoreCommand": "git diff --quiet HEAD^ HEAD -- .",
+  "ignoreCommand": "bash scripts/vercel-ignore.sh",
   "git": {
     "deploymentEnabled": {
-      "*": false,
+      "**": false,
       "dev": true
     }
   },
