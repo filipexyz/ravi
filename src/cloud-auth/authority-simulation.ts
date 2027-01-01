@@ -92,7 +92,8 @@ export function readShadowRecords(env: NodeJS.ProcessEnv = process.env): {
         const parsed = recordSchema.safeParse(JSON.parse(line));
         if (parsed.success) records.push(parsed.data);
         else unreadable += 1;
-      } catch {
+      } catch (_error) {
+        // no-cause: an unreadable line of the evidence log is counted as unreadable, not read.
         unreadable += 1;
       }
     }

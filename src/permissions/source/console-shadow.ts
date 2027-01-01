@@ -144,7 +144,8 @@ export function withConsoleShadow(source: PermissionSource, deps: ConsoleShadowD
           ceiling: local.ceiling,
         });
         deps.record(shadowRecordFor(query, local, simulated, deps, deps.now()));
-      } catch {
+      } catch (_error) {
+        // no-cause: the simulation is evidence only; its failure must never change or block the decision applied.
         // The simulation never changes the outcome: a failed read of the document or a failed write of the record is
         // a gap in the report, not a decision.
       }

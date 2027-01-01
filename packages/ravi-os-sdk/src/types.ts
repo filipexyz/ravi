@@ -3328,6 +3328,41 @@ export type AuthorityParityReturn = {
   };
 };
 
+/** Input shape for `authority.shadow`. */
+export type AuthorityShadowInput = {
+  limit?: string;
+};
+
+/** Return shape for `authority.shadow`. */
+export type AuthorityShadowReturn = {
+  log: string;
+  notSimulated: Array<{
+    id: string;
+    what: string;
+    where: string;
+  }>;
+  summary: {
+    decisions: number;
+    diverges: number;
+    equal: number;
+    noDocument: number;
+    rows: Array<{
+      agentId: string;
+      chatId: string;
+      contactId: string;
+      decisions: number;
+      gains: string[];
+      lastAt: number;
+      lastOutcome: "equal" | "diverges" | "no_document";
+      linked: boolean | null;
+      losses: string[];
+    }>;
+    since: number | null;
+    unreadable: number;
+    until: number | null;
+  };
+};
+
 /** Input shape for `authority.status`. */
 export type AuthorityStatusInput = Record<string, never>;
 

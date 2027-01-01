@@ -158,7 +158,15 @@ describe("withConsoleShadow", () => {
     failing.decide = (() => {
       throw new Error("AUTHORITY_UNAVAILABLE");
     }) as PermissionSource["decide"];
-    const source = withConsoleShadow(failing, deps({ simulate: () => ((simulated += 1), { kind: "no_document" }) }));
+    const source = withConsoleShadow(
+      failing,
+      deps({
+        simulate: () => {
+          simulated += 1;
+          return { kind: "no_document" };
+        },
+      }),
+    );
     expect(() => source.decide(liveTurn)).toThrow("AUTHORITY_UNAVAILABLE");
     expect(simulated).toBe(0);
   });

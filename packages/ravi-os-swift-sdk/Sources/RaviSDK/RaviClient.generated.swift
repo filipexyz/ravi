@@ -1038,6 +1038,12 @@ public struct AuthorityNamespace: Sendable {
     return try await transport.call(groupSegments: ["authority"], command: "parity", body: requestBody, as: AuthorityParityReturn.self)
   }
 
+  public func shadow(_ options: AuthorityShadowOptions = .init()) async throws -> AuthorityShadowReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["authority"], command: "shadow", body: requestBody, as: AuthorityShadowReturn.self)
+  }
+
   public func status() async throws -> AuthorityStatusReturn {
     let requestBody: [String: RaviJSON] = [:]
     return try await transport.call(groupSegments: ["authority"], command: "status", body: requestBody, as: AuthorityStatusReturn.self)

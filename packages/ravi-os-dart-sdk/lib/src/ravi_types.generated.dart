@@ -3375,6 +3375,40 @@ class AuthorityParityReturn {
 
 AuthorityParityReturn authorityParityReturnFromJson(Object? json) => AuthorityParityReturn.fromJsonValue(json);
 
+class AuthorityShadowOptions {
+  const AuthorityShadowOptions({this.limit});
+
+  final String? limit;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (limit != null) {
+      into["limit"] = RaviJson.from(limit);
+    }
+  }
+}
+
+class AuthorityShadowReturn {
+  const AuthorityShadowReturn({required this.log, required this.notSimulated, required this.summary});
+
+  final String log;
+  final List<RaviJson> notSimulated;
+  final RaviJson summary;
+
+  factory AuthorityShadowReturn.fromJson(Map<String, Object?> json) {
+    return AuthorityShadowReturn(
+      log: raviJsonAsString(json["log"]),
+      notSimulated: raviJsonAsList(json["notSimulated"], RaviJson.from),
+      summary: RaviJson.from(json["summary"]),
+    );
+  }
+
+  static AuthorityShadowReturn fromJsonValue(Object? json) {
+    return AuthorityShadowReturn.fromJson(raviJsonObject(json, "AuthorityShadowReturn"));
+  }
+}
+
+AuthorityShadowReturn authorityShadowReturnFromJson(Object? json) => AuthorityShadowReturn.fromJsonValue(json);
+
 class AuthorityStatusReturn {
   const AuthorityStatusReturn({required this.expiresInSeconds, required this.record, required this.state});
 

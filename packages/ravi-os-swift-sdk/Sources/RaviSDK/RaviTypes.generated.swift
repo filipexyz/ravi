@@ -4007,6 +4007,42 @@ public struct AuthorityParityReturn: Codable, Sendable {
   }
 }
 
+public struct AuthorityShadowOptions: Codable, Sendable {
+  public var limit: String?
+
+  public init(limit: String? = nil) {
+    self.limit = limit
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case limit = "limit"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct AuthorityShadowReturn: Codable, Sendable {
+  public var log: String
+  public var notSimulated: [RaviJSON]
+  public var summary: RaviJSON
+
+  public init(log: String, notSimulated: [RaviJSON], summary: RaviJSON) {
+    self.log = log
+    self.notSimulated = notSimulated
+    self.summary = summary
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case log = "log"
+    case notSimulated = "notSimulated"
+    case summary = "summary"
+  }
+}
+
 public struct AuthorityStatusReturn: Codable, Sendable {
   public var expiresInSeconds: RaviJSON
   public var record: RaviJSON
