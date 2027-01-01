@@ -4029,17 +4029,20 @@ public struct AuthorityShadowReturn: Codable, Sendable {
   public var log: String
   public var notSimulated: [RaviJSON]
   public var summary: RaviJSON
+  public var writer: RaviJSON
 
-  public init(log: String, notSimulated: [RaviJSON], summary: RaviJSON) {
+  public init(log: String, notSimulated: [RaviJSON], summary: RaviJSON, writer: RaviJSON) {
     self.log = log
     self.notSimulated = notSimulated
     self.summary = summary
+    self.writer = writer
   }
 
   enum CodingKeys: String, CodingKey {
     case log = "log"
     case notSimulated = "notSimulated"
     case summary = "summary"
+    case writer = "writer"
   }
 }
 

@@ -17615,6 +17615,22 @@ public enum RaviSchemas {
           "equal": {
             "type": "number"
           },
+          "missing": {
+            "additionalProperties": false,
+            "properties": {
+              "dropped": {
+                "type": "number"
+              },
+              "failed": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "dropped",
+              "failed"
+            ],
+            "type": "object"
+          },
           "noDocument": {
             "type": "number"
           },
@@ -17713,16 +17729,60 @@ public enum RaviSchemas {
           "diverges",
           "noDocument",
           "unreadable",
+          "missing",
           "since",
           "until",
           "rows"
         ],
         "type": "object"
+      },
+      "writer": {
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "dropped": {
+                "type": "number"
+              },
+              "failed": {
+                "type": "number"
+              },
+              "lastError": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "queued": {
+                "type": "number"
+              },
+              "written": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "queued",
+              "written",
+              "dropped",
+              "failed",
+              "lastError"
+            ],
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ]
       }
     },
     "required": [
       "log",
       "summary",
+      "writer",
       "notSimulated"
     ],
     "type": "object"

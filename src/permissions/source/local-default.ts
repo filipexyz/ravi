@@ -2,7 +2,7 @@ import { findContactsByTag } from "../../contacts.js";
 import { OWNER_CONTACT_TAG } from "../../knowledge/owner.js";
 import { deriveTurnAuthority } from "../../runtime/runtime-request-context.js";
 import { authorityDocumentReaderStatus } from "../../cloud-auth/authority-reader.js";
-import { appendShadowRecord, simulateConsoleTurn } from "../../cloud-auth/authority-simulation.js";
+import { shadowWriter, simulateConsoleTurn } from "../../cloud-auth/authority-simulation.js";
 import { capabilitySetCovers } from "../delegation.js";
 import { withConsoleShadow } from "./console-shadow.js";
 import { createLocalPermissionSource } from "./local.js";
@@ -35,7 +35,8 @@ export function getLocalPermissionSource(): PermissionSource {
         if (!reader) throw new Error("no authority reader in this process");
         return simulateConsoleTurn(reader.document, { contactId, ceiling });
       },
-      record: (entry) => appendShadowRecord(entry),
+      // Queued and written off the turn's path; a full queue or a failed write is counted, never blocks the turn.
+      record: (entry) => shadowWriter().enqueue(entry),
       covers: (set, entry) => capabilitySetCovers([...set], [entry]),
       now: () => Date.now(),
     },

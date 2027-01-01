@@ -3388,17 +3388,19 @@ class AuthorityShadowOptions {
 }
 
 class AuthorityShadowReturn {
-  const AuthorityShadowReturn({required this.log, required this.notSimulated, required this.summary});
+  const AuthorityShadowReturn({required this.log, required this.notSimulated, required this.summary, required this.writer});
 
   final String log;
   final List<RaviJson> notSimulated;
   final RaviJson summary;
+  final RaviJson writer;
 
   factory AuthorityShadowReturn.fromJson(Map<String, Object?> json) {
     return AuthorityShadowReturn(
       log: raviJsonAsString(json["log"]),
       notSimulated: raviJsonAsList(json["notSimulated"], RaviJson.from),
       summary: RaviJson.from(json["summary"]),
+      writer: RaviJson.from(json["writer"]),
     );
   }
 

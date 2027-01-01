@@ -17,10 +17,17 @@ import {
 import type { AuthorityDocument } from "../../cloud-auth/authority-document.js";
 import {
   type ShadowSummary,
+  type ShadowWriterStatus,
   readShadowRecords,
   shadowLogPath,
+  shadowWriterStatus,
   summarizeShadow,
 } from "../../cloud-auth/authority-simulation.js";
+import { callerIsInstallationOwner } from "../../permissions/source/owner-check.js";
+import { getScopeContext } from "../../permissions/scope.js";
+import { dbGetChat } from "../../router/router-db.js";
+import { CONTRACT_EXIT_POLICY, contractFail } from "../agent-contract.js";
+import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import { NOT_SIMULATED_DECISION_POINTS } from "../../permissions/source/console-shadow.js";
 import { z } from "zod";
 import {
@@ -84,9 +91,24 @@ export class AuthorityCommands {
     limit?: string,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson = false,
   ): AuthorityShadowReport {
+    // The report lists who talks to which agent in which chat and what each would gain or lose: only the owner reads it,
+    // and only where nobody else reads the answer. Decided before anything is read.
+    const refusal = shadowReaderRefusal();
+    if (refusal) {
+      contractFail("authority shadow", "AUTHORITY_SHADOW_OWNER_ONLY", refusal, {
+        asJson,
+        exitCode: CONTRACT_EXIT_POLICY,
+        details: {
+          suggestedAction:
+            "Run `ravi authority shadow` from the operator terminal, or as the installation owner in a direct message with the agent.",
+        },
+        diagnostic: errorDiagnostic(refusal, { operation: "authority shadow" }),
+      });
+    }
     const report: AuthorityShadowReport = {
       log: shadowLogPath(process.env),
       summary: summarizeShadow(readShadowRecords(process.env)),
+      writer: shadowWriterStatus(),
       notSimulated: NOT_SIMULATED_DECISION_POINTS.map((point) => ({ ...point })),
     };
     if (asJson) console.log(JSON.stringify(report, null, 2));
@@ -95,9 +117,39 @@ export class AuthorityCommands {
   }
 }
 
+/**
+ * Why this caller may not read the simulation report, or null when it may: the local operator (a terminal with no turn
+ * and no agent), or the installation owner's own direct turn in a direct message. A group, a relay, a cron, a thread, a
+ * delegated context or an admin who is not the owner is refused, whatever grant it holds.
+ */
+export function shadowReaderRefusal(
+  deps: {
+    isOwner?: () => boolean;
+    scope?: () => ReturnType<typeof getScopeContext>;
+    chatType?: (chatId: string) => string | null;
+  } = {},
+): string | null {
+  const isOwner = deps.isOwner ?? callerIsInstallationOwner;
+  const scope = (deps.scope ?? getScopeContext)();
+  const chatType = deps.chatType ?? ((chatId: string) => dbGetChat(chatId)?.chatType ?? null);
+  if (!isOwner()) return "The authority simulation report is for the installation owner only.";
+  // The local operator's terminal: no turn, nobody else reads the answer.
+  if (!scope.context) return null;
+  const surface = scope.context.metadata?.surfacePrincipal;
+  if (typeof surface !== "string" || !surface.startsWith("chat:")) {
+    return "The authority simulation report is only shown in a direct message with the owner.";
+  }
+  if (chatType(surface.slice("chat:".length)) !== "dm") {
+    return "The authority simulation report is only shown in a direct message with the owner, never in a group.";
+  }
+  return null;
+}
+
 export type AuthorityShadowReport = {
   log: string;
   summary: ShadowSummary;
+  /** This process's writer (the daemon's, when the command runs through the gateway); null in a terminal process. */
+  writer: ShadowWriterStatus | null;
   notSimulated: { id: string; where: string; what: string }[];
 };
 
@@ -121,10 +173,20 @@ export const authorityShadowReportSchema = z.object({
     diverges: z.number(),
     noDocument: z.number(),
     unreadable: z.number(),
+    missing: z.object({ dropped: z.number(), failed: z.number() }),
     since: z.number().nullable(),
     until: z.number().nullable(),
     rows: z.array(shadowRowSchema),
   }),
+  writer: z
+    .object({
+      queued: z.number(),
+      written: z.number(),
+      dropped: z.number(),
+      failed: z.number(),
+      lastError: z.string().nullable(),
+    })
+    .nullable(),
   notSimulated: z.array(z.object({ id: z.string(), where: z.string(), what: z.string() })),
 });
 
@@ -151,6 +213,16 @@ export function shadowLines(report: AuthorityShadowReport, limit: number): strin
     "  the decision applied is always this installation's: the Console's answer is only recorded",
   ];
   if (summary.unreadable > 0) lines.push(`  lines of the log that could not be read: ${summary.unreadable}`);
+  if (summary.missing.dropped > 0 || summary.missing.failed > 0) {
+    lines.push(
+      `  decisions missing from the log: ${summary.missing.dropped} dropped (queue full), ${summary.missing.failed} lost to a failed write`,
+    );
+  }
+  if (report.writer && (report.writer.failed > 0 || report.writer.dropped > 0)) {
+    lines.push(
+      `  since the daemon started: ${report.writer.failed} writes failed, ${report.writer.dropped} dropped${report.writer.lastError ? ` (last error: ${report.writer.lastError})` : ""}`,
+    );
+  }
   for (const row of summary.rows.slice(0, limit)) {
     const link = row.linked === null ? "no document" : row.linked ? "linked" : "not linked";
     lines.push(

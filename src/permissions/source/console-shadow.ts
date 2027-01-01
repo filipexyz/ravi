@@ -67,10 +67,6 @@ function key(entry: ContextCapability): string {
   return `${entry.permission}:${entry.objectType}:${entry.objectId}`;
 }
 
-function sortedUnique(values: readonly string[]): string[] {
-  return [...new Set(values)].sort();
-}
-
 /**
  * The record for one decision. Exported for tests and for the report; it reads nothing and cannot fail on valid input.
  */
@@ -101,11 +97,28 @@ export function shadowRecordFor(
     };
   }
   const today = decision.capabilities;
-  // What today actually allows: a capability withheld by a `deny_*` of this turn is not the person's.
-  const grants = today.filter((entry) => !entry.permission.startsWith("deny_") && deps.covers(today, entry));
   const next = simulated.capabilities;
-  const gains = sortedUnique(next.filter((entry) => !deps.covers(today, entry)).map(key));
-  const losses = sortedUnique(grants.filter((entry) => !deps.covers(next, entry)).map(key));
+  // What each side allows is asked of the matcher, probe by probe. The probes are every capability either side names
+  // (its grants) and the concrete targets of every exception (`deny_use:tool:Bash` probes `use:tool:Bash`): a wildcard
+  // both sides hold (`use:tool:*`) covers itself on both, but only one side may carve Bash out of it, and that
+  // difference must show as a gain or a loss, never as "equal".
+  const probes = new Map<string, ContextCapability>();
+  for (const entry of [...today, ...next]) {
+    const target = entry.permission.startsWith("deny_")
+      ? { ...entry, permission: entry.permission.slice("deny_".length) }
+      : entry;
+    probes.set(key(target), target);
+  }
+  const gains: string[] = [];
+  const losses: string[] = [];
+  for (const [name, probe] of probes) {
+    const local = deps.covers(today, probe);
+    const consoleSide = deps.covers(next, probe);
+    if (consoleSide && !local) gains.push(name);
+    else if (local && !consoleSide) losses.push(name);
+  }
+  gains.sort();
+  losses.sort();
   const consoleHash = capabilitySetHash(next);
   return {
     ...base,

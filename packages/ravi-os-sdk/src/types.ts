@@ -3345,6 +3345,10 @@ export type AuthorityShadowReturn = {
     decisions: number;
     diverges: number;
     equal: number;
+    missing: {
+      dropped: number;
+      failed: number;
+    };
     noDocument: number;
     rows: Array<{
       agentId: string;
@@ -3361,6 +3365,13 @@ export type AuthorityShadowReturn = {
     unreadable: number;
     until: number | null;
   };
+  writer: ({
+    dropped: number;
+    failed: number;
+    lastError: string | null;
+    queued: number;
+    written: number;
+  }) | null;
 };
 
 /** Input shape for `authority.status`. */

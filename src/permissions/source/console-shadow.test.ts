@@ -198,3 +198,38 @@ describe("withConsoleShadow", () => {
     expect(record.losses).toEqual(["execute:group:sessions"]);
   });
 });
+
+describe("comparison by probes (the wildcard that hides an exception)", () => {
+  it("a Bash exception on one side under the same wildcard is a gain, never equal", async () => {
+    const { capabilitySetCovers } = await import("../delegation.js");
+    const realCovers = (set: readonly ContextCapability[], entry: ContextCapability) =>
+      capabilitySetCovers([...set], [entry]);
+    const today = [cap("use", "tool", "*"), cap("deny_use", "tool", "Bash")];
+    const local = localSource(today).decide(liveTurn) as AccessDecision;
+    const record = shadowRecordFor(
+      liveTurn,
+      local,
+      { kind: "decided", capabilities: [cap("use", "tool", "*")], linked: true, documentVersion: 1, documentEpoch: 1 },
+      { covers: realCovers },
+      5,
+    );
+    expect(record.outcome).toBe("diverges");
+    expect(record.gains).toEqual(["use:tool:Bash"]);
+    expect(record.losses).toEqual([]);
+  });
+
+  it("the same exception on both sides is equal", async () => {
+    const { capabilitySetCovers } = await import("../delegation.js");
+    const realCovers = (set: readonly ContextCapability[], entry: ContextCapability) =>
+      capabilitySetCovers([...set], [entry]);
+    const both = [cap("use", "tool", "*"), cap("deny_use", "tool", "Bash")];
+    const record = shadowRecordFor(
+      liveTurn,
+      localSource(both).decide(liveTurn) as AccessDecision,
+      { kind: "decided", capabilities: both, linked: true, documentVersion: 1, documentEpoch: 1 },
+      { covers: realCovers },
+      5,
+    );
+    expect(record.outcome).toBe("equal");
+  });
+});

@@ -8,6 +8,8 @@ import type { ShadowRecord } from "../permissions/source/console-shadow.js";
 import type { AuthorityDocument } from "./authority-document.js";
 import {
   SHADOW_LOG_MAX_BYTES,
+  SHADOW_QUEUE_MAX,
+  createShadowWriter,
   appendShadowRecord,
   consoleTurnCapabilities,
   readShadowRecords,
@@ -159,5 +161,74 @@ describe("summarizeShadow", () => {
       until: null,
       rows: [],
     });
+  });
+});
+
+describe("shadow writer (off the turn's path)", () => {
+  const manual = () => {
+    const tasks: Array<() => void> = [];
+    return {
+      schedule: (run: () => void) => tasks.push(run),
+      drain: async (writer: { flush: () => Promise<void> }) => writer.flush(),
+    };
+  };
+
+  test("enqueue never writes inline; flush writes in order", async () => {
+    const written: unknown[] = [];
+    const m = manual();
+    const writer = createShadowWriter({
+      append: async (r) => void written.push(r),
+      schedule: m.schedule,
+      now: () => 9,
+    });
+    writer.enqueue(record({ at: 1 }));
+    writer.enqueue(record({ at: 2 }));
+    expect(written).toHaveLength(0);
+    await m.drain(writer);
+    expect(written.map((r) => (r as ShadowRecord).at)).toEqual([1, 2]);
+    expect(writer.status()).toMatchObject({ queued: 0, written: 2, failed: 0, dropped: 0 });
+  });
+
+  test("a failed write is counted and the next write that works appends a gap line first", async () => {
+    const written: unknown[] = [];
+    let fail = true;
+    const m = manual();
+    const writer = createShadowWriter({
+      append: async (r) => {
+        if (fail) throw new Error("ENOSPC");
+        written.push(r);
+      },
+      schedule: m.schedule,
+      now: () => 9,
+    });
+    writer.enqueue(record({ at: 1 }));
+    await m.drain(writer);
+    expect(writer.status()).toMatchObject({ failed: 1, written: 0, lastError: "ENOSPC" });
+    fail = false;
+    writer.enqueue(record({ at: 2 }));
+    await m.drain(writer);
+    expect(written).toEqual([{ type: "gap", at: 9, dropped: 0, failed: 1 }, record({ at: 2 })]);
+  });
+
+  test("past the bound, records are dropped and counted", async () => {
+    const m = manual();
+    const writer = createShadowWriter({ append: async () => {}, schedule: m.schedule });
+    for (let i = 0; i < SHADOW_QUEUE_MAX + 3; i += 1) writer.enqueue(record({ at: i }));
+    expect(writer.status()).toMatchObject({ queued: SHADOW_QUEUE_MAX, dropped: 3 });
+  });
+
+  test("gap lines on disk are counted as missing, not read as records", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ravi-shadow-gap-"));
+    try {
+      const env = { ...process.env, RAVI_STATE_DIR: dir };
+      appendShadowRecord({ type: "gap", at: 3, dropped: 2, failed: 1 }, env);
+      appendShadowRecord(record({ at: 4 }), env);
+      const read = readShadowRecords(env);
+      expect(read.records).toHaveLength(1);
+      expect(read.gaps).toEqual({ dropped: 2, failed: 1 });
+      expect(summarizeShadow(read).missing).toEqual({ dropped: 2, failed: 1 });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
