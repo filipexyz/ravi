@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
+import { afterAll, afterEach, describe, expect, test } from "bun:test";
+import { chmodSync, closeSync, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type RequestListener, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,6 +13,25 @@ const GRANT_ID = "22222222-2222-4222-8222-222222222222";
 const ATTEMPT_ID = "33333333-3333-4333-8333-333333333333";
 const CONNECTION_ID = "44444444-4444-4444-8444-444444444444";
 const CAPABILITY = "A".repeat(43);
+
+// The broker accepts an inherited capability descriptor only in 3..1024. `openSync` hands out the lowest free
+// number, so opening it while the file loads, before any test of the shared bun process leaks descriptors,
+// keeps the number in range whatever runs in the same shard.
+const inheritedCapability = (() => {
+  const dir = mkdtempSync(join(tmpdir(), "ravi-hub-model-broker-fd-"));
+  const path = join(dir, "capability");
+  writeFileSync(path, `${CAPABILITY}\n`, { mode: 0o600 });
+  return { dir, fd: openSync(path, "r") };
+})();
+
+afterAll(() => {
+  try {
+    closeSync(inheritedCapability.fd);
+  } catch {
+    // The broker closes the inherited descriptor after reading it.
+  }
+  rmSync(inheritedCapability.dir, { recursive: true, force: true });
+});
 
 afterEach(async () => {
   if (server) await new Promise<void>((resolve) => server!.close(() => resolve()));
@@ -179,9 +198,10 @@ describe("HubModelBroker adapter", () => {
         );
       });
     });
-    const capabilityPath = join(root!, "capability");
-    writeFileSync(capabilityPath, `${CAPABILITY}\n`, { mode: 0o600 });
-    const capabilityFd = openSync(capabilityPath, "r");
+    const capabilityFd = inheritedCapability.fd;
+    expect(capabilityFd, "capability descriptor must stay inside the broker's 3..1024 window").toBeLessThanOrEqual(
+      1_024,
+    );
     const broker = createHubModelBroker({ capabilityFd, socketPath, skipSocketSecurityCheck: true });
 
     await broker.resolveRoute(resolveInput());
