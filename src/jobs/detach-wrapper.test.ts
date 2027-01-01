@@ -244,10 +244,14 @@ describe("detach wrapper: detach path", () => {
 
   it("is honest when the job was not registered", async () => {
     const scriptPath = scriptPathFor(300);
-    const result = runWrapper(scriptPath, "sleep 0.6; printf done", {
+    // The command must outlive the registration on any machine: it waits for a gate the test opens
+    // only after the wrapper returned. A fixed `sleep` raced the fake CLI's startup (flaky under load).
+    const gate = join(tempDir("ravi-detach-gate-"), "release");
+    const result = runWrapper(scriptPath, `while [ ! -e '${gate}' ]; do sleep 0.05; done; printf done`, {
       detachAfterMs: 300,
       env: { RAVI_TEST_FAKE_CLI_REGISTER_FAILS: "1" },
     });
+    writeFileSync(gate, "");
 
     expect(result.status).toBe(1);
     expect(result.stdout).toContain("[detached-untracked]");
@@ -258,6 +262,22 @@ describe("detach wrapper: detach path", () => {
     // Não mentiu: não há linha de job para entregar um desfecho que não existe.
     expect(jobsForSession()).toEqual([]);
     await new Promise((resolve) => setTimeout(resolve, 1_000));
+  }, 20_000);
+
+  it("keeps the real outcome when the command finishes while the job is being registered", async () => {
+    const scriptPath = scriptPathFor(300);
+    // `register` is held until the command's exit file exists, so the command ALWAYS ends during the
+    // registration: the wrapper returns its real exit code, never the "not registered" message.
+    const result = runWrapper(scriptPath, "sleep 0.6; printf done; exit 4", {
+      detachAfterMs: 300,
+      env: { RAVI_TEST_FAKE_CLI_REGISTER_WAITS_FOR_EXIT: "1" },
+    });
+
+    expect(result.status).toBe(4);
+    expect(result.stdout).toContain("done");
+    expect(result.stdout).not.toContain("[detached-untracked]");
+    expect(result.stdout).not.toContain("o job não foi registrado");
+    for (const job of jobsForSession()) trackJob(job);
   }, 20_000);
 });
 

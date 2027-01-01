@@ -9,7 +9,7 @@
  * Nada aqui é usado em produção.
  */
 
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { getRaviStateDir } from "../../utils/paths.js";
 import {
   isDetachRunLogPath,
@@ -54,6 +54,18 @@ if (command !== "jobs" || !subcommand) {
 }
 
 record();
+
+// Deterministic race: hold `register` until the command's own exit file exists, so the command
+// always finishes DURING the registration (the wrapper's "finished while registering" branch).
+if (
+  process.env.RAVI_TEST_FAKE_CLI_REGISTER_WAITS_FOR_EXIT === "1" &&
+  subcommand === "register" &&
+  flags.exit === undefined
+) {
+  const exitFile = `${String(flags.log ?? "")}.exit`;
+  const deadline = Date.now() + 15_000;
+  while (!existsSync(exitFile) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+}
 
 if (process.env.RAVI_TEST_FAKE_CLI_REGISTER_FAILS === "1" && subcommand === "register") {
   process.stderr.write("fake-cli: register refused on purpose\n");
