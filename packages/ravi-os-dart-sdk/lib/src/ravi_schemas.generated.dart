@@ -17560,6 +17560,235 @@ class RaviSchemas {
 }
 ''';
 
+  static const authorityShadowInputSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "limit": {
+      "description": "How many person, agent and chat rows to print (default 20)",
+      "type": "string"
+    }
+  },
+  "type": "object"
+}
+''';
+
+  static const authorityShadowReturnSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "log": {
+      "type": "string"
+    },
+    "notSimulated": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "what": {
+            "type": "string"
+          },
+          "where": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "where",
+          "what"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "summary": {
+      "additionalProperties": false,
+      "properties": {
+        "decisions": {
+          "type": "number"
+        },
+        "diverges": {
+          "type": "number"
+        },
+        "equal": {
+          "type": "number"
+        },
+        "missing": {
+          "additionalProperties": false,
+          "properties": {
+            "dropped": {
+              "type": "number"
+            },
+            "failed": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "dropped",
+            "failed"
+          ],
+          "type": "object"
+        },
+        "noDocument": {
+          "type": "number"
+        },
+        "rows": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "agentId": {
+                "type": "string"
+              },
+              "chatId": {
+                "type": "string"
+              },
+              "contactId": {
+                "type": "string"
+              },
+              "decisions": {
+                "type": "number"
+              },
+              "gains": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "lastAt": {
+                "type": "number"
+              },
+              "lastOutcome": {
+                "enum": [
+                  "equal",
+                  "diverges",
+                  "no_document"
+                ],
+                "type": "string"
+              },
+              "linked": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "losses": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "agentId",
+              "contactId",
+              "chatId",
+              "decisions",
+              "lastAt",
+              "lastOutcome",
+              "linked",
+              "gains",
+              "losses"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "since": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "unreadable": {
+          "type": "number"
+        },
+        "until": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "decisions",
+        "equal",
+        "diverges",
+        "noDocument",
+        "unreadable",
+        "missing",
+        "since",
+        "until",
+        "rows"
+      ],
+      "type": "object"
+    },
+    "writer": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "dropped": {
+              "type": "number"
+            },
+            "failed": {
+              "type": "number"
+            },
+            "lastError": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "queued": {
+              "type": "number"
+            },
+            "written": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "queued",
+            "written",
+            "dropped",
+            "failed",
+            "lastError"
+          ],
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "log",
+    "summary",
+    "writer",
+    "notSimulated"
+  ],
+  "type": "object"
+}
+''';
+
   static const authorityStatusInputSchema = r'''
 {
   "additionalProperties": false,

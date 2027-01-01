@@ -1149,6 +1149,17 @@ class AuthorityNamespace {
     );
   }
 
+  Future<AuthorityShadowReturn> shadow([AuthorityShadowOptions options = const AuthorityShadowOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["authority"],
+      command: "shadow",
+      body: requestBody,
+      decode: authorityShadowReturnFromJson,
+    );
+  }
+
   Future<AuthorityStatusReturn> status() async {
     final requestBody = <String, RaviJson>{};
     return _transport.callJson(

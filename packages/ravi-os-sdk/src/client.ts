@@ -84,6 +84,7 @@ import type {
   AudioTtsReturn,
   AudioVoicesReturn,
   AuthorityParityReturn,
+  AuthorityShadowReturn,
   AuthorityStatusReturn,
   BasesAggregateReturn,
   BasesArchiveReturn,
@@ -2011,6 +2012,16 @@ export class RaviClient {
       return this.transport.call({
         groupSegments: ["authority"],
         command: "parity",
+        body: { ...(options ?? {}) },
+      });
+    },
+    /** Show the simulation of the Console as the authority: each live decision next to what the document would give (read-only) */
+    shadow: async (options?: {
+      limit?: string;
+    }): Promise<AuthorityShadowReturn> => {
+      return this.transport.call({
+        groupSegments: ["authority"],
+        command: "shadow",
         body: { ...(options ?? {}) },
       });
     },
