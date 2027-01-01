@@ -247,10 +247,14 @@ describe("detach wrapper: detach path", () => {
     // The command must outlive the registration on any machine: it waits for a gate the test opens
     // only after the wrapper returned. A fixed `sleep` raced the fake CLI's startup (flaky under load).
     const gate = join(tempDir("ravi-detach-gate-"), "release");
-    const result = runWrapper(scriptPath, `while [ ! -e '${gate}' ]; do sleep 0.05; done; printf done`, {
-      detachAfterMs: 300,
-      env: { RAVI_TEST_FAKE_CLI_REGISTER_FAILS: "1" },
-    });
+    const result = runWrapper(
+      scriptPath,
+      `i=0; while [ ! -e '${gate}' ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done; printf done`,
+      {
+        detachAfterMs: 300,
+        env: { RAVI_TEST_FAKE_CLI_REGISTER_FAILS: "1" },
+      },
+    );
     writeFileSync(gate, "");
 
     expect(result.status).toBe(1);
@@ -264,21 +268,39 @@ describe("detach wrapper: detach path", () => {
     await new Promise((resolve) => setTimeout(resolve, 1_000));
   }, 20_000);
 
-  it("keeps the real outcome when the command finishes while the job is being registered", async () => {
+  it("keeps the real outcome when the command finishes while a refused registration is in flight", async () => {
     const scriptPath = scriptPathFor(300);
-    // `register` is held until the command's exit file exists, so the command ALWAYS ends during the
-    // registration: the wrapper returns its real exit code, never the "not registered" message.
-    const result = runWrapper(scriptPath, "sleep 0.6; printf done; exit 4", {
-      detachAfterMs: 300,
-      env: { RAVI_TEST_FAKE_CLI_REGISTER_WAITS_FOR_EXIT: "1" },
-    });
+    const dir = tempDir("ravi-detach-race-");
+    const marker = join(dir, "register-entered");
+    const cliLog = join(dir, "cli.log");
+    // The command cannot finish before the wrapper called `register` (it waits for the marker the fake
+    // CLI writes on entry, bounded so a broken wrapper fails loudly instead of hanging). The fake CLI
+    // then holds `register` until the command's exit file exists and only THEN refuses it (exit 3):
+    // the wrapper must return the real outcome (done, 4), never "not registered". Moving the refusal
+    // branch (ravi-jobs-exec.sh:827) above the finished branch (817) makes this test fail.
+    const result = runWrapper(
+      scriptPath,
+      `i=0; while [ ! -e '${marker}' ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done; [ -e '${marker}' ] || exit 99; printf done; exit 4`,
+      {
+        detachAfterMs: 300,
+        env: {
+          RAVI_TEST_FAKE_CLI_REGISTER_MARKER: marker,
+          RAVI_TEST_FAKE_CLI_REGISTER_WAITS_FOR_EXIT: "1",
+          RAVI_TEST_FAKE_CLI_REGISTER_FAILS: "1",
+          RAVI_TEST_FAKE_CLI_LOG: cliLog,
+        },
+      },
+    );
 
+    // Evidence that the refusal really was in flight: register was called and the marker exists.
+    expect(existsSync(marker)).toBe(true);
+    expect(readFileSync(cliLog, "utf8")).toContain("jobs register");
     expect(result.status).toBe(4);
     expect(result.stdout).toContain("done");
     expect(result.stdout).not.toContain("[detached-untracked]");
     expect(result.stdout).not.toContain("o job não foi registrado");
-    for (const job of jobsForSession()) trackJob(job);
-  }, 20_000);
+    expect(jobsForSession()).toEqual([]);
+  }, 30_000);
 });
 
 describe("detach kill path", () => {

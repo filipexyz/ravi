@@ -9,7 +9,7 @@
  * Nada aqui é usado em produção.
  */
 
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { getRaviStateDir } from "../../utils/paths.js";
 import {
   isDetachRunLogPath,
@@ -55,16 +55,20 @@ if (command !== "jobs" || !subcommand) {
 
 record();
 
-// Deterministic race: hold `register` until the command's own exit file exists, so the command
-// always finishes DURING the registration (the wrapper's "finished while registering" branch).
-if (
-  process.env.RAVI_TEST_FAKE_CLI_REGISTER_WAITS_FOR_EXIT === "1" &&
-  subcommand === "register" &&
-  flags.exit === undefined
-) {
-  const exitFile = `${String(flags.log ?? "")}.exit`;
-  const deadline = Date.now() + 15_000;
-  while (!existsSync(exitFile) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+// Deterministic race, in two steps so nothing depends on scheduling:
+// 1. on entering `register` it drops a marker file (the test's command waits for it, so the command
+//    can only finish AFTER the wrapper really called register);
+// 2. it then holds `register` until the command's own exit file exists, so the command ALWAYS ends
+//    during the registration. Combined with REGISTER_FAILS the refusal comes after that, which is
+//    exactly the case where the wrapper must prefer the real outcome over "not registered".
+if (subcommand === "register" && flags.exit === undefined) {
+  const marker = process.env.RAVI_TEST_FAKE_CLI_REGISTER_MARKER;
+  if (marker) writeFileSync(marker, "");
+  if (process.env.RAVI_TEST_FAKE_CLI_REGISTER_WAITS_FOR_EXIT === "1") {
+    const exitFile = `${String(flags.log ?? "")}.exit`;
+    const deadline = Date.now() + 15_000;
+    while (!existsSync(exitFile) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+  }
 }
 
 if (process.env.RAVI_TEST_FAKE_CLI_REGISTER_FAILS === "1" && subcommand === "register") {
