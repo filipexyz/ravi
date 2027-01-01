@@ -1,0 +1,47 @@
+{
+  "id": "metrics",
+  "version": "1.0.0",
+  "distribution": "cloud",
+  "description": "Platform usage and cost.",
+  "provides": {
+    "metrics/usage": {
+      "version": "1.0.0"
+    }
+  },
+  "requires": {
+    "core/tenancy": "^1",
+    "library-artifacts/artifacts": "^1",
+    "pages/sites": "^1",
+    "usage/ledger": "^1"
+  },
+  "features": [],
+  "tables": {
+    "names": [
+      "usage_rollups"
+    ]
+  },
+  "fkTargets": [
+    "core",
+    "library-artifacts",
+    "pages"
+  ],
+  "jobs": [
+    {
+      "id": "tick",
+      "path": "/api/internal/admin/metrics/tick",
+      "schedule": "0 9 * * *"
+    }
+  ],
+  "connectors": [],
+  "sources": [
+    "src/server/console/metrics/**",
+    "src/app/api/internal/admin/metrics/**"
+  ],
+  "events": {
+    "emits": [],
+    "consumes": {
+      "page.site.moved": "src/server/console/metrics/module.ts#moveUsageRollups",
+      "project.moved": "src/server/console/metrics/module.ts#moveProjectUsageRollups"
+    }
+  }
+}

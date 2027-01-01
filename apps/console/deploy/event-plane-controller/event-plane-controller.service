@@ -1,0 +1,46 @@
+[Unit]
+Description=Ravi Event Plane P0 controller
+Documentation=https://console.ravi.bot
+After=network-online.target deck.service
+Wants=network-online.target
+Requires=deck.service
+
+[Service]
+Type=simple
+# System service account (useradd --system, home /var/lib/ravi-event-plane).
+# Paths are literal: in a system unit the home specifier resolves to root's home, not User='s.
+User=ravi-event-plane
+Group=ravi-event-plane
+StateDirectory=ravi-event-plane
+StateDirectoryMode=0700
+Environment=HOME=/var/lib/ravi-event-plane
+EnvironmentFile=/var/lib/ravi-event-plane/.ravi/event-plane-controller/controller.env
+ExecStart=/var/lib/ravi-event-plane/.local/bin/ravi-event-plane-controller run
+Restart=on-failure
+RestartSec=5s
+TimeoutStartSec=30s
+TimeoutStopSec=30s
+UMask=0077
+
+NoNewPrivileges=true
+PrivateDevices=true
+PrivateTmp=true
+ProtectClock=true
+ProtectControlGroups=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/ravi-event-plane/.ravi/event-plane-controller
+ReadWritePaths=/var/lib/ravi-event-plane/.ravi/secrets/event-plane-controller
+ReadWritePaths=/var/lib/ravi-event-plane/.ravi/secrets/event-plane-p0/nsc
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=false
+MemoryMax=512M
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target

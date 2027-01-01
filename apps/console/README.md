@@ -23,7 +23,7 @@ The open modules, each declared in `modules/<id>/module.json` with `"distributio
 
 ## Install (standalone)
 
-One installer sets up the Console, a local identity provider (Keycloak), Postgres, a scheduler, Caddy and the Ravi daemon on one Linux machine, reached by IP, with no DNS. The full procedure, requirements (Linux amd64 with systemd, 2 vCPU, 8 GiB of RAM, 20 GiB of disk, outbound internet during the install) and limits are in [`deploy/standalone/README.md`](deploy/standalone/README.md). The steps, from a checkout of this tree with the changes committed:
+One installer sets up the Console, a local identity provider (Keycloak), Postgres, a scheduler, Caddy and the Ravi daemon on one Linux machine, reached by IP, with no DNS. The full procedure, requirements (Linux amd64 with systemd, 2 vCPU, 8 GiB of RAM, 20 GiB of disk, outbound internet during the install) and limits are in [`deploy/standalone/README.md`](deploy/standalone/README.md). The steps, from a checkout of this tree with the changes committed (the build machine needs Docker, Git and `python3`):
 
 ```
 docker build -f Dockerfile.selfhost -t ravi-console:release .
@@ -43,7 +43,7 @@ Sign-in uses the local OIDC provider. The code still contains the WorkOS adapter
 
 ## What is not here
 
-Modules that are not part of this distribution (they belong to the hosted service and are removed by the export): `billing`, `channels`, `cloud-agents`, `managed-runtime`, `metrics` and `platform`.
+Modules that are not part of this distribution: `billing`, `channels`, `cloud-agents`, `managed-runtime`, `metrics` and `platform` (their manifests say `"distribution": "cloud"`). Their code is in this repository, under the same MIT license, and the hosted service runs it; what the repository does not hold is an operator's own configuration (hosts, addresses, credentials). The committed composition root is the open one: a hosted build composes the cloud root first (`bun scripts/modules/generate.ts --distribution cloud`), as CI does in "Console app (cloud distribution)". The open image (`Dockerfile.selfhost`) deletes every file their manifests claim before it builds (`bun run modules:prune`), and the standalone bundle (`deploy/standalone/bundle.sh`) carries only the open modules' manifests, so neither installs them. A development checkout (`bun run dev`) still has their files until you prune a throwaway copy.
 
 What the standalone installation by IP does not set up, although the code may be here:
 

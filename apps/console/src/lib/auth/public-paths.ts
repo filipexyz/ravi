@@ -65,6 +65,8 @@ function isInternalWorkerApiPath(pathname: string) {
     pathname === "/api/internal/watches/github/webhook" ||
     pathname === "/api/internal/meetings/recall/webhook" ||
     pathname === "/api/internal/billing/asaas/webhook" ||
+    // The cloud agents cron tick: GET is authenticated by CRON_SECRET and POST by the admin token, inside the route.
+    pathname === "/api/internal/cloud-agents/tick" ||
     pathname === "/api/internal/usage/events"
   );
 }

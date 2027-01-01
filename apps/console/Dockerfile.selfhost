@@ -4,7 +4,8 @@
 # `RAVI_CONSOLE_ORIGIN` when it runs (src/lib/console-origin-config.ts). CI builds with `ORIGIN_PROBE` set and fails when
 # that string is anywhere in the output (job "Open image" in .github/workflows/ci.yml).
 #   docker build -f Dockerfile.selfhost -t ravi-console-open .                         (the open distribution)
-#   docker build -f Dockerfile.selfhost --build-arg DISTRIBUTION=cloud -t ... .        (the committed cloud root)
+#   docker build -f Dockerfile.selfhost --build-arg DISTRIBUTION=cloud -t ... .        (the tree as it is: the committed root is the oss one, so run
+#                                                                                    `bun scripts/modules/generate.ts --distribution cloud` first)
 ARG NODE_IMAGE=node@sha256:55fb5f5a527ea2c5c4a95f963e48ef90aa38c7b346054fdc8ee9957a2b55d205
 ARG BUN_IMAGE=oven/bun@sha256:93d5032fe06d163427822dc1598f420363759bb18155c9cc90eb1be05a64a19e
 FROM ${BUN_IMAGE} AS bun
@@ -17,8 +18,8 @@ RUN bun install --frozen-lockfile
 FROM dependencies AS build
 COPY . .
 ENV NEXT_TELEMETRY_DISABLED=1 RAVI_SELFHOST_BUILD=1 NODE_OPTIONS=--max-old-space-size=3072
-# The open distribution: compose the oss root and delete the files of the cut cloud modules before the build. The committed
-# composition root is the cloud one.
+# The open distribution: compose the oss root and delete every file of the pruned cloud modules before the build, so
+# the `scripts` and `src` copied below hold no cloud module file (`modules:prune` deletes any type, not only TypeScript).
 ARG DISTRIBUTION=oss
 RUN if [ "$DISTRIBUTION" = "oss" ]; then bun run modules:generate --distribution oss && bun run modules:prune; fi
 # CI-only proof that the origin is not baked in: with a probe in the build environment (and only then) the build sees

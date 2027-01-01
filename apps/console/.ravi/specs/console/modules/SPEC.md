@@ -21,7 +21,7 @@ normative: true
 
 # Console Modules
 
-> **CI job names.** The jobs this spec names ("Database tests", the Checks job, "Open distribution (cut modules removed)", `full-suite`) are the CI of the private repository the Console came from. In this repository the Console runs in the single `console` job of `.github/workflows/ci.yml` (typecheck, lint, `modules:check`, `test:console`, `scripts/test-console-cwd.ts` and `scripts/test-console-db.ts`); the cloud-root and pruned-distribution runs are not part of it.
+> **CI job names.** The jobs this spec names ("Database tests", the Checks job, "Open distribution (cut modules removed)", `full-suite`) are the CI of the private repository the Console came from. In this repository (`.github/workflows/ci.yml`) the Console runs in two jobs. `console` ("Console app") is the open distribution: `modules:generate --distribution oss --check` on the committed tree, then `modules:prune`, typecheck, lint, `test:console`, `scripts/test-console-cwd.ts` and `scripts/test-console-db.ts` (the open suites). `console-cloud` ("Console app (cloud distribution)") composes the cloud root on the full tree and runs typecheck, lint, `test:console`, `scripts/test-console-cwd.ts` and `scripts/test-console-db.ts --distribution cloud` (every suite but `operators.db.test.ts`, which asserts the open composition). `standalone-e2e` builds the open image, packs the bundle and runs the installer on a clean runner when a change touches what it depends on.
 
 ## Intent
 
@@ -77,12 +77,22 @@ add tables do not conflict on it. A consumer that needs the resolved list of a
 module's tables resolves it from the schema (`readSchema` and `tableOwners` in
 `scripts/modules/contract.ts`).
 
+> **What runs in this repository.** The contract below is written for the full reader of `scripts/modules/contract.ts`
+> (`checkContract`, `scripts/modules/check.ts` and `contract.test.ts`). Here `modules:check` is
+> `generate.ts --distribution oss --check` only: it fails when a generated file is stale. The job "Console app"
+> prunes the cloud modules from the oss tree, so open code that imports cloud code fails the typecheck; the job
+> "Console app (cloud distribution)" typechecks, lints and tests the cloud tree and runs every database suite. The
+> ownership, table, cron and cycle rules below are **not enforced here yet** (the reader is in the tree, unwired);
+> wiring it is a follow-up before the hosted build moves to this repository.
+
 ## Composition root
 
 `src/server/console/modules/installed.generated.ts` is the only file that names
-the installed modules' implementations and event consumers. The committed copy
-is the cloud distribution; the open build runs
-`bun run modules:generate --distribution oss`, which drops every cloud module.
+the installed modules' implementations and event consumers. In this repository
+the committed copy is the open (`oss`) distribution, and `modules:check` fails
+when it is stale. The cloud distribution is composed with
+`bun run modules:generate --distribution cloud`, which CI does in the job
+"Console app (cloud distribution)" and a hosted build must do before `next build`.
 CI builds the open distribution on every pull request (job "Open
 distribution (cut modules removed)"): it generates the oss root, deletes the
 files of the pruned cloud modules (`bun run modules:prune`), typechecks the app
@@ -182,7 +192,7 @@ cloud.
   event MUST be emitted by some module.
 - A contribution MUST target a provided contribution point, name a `<file>#<export>` of the contributor's own sources, and not repeat; a contribution
   point MUST have an entry in `CONTRIBUTION_POINT_TYPES` and MUST NOT also be an extension point.
-- The committed composition root, and the committed root of each contribution point, MUST be the cloud rendering of the manifests.
+- The committed composition root, and the committed root of each contribution point, MUST be the oss rendering of the manifests in this repository; the cloud rendering is generated at build.
 - A generated root MUST NOT be in a cycle of static value imports (see "Contribution points").
 - The core (`core` module files) MUST NOT read or write cloud tables; it uses
   `core/entitlements` and events.
@@ -202,8 +212,8 @@ settings, and `core/console-api`, the endpoints a module adds to the Console API
   generated root it lives in and the accessor of that root).
 - Each point has its own generated root, so a module that emits an event does not load the operations and server code does not
   enter a client bundle. The root of `core/operations` is `src/server/console/operations/installed.generated.ts`, imported only by
-  `operations/handlers.ts`. The committed copy is the cloud distribution; the open build regenerates it with
-  `bun run modules:generate --distribution oss`, which leaves the list empty.
+  `operations/handlers.ts`. The committed copy is the oss distribution (an empty list); the cloud build regenerates it with
+  `bun run modules:generate --distribution cloud`.
 - The root exports a function (`installedOperations()`), and `handlers.ts` exposes `operationHandlers()`: the open operations
   first, then the contributed ones in the order the root lists them (module order, then declared order), built on the first call and kept.
   Two handlers with the same id throw, naming it, and a call that throws keeps nothing. The order of the operations is not a
@@ -293,7 +303,7 @@ them on every run; each moves from report to error when its cut lands.
 ## Pruning
 
 A cut proves nothing until the cut files are gone. `bun run modules:prune`
-deletes the TypeScript files of the pruned cloud modules (`PRUNED_MODULES`), and
+deletes every file of the pruned cloud modules (`PRUNED_MODULES`), and
 CI runs it before the typecheck of the open distribution: open code that still
 imports one of them fails to compile. A module joins `PRUNED_MODULES` when it is
 cut and no file that stays imports it, and every cut module is pruned (a test in
@@ -326,18 +336,20 @@ is without them:
   holds rows of the managed runtime (one migrated from the cloud) moves a project without them: the module that moves them
   is not installed and the open build drops `project.moved`. Nothing serves that setup today; if something ever does, the
   project move has to refuse, or move those rows, when it finds them.
-- **What stays in the open tree, declared** (the prune deletes only `.ts`, `.tsx` and `.mts`, and `SOURCE_ROOTS` is
-  `src`, `scripts` and `workers`): six `package.json` scripts without a target (`event-plane:controller`,
-  `event-plane:controller:test`, `runtime-hostd`, `channels:worker:dev`, `channels:worker:deploy`,
-  `channels:worker:dry-run`); the whole of `deploy/` (`managed-runtime-control/` and `event-plane-controller/`); the
-  non-TypeScript files of the runtime (`scripts/runtime-appliance/*.py|*.sh`, `scripts/runtime-hostd-smoke.py`,
-  `wrangler.channels.toml`); and the written contracts of the two modules in `.ravi/specs/console/`
-  (`managed-runtime/`, `ravi-control/`, `event-plane/` and `channels/`). None of them is read by the open build.
+- **What stays in the open tree, declared.** The prune deletes every file a pruned module's globs claim, of any type
+  (`listPrunableFiles`: every file under `src`, `scripts` and `workers`, hidden files included, so
+  `scripts/runtime-appliance/*.py|*.sh` and `scripts/runtime-hostd-smoke.py` go with the TypeScript; it does not walk
+  hidden directories or `node_modules`). What stays is outside those roots and is not copied into the open image
+  (`Dockerfile.selfhost` copies `.next`, `scripts`, `src`, `drizzle` and four config files): the cloud parts of
+  `deploy/` (`managed-runtime-control/` and `event-plane-controller/`); `vercel.json`; the cloud manifests under
+  `modules/`; and the written contracts of the cloud modules in `.ravi/specs/console/`. The standalone bundle
+  (`deploy/standalone/bundle.sh`) keeps only the manifests with `"distribution": "oss"`. The open build reads the cloud
+  manifests only to compose the open root and to know which files to prune; it ships none of the rest.
 
 ## The open image
 
 The open distribution ships as one image, `Dockerfile.selfhost` (`DISTRIBUTION=oss`, the default: `modules:generate
---distribution oss`, `modules:prune`, then `next build`; `--build-arg DISTRIBUTION=cloud` keeps the committed cloud root).
+--distribution oss`, `modules:prune`, then `next build`; `--build-arg DISTRIBUTION=cloud` builds the tree as it is, so run `bun scripts/modules/generate.ts --distribution cloud` before it: the committed root is the oss one).
 The CI job "Open image" builds it and uploads the image that passed as the artifact `ravi-console-open-image`, so what
 the job proves is what an installation runs. It is the first job that runs `next build` on the open tree: "Open
 distribution" typechecks and runs tests only.

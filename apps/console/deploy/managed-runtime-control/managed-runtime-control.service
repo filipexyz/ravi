@@ -1,0 +1,43 @@
+[Unit]
+Description=Ravi Managed Runtime Control
+Documentation=https://console.ravi.bot
+After=network-online.target ravi-deck-managed.service ravi-managed-provider-broker.service
+Wants=network-online.target
+Requires=ravi-deck-managed.service ravi-managed-provider-broker.service
+
+[Service]
+Type=simple
+User=ravi-runtime-control
+Group=ravi-runtime-control
+EnvironmentFile=/etc/ravi-runtime-control/deck.env
+EnvironmentFile=/etc/ravi-runtime-control/runtime-control.env
+ExecStart=/var/lib/ravi-runtime-control/bin/bun /opt/ravi-runtime-control/current/managed-runtime-control.js serve
+Restart=always
+RestartSec=2s
+TimeoutStartSec=30s
+TimeoutStopSec=30s
+UMask=0077
+
+NoNewPrivileges=true
+PrivateDevices=true
+PrivateTmp=true
+ProtectClock=true
+ProtectControlGroups=true
+ProtectHome=true
+ProtectHostname=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectSystem=strict
+ReadOnlyPaths=/opt/ravi-runtime-control
+ReadWritePaths=/var/lib/ravi-runtime-control
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=false
+MemoryMax=512M
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target

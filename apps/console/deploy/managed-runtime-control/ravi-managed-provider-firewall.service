@@ -1,0 +1,25 @@
+[Unit]
+Description=Ravi Managed Provider Broker Firewall
+DefaultDependencies=no
+After=local-fs.target
+Before=network-online.target ravi-managed-provider-broker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/ravi-managed-provider-firewall install
+ExecStop=/usr/local/libexec/ravi-managed-provider-firewall remove
+RemainAfterExit=yes
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=false
+RestrictAddressFamilies=AF_NETLINK AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target
