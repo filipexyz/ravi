@@ -6,6 +6,7 @@ import {
   digest,
   projectVm,
   safeFailureCode,
+  sameOrigin,
 } from "./managed-runtime-readiness";
 
 describe("managed runtime readiness evidence", () => {
@@ -77,5 +78,19 @@ describe("managed runtime readiness evidence", () => {
     expect(source).toContain("/chat/interrupt");
     expect(source).not.toContain("/sessions/current/commands");
     expect(source).not.toContain('"prompt_send"');
+  });
+});
+
+describe("managed runtime readiness origin check", () => {
+  test("accepts the same origin with any path and refuses string-prefix lookalikes", () => {
+    const origin = "https://console.ravi.bot";
+    expect(sameOrigin("https://console.ravi.bot/login?next=/x", origin)).toBe(true);
+    expect(sameOrigin("https://console.ravi.bot", origin)).toBe(true);
+    expect(sameOrigin("https://console.ravi.bot.evil.example/login", origin)).toBe(false);
+    expect(sameOrigin("https://console.ravi.bot:8443/login", origin)).toBe(false);
+    expect(sameOrigin("http://console.ravi.bot/login", origin)).toBe(false);
+    expect(sameOrigin("https://console.ravi.bot@evil.example/", origin)).toBe(false);
+    expect(sameOrigin(undefined, origin)).toBe(false);
+    expect(sameOrigin("not a url", origin)).toBe(false);
   });
 });

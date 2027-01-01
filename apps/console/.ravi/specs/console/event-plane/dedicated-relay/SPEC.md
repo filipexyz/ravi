@@ -225,17 +225,18 @@ session, event, or audit identity.
 
 ## Implementation Ownership
 
-The proprietary Console repo SHOULD own connection-ticket issuance, canonical
+The Console (`apps/console`, MIT) SHOULD own connection-ticket issuance, canonical
 relay records, authorization, audit, safe presence projection, the long-lived
 relay service, and its deployment/runbooks. The relay service SHOULD be
 isolated as an independently deployable package rather than coupled to the
 Next.js request lifecycle.
 
-The OSS `ravi.bot` repo SHOULD own only the generic outbound relay runner,
+The local runtime (`src/`) SHOULD own only the generic outbound relay runner,
 provider-neutral protocol codec, bounded reconnect/checkpoint state, and local
 dispatch adapter for approved public methods. Console organization policy,
 cross-organization routing, product quotas, and relay deployment policy MUST
-remain proprietary.
+stay out of the local runtime; the operator's own relay hosts and credentials are
+configuration outside the repository.
 
 The dedicated host owns no product authority. Its systemd, ingress, firewall,
 cgroup, telemetry, and recovery configuration materialize the Console-owned

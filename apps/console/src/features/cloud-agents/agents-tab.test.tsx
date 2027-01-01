@@ -44,7 +44,7 @@ const HUBSPOT = {
   valueHint: "9f2a",
   allowedHosts: ["api.hubapi.com"],
   updatedAt: "2026-10-19T09:00:00Z",
-  updatedBy: { id: "u1", name: "Luis" },
+  updatedBy: { id: "u1", name: "Ana" },
   lastUsedAt: null,
 };
 
@@ -77,7 +77,7 @@ describe("cloud agents list and details", () => {
       route(
         "/cloud-agents/agents/a1/approve",
         () => {
-          agent = { ...PENDING, status: "ready", manifest: { ...PENDING.manifest, approved: true, approvedBy: { id: "u1", name: "Luis" } } };
+          agent = { ...PENDING, status: "ready", manifest: { ...PENDING.manifest, approved: true, approvedBy: { id: "u1", name: "Ana" } } };
           return { agent };
         },
         { method: "POST" },
@@ -100,7 +100,7 @@ describe("cloud agents list and details", () => {
     await waitFor(() => view.fake.posts().length > 0);
     expect(view.fake.posts()[0]!.url).toEndWith("/api/console/cloud-agents/agents/a1/approve");
     await waitFor(() => view.dialogButton("Run") !== null);
-    expect(view.text()).toContain("Approved by Luis");
+    expect(view.text()).toContain("Approved by Ana");
     await done(view);
   });
 

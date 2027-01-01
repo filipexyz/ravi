@@ -60,7 +60,7 @@ const TRIGGER: CloudTrigger = {
   projectId: "p1",
   agentId: "a1",
   agentName: "reporter",
-  actor: { id: "u1", name: "Luis" },
+  actor: { id: "u1", name: "Ana" },
   source: "bases",
   filter: { baseId: "b1" },
   prompt: "Triage:\n\n{{event}}",
@@ -200,7 +200,7 @@ const HUBSPOT: CloudSecret = {
   valueHint: "9f2a",
   allowedHosts: ["api.hubapi.com"],
   updatedAt: "2026-10-19T09:00:00Z",
-  updatedBy: { id: "u1", name: "Luis" },
+  updatedBy: { id: "u1", name: "Ana" },
   lastUsedAt: null,
 };
 
@@ -266,7 +266,7 @@ describe("secrets", () => {
     expect(view.text()).toContain("Organization");
     expect(view.text()).toContain("Sent only to api.hubapi.com · used by reporter");
     expect(view.text()).toContain("Never used");
-    expect(view.text()).toContain("by Luis");
+    expect(view.text()).toContain("by Ana");
     expect(view.text()).toContain("STRIPE_API_KEY");
     expect(view.text()).toContain("Ask an owner or admin to set them.");
     expect(view.button("Set it")).toBeNull();

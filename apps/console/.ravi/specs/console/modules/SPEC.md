@@ -77,12 +77,22 @@ add tables do not conflict on it. A consumer that needs the resolved list of a
 module's tables resolves it from the schema (`readSchema` and `tableOwners` in
 `scripts/modules/contract.ts`).
 
+> **What runs in this repository.** The contract below is written for the full reader of `scripts/modules/contract.ts`
+> (`checkContract`, `scripts/modules/check.ts` and `contract.test.ts`). Here `modules:check` is
+> `generate.ts --distribution oss --check` only: it fails when a generated file is stale. The job "Console app"
+> prunes the cloud modules from the oss tree, so open code that imports cloud code fails the typecheck; the job
+> "Console app (cloud distribution)" typechecks, lints and tests the cloud tree and runs every database suite. The
+> ownership, table, cron and cycle rules below are **not enforced here yet** (the reader is in the tree, unwired);
+> wiring it is a follow-up before the hosted build moves to this repository.
+
 ## Composition root
 
 `src/server/console/modules/installed.generated.ts` is the only file that names
-the installed modules' implementations and event consumers. The committed copy
-is the cloud distribution; the open build runs
-`bun run modules:generate --distribution oss`, which drops every cloud module.
+the installed modules' implementations and event consumers. In this repository
+the committed copy is the open (`oss`) distribution, and `modules:check` fails
+when it is stale. The cloud distribution is composed with
+`bun run modules:generate --distribution cloud`, which CI does in the job
+"Console app (cloud distribution)" and a hosted build must do before `next build`.
 CI builds the open distribution on every pull request (job "Open
 distribution (cut modules removed)"): it generates the oss root, deletes the
 files of the pruned cloud modules (`bun run modules:prune`), typechecks the app
@@ -182,7 +192,7 @@ cloud.
   event MUST be emitted by some module.
 - A contribution MUST target a provided contribution point, name a `<file>#<export>` of the contributor's own sources, and not repeat; a contribution
   point MUST have an entry in `CONTRIBUTION_POINT_TYPES` and MUST NOT also be an extension point.
-- The committed composition root, and the committed root of each contribution point, MUST be the cloud rendering of the manifests.
+- The committed composition root, and the committed root of each contribution point, MUST be the oss rendering of the manifests in this repository; the cloud rendering is generated at build.
 - A generated root MUST NOT be in a cycle of static value imports (see "Contribution points").
 - The core (`core` module files) MUST NOT read or write cloud tables; it uses
   `core/entitlements` and events.
@@ -202,8 +212,8 @@ settings, and `core/console-api`, the endpoints a module adds to the Console API
   generated root it lives in and the accessor of that root).
 - Each point has its own generated root, so a module that emits an event does not load the operations and server code does not
   enter a client bundle. The root of `core/operations` is `src/server/console/operations/installed.generated.ts`, imported only by
-  `operations/handlers.ts`. The committed copy is the cloud distribution; the open build regenerates it with
-  `bun run modules:generate --distribution oss`, which leaves the list empty.
+  `operations/handlers.ts`. The committed copy is the oss distribution (an empty list); the cloud build regenerates it with
+  `bun run modules:generate --distribution cloud`.
 - The root exports a function (`installedOperations()`), and `handlers.ts` exposes `operationHandlers()`: the open operations
   first, then the contributed ones in the order the root lists them (module order, then declared order), built on the first call and kept.
   Two handlers with the same id throw, naming it, and a call that throws keeps nothing. The order of the operations is not a

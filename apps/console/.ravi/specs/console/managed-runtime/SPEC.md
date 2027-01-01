@@ -31,7 +31,7 @@ organization-level product identity, chat, access, operation, connection, and
 activity semantics.
 
 It turns the local-first `ravi.bot` runtime model into a hosted product without
-moving proprietary infrastructure policy into the open-source repo.
+moving the operator's infrastructure policy into the runtime (`src/`, the daemon and the CLI).
 
 The managed runtime MUST preserve Ravi's existing provider contract:
 
@@ -48,8 +48,11 @@ session prompt
 
 Managed runtime belongs to Ravi Console and Ravi Cloud.
 
-The open-source `ravi.bot` repo owns the local runtime contract and MAY later
-consume a public Console lease/event API. It MUST NOT own:
+The Console code of the managed runtime is published in this repository under
+the MIT license (`apps/console`, module `managed-runtime`, distribution `cloud`),
+and the open distribution does not install it. The local runtime (`src/`, the
+daemon and the CLI) owns the local runtime contract and MAY later consume a
+public Console lease/event API. It MUST NOT own:
 
 - host scheduling policy;
 - Firecracker host management;
@@ -60,9 +63,13 @@ consume a public Console lease/event API. It MUST NOT own:
 - enterprise network controls;
 - cloud incident response.
 
+What is not in the repository at all is the operator's own configuration: host
+inventory, addresses, credentials and secret custody, provider accounts and the
+runbooks' real values. The repository holds the code and placeholders.
+
 Changes to the public Console <-> OSS contract, event schema, runtime provider
 contract, permission model, or local daemon semantics require explicit approval
-from Luis before implementation.
+from the product owner before implementation.
 
 ## Product Model
 

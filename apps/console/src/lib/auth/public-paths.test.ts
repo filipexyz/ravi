@@ -21,6 +21,15 @@ function routePaths(appFolder: string): string[] {
 }
 
 describe("public auth paths", () => {
+  test("keeps the cloud agents cron tick outside browser auth redirects, and only that exact path", () => {
+    expect(isPublicAuthPath("/api/internal/cloud-agents/tick")).toBe(true);
+    expect(isPublicAuthPath("/api/internal/cloud-agents/tick/")).toBe(false);
+    expect(isPublicAuthPath("/api/internal/cloud-agents/tick/extra")).toBe(false);
+    expect(isPublicAuthPath("/api/internal/cloud-agents")).toBe(false);
+    expect(isPublicAuthPath("/api/internal/cloud-agents/other")).toBe(false);
+    expect(routePaths("api/internal/cloud-agents")).toEqual(["/api/internal/cloud-agents/tick"]);
+  });
+
   test("keeps browser auth routes public", () => {
     expect(isPublicAuthPath("/login")).toBe(true);
     expect(isPublicAuthPath("/callback")).toBe(true);

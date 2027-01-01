@@ -165,7 +165,7 @@ describe("cloud agents format", () => {
 
   test("timeline lines for each event type", () => {
     expect(eventLine({ seq: 1, at: "", type: "message", role: "agent", text: "Hi" })).toEqual({ title: "Agent", body: "Hi", tone: "neutral" });
-    expect(eventLine({ seq: 2, at: "", type: "message", role: "user", text: "Go" }, "Luis")?.title).toBe("Luis");
+    expect(eventLine({ seq: 2, at: "", type: "message", role: "user", text: "Go" }, "Ana")?.title).toBe("Ana");
     expect(eventLine({ seq: 2, at: "", type: "message", role: "user", text: "Go" })?.title).toBe("Person");
     expect(eventLine({ seq: 3, at: "", type: "tool_call", tool: "bash" })?.title).toBe("Used bash");
     expect(eventLine({ seq: 4, at: "", type: "approval", tool: "ravi_bases_rows_create", status: "denied" })).toMatchObject({

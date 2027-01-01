@@ -7,6 +7,13 @@ mode: checks
 
 > **CI job names.** The jobs this spec names ("Database tests", the Checks job, "Open distribution (cut modules removed)", `full-suite`) are the CI of the private repository the Console came from. In this repository (`.github/workflows/ci.yml`) the Console runs in two jobs. `console` ("Console app") is the open distribution: `modules:generate --distribution oss --check` on the committed tree, then `modules:prune`, typecheck, lint, `test:console`, `scripts/test-console-cwd.ts` and `scripts/test-console-db.ts` (the open suites). `console-cloud` ("Console app (cloud distribution)") composes the cloud root on the full tree and runs typecheck, lint, `test:console`, `scripts/test-console-cwd.ts` and `scripts/test-console-db.ts --distribution cloud` (every suite but `operators.db.test.ts`, which asserts the open composition). `standalone-e2e` builds the open image, packs the bundle and runs the installer on a clean runner when a change touches what it depends on.
 
+
+> **What runs in this repository.** `bun run modules:check` is `generate.ts --distribution oss --check`: it fails
+> when `registry.generated.json` or a generated root is stale. The other `modules:check` and
+> `scripts/modules/contract.test.ts` checks below (ownership, tables, crons, cycles, cut coupling) describe the full
+> reader (`scripts/modules/contract.ts`) and are **not wired here yet**; what backs the cut is the typecheck of the
+> pruned oss tree (job "Console app") and the cloud tree (job "Console app (cloud distribution)").
+
 - `bun run modules:check` exits 0 on a clean tree and prints the reported coupling (`cloud-imports`, open-to-cloud `foreign-keys`).
 - Adding a table to `schema.ts` without an owning module fails `modules:check` with `table "<name>" has no owning module`; any table declaration the reader cannot parse (a computed or concatenated name, `pgTable.withRLS(...)`, `pgSchema(...).table(...)`) fails with its line number.
 - Adding a cron to `vercel.json` or to a Worker config (root `wrangler.<name>.toml` or `workers/<name>/wrangler*.toml`, any section), a feature key to the catalog or a Pages connector id without declaring it in a manifest fails `modules:check`; a job with both or neither of `path` and `worker` fails too.

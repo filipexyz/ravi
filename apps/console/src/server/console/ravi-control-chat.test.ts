@@ -261,8 +261,8 @@ function workspace(role = "owner"): ConsoleWorkspace {
     membership: { role: testRole(role) },
     user: {
       id: USER_ID,
-      displayName: "Luis",
-      primaryEmail: "luis@example.com",
+      displayName: "Ana",
+      primaryEmail: "ana@example.com",
     },
   } as ConsoleWorkspace;
 }

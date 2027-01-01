@@ -41,7 +41,7 @@ function routes(options: { viewerId?: string; canManageKey?: boolean } = {}): Ro
       run = {
         ...run,
         status: "running",
-        approvals: [{ ...run.approvals[0]!, status: "approved", decidedAt: "2026-10-19T10:01:00Z", decidedBy: { id: "u1", name: "Luis" } }],
+        approvals: [{ ...run.approvals[0]!, status: "approved", decidedAt: "2026-10-19T10:01:00Z", decidedBy: { id: "u1", name: "Ana" } }],
       };
       return { status: 200, body: { run } };
     },
@@ -51,7 +51,7 @@ function routes(options: { viewerId?: string; canManageKey?: boolean } = {}): Ro
       run = {
         ...run,
         status: "running",
-        questions: run.questions.map((question) => ({ ...question, status: "answered", answer, answeredAt: "2026-10-19T10:02:00Z", answeredBy: { id: "u1", name: "Luis" } })),
+        questions: run.questions.map((question) => ({ ...question, status: "answered", answer, answeredAt: "2026-10-19T10:02:00Z", answeredBy: { id: "u1", name: "Ana" } })),
       };
       return { status: 200, body: { run } };
     },
@@ -109,7 +109,7 @@ describe("cloud run detail", () => {
     const view = await renderRun({ viewerId: "u2" });
     await waitFor(() => view.text().includes("ravi_bases_views_rows_create"));
     expect(view.button("Approve")).toBeNull();
-    expect(view.text()).toContain("waits for Luis, or an owner or admin, to decide");
+    expect(view.text()).toContain("waits for Ana, or an owner or admin, to decide");
     expect(view.text()).not.toContain("Follow up");
     expect(view.container.querySelector("textarea")).toBeNull();
     await done(view);
@@ -119,7 +119,7 @@ describe("cloud run detail", () => {
     const view = await renderRun({ viewerId: "u2", canManageKey: true });
     await waitFor(() => view.text().includes("Follow up"));
     expect(view.container.querySelector("textarea")).not.toBeNull();
-    expect(view.text()).toContain("Sending makes you the person this run acts for, instead of Luis");
+    expect(view.text()).toContain("Sending makes you the person this run acts for, instead of Ana");
     expect(view.button("Approve")).not.toBeNull();
     await done(view);
   });
@@ -144,7 +144,7 @@ describe("cloud run detail", () => {
     await waitFor(() => view.fake.posts().length > 0);
     expect(view.fake.posts()[0]).toMatchObject({ url: expect.stringContaining(`/runs/${RUN.id}/questions/q1`), body: { answer: "October" } });
     await waitFor(() => view.text().includes("Decisions and answers"));
-    expect(view.text()).toContain("Luis answered");
+    expect(view.text()).toContain("Ana answered");
     await done(view);
   });
 
@@ -174,7 +174,7 @@ describe("cloud run detail", () => {
     };
     const view = await renderRun({ viewerId: "u2" });
     await waitFor(() => view.text().includes("Which month?"));
-    expect(view.text()).toContain("It waits for Luis, or an owner or admin, to answer.");
+    expect(view.text()).toContain("It waits for Ana, or an owner or admin, to answer.");
     expect(view.button("October")).toBeNull();
     expect(view.text()).toContain("It offers: October");
     await done(view);

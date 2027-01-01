@@ -175,7 +175,7 @@ def prepare_controller_rotation(
     controller_state = read_json_object(controller_state_path)
     validate_rotation_payload(payload, identity, controller_state, current_time)
     grant_id = payload["grantId"]
-    consumed_path = consumed_dir / f"{grant_id}.json"
+    consumed_path = consumed_grant_path(consumed_dir, grant_id)
 
     with ROTATION_LOCK:
         if consumed_path.is_file():
@@ -298,7 +298,7 @@ def ack_controller_rotation(
     with ROTATION_LOCK:
         pending = read_optional_json_object(pending_path)
         if not pending:
-            consumed = read_optional_json_object(consumed_dir / f"{grant_id}.json")
+            consumed = read_optional_json_object(consumed_grant_path(consumed_dir, grant_id))
             if consumed and consumed.get("contextId") == context_id:
                 validate_rotation_claim_token(
                     token,
@@ -338,7 +338,7 @@ def ack_controller_rotation(
         consumed_dir.mkdir(parents=True, exist_ok=True)
         consumed_dir.chmod(0o700)
         write_private_json(
-            consumed_dir / f"{grant_id}.json",
+            consumed_grant_path(consumed_dir, grant_id),
             {
                 "schemaVersion": "ravi.managed-appliance.controller-rotation-consumed/v1",
                 "acknowledgedAt": format_time(current_time),
@@ -587,6 +587,18 @@ def safe_rotation_projection(pending: dict[str, Any]) -> dict[str, Any]:
         "phase": pending.get("phase"),
         "replacementContextId": replacement.get("contextId") if isinstance(replacement, dict) else None,
     }
+
+
+def consumed_grant_path(consumed_dir: Path, grant_id: Any) -> Path:
+    """The file that records a consumed rotation grant: the canonical UUID, one name under `consumed_dir`."""
+    try:
+        name = str(uuid.UUID(str(grant_id)))
+    except (ValueError, TypeError, AttributeError) as error:
+        raise ControllerClaimError(400, "controller_rotation_grant_invalid") from error
+    path = consumed_dir / f"{name}.json"
+    if path.parent != consumed_dir:
+        raise ControllerClaimError(400, "controller_rotation_grant_invalid")
+    return path
 
 
 def read_json_object(path: Path) -> dict[str, Any]:

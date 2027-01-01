@@ -140,6 +140,16 @@ const PRIVATE_ADDRESS = /\b(?:10\.|127\.|169\.254\.|172\.(?:1[6-9]|2\d|3[01])\.|
 const HOST_PATH = /(?:^|\s)\/(?:etc|home|opt|root|run|tmp|var)\//;
 
 const origin = process.env.MANAGED_RAVI_CONSOLE_ORIGIN ?? "https://console.ravi.bot";
+
+/** Whether `url` is on `expected`'s origin (scheme, host and port), not merely a string that starts with it. */
+export function sameOrigin(url: string | undefined, expected: string): boolean {
+  if (!url) return false;
+  try {
+    return new URL(url).origin === new URL(expected).origin;
+  } catch {
+    return false;
+  }
+}
 const projectRef = process.env.MANAGED_RAVI_PROJECT_REF ?? "core";
 const hostAlias = process.env.MANAGED_RAVI_HOST ?? "ravi-runtime-1";
 const runId = `mrr_${new Date().toISOString().replace(/[-:.TZ]/g, "").slice(0, 14)}_${randomUUID().slice(0, 8)}`;
@@ -850,7 +860,7 @@ async function openAuthenticatedTab() {
     const state = await browserScript(`JSON.stringify({url:location.href,ready:document.readyState})`);
     const parsed = JSON.parse(state) as { ready?: string; url?: string };
     if (parsed.ready === "complete") {
-      if (!parsed.url?.startsWith(origin)) {
+      if (!sameOrigin(parsed.url, origin)) {
         throw new ReadinessError("managed_runtime_browser_auth_redirected");
       }
       return;

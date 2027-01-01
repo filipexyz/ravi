@@ -50,4 +50,4 @@ mode: checks
 - No agent-to-agent behavior is introduced.
 - No public SDK, daemon, NATS, shell, SSH, terminal, or arbitrary invocation
   surface is exposed.
-- Proprietary Console policy is not copied into the OSS repo.
+- Console policy and operator configuration are not copied into the local runtime (`src/`, the daemon, the CLI); Console code lives in `apps/console`.

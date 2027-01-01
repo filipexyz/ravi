@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull, notInArray, or } from "drizzle-orm";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 
@@ -360,16 +360,23 @@ export async function claimRuntimeLease(input: {
   await assertRuntimeHostUsable(parsed.hostId);
   const lease = await resolveUsableLeaseByToken(parsed.leaseToken);
   const now = new Date();
+  const sandboxId = boundSandboxId(lease.sandboxId, parsed.sandboxId);
   const [updated] = await db
     .update(schema.runtimeLeases)
     .set({
       hostId: parsed.hostId,
-      sandboxId: parsed.sandboxId ?? lease.sandboxId,
+      sandboxId,
       status: "booting",
       claimedAt: lease.claimedAt ?? now,
       updatedAt: now,
     })
-    .where(eq(schema.runtimeLeases.id, lease.id))
+    .where(
+      and(
+        eq(schema.runtimeLeases.id, lease.id),
+        notInArray(schema.runtimeLeases.status, [...TERMINAL_LEASE_STATUSES]),
+        sandboxBindingGuard(sandboxId),
+      ),
+    )
     .returning();
 
   if (!updated) throw new ManagedRuntimeError(409, "runtime_lease_claim_failed");
@@ -386,15 +393,22 @@ export async function validateRuntimeLease(input: {
   const parsed = parse(runtimeLeaseValidateSchema, input.body);
   const lease = await resolveUsableLeaseByToken(parsed.leaseToken);
   const now = new Date();
+  const sandboxId = boundSandboxId(lease.sandboxId, parsed.sandboxId);
   const [updated] = await db
     .update(schema.runtimeLeases)
     .set({
-      sandboxId: parsed.sandboxId ?? lease.sandboxId,
+      sandboxId,
       status: "running",
       startedAt: lease.startedAt ?? now,
       updatedAt: now,
     })
-    .where(eq(schema.runtimeLeases.id, lease.id))
+    .where(
+      and(
+        eq(schema.runtimeLeases.id, lease.id),
+        notInArray(schema.runtimeLeases.status, [...TERMINAL_LEASE_STATUSES]),
+        sandboxBindingGuard(sandboxId),
+      ),
+    )
     .returning();
 
   if (!updated) throw new ManagedRuntimeError(409, "runtime_lease_validate_failed");
@@ -442,57 +456,74 @@ export async function ingestManagedRuntimeEvents(input: {
   const lease = await resolveUsableLeaseByToken(parsed.leaseToken, {
     allowTerminal: true,
   });
+  // The events name the sandbox the lease is bound to, the one the session names too; another one is refused.
+  const sandboxId = boundSandboxId(lease.sandboxId, parsed.sandboxId);
+  if (sandboxId !== lease.sandboxId) throw new ManagedRuntimeError(409, "runtime_lease_sandbox_unbound");
   const now = new Date();
   const session = await ensureManagedRuntimeSessionForLease(lease, now);
-  let accepted = 0;
-  let duplicates = 0;
-
-  for (const event of parsed.events) {
-    const [row] = await db
-      .insert(schema.managedRuntimeEvents)
-      .values({
-        organizationId: lease.organizationId,
-        sessionId: session.id,
-        leaseId: lease.id,
-        hostId: lease.hostId,
-        sandboxId: parsed.sandboxId ?? lease.sandboxId,
-        sourceEventId: event.sourceEventId ?? null,
-        eventType: event.eventType,
-        sequence: event.sequence,
-        severity: event.severity,
-        safePayloadJson: toJsonRecord(event.safePayload),
-      })
-      .onConflictDoNothing()
-      .returning({ id: schema.managedRuntimeEvents.id });
-
-    if (row) accepted += 1;
-    else duplicates += 1;
-  }
-
   const terminalEvent = parsed.events.find((event) => TERMINAL_EVENT_TYPES.has(event.eventType));
-  if (terminalEvent) {
-    await db
-      .update(schema.runtimeLeases)
-      .set({
-        status: terminalEvent.eventType.includes("failed") ? "failed" : "completed",
-        completedAt: now,
-        updatedAt: now,
-      })
-      .where(eq(schema.runtimeLeases.id, lease.id));
-    await updateManagedRuntimeSessionForLease(
-      {
-        ...lease,
-        status: terminalEvent.eventType.includes("failed") ? "failed" : "completed",
-        completedAt: now,
-      },
-      now,
-    );
-  }
+  const terminalStatus = terminalEvent?.eventType.includes("failed") ? "failed" : "completed";
+
+  // One transaction under the lease row lock: a revocation or an expiry that lands meanwhile is seen here, so
+  // nothing is recorded for a lease that stopped being usable, and the final status only moves a lease that is
+  // still running.
+  const outcome = await db.transaction(async (tx) => {
+    const [locked] = await tx
+      .select()
+      .from(schema.runtimeLeases)
+      .where(eq(schema.runtimeLeases.id, lease.id))
+      .limit(1)
+      .for("update");
+    if (!locked) throw new ManagedRuntimeError(401, "runtime_lease_invalid");
+    const usability = leaseUsability(locked, new Date(), { allowTerminal: true });
+    if (!usability.ok) throw new ManagedRuntimeError(usability.httpStatus, usability.code);
+
+    let accepted = 0;
+    let duplicates = 0;
+    for (const event of parsed.events) {
+      const [row] = await tx
+        .insert(schema.managedRuntimeEvents)
+        .values({
+          organizationId: lease.organizationId,
+          sessionId: session.id,
+          leaseId: lease.id,
+          hostId: lease.hostId,
+          sandboxId: locked.sandboxId,
+          sourceEventId: event.sourceEventId ?? null,
+          eventType: event.eventType,
+          sequence: event.sequence,
+          severity: event.severity,
+          safePayloadJson: toJsonRecord(event.safePayload),
+        })
+        .onConflictDoNothing()
+        .returning({ id: schema.managedRuntimeEvents.id });
+
+      if (row) accepted += 1;
+      else duplicates += 1;
+    }
+
+    let finished: typeof schema.runtimeLeases.$inferSelect | undefined;
+    if (terminalEvent) {
+      [finished] = await tx
+        .update(schema.runtimeLeases)
+        .set({ status: terminalStatus, completedAt: now, updatedAt: now })
+        .where(
+          and(
+            eq(schema.runtimeLeases.id, lease.id),
+            notInArray(schema.runtimeLeases.status, [...TERMINAL_LEASE_STATUSES]),
+          ),
+        )
+        .returning();
+    }
+    return { accepted, duplicates, finished };
+  });
+
+  if (outcome.finished) await updateManagedRuntimeSessionForLease(outcome.finished, now);
 
   return {
     version: 1 as const,
-    accepted,
-    duplicates,
+    accepted: outcome.accepted,
+    duplicates: outcome.duplicates,
     leaseId: lease.id,
     managedRuntimeSessionId: session.id,
   };
@@ -525,6 +556,7 @@ async function assertRuntimeHostUsable(hostId: string) {
   }
 }
 
+
 async function getRuntimeImage(imageId: string) {
   const [image] = await db
     .select()
@@ -533,6 +565,54 @@ async function getRuntimeImage(imageId: string) {
     .limit(1);
   if (!image) throw new ManagedRuntimeError(404, "runtime_image_not_found");
   return image;
+}
+
+const TERMINAL_LEASE_STATUSES = ["completed", "failed", "expired", "revoked"] as const;
+
+export type LeaseUsability =
+  | { ok: true }
+  | { ok: false; httpStatus: number; code: string; markExpired: boolean };
+
+/**
+ * Whether a lease may still be used at `now`. Expiry and revocation are final: an expired or revoked lease is
+ * never usable, not even for late events (`allowTerminal` admits only `completed` and `failed`, whose late events
+ * are idempotent repeats), and a lease past its expiry is refused whatever status was stored.
+ */
+export function leaseUsability(
+  lease: { status: string; leaseExpiresAt: Date },
+  now: Date,
+  options: { allowTerminal?: boolean } = {},
+): LeaseUsability {
+  if (lease.status === "revoked") return { ok: false, httpStatus: 409, code: "runtime_lease_revoked", markExpired: false };
+  if (lease.leaseExpiresAt <= now) {
+    return {
+      ok: false,
+      httpStatus: 401,
+      code: "runtime_lease_expired",
+      markExpired: !(TERMINAL_LEASE_STATUSES as readonly string[]).includes(lease.status),
+    };
+  }
+  if (lease.status === "expired") return { ok: false, httpStatus: 409, code: "runtime_lease_expired", markExpired: false };
+  const finished = lease.status === "completed" || lease.status === "failed";
+  if (finished && !options.allowTerminal) {
+    return { ok: false, httpStatus: 409, code: `runtime_lease_${lease.status}`, markExpired: false };
+  }
+  return { ok: true };
+}
+
+/**
+ * The sandbox a lease is bound to. The first sandbox sticks: asking again with the same one (or with none) keeps
+ * it, asking with another one is refused, so the session and the events of a lease always name one sandbox.
+ */
+export function boundSandboxId(current: string | null, requested: string | null | undefined): string | null {
+  if (requested === null || requested === undefined) return current;
+  if (current === null || current === requested) return requested;
+  throw new ManagedRuntimeError(409, "runtime_lease_sandbox_mismatch");
+}
+
+function sandboxBindingGuard(sandboxId: string | null) {
+  const column = schema.runtimeLeases.sandboxId;
+  return sandboxId === null ? isNull(column) : or(isNull(column), eq(column, sandboxId));
 }
 
 async function resolveUsableLeaseByToken(
@@ -548,17 +628,20 @@ async function resolveUsableLeaseByToken(
   if (!lease) throw new ManagedRuntimeError(401, "runtime_lease_invalid");
 
   const now = new Date();
-  if (lease.leaseExpiresAt <= now && lease.status !== "expired") {
-    await db
-      .update(schema.runtimeLeases)
-      .set({ status: "expired", updatedAt: now })
-      .where(eq(schema.runtimeLeases.id, lease.id));
-    throw new ManagedRuntimeError(401, "runtime_lease_expired");
-  }
-
-  const terminal = ["completed", "failed", "expired", "revoked"].includes(lease.status);
-  if (terminal && !options.allowTerminal) {
-    throw new ManagedRuntimeError(409, `runtime_lease_${lease.status}`);
+  const usability = leaseUsability(lease, now, options);
+  if (!usability.ok) {
+    if (usability.markExpired) {
+      await db
+        .update(schema.runtimeLeases)
+        .set({ status: "expired", updatedAt: now })
+        .where(
+          and(
+            eq(schema.runtimeLeases.id, lease.id),
+            notInArray(schema.runtimeLeases.status, [...TERMINAL_LEASE_STATUSES]),
+          ),
+        );
+    }
+    throw new ManagedRuntimeError(usability.httpStatus, usability.code);
   }
 
   return lease;

@@ -33,9 +33,12 @@ later feed managed runtimes, inboxes, automations, or manual operator tools.
 
 Channel management belongs to Ravi Console.
 
-The open-source `ravi.bot` repo MUST NOT contain proprietary channel host
+The local runtime (`src/`, the daemon and the CLI) MUST NOT contain channel host
 policy, enterprise security posture, billing rules, or managed Omni
-provisioning logic.
+provisioning logic. The Console's own code for them is published in this
+repository under the MIT license (`apps/console`, module `channels`,
+distribution `cloud`) and is not part of the open distribution; the operator's
+hosts, addresses and credentials are configuration outside the repository.
 
 Channel instances MUST be modeled as Ravi-owned organization resources. Raw
 provider identifiers and host identifiers are provenance, not Ravi business

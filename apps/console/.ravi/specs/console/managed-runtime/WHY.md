@@ -103,5 +103,5 @@ security posture, private networking, image rollout, and customer isolation.
 Those are Ravi Cloud product concerns.
 
 The OSS repo may eventually learn how to request or consume a public managed
-runtime contract, but only after the Console-side contract is stable and Luis
+runtime contract, but only after the Console-side contract is stable and the product owner
 approves any public boundary change.
