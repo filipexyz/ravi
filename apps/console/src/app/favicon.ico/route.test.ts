@@ -1,11 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { getMiddlewareMatchers } from "next/dist/build/analysis/get-page-static-info";
+import * as pageStaticInfo from "next/dist/build/analysis/get-page-static-info";
 import { getMiddlewareRouteMatcher } from "next/dist/shared/lib/router/utils/middleware-route-matcher";
 import * as route from "./route";
 
 const appDir = join(import.meta.dir, "..");
+// Next compiles the middleware matcher with this function; its type declarations do not export it.
+const { getMiddlewareMatchers } = pageStaticInfo as unknown as {
+  getMiddlewareMatchers: (matcher: string[], nextConfig: object) => Array<{ regexp: string; originalSource: string }>;
+};
 
 describe("/favicon.ico", () => {
   test("answers 204, empty and cacheable", async () => {
@@ -35,10 +39,10 @@ describe("/favicon.ico", () => {
 
   test("the proxy, as Next compiles its matcher, skips /favicon.ico and still runs on org pages", () => {
     const source = readFileSync(join(appDir, "..", "proxy.ts"), "utf8");
-    const found = /matcher:\s*(\[[^\]]*\])/.exec(source);
-    if (!found) throw new Error("no matcher in src/proxy.ts");
-    const matcher = JSON.parse(found[1]) as string[];
-    const runsProxy = getMiddlewareRouteMatcher(getMiddlewareMatchers(matcher, {} as never));
+    const literal = /matcher:\s*(\[[^\]]*\])/.exec(source)?.[1];
+    if (literal === undefined) throw new Error("no matcher in src/proxy.ts");
+    const matcher = JSON.parse(literal) as string[];
+    const runsProxy = getMiddlewareRouteMatcher(getMiddlewareMatchers(matcher, {}));
     const at = (pathname: string) => runsProxy(pathname, {} as never, {} as never);
     expect(at("/favicon.ico")).toBe(false);
     expect(at("/acme")).toBe(true);
