@@ -10,7 +10,7 @@ import {
   SHADOW_LOG_MAX_BYTES,
   SHADOW_QUEUE_MAX,
   createShadowWriter,
-  appendShadowRecord,
+  appendShadowLines,
   consoleTurnCapabilities,
   readShadowRecords,
   shadowLogPath,
@@ -105,27 +105,27 @@ describe("shadow log", () => {
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  test("appends records readable only by the owner and reads them back", () => {
-    appendShadowRecord(record({ at: 1 }), env);
-    appendShadowRecord(record({ at: 2, outcome: "diverges", gains: ["a"] }), env);
+  test("appends records readable only by the owner and reads them back", async () => {
+    await appendShadowLines([record({ at: 1 })], env);
+    await appendShadowLines([record({ at: 2, outcome: "diverges", gains: ["a"] })], env);
     expect(statSync(shadowLogPath(env)).mode & 0o777).toBe(0o600);
     const read = readShadowRecords(env);
     expect(read.unreadable).toBe(0);
     expect(read.records.map((r) => r.at)).toEqual([1, 2]);
   });
 
-  test("rotates past the cap and keeps one old copy", () => {
-    appendShadowRecord(record({ at: 1 }), env);
+  test("rotates past the cap and keeps one old copy", async () => {
+    await appendShadowLines([record({ at: 1 })], env);
     writeFileSync(shadowLogPath(env), "x".repeat(SHADOW_LOG_MAX_BYTES));
-    appendShadowRecord(record({ at: 2 }), env);
+    await appendShadowLines([record({ at: 2 })], env);
     const read = readShadowRecords(env);
     // The rotated copy is the oversized line (unreadable) and the new file has the fresh record.
     expect(read.records.map((r) => r.at)).toEqual([2]);
     expect(read.unreadable).toBe(1);
   });
 
-  test("a line that does not parse is counted, not read", () => {
-    appendShadowRecord(record({ at: 1 }), env);
+  test("a line that does not parse is counted, not read", async () => {
+    await appendShadowLines([record({ at: 1 })], env);
     appendFileSync(shadowLogPath(env), "{not json}\n");
     appendFileSync(shadowLogPath(env), `${JSON.stringify({ at: 2 })}\n`);
     const read = readShadowRecords(env);
@@ -165,64 +165,102 @@ describe("summarizeShadow", () => {
 });
 
 describe("shadow writer (off the turn's path)", () => {
-  const manual = () => {
-    const tasks: Array<() => void> = [];
+  /** A fake scheduler: keeps the callbacks, runs them only when the test says. */
+  const fakeScheduler = () => {
+    const pending: Array<() => void> = [];
     return {
-      schedule: (run: () => void) => tasks.push(run),
-      drain: async (writer: { flush: () => Promise<void> }) => writer.flush(),
+      pending,
+      schedule: (run: () => void) => void pending.push(run),
+      async runAll() {
+        while (pending.length > 0) {
+          pending.shift()!();
+          await new Promise((resolve) => setImmediate(resolve));
+        }
+      },
     };
   };
 
-  test("enqueue never writes inline; flush writes in order", async () => {
-    const written: unknown[] = [];
-    const m = manual();
+  test("enqueue never writes inline; one pending write turns a burst into one batch", async () => {
+    const batches: unknown[][] = [];
+    const s = fakeScheduler();
     const writer = createShadowWriter({
-      append: async (r) => void written.push(r),
-      schedule: m.schedule,
+      append: async (e) => void batches.push([...e]),
+      schedule: s.schedule,
       now: () => 9,
     });
     writer.enqueue(record({ at: 1 }));
     writer.enqueue(record({ at: 2 }));
-    expect(written).toHaveLength(0);
-    await m.drain(writer);
-    expect(written.map((r) => (r as ShadowRecord).at)).toEqual([1, 2]);
+    expect(batches).toHaveLength(0);
+    expect(s.pending).toHaveLength(1);
+    await s.runAll();
+    expect(batches).toEqual([[record({ at: 1 }), record({ at: 2 })]]);
     expect(writer.status()).toMatchObject({ queued: 0, written: 2, failed: 0, dropped: 0 });
   });
 
-  test("a failed write is counted and the next write that works appends a gap line first", async () => {
-    const written: unknown[] = [];
-    let fail = true;
-    const m = manual();
+  test("a persistent write failure (ENOSPC) drops and counts the batch and never schedules a retry", async () => {
+    const s = fakeScheduler();
+    let attempts = 0;
     const writer = createShadowWriter({
-      append: async (r) => {
-        if (fail) throw new Error("ENOSPC");
-        written.push(r);
+      append: async () => {
+        attempts += 1;
+        throw Object.assign(new Error("no space left on /some/local/path"), { code: "ENOSPC" });
       },
-      schedule: m.schedule,
+      schedule: s.schedule,
       now: () => 9,
     });
     writer.enqueue(record({ at: 1 }));
-    await m.drain(writer);
+    await s.runAll();
+    // The failure alone schedules nothing: no loop while the disk stays full.
+    expect(s.pending).toHaveLength(0);
+    expect(attempts).toBe(1);
     expect(writer.status()).toMatchObject({ failed: 1, written: 0, lastError: "ENOSPC" });
-    fail = false;
+    // New traffic tries again, once per batch, still without a loop.
     writer.enqueue(record({ at: 2 }));
-    await m.drain(writer);
-    expect(written).toEqual([{ type: "gap", at: 9, dropped: 0, failed: 1 }, record({ at: 2 })]);
+    writer.enqueue(record({ at: 3 }));
+    expect(s.pending).toHaveLength(1);
+    await s.runAll();
+    expect(attempts).toBe(2);
+    expect(s.pending).toHaveLength(0);
+    expect(writer.status()).toMatchObject({ failed: 3, written: 0 });
   });
 
-  test("past the bound, records are dropped and counted", async () => {
-    const m = manual();
-    const writer = createShadowWriter({ append: async () => {}, schedule: m.schedule });
+  test("after the disk recovers, the next write carries one gap line with the counts, then the records", async () => {
+    const s = fakeScheduler();
+    const batches: unknown[][] = [];
+    let full = true;
+    const writer = createShadowWriter({
+      append: async (e) => {
+        if (full) throw Object.assign(new Error("full"), { code: "ENOSPC" });
+        batches.push([...e]);
+      },
+      schedule: s.schedule,
+      now: () => 9,
+    });
+    writer.enqueue(record({ at: 1 }));
+    await s.runAll();
+    full = false;
+    writer.enqueue(record({ at: 2 }));
+    await s.runAll();
+    expect(batches).toEqual([[{ type: "gap", at: 9, dropped: 0, failed: 1 }, record({ at: 2 })]]);
+    // The gap is written once: a later batch does not repeat it.
+    writer.enqueue(record({ at: 3 }));
+    await s.runAll();
+    expect(batches[1]).toEqual([record({ at: 3 })]);
+  });
+
+  test("past the bound, records are dropped and counted, and still only one write is pending", () => {
+    const s = fakeScheduler();
+    const writer = createShadowWriter({ append: async () => {}, schedule: s.schedule });
     for (let i = 0; i < SHADOW_QUEUE_MAX + 3; i += 1) writer.enqueue(record({ at: i }));
     expect(writer.status()).toMatchObject({ queued: SHADOW_QUEUE_MAX, dropped: 3 });
+    expect(s.pending).toHaveLength(1);
   });
 
-  test("gap lines on disk are counted as missing, not read as records", () => {
+  test("gap lines on disk are counted as missing, not read as records", async () => {
     const dir = mkdtempSync(join(tmpdir(), "ravi-shadow-gap-"));
     try {
       const env = { ...process.env, RAVI_STATE_DIR: dir };
-      appendShadowRecord({ type: "gap", at: 3, dropped: 2, failed: 1 }, env);
-      appendShadowRecord(record({ at: 4 }), env);
+      await appendShadowLines([{ type: "gap", at: 3, dropped: 2, failed: 1 }, record({ at: 4 })], env);
       const read = readShadowRecords(env);
       expect(read.records).toHaveLength(1);
       expect(read.gaps).toEqual({ dropped: 2, failed: 1 });

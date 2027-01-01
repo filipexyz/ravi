@@ -13,6 +13,10 @@ report or replay (a question without a turn) is never recorded.
   agent's ceiling in that chat; anyone else gets nothing (mode `vinculado`). No document held: outcome `no_document`.
 - Log: `<state>/cloud-auth/authority/shadow.jsonl`, mode 0600, rotated past 2 MiB with one old copy kept. It is evidence,
   never an input to any decision.
+- The log is telemetry: records are queued in memory (at most 1000) and written asynchronously, in batches, at most
+  one write pending at a time. A failed write is never retried: the batch is dropped and counted, nothing is scheduled
+  because of the failure, and the next write that works first appends a `gap` line with the counts. Losing lines is
+  accepted; holding the daemon is not.
 - Read: `ravi authority shadow [--limit N] [--json]`, read-only, for the owner of the machine.
 - Nothing in this slice reads the Console, issues a machine identity, activates anything or changes who can do what.
 

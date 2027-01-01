@@ -5,7 +5,8 @@
 // `vinculado`). The log is a local JSON-lines file next to the stored document, readable only by the owner of the
 // machine, capped in size: it is evidence for the cut, never an input to any decision.
 
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { appendFile, chmod, mkdir, rename, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import type { ContextCapability } from "../router/router-db.js";
@@ -51,28 +52,44 @@ export function shadowLogPath(env: NodeJS.ProcessEnv = process.env): string {
   return join(getCloudAuthDir(env), "authority", "shadow.jsonl");
 }
 
-/** Append one record; rotate once the file passes the cap. Throws on a failed write (the shadow swallows it). */
-export function appendShadowRecord(record: ShadowRecord | ShadowGap, env: NodeJS.ProcessEnv = process.env): void {
+/**
+ * Append lines to the log, asynchronously; rotate once the file passes the cap. The mode is made 0600 BEFORE the
+ * append, so a failure never leaves a written line counted as lost. Throws on any failure.
+ */
+export async function appendShadowLines(
+  entries: ReadonlyArray<ShadowRecord | ShadowGap>,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<void> {
+  if (entries.length === 0) return;
   const path = shadowLogPath(env);
-  const dir = dirname(path);
-  mkdirSync(dir, { recursive: true, mode: DIR_MODE });
-  if (existsSync(path) && statSync(path).size >= SHADOW_LOG_MAX_BYTES) renameSync(path, `${path}.1`);
-  appendFileSync(path, `${JSON.stringify(record)}\n`, { mode: FILE_MODE });
-  chmodSync(path, FILE_MODE);
+  await mkdir(dirname(path), { recursive: true, mode: DIR_MODE });
+  const current = await stat(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (current && current.size >= SHADOW_LOG_MAX_BYTES) await rename(path, `${path}.1`);
+  else if (current && (current.mode & 0o777) !== FILE_MODE) await chmod(path, FILE_MODE);
+  await appendFile(path, entries.map((entry) => `${JSON.stringify(entry)}\n`).join(""), { mode: FILE_MODE });
 }
 
 /**
- * The writer the daemon uses: records are queued in memory and written asynchronously, off the turn's decision. The
- * queue is bounded; a record that does not fit is dropped and counted. A write that fails is counted too, and the next
- * write that works first appends a `gap` line with those counts, so the log itself says where evidence is missing.
+ * The writer the daemon uses. The record is telemetry: losing lines is acceptable, holding the daemon is not.
+ * - Records are queued in memory (bounded); a record that does not fit is dropped and counted.
+ * - At most one write is pending at a time, started by new traffic after a short wait (`SHADOW_FLUSH_DELAY_MS`), so a
+ *   burst becomes one batch. A failed write is never retried: the whole batch (and any gap line in it) is dropped and
+ *   counted, and nothing is scheduled because of the failure. The next write that works first appends a `gap` line
+ *   with the counts, so the log says where evidence is missing.
+ * - All file I/O is asynchronous.
  */
 export const SHADOW_QUEUE_MAX = 1000;
+export const SHADOW_FLUSH_DELAY_MS = 1000;
 
 export type ShadowWriterStatus = {
   queued: number;
   written: number;
   dropped: number;
   failed: number;
+  /** The code of the last failed write (an errno such as `ENOSPC`), never the message with a local path. */
   lastError: string | null;
 };
 
@@ -85,50 +102,57 @@ export type ShadowGap = {
 
 export function createShadowWriter(
   deps: {
-    append?: (record: ShadowRecord | ShadowGap) => Promise<void>;
-    schedule?: (run: () => void) => void;
+    append?: (entries: ReadonlyArray<ShadowRecord | ShadowGap>) => Promise<void>;
+    /** Run once after the delay. Returns nothing; the writer keeps at most one pending. */
+    schedule?: (run: () => void, delayMs: number) => void;
     now?: () => number;
   } = {},
 ) {
-  const append =
-    deps.append ?? ((record: ShadowRecord | ShadowGap) => Promise.resolve().then(() => appendShadowRecord(record)));
-  const schedule = deps.schedule ?? ((run: () => void) => setImmediate(run));
+  const append = deps.append ?? ((entries: ReadonlyArray<ShadowRecord | ShadowGap>) => appendShadowLines(entries));
+  const schedule =
+    deps.schedule ??
+    ((run: () => void, delayMs: number) => {
+      const timer = setTimeout(run, delayMs);
+      timer.unref?.();
+    });
   const now = deps.now ?? Date.now;
-  const queue: ShadowRecord[] = [];
+  let queue: ShadowRecord[] = [];
   const status: ShadowWriterStatus = { queued: 0, written: 0, dropped: 0, failed: 0, lastError: null };
   let pendingGap = { dropped: 0, failed: 0 };
-  let flushing = false;
+  let pending = false;
+  let writing = false;
+
+  function request(): void {
+    if (pending || writing || queue.length === 0) return;
+    pending = true;
+    schedule(() => {
+      pending = false;
+      void flush();
+    }, SHADOW_FLUSH_DELAY_MS);
+  }
 
   async function flush(): Promise<void> {
-    if (flushing) return;
-    flushing = true;
-    let writingGap = false;
+    if (writing || queue.length === 0) return;
+    writing = true;
+    const batch = queue;
+    queue = [];
+    status.queued = 0;
+    const gap =
+      pendingGap.dropped > 0 || pendingGap.failed > 0 ? { type: "gap" as const, at: now(), ...pendingGap } : null;
     try {
-      while (queue.length > 0) {
-        if (pendingGap.dropped > 0 || pendingGap.failed > 0) {
-          writingGap = true;
-          await append({ type: "gap", at: now(), ...pendingGap });
-          writingGap = false;
-          pendingGap = { dropped: 0, failed: 0 };
-        }
-        const record = queue[0]!;
-        await append(record);
-        queue.shift();
-        status.written += 1;
-        status.queued = queue.length;
-      }
+      await append(gap ? [gap, ...batch] : batch);
+      status.written += batch.length;
+      if (gap) pendingGap = { dropped: pendingGap.dropped - gap.dropped, failed: pendingGap.failed - gap.failed };
     } catch (error) {
-      // no-cause: the failure is counted and shown by `ravi authority shadow`; the record that failed is dropped.
-      // A failed gap line keeps its counts for the next try; a failed record is dropped and counted.
-      if (!writingGap && queue.shift()) {
-        status.failed += 1;
-        pendingGap = { ...pendingGap, failed: pendingGap.failed + 1 };
-      }
-      status.lastError = error instanceof Error ? error.message : String(error);
-      status.queued = queue.length;
+      // no-cause: the batch is telemetry; it is dropped and counted, shown by `ravi authority shadow`, never retried.
+      status.failed += batch.length;
+      pendingGap = { ...pendingGap, failed: pendingGap.failed + batch.length };
+      const code = (error as NodeJS.ErrnoException | undefined)?.code;
+      status.lastError = typeof code === "string" ? code : error instanceof Error ? error.name : "unknown";
     } finally {
-      flushing = false;
-      if (queue.length > 0) schedule(() => void flush());
+      writing = false;
+      // Only records that arrived while writing start a new wait: a failure alone never schedules anything.
+      request();
     }
   }
 
@@ -141,7 +165,7 @@ export function createShadowWriter(
       }
       queue.push(record);
       status.queued = queue.length;
-      schedule(() => void flush());
+      request();
     },
     flush,
     status: (): ShadowWriterStatus => ({ ...status }),
