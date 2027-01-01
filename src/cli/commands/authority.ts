@@ -16,6 +16,14 @@ import {
 } from "../../cloud-auth/authority-parity.js";
 import type { AuthorityDocument } from "../../cloud-auth/authority-document.js";
 import {
+  type ShadowSummary,
+  readShadowRecords,
+  shadowLogPath,
+  summarizeShadow,
+} from "../../cloud-auth/authority-simulation.js";
+import { NOT_SIMULATED_DECISION_POINTS } from "../../permissions/source/console-shadow.js";
+import { z } from "zod";
+import {
   type AuthorityState,
   type AuthorityStatusView,
   authorityStatusViewSchema,
@@ -64,9 +72,101 @@ export class AuthorityCommands {
     else for (const line of parityLines(report)) console.log(line);
     return report;
   }
+
+  @Command({
+    name: "shadow",
+    description:
+      "Show the simulation of the Console as the authority: each live decision next to what the document would give (read-only)",
+  })
+  @CommandAccess({ kind: "read", resource: "authority", action: "shadow", risk: "low" })
+  shadow(
+    @Option({ flags: "--limit <rows>", description: "How many person, agent and chat rows to print (default 20)" })
+    limit?: string,
+    @Option({ flags: "--json", description: "Print raw JSON result" }) asJson = false,
+  ): AuthorityShadowReport {
+    const report: AuthorityShadowReport = {
+      log: shadowLogPath(process.env),
+      summary: summarizeShadow(readShadowRecords(process.env)),
+      notSimulated: NOT_SIMULATED_DECISION_POINTS.map((point) => ({ ...point })),
+    };
+    if (asJson) console.log(JSON.stringify(report, null, 2));
+    else for (const line of shadowLines(report, parseLimit(limit))) console.log(line);
+    return report;
+  }
 }
 
-declareCommandReturns(AuthorityCommands, { status: authorityStatusViewSchema, parity: authorityParityReportSchema });
+export type AuthorityShadowReport = {
+  log: string;
+  summary: ShadowSummary;
+  notSimulated: { id: string; where: string; what: string }[];
+};
+
+const shadowRowSchema = z.object({
+  agentId: z.string(),
+  contactId: z.string(),
+  chatId: z.string(),
+  decisions: z.number(),
+  lastAt: z.number(),
+  lastOutcome: z.enum(["equal", "diverges", "no_document"]),
+  linked: z.boolean().nullable(),
+  gains: z.array(z.string()),
+  losses: z.array(z.string()),
+});
+
+export const authorityShadowReportSchema = z.object({
+  log: z.string(),
+  summary: z.object({
+    decisions: z.number(),
+    equal: z.number(),
+    diverges: z.number(),
+    noDocument: z.number(),
+    unreadable: z.number(),
+    since: z.number().nullable(),
+    until: z.number().nullable(),
+    rows: z.array(shadowRowSchema),
+  }),
+  notSimulated: z.array(z.object({ id: z.string(), where: z.string(), what: z.string() })),
+});
+
+declareCommandReturns(AuthorityCommands, {
+  status: authorityStatusViewSchema,
+  parity: authorityParityReportSchema,
+  shadow: authorityShadowReportSchema,
+});
+
+function parseLimit(value: string | undefined): number {
+  if (value === undefined) return 20;
+  const rows = Number(value);
+  if (!Number.isInteger(rows) || rows < 1 || rows > 1000) fail(`Invalid --limit: ${value}. Expected 1 to 1000.`);
+  return rows;
+}
+
+export function shadowLines(report: AuthorityShadowReport, limit: number): string[] {
+  const { summary } = report;
+  const lines = [
+    summary.decisions === 0
+      ? "Authority simulation: no live decision recorded yet (the daemon records them while it holds a document reader)"
+      : `Authority simulation: ${summary.decisions} live decisions from ${new Date(summary.since ?? 0).toISOString()} to ${new Date(summary.until ?? 0).toISOString()}`,
+    `  same as the Console: ${summary.equal}; different: ${summary.diverges}; no valid document: ${summary.noDocument}`,
+    "  the decision applied is always this installation's: the Console's answer is only recorded",
+  ];
+  if (summary.unreadable > 0) lines.push(`  lines of the log that could not be read: ${summary.unreadable}`);
+  for (const row of summary.rows.slice(0, limit)) {
+    const link = row.linked === null ? "no document" : row.linked ? "linked" : "not linked";
+    lines.push(
+      `${row.contactId}, agent ${row.agentId}, chat ${row.chatId}: ${row.lastOutcome} (${link}, ${row.decisions} decisions)`,
+    );
+    if (row.gains.length > 0) lines.push(`  the Console would GIVE: ${row.gains.join(", ")}`);
+    if (row.losses.length > 0) {
+      const shown = row.losses.slice(0, 6).join(", ");
+      lines.push(`  the Console would take ${row.losses.length}: ${shown}${row.losses.length > 6 ? ", ..." : ""}`);
+    }
+  }
+  if (summary.rows.length > limit) lines.push(`  ... ${summary.rows.length - limit} more rows (--limit)`);
+  lines.push("Not simulated in this slice:");
+  for (const point of report.notSimulated) lines.push(`  ${point.id}: ${point.what} (${point.where})`);
+  return lines;
+}
 
 function parseDays(value: string | undefined): number {
   if (value === undefined) return AUTHORITY_PARITY_DEFAULT_DAYS;
