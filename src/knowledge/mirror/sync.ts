@@ -42,8 +42,6 @@ export type OutboundDeliver = (payload: {
   accountId: string;
   to: string;
   text: string;
-  /** The gateway delivers a key once: a retry after an uncertain attempt never duplicates the message. */
-  idempotencyKey?: string;
 }) => Promise<void>;
 
 export interface KnowledgeMirrorSyncDeps {
@@ -70,8 +68,8 @@ export function createOutboundDeliver(timeoutMs: number): OutboundDeliver {
   return async (payload) => {
     // Waits for the gateway's answer: a refusal (for example a Knowledge guard that cannot be read) rejects, so the
     // caller puts the message back instead of recording it as sent. No answer in time is neither: it rejects as
-    // uncertain, the caller keeps the message pending, and the retry carries the same idempotency key, so a late
-    // delivery is not repeated.
+    // uncertain, the caller keeps the message pending and the next cycle sends it again. A late delivery can then
+    // reach the recipient twice: a repeated notice is preferred to a lost one.
     try {
       await requestReply("ravi.outbound.deliver", { ...payload }, timeoutMs);
     } catch (error) {
@@ -250,7 +248,6 @@ export async function notifyAnsweredProposal(
         accountId: gap.accountId,
         to: gap.chatId,
         text: buildGapAnswerText({ question: gap.question, answer, link }),
-        idempotencyKey: `knowledge-gap-answer:${gap.id}:${proposal.id}`,
       });
       sent += 1;
     } catch (error) {
@@ -258,7 +255,7 @@ export async function notifyAnsweredProposal(
       updateGap(gap.id, { status: "answered", notifiedAt: null });
       log.warn(
         error instanceof OutboundDeliveryUncertainError
-          ? "knowledge gap answer delivery unconfirmed; retried on the next sync with the same key"
+          ? "knowledge gap answer delivery unconfirmed; retried on the next sync"
           : "knowledge gap answer delivery failed; retried on the next sync",
         { gapId: gap.id, error: error instanceof Error ? error.message : String(error) },
       );

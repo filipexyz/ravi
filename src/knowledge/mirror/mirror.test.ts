@@ -309,25 +309,24 @@ describe("syncKnowledgeMirror", () => {
         accountId: "wa-main",
         to: "5511999990000@s.whatsapp.net",
         text: 'Oi! Sobre a sua pergunta "Vocês dão desconto pra ONG?": Sim, 10% para ONGs cadastradas.\nMais detalhes: https://acme.ravi.page/faq#voces-dao-desconto-pra-ong',
-        idempotencyKey: `knowledge-gap-answer:${answered.id}:prop-1`,
       },
     ]);
     expect(getKnowledgeGap(answered.id)?.status).toBe("notified");
   });
 
-  it("keeps an answer pending when the gateway gives no answer or refuses, and retries it with the same key", async () => {
+  it("keeps an answer pending when the gateway gives no answer or refuses, and retries it on the next sync", async () => {
     const answered = gap();
     updateGap(answered.id, { status: "answered", proposalId: "prop-1" });
     const faqPage = page({ routeId: "route-faq", url: "https://acme.ravi.page/faq", path: "/faq", sections: [] });
     const client = fakeClient({ mirror: mirror([page(), faqPage]) }).client;
-    const keys: Array<string | undefined> = [];
     const outcomes: Array<Error | null> = [
       new OutboundDeliveryUncertainError("no answer in time"),
       new Error("Knowledge guard unavailable: disk I/O error"),
       null,
     ];
-    const deliver = async (payload: { idempotencyKey?: string }) => {
-      keys.push(payload.idempotencyKey);
+    let attempts = 0;
+    const deliver = async () => {
+      attempts += 1;
       const outcome = outcomes.shift();
       if (outcome) throw outcome;
     };
@@ -339,8 +338,7 @@ describe("syncKnowledgeMirror", () => {
     }
     expect((await run()).notified).toBe(1);
     expect(getKnowledgeGap(answered.id)?.status).toBe("notified");
-    expect(new Set(keys).size).toBe(1);
-    expect(keys).toHaveLength(3);
+    expect(attempts).toBe(3);
   });
 
   it("notifies every waiting recipient of a deduped proposal, with independent retries and instance marks", async () => {

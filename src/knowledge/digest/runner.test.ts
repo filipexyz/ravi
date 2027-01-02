@@ -146,8 +146,7 @@ describe("runMorningDigestTick", () => {
     expect(sent).toHaveLength(1);
   });
 
-  it("does not advance the day when delivery gives no answer or is refused, and retries with the same key", async () => {
-    const keys: Array<string | undefined> = [];
+  it("does not advance the day when delivery gives no answer or is refused, and retries on the next tick", async () => {
     const outcomes: Array<Error | null> = [
       new Error("no answer in time"),
       new Error("Knowledge guard unavailable"),
@@ -155,8 +154,7 @@ describe("runMorningDigestTick", () => {
     ];
     const flaky = {
       ...deps([], MORNING),
-      deliver: async (payload: { idempotencyKey?: string }) => {
-        keys.push(payload.idempotencyKey);
+      deliver: async () => {
         const outcome = outcomes.shift();
         if (outcome) throw outcome;
       },
@@ -165,7 +163,6 @@ describe("runMorningDigestTick", () => {
     expect(await runMorningDigestTick({ ...flaky, now: MORNING + 60_000 })).toBe("failed");
     expect(await runMorningDigestTick({ ...flaky, now: MORNING + 120_000 })).toBe("sent");
     expect(await runMorningDigestTick({ ...flaky, now: MORNING + 180_000 })).toBe("already_sent");
-    expect(keys).toEqual(["knowledge-digest:2026-10-17", "knowledge-digest:2026-10-17", "knowledge-digest:2026-10-17"]);
   });
 
   it("sends nothing when everything is zero or there is no owner", async () => {
