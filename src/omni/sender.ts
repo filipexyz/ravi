@@ -13,7 +13,7 @@ import * as sentRecord from "../router/router-db.js";
 import type { OmniUserMention } from "./mentions.js";
 import {
   type GuardedSession,
-  guardedSessionForInstanceChat,
+  guardedSessionForInstanceChatStrict,
   guardTextForGuardedSession,
 } from "../knowledge/egress/guard.js";
 
@@ -50,7 +50,8 @@ export class OmniSender {
 
   constructor(apiUrl: string, apiKey: string, options: OmniSenderOptions = {}) {
     this.client = createOmniClient({ baseUrl: apiUrl, apiKey });
-    this.knowledgeGuard = options.knowledgeGuard ?? ((instanceId, to) => guardedSessionForInstanceChat(instanceId, to));
+    this.knowledgeGuard =
+      options.knowledgeGuard ?? ((instanceId, to) => guardedSessionForInstanceChatStrict(instanceId, to));
     this.recordSentMessage = options.recordSentMessage ?? (() => {});
   }
 
@@ -80,12 +81,8 @@ export class OmniSender {
     to: string,
     text: string,
   ): { text: string; guarded: boolean } {
-    let guarded: GuardedSession | null = null;
-    try {
-      guarded = this.knowledgeGuard(instanceId, to);
-    } catch (err) {
-      log.warn("Knowledge guard lookup failed", { instanceId, error: err });
-    }
+    // A lookup that throws is not "unguarded": the send fails here instead of going out unguarded.
+    const guarded: GuardedSession | null = this.knowledgeGuard(instanceId, to);
     return guarded ? { text: guardTextForGuardedSession(text, guarded).text, guarded: true } : { text, guarded: false };
   }
 

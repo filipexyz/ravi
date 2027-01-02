@@ -98,6 +98,109 @@ describe("channel outbound consumer", () => {
     );
   });
 
+  it("holds a send whose Knowledge guard lookup throws, instead of sending it unguarded", async () => {
+    const emitEvent = mock(async () => {});
+    const delivery: NativeTextDelivery = {
+      channelId: "slack",
+      supports: (target) => target.channel === "slack",
+      deliverText: mock(async () => ({
+        provider: "slack",
+        messageId: "slack:C123:1711111111.000100",
+        platformMessageId: "1711111111.000100",
+      })),
+    };
+
+    const result = await processChannelOutboundJob(makeJob(), {
+      deliveries: [delivery],
+      emitEvent,
+      persistDelivery: false,
+      knowledgeGuard: () => {
+        throw new Error("disk I/O error");
+      },
+    });
+
+    expect(result).toMatchObject({ disposition: "nak", status: "failed", retryable: true, phase: "knowledge_guard" });
+    expect(result.error).toContain("disk I/O error");
+    expect(delivery.deliverText).not.toHaveBeenCalled();
+    expect(emitEvent).not.toHaveBeenCalledWith(expect.stringContaining(".delivery"), expect.anything());
+  });
+
+  it("judges the guard as of when the reply was produced, so a redelivery after the TTL cannot release it", async () => {
+    const produced = 1_800_000_000_000;
+    const ttl = 30 * 60_000;
+    const asOfSeen: Array<number | undefined> = [];
+    const guardRow = {
+      sessionName: "s",
+      agentId: "a",
+      instanceId: "T1",
+      channel: "slack",
+      chatId: "C123",
+      normalizedChatId: "C123",
+      contactId: "c",
+      guardedUntil: produced + ttl,
+    };
+    const delivery: NativeTextDelivery = {
+      channelId: "slack",
+      supports: (target) => target.channel === "slack",
+      deliverText: mock(async () => ({
+        provider: "slack",
+        messageId: "slack:C123:1711111111.000100",
+        platformMessageId: "1711111111.000100",
+      })),
+    };
+    const job = makeJob();
+    job.createdAt = produced;
+    job.request.content = { type: "text", text: "veja https://acme.ravi.page/x" };
+
+    // Redelivered 31 minutes later: a lookup at "now" would find the row expired and release the text.
+    const result = await processChannelOutboundJob(job, {
+      deliveries: [delivery],
+      emitEvent: mock(async () => {}),
+      persistDelivery: false,
+      now: () => produced + ttl + 60_000,
+      knowledgeGuard: (_channel, _chatId, asOf) => {
+        asOfSeen.push(asOf);
+        return asOf !== undefined && asOf < guardRow.guardedUntil ? guardRow : null;
+      },
+      guardKnowledgeText: () => "veja [link removido]",
+    });
+
+    expect(result).toMatchObject({ disposition: "ack", status: "delivered" });
+    expect(asOfSeen).toEqual([produced]);
+    expect((delivery.deliverText as ReturnType<typeof mock>).mock.calls[0]?.[0]).toMatchObject({
+      text: "veja [link removido]",
+    });
+  });
+
+  it("never judges the guard as of a future creation time", () => {
+    const seen: Array<number | undefined> = [];
+    const job = makeJob();
+    job.createdAt = 2_000_000_000_000;
+    guardChannelOutboundJob(job, {
+      now: () => 1_900_000_000_000,
+      knowledgeGuard: (_channel, _chatId, asOf) => {
+        seen.push(asOf);
+        return null;
+      },
+    });
+    expect(seen).toEqual([1_900_000_000_000]);
+  });
+
+  it("lets a media caption guard lookup error propagate to the processor", () => {
+    const job = makeJob();
+    job.request.content = {
+      type: "media",
+      media: { kind: "image", path: "/tmp/x.png", caption: "see https://acme.ravi.page/x" },
+    } as never;
+    expect(() =>
+      guardChannelOutboundJob(job, {
+        knowledgeGuard: () => {
+          throw new Error("disk I/O error");
+        },
+      }),
+    ).toThrow("disk I/O error");
+  });
+
   it("drain preserves a pending queue item with no adapter and does not ACK it", async () => {
     const consumer = new ChannelOutboundConsumer({
       deliveries: [],

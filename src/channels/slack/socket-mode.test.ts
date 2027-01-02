@@ -966,6 +966,31 @@ describe("Slack Socket Mode routing", () => {
     expect(postMessage.mock.calls[1]?.[0]).not.toHaveProperty("unfurlMedia");
   });
 
+  it("treats a chat as Knowledge-guarded when the guard store cannot be read", async () => {
+    const { writeFileSync } = await import("node:fs");
+    const { getKnowledgeDbPath } = await import("../../knowledge/store/db.js");
+    writeFileSync(
+      getKnowledgeDbPath(),
+      "this is not a sqlite database, only bytes long enough to look like a header. ".repeat(80),
+    );
+    const postMessage = mock(async (_input: Record<string, unknown>) => ({
+      channel: "C123",
+      ts: "1713000000.000100",
+      messageId: "slack:C123:1713000000.000100",
+      raw: { ok: true },
+    }));
+    const delivery = new SlackTextDelivery({ postMessage } as never, { threadReplyMode: "thread" } as never);
+    await delivery.deliverText({
+      sessionName: "s",
+      emitId: "e",
+      idempotencyKey: "k:unreadable",
+      target: { channel: "slack", accountId: "T1", chatId: "C123" },
+      text: "https://acme.ravi.page/politica",
+    });
+    // Unknown reads as guarded: the stricter delivery (unfurls off), never the looser one.
+    expect(postMessage.mock.calls[0]?.[0]).toMatchObject({ unfurlLinks: false, unfurlMedia: false });
+  });
+
   it("uses a stable UUID client_msg_id and preserves Slack's provider timestamp", async () => {
     const postMessage = mock(async () => ({
       channel: "C123",

@@ -69,6 +69,24 @@ describe("OmniSender", () => {
     }
   });
 
+  it("refuses to send when the Knowledge guard lookup throws, instead of sending unguarded", async () => {
+    const fetchMock = mock(async () => Response.json({ data: { messageId: "msg-1", status: "sent" } }));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const sender = new OmniSender("http://omni.local", "test-key", {
+      knowledgeGuard: () => {
+        throw new Error("disk I/O error");
+      },
+    });
+
+    await expect(sender.send("instance-1", "5511@s.whatsapp.net", "https://acme.ravi.page/x")).rejects.toThrow(
+      "disk I/O error",
+    );
+    await expect(
+      sender.editMessage("instance-1", "5511@s.whatsapp.net", "m1", "https://acme.ravi.page/x"),
+    ).rejects.toThrow("disk I/O error");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("records every sent provider id as Ravi's, and a failing record never fails the send", async () => {
     globalThis.fetch = mock(async () =>
       Response.json({ data: { messageId: "3EB0OMNI0001", status: "sent" } }),

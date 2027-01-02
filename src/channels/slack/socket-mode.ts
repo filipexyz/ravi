@@ -5,7 +5,7 @@ import {
   type OwnerClaimIngressResult,
 } from "../../permissions/owner-claim/ingress.js";
 import { TrackedWorkDrain, type WorkDrainProof, type WorkDrainStatus } from "../../runtime/work-drain.js";
-import { guardedSessionForChat } from "../../knowledge/egress/guard.js";
+import { guardedSessionForChatStrict } from "../../knowledge/egress/guard.js";
 import { createHash, randomUUID } from "node:crypto";
 import { WebSocket as NodeWebSocket } from "ws";
 import { configStore } from "../../config-store.js";
@@ -520,7 +520,15 @@ export interface SlackTextDeliveryOptions {
 }
 
 function defaultIsKnowledgeGuardedChat(target: MessageTarget): boolean {
-  return guardedSessionForChat(target.channel, target.chatId) !== null;
+  try {
+    return guardedSessionForChatStrict(target.channel, target.chatId) !== null;
+  } catch (error) {
+    // Unknown is treated as guarded: the stricter delivery, never the looser one.
+    log.warn("Knowledge guard lookup failed; the chat is treated as guarded", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return true;
+  }
 }
 
 export class SlackTextDelivery implements NativeTextDelivery {

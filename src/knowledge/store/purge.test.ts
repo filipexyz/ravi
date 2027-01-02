@@ -166,7 +166,9 @@ describe("purgeKnowledgeLocal", () => {
       `INSERT INTO knowledge_guarded_sessions (session_name, agent_id, instance_id, channel, chat_id, normalized_chat_id, contact_id, guarded_until)
        VALUES (?, 'dev', 'i', 'whatsapp', 'c', 'c', 'contact_a', ?)`,
     );
-    guard.run("guard-old", NOW - 1);
+    guard.run("guard-old", NOW - 9 * DAY);
+    // Expired, but a reply held back while the guard was unreadable is still judged by it (see GUARD_ROW_RETENTION_MS).
+    guard.run("guard-expired-recently", NOW - 2 * DAY);
     guard.run("guard-new", NOW + DAY);
 
     const result = purgeKnowledgeLocal(NOW);
@@ -184,6 +186,6 @@ describe("purgeKnowledgeLocal", () => {
       { id: "gap-pending-old", status: "dropped" },
     ]);
     expect(result.guardedSessionsDeleted).toBe(1);
-    expect(count("knowledge_guarded_sessions")).toBe(1);
+    expect(count("knowledge_guarded_sessions")).toBe(2);
   });
 });
