@@ -120,6 +120,8 @@ import {
   selectProjectDefaultHost,
   SHIP_LIVE_DATA_REFUSAL_LINES,
   SHIP_MEMBERS_BEST_EFFORT_FLAG,
+  shipEffectiveVisibility,
+  shipSiteLimitWarning,
   type ShipLiveDataCheck,
   validateShipSourceInput,
   PAGES_UPLOAD_REMOTE_TIMEOUT_MS,
@@ -202,8 +204,11 @@ Executes immediately:
   it before retrying, and do not probe by re-shipping.
 
 JSON:
-  { url, site, slug, route, visibility, artifactId, uses?, warnings?,
-    presentation, kit: { status, changedFiles, warnings, theme, widgets } }
+  { url, site, slug, route, visibility, effectiveVisibility, artifactId, uses?,
+    warnings?, presentation, kit: { status, changedFiles, warnings, theme, widgets } }
+  visibility is what was asked; effectiveVisibility is what visitors get. A
+  public route follows the site default, so on a private site the route is
+  private and a warning names the command that changes the default.
 `;
 
 const PAGES_OUTDATED_HELP = `
@@ -774,6 +779,19 @@ export class PagesCommands {
           this.deps,
         );
         const shippedSite = objectValue(result.site) ?? site;
+        const { effective: effectiveVisibility, limitedBySite } = shipEffectiveVisibility(
+          normalizedVisibility,
+          stringValue(shippedSite.defaultVisibility),
+        );
+        if (limitedBySite) {
+          warnings.push(
+            shipSiteLimitWarning(
+              effectiveVisibility,
+              stringValue(shippedSite.defaultVisibility) ?? effectiveVisibility,
+              stringValue(shippedSite.slug) ?? slug,
+            ),
+          );
+        }
         const commentFollow = await armPageCommentFollow(
           {
             site: shippedSite,
@@ -797,6 +815,7 @@ export class PagesCommands {
           url: result.url,
           ...(shipUses ? { uses: shipUses } : {}),
           visibility: normalizedVisibility,
+          effectiveVisibility,
           ...(warnings.length > 0 ? { warnings } : {}),
         };
         printPayload(payload, asJson, () => printShipResult(payload));
@@ -2228,6 +2247,7 @@ const pageShipReturnSchema = z.object({
   url: z.string().nullable(),
   uses: z.array(z.string()).optional(),
   visibility: z.string(),
+  effectiveVisibility: z.string(),
   warnings: z.array(z.string()).optional(),
 });
 
@@ -2873,13 +2893,18 @@ function printShipResult(result: {
   url: string | null;
   uses?: string[];
   visibility: string;
+  effectiveVisibility: string;
   warnings?: string[];
 }): void {
   console.log("✓ Pages shipped");
   printSiteFields(result.site);
   console.log(`  Slug       ${result.slug}`);
   console.log(`  Route      ${result.route}`);
-  console.log(`  Visibility ${result.visibility}`);
+  console.log(
+    `  Visibility ${result.effectiveVisibility}${
+      result.effectiveVisibility !== result.visibility ? ` (requested ${result.visibility})` : ""
+    }`,
+  );
   if (result.uses?.length) console.log(`  Uses       ${result.uses.join(", ")}`);
   if (result.kit?.status === "applied") {
     console.log(`  Theme      ${presentationRefLabel(result.kit.theme) ?? "none"}`);

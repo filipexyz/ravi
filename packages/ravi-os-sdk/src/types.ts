@@ -19437,6 +19437,7 @@ export type PagesShipReturn = {
     triggerId?: string;
     warning?: string;
   };
+  effectiveVisibility: string;
   kit: {
     changedFiles: string[];
     status: "applied" | "unavailable" | "skipped";

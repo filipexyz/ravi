@@ -104240,6 +104240,9 @@ public enum RaviSchemas {
         ],
         "type": "object"
       },
+      "effectiveVisibility": {
+        "type": "string"
+      },
       "kit": {
         "additionalProperties": false,
         "properties": {
@@ -104372,7 +104375,8 @@ public enum RaviSchemas {
       "slug",
       "success",
       "url",
-      "visibility"
+      "visibility",
+      "effectiveVisibility"
     ],
     "type": "object"
   }
