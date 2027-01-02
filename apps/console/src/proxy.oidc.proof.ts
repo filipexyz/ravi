@@ -33,7 +33,7 @@ afterAll(() => {
 });
 
 const START = "https://console.example.test/api/pages/auth/start?returnTo=https%3A%2F%2Fsite.example.test%2Fe2e";
-const NAVIGATION = { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" };
+const NAVIGATION: Record<string, string> = { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" };
 const call = (url: string, headers: Record<string, string> = {}, method = "GET") =>
   proxy(new NextRequest(url, { method, headers, ...(method === "POST" ? { body: "x" } : {}) }), undefined as never);
 
@@ -47,12 +47,14 @@ describe("proxy, OIDC mode, no session", () => {
     expect(location.searchParams.get("returnTo")).toBe("/api/pages/auth/start?returnTo=https%3A%2F%2Fsite.example.test%2Fe2e");
   });
 
-  test.each([
+  const SCRIPTS: Array<[string, Record<string, string>]> = [
     ["cors without a destination", { "sec-fetch-mode": "cors" }],
     ["explicit JSON, no metadata", { accept: "application/json" }],
-    ["explicit JSON on a navigate request", { ...NAVIGATION, accept: "application/json" }],
+    ["HTML Accept but no Fetch Metadata", { accept: "text/html" }],
+    ["navigate with no destination", { "sec-fetch-mode": "navigate" }],
     ["no metadata, no Accept", {}],
-  ])("the same route asked by a script (%s) keeps the JSON 401 and no Location", async (_name, headers) => {
+  ];
+  test.each(SCRIPTS)("the same route asked as %s keeps the JSON 401 and no Location", async (_name, headers) => {
     const response = await call(START, headers);
     expect(response.status).toBe(401);
     expect(response.headers.get("location")).toBeNull();

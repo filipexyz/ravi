@@ -20,18 +20,12 @@ const NAVIGATION_API_PATHS = ["/api/pages/auth/start"] as const;
 
 export type OidcUnauthenticatedAction = { kind: "json-401" } | { kind: "login-redirect"; returnTo: string };
 
-/** A document navigation: `Sec-Fetch-Mode: navigate` (and a document destination when one is sent), or, for
- * a browser that sends no Fetch Metadata at all, an Accept that asks for HTML and not JSON. Anything else
- * (cors, same-origin fetch, Accept JSON, no Accept) is a script and keeps the JSON answer it can parse. */
+/** A document navigation: every current browser sends `Sec-Fetch-Mode: navigate` and `Sec-Fetch-Dest: document`
+ * when a person follows a link. Nothing else counts, and the request is never guessed from `Accept`: a script
+ * (cors, same-origin fetch, iframe, image), a client with no Fetch Metadata and any other shape keeps the
+ * JSON answer it can parse. */
 export function oidcRequestIsDocumentNavigation(headers: Headers) {
-  const accept = (headers.get("accept") ?? "").toLowerCase();
-  const wantsJson = accept.includes("application/json") && !accept.includes("text/html");
-  if (wantsJson) return false;
-  const mode = headers.get("sec-fetch-mode");
-  const destination = headers.get("sec-fetch-dest");
-  if (mode !== null) return mode === "navigate" && (destination === null || destination === "document");
-  if (destination !== null || headers.get("sec-fetch-site") !== null) return false;
-  return accept.includes("text/html");
+  return headers.get("sec-fetch-mode") === "navigate" && headers.get("sec-fetch-dest") === "document";
 }
 
 export function oidcUnauthenticatedAction(input: {

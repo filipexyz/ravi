@@ -1,54 +1,54 @@
 import { describe, expect, test } from "bun:test";
 
-import { oidcRequestIsDocumentNavigation, oidcUnauthenticatedAction } from "./oidc-request-policy";
+import { type OidcUnauthenticatedAction, oidcRequestIsDocumentNavigation, oidcUnauthenticatedAction } from "./oidc-request-policy";
 
 const START = "/api/pages/auth/start";
 const SEARCH = "?returnTo=https%3A%2F%2Fsite.example.test%2Fe2e";
 const HTML = "text/html,application/xhtml+xml,*/*;q=0.8";
+const NAVIGATION: Record<string, string> = { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" };
 const h = (init: Record<string, string>) => new Headers(init);
 
-function act(over: Partial<{ method: string; pathname: string; search: string; headers: Headers }> = {}) {
-  return oidcUnauthenticatedAction({
-    method: "GET",
-    pathname: START,
-    search: SEARCH,
-    headers: h({ "sec-fetch-dest": "document", "sec-fetch-mode": "navigate" }),
-    ...over,
-  });
+function act(over: Partial<{ method: string; pathname: string; search: string; headers: Headers }> = {}): OidcUnauthenticatedAction {
+  return oidcUnauthenticatedAction({ method: "GET", pathname: START, search: SEARCH, headers: h(NAVIGATION), ...over });
 }
-const redirect = { kind: "login-redirect", returnTo: `${START}${SEARCH}` };
-const json401 = { kind: "json-401" };
+const redirect: OidcUnauthenticatedAction = { kind: "login-redirect", returnTo: `${START}${SEARCH}` };
+const json401: OidcUnauthenticatedAction = { kind: "json-401" };
+
+const CASES: Array<[string, Record<string, string>, boolean]> = [
+  ["navigate to a document", NAVIGATION, true],
+  ["navigate to a document, with Accept HTML and a user gesture", { ...NAVIGATION, accept: HTML, "sec-fetch-user": "?1" }, true],
+  ["navigate with no destination", { "sec-fetch-mode": "navigate" }, false],
+  ["cors with no destination", { "sec-fetch-mode": "cors" }, false],
+  ["same-origin fetch", { "sec-fetch-mode": "same-origin", "sec-fetch-dest": "empty" }, false],
+  ["no-cors image", { "sec-fetch-mode": "no-cors", "sec-fetch-dest": "image" }, false],
+  ["iframe navigation", { "sec-fetch-mode": "navigate", "sec-fetch-dest": "iframe" }, false],
+  ["document destination without a mode", { "sec-fetch-dest": "document" }, false],
+  ["only Sec-Fetch-Site and Accept HTML", { "sec-fetch-site": "none", accept: HTML }, false],
+  ["no Fetch Metadata, Accept HTML", { accept: HTML }, false],
+  ["no Fetch Metadata, Accept JSON and HTML", { accept: "application/json, text/html" }, false],
+  ["no Fetch Metadata, Accept JSON", { accept: "application/json" }, false],
+  ["no Fetch Metadata, no Accept", {}, false],
+];
 
 describe("oidcRequestIsDocumentNavigation", () => {
-  test.each([
-    ["navigate with a document destination", { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" }, true],
-    ["navigate with no destination", { "sec-fetch-mode": "navigate" }, true],
-    ["no Fetch Metadata, Accept asks for HTML", { accept: HTML }, true],
-    ["cors with no destination", { "sec-fetch-mode": "cors" }, false],
-    ["same-origin fetch", { "sec-fetch-mode": "same-origin", "sec-fetch-dest": "empty" }, false],
-    ["no-cors image", { "sec-fetch-mode": "no-cors", "sec-fetch-dest": "image" }, false],
-    ["iframe navigation", { "sec-fetch-mode": "navigate", "sec-fetch-dest": "iframe" }, false],
-    ["document destination without a mode", { "sec-fetch-dest": "document" }, false],
-    ["only Sec-Fetch-Site", { "sec-fetch-site": "none", accept: HTML }, false],
-    ["explicit JSON with no metadata", { accept: "application/json" }, false],
-    ["explicit JSON even on a navigate request", { "sec-fetch-mode": "navigate", accept: "application/json" }, false],
-    ["no metadata and no Accept", {}, false],
-    ["no metadata, Accept */*", { accept: "*/*" }, false],
-  ])("%s", (_name, headers, expected) => {
-    expect(oidcRequestIsDocumentNavigation(h(headers as Record<string, string>))).toBe(expected);
+  test.each(CASES)("%s", (_name, headers, expected) => {
+    expect(oidcRequestIsDocumentNavigation(h(headers))).toBe(expected);
   });
 });
 
 describe("oidcUnauthenticatedAction", () => {
   test("a browser navigation to the Pages auth start goes to login and comes back to the same URL", () => {
     expect(act()).toEqual(redirect);
-    expect(act({ headers: h({ accept: HTML }) })).toEqual(redirect);
   });
 
-  test("a script asking the same route keeps the JSON 401", () => {
-    for (const headers of [{ "sec-fetch-mode": "cors" }, { accept: "application/json" }, {}]) {
-      expect(act({ headers: h(headers) })).toEqual(json401);
-    }
+  test("a script, or a client that does not say it is a browser, keeps the JSON 401", () => {
+    const scripts: Array<Record<string, string>> = [{ "sec-fetch-mode": "cors" }, { accept: "application/json" }, { accept: HTML }, {}];
+    for (const headers of scripts) expect(act({ headers: h(headers) })).toEqual(json401);
+  });
+
+  test("a format=json inside the page URL is data in returnTo; it does not change the decision", () => {
+    const search = `?returnTo=${encodeURIComponent("https://site.example.test/e2e?format=json")}`;
+    expect(act({ search })).toEqual({ kind: "login-redirect", returnTo: `${START}${search}` });
   });
 
   test("only GET and HEAD navigate; a POST stays a JSON 401", () => {
