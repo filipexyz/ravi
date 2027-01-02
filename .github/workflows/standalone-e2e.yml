@@ -368,6 +368,14 @@ jobs:
           echo "anonymous $PAGE_URL -> $status"
           if grep -q "$PAGE_MARKER" <<<"$body"; then echo "an anonymous request read the private page"; exit 1; fi
           case "$status" in 30? | 401 | 403) ;; *) exit 1 ;; esac
+          # Someone with no Console session who follows the page link is sent to the login screen, not shown JSON.
+          start="https://$ADDRESS/api/pages/auth/start?returnTo=$(jq -rn --arg u "$PAGE_URL" '$u|@uri')"
+          nav="$(curl -sS --cacert "$ca" -o /dev/null -w '%{http_code} %{redirect_url}' -H 'Sec-Fetch-Dest: document' -H 'Sec-Fetch-Mode: navigate' "$start")"
+          echo "anonymous navigation to Pages auth start -> $nav"
+          case "$nav" in 30?\ *"/login?returnTo=%2Fapi%2Fpages%2Fauth%2Fstart"*) ;; *) echo "expected a redirect to the login screen"; exit 1 ;; esac
+          # The same route asked by a script (no navigation) keeps the JSON 401.
+          api="$(curl -sS --cacert "$ca" -o /dev/null -w '%{http_code}' "$start" -H 'Sec-Fetch-Dest: empty' -H 'Sec-Fetch-Mode: cors')"
+          [ "$api" = "401" ] || { echo "expected 401 for a non-navigation request, got $api"; exit 1; }
           # The owner reads it through the CLI: published files came back from the storage.
           # The site host is not under ravi.page, so the CLI is told it is a custom Pages domain on purpose.
           ravi pages read "$PAGE_URL" --custom-domain --console "https://$ADDRESS" --json | tee "$RUNNER_TEMP/evidence/pages-read.json"

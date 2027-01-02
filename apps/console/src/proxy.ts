@@ -5,7 +5,7 @@ import { configuredWorkOSRedirectUri, isAnonymousModeEnabled, isWorkOSConfigured
 import { isPublicAuthPath } from "@/lib/auth/public-paths";
 import { getOidcConfig, isOidcConfigured, oidcModeEnabled } from "@/lib/auth/oidc-config";
 import { OIDC_SESSION_COOKIE } from "@/lib/auth/oidc-transaction";
-import { oidcBrowserRequestAllowed } from "@/lib/auth/oidc-request-policy";
+import { oidcBrowserRequestAllowed, oidcUnauthenticatedAction } from "@/lib/auth/oidc-request-policy";
 import { consoleRedirectUrl } from "@/lib/auth/console-origin";
 
 export default async function proxy(request: NextRequest, _event: NextFetchEvent) {
@@ -24,9 +24,19 @@ export default async function proxy(request: NextRequest, _event: NextFetchEvent
     const { readOidcBrowserSession } = await import("@/lib/auth/oidc-store");
     const session = await readOidcBrowserSession(request.cookies.get(OIDC_SESSION_COOKIE)?.value, config);
     if (session) return NextResponse.next();
-    if (pathname.startsWith("/api/")) return NextResponse.json({ error: "auth_required" }, { status: 401 });
+    let returnTo = `${pathname}${request.nextUrl.search}`;
+    if (pathname.startsWith("/api/")) {
+      const action = oidcUnauthenticatedAction({
+        method: request.method,
+        pathname,
+        search: request.nextUrl.search,
+        headers: request.headers,
+      });
+      if (action.kind === "json-401") return NextResponse.json({ error: "auth_required" }, { status: 401 });
+      returnTo = action.returnTo;
+    }
     const login = new URL("/login", config.origin);
-    login.searchParams.set("returnTo", `${pathname}${request.nextUrl.search}`);
+    login.searchParams.set("returnTo", returnTo);
     return NextResponse.redirect(login);
   }
   if (isAnonymousModeEnabled()) {
