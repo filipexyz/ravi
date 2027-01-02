@@ -220,6 +220,31 @@ describe("no shipped file bakes the origin into the build", () => {
     expect(offenders).toEqual([HELPER]);
   });
 
+  // The helper exports the key name so a proof can set a synthetic environment without spelling the name. That export must
+  // not become a way to read the raw value around the two guards above: they look for the literal name and for the helper's
+  // reader, and neither sees `process.env[STANDALONE_ORIGIN_KEY]`. Only the helper names the constant, plus the declared
+  // proofs below, which use it as the KEY of an object literal they write, never as a lookup.
+  const KEY_WRITERS = new Set(["src/proxy.oidc.proof.ts"]);
+
+  test("only the helper and the declared proofs name STANDALONE_ORIGIN_KEY", () => {
+    const offenders = shippedFiles().filter((path) => /\bSTANDALONE_ORIGIN_KEY\b/.test(readFileSync(join(root, path), "utf8")));
+    expect(offenders.sort()).toEqual([HELPER, ...KEY_WRITERS].sort());
+  });
+
+  test("no shipped file outside the helper looks the raw origin up through STANDALONE_ORIGIN_KEY", () => {
+    const lookup = /\[\s*STANDALONE_ORIGIN_KEY\s*\]\s*(?!\s*:)/;
+    const offenders = shippedFiles()
+      .filter((path) => path !== HELPER)
+      .filter((path) => lookup.test(readFileSync(join(root, path), "utf8")));
+    expect(offenders).toEqual([]);
+    // the declared writer uses the name only as an object-literal key, with a colon right after the bracket
+    for (const path of KEY_WRITERS) {
+      const source = readFileSync(join(root, path), "utf8");
+      expect(source).toMatch(/\[STANDALONE_ORIGIN_KEY\]\s*:/);
+      expect(source).not.toMatch(/(?:env|process\.env)\[\s*STANDALONE_ORIGIN_KEY\s*\]\s*[^:\s]/);
+    }
+  });
+
   test("the scan sees the folders it claims to", () => {
     const files = shippedFiles();
     expect(files).toContain(HELPER);

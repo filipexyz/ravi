@@ -59,6 +59,24 @@ Browser subresource/iframe/fetch requests carrying Fetch Metadata MUST NOT start
 or end an interactive session; only document navigation is accepted. This prevents
 an absent static resource redirect from silently restarting sign-in after logout.
 
+A private Pages link opened with no Console session MUST lead the person to the login
+screen and back, in OIDC mode. Exactly one unauthenticated `/api/*` request is turned into
+a login redirect (`/login?returnTo=<the same path and query>`): a GET or HEAD to
+`/api/pages/auth/start` that carries `Sec-Fetch-Mode: navigate` AND
+`Sec-Fetch-Dest: document`. Every other unauthenticated `/api/*` request keeps the JSON
+401, including the same route called by a script (cors, same-origin fetch, iframe, image),
+by a client with no Fetch Metadata, by a POST, or with `format=json` on its own query
+(however it is spelled, even on a navigation). `Accept` is never read: a navigation is not
+guessed from it, and a `format=json` inside the page URL carried in `returnTo` is data.
+`returnTo` MUST pass `safeAuthReturnTo` (no absolute or protocol-relative target, no
+backslash, no control character) and is the request path on this Console's own origin.
+A very old browser that sends no Fetch Metadata still sees the JSON 401 on this link.
+
+The installation origin key (`STANDALONE_ORIGIN_KEY`) is exported by the origin helper
+only so a proof can WRITE a synthetic environment with it. No shipped file outside the
+helper MAY look the raw origin up through it, and only the helper and the declared proof
+MAY name it.
+
 OIDC sign-up and provider org switching MUST NOT create another organization.
 No production behavior, client IdP certification or remote test result is implied
 by unit tests or a local UI preview.

@@ -61,3 +61,24 @@
   origin are forbidden even with the valid cookie.
 - Restart must preserve still-valid sessions through Postgres and static secret,
   while expired/revoked sessions stay refused. Actual client IdP remains pending.
+- Private Pages link with no session, OIDC mode (`src/lib/auth/oidc-request-policy.test.ts`,
+  `src/proxy.oidc.proof.ts`, and the "Standalone E2E with Pages" job):
+  - "a browser navigation to the Pages auth start goes to login and comes back to the same URL"
+    proves the redirect to `/login?returnTo=` for navigate + document on GET;
+    "only GET and HEAD navigate; a POST stays a JSON 401" proves the method limit.
+  - "a script, or a client that does not say it is a browser, keeps the JSON 401" proves cors,
+    no Fetch Metadata and any `Accept` (it is never read) keep the 401;
+    "every other /api route without a session stays a JSON 401, even as a navigation" proves
+    no other route changes.
+  - "format=json on the start query keeps the JSON 401 for a navigation, however it is written"
+    and "a format=json inside the page URL is data in returnTo" prove the `format=json` rule.
+  - "the returnTo validator is what stops an unsafe query" proves `safeAuthReturnTo` is applied.
+  - The proxy proof repeats the redirect, the `format=json` 401, other routes, a POST, a page
+    path and the with-session pass-through through the real proxy; the E2E follows the real
+    chain page to start to login and checks each Location's origin, path and `returnTo`.
+  - Not covered: the return to the page after the IdP login (no loggable browser user in the
+    E2E); it was proved by hand on AWS on 02/01/2027.
+- The origin key constant (`src/lib/console-origin-config.test.ts`): "only the helper and the
+  declared proofs name STANDALONE_ORIGIN_KEY" and "no shipped file outside the helper looks
+  the raw origin up through STANDALONE_ORIGIN_KEY" prove the SPEC rule above; a file that reads
+  `process.env[STANDALONE_ORIGIN_KEY]` makes both fail.
