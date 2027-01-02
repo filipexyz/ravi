@@ -1,11 +1,11 @@
 import { afterAll, beforeAll, describe, expect, mock, test } from "bun:test";
 import { NextRequest } from "next/server";
+import { STANDALONE_ORIGIN_KEY } from "@/lib/console-origin-config";
 
 // The proxy's OIDC branch: what an unauthenticated request for each kind of path gets back.
 const env = {
   RAVI_AUTH_MODE: "oidc",
-  // Built from parts: no shipped file may spell the origin variable (console-origin-config.test.ts scans for it).
-  [["RAVI", "CONSOLE", "ORIGIN"].join("_")]: "https://console.example.test",
+  [STANDALONE_ORIGIN_KEY]: "https://console.example.test",
   RAVI_OIDC_ISSUER: "https://idp.example.test/realms/ravi",
   RAVI_OIDC_CLIENT_ID: "console",
   RAVI_OIDC_CLIENT_SECRET: "client-secret",
