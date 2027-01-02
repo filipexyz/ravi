@@ -14,7 +14,13 @@ import {
   replaceMarkedPages,
 } from "./store.js";
 import { nats } from "../../nats.js";
-import { buildGapAnswerText, deliverThroughOutbound, syncKnowledgeMirror } from "./sync.js";
+import {
+  buildGapAnswerText,
+  createOutboundDeliver,
+  deliverThroughOutbound,
+  OutboundDeliveryUncertainError,
+  syncKnowledgeMirror,
+} from "./sync.js";
 
 let stateDir: string | null = null;
 
@@ -303,9 +309,38 @@ describe("syncKnowledgeMirror", () => {
         accountId: "wa-main",
         to: "5511999990000@s.whatsapp.net",
         text: 'Oi! Sobre a sua pergunta "Vocês dão desconto pra ONG?": Sim, 10% para ONGs cadastradas.\nMais detalhes: https://acme.ravi.page/faq#voces-dao-desconto-pra-ong',
+        idempotencyKey: `knowledge-gap-answer:${answered.id}:prop-1`,
       },
     ]);
     expect(getKnowledgeGap(answered.id)?.status).toBe("notified");
+  });
+
+  it("keeps an answer pending when the gateway gives no answer or refuses, and retries it with the same key", async () => {
+    const answered = gap();
+    updateGap(answered.id, { status: "answered", proposalId: "prop-1" });
+    const faqPage = page({ routeId: "route-faq", url: "https://acme.ravi.page/faq", path: "/faq", sections: [] });
+    const client = fakeClient({ mirror: mirror([page(), faqPage]) }).client;
+    const keys: Array<string | undefined> = [];
+    const outcomes: Array<Error | null> = [
+      new OutboundDeliveryUncertainError("no answer in time"),
+      new Error("Knowledge guard unavailable: disk I/O error"),
+      null,
+    ];
+    const deliver = async (payload: { idempotencyKey?: string }) => {
+      keys.push(payload.idempotencyKey);
+      const outcome = outcomes.shift();
+      if (outcome) throw outcome;
+    };
+    const run = () => syncKnowledgeMirror({ client, now: NOW, listInstances: () => [instance("wa-main")], deliver });
+
+    for (const expectedStatus of ["answered", "answered"]) {
+      expect((await run()).notified).toBe(0);
+      expect(getKnowledgeGap(answered.id)).toMatchObject({ status: expectedStatus, notifiedAt: null });
+    }
+    expect((await run()).notified).toBe(1);
+    expect(getKnowledgeGap(answered.id)?.status).toBe("notified");
+    expect(new Set(keys).size).toBe(1);
+    expect(keys).toHaveLength(3);
   });
 
   it("notifies every waiting recipient of a deduped proposal, with independent retries and instance marks", async () => {
@@ -453,6 +488,14 @@ describe("deliverThroughOutbound", () => {
     expect(requests[0]?.topic).toBe("ravi.outbound.deliver");
     expect(typeof requests[0]?.data.replyTopic).toBe("string");
     expect(requests[0]?.data).toMatchObject(payload);
+  });
+
+  it("rejects as uncertain when the gateway gives no answer in time, so the caller does not record it as sent", async () => {
+    spyOn(nats, "subscribe").mockImplementation(
+      () => ({ next: () => new Promise(() => {}), return: async () => ({ done: true, value: undefined }) }) as never,
+    );
+    spyOn(nats, "emit").mockImplementation(async () => {});
+    await expect(createOutboundDeliver(20)(payload)).rejects.toBeInstanceOf(OutboundDeliveryUncertainError);
   });
 
   it("resolves when the gateway accepts the delivery", async () => {

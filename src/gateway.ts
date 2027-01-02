@@ -102,6 +102,9 @@ import { sendSlackPrivateCards, sendSlackText } from "./channels/slack/text-send
 import { SessionResponseQueue } from "./gateway-response-order.js";
 
 const log = logger.child("gateway");
+
+/** How long the gateway remembers the outcome of a keyed direct send. */
+const DIRECT_SEND_KEY_TTL_MS = 60 * 60_000;
 const PRESENCE_RENEW_THROTTLE_MS = 4_000;
 /**
  * Waits before each post-delivery renewal attempt. The platform clears the indicator when a message is posted:
@@ -440,6 +443,11 @@ type DirectSendRequest = {
   privateTo?: readonly string[];
   /** Set by the approval service: the approval request this message shows. */
   approvalRequestId?: string;
+  /**
+   * Delivered once: a request with a key the gateway already delivered, or is still delivering, is answered with that
+   * outcome and not sent again. Kept in memory for an hour (a gateway restart forgets it).
+   */
+  idempotencyKey?: string;
 };
 
 type MediaSendRequest = {
@@ -467,6 +475,11 @@ export class Gateway {
   private omniSender: OmniSender;
   private omniConsumer: OmniConsumer;
   private emitEvent: typeof nats.emit;
+  private readonly directSendReplyCapture = new Map<string, (payload: Record<string, unknown>) => void>();
+  private readonly directSendOutcomes = new Map<
+    string,
+    { at: number; outcome: Promise<Record<string, unknown> | null> }
+  >();
   private activeSubscriptions = new Set<string>();
   private responseQueue = new SessionResponseQueue();
   private presenceRenewedAt = new Map<string, number>();
@@ -580,7 +593,12 @@ export class Gateway {
   constructor(options: GatewayOptions) {
     this.omniSender = options.omniSender;
     this.omniConsumer = options.omniConsumer;
-    this.emitEvent = options.emitEvent ?? nats.emit;
+    const baseEmit = options.emitEvent ?? nats.emit;
+    // Lets a keyed direct send read the answer it gives, so a retry with the same key can reuse it.
+    this.emitEvent = ((topic: string, data: unknown, ...rest: unknown[]) => {
+      this.directSendReplyCapture.get(topic)?.(data as Record<string, unknown>);
+      return (baseEmit as (...args: unknown[]) => Promise<void>)(topic, data, ...rest);
+    }) as typeof nats.emit;
     this.slackThreads = options.slackThreads ?? {};
     if (options.logLevel) {
       logger.setLevel(options.logLevel);
@@ -2847,6 +2865,42 @@ export class Gateway {
   }
 
   private async handleDirectSendEvent(data: DirectSendRequest): Promise<void> {
+    const key = typeof data.idempotencyKey === "string" ? data.idempotencyKey.trim() : "";
+    const replyTopic = data.replyTopic;
+    if (!key || !replyTopic) return this.processDirectSend(data);
+
+    const now = Date.now();
+    for (const [knownKey, known] of this.directSendOutcomes) {
+      if (now - known.at > DIRECT_SEND_KEY_TTL_MS) this.directSendOutcomes.delete(knownKey);
+    }
+    const prior = this.directSendOutcomes.get(key);
+    if (prior) {
+      const outcome = await prior.outcome;
+      if (outcome?.success === true) {
+        await this.emitEvent(replyTopic, outcome);
+        return;
+      }
+      // The earlier attempt failed or gave no answer: this one sends.
+      if (this.directSendOutcomes.get(key) === prior) this.directSendOutcomes.delete(key);
+    }
+    let settle!: (payload: Record<string, unknown> | null) => void;
+    const entry = {
+      at: now,
+      outcome: new Promise<Record<string, unknown> | null>((resolve) => {
+        settle = resolve;
+      }),
+    };
+    this.directSendOutcomes.set(key, entry);
+    this.directSendReplyCapture.set(replyTopic, (payload) => settle(payload));
+    try {
+      await this.processDirectSend(data);
+    } finally {
+      this.directSendReplyCapture.delete(replyTopic);
+      settle(null);
+    }
+  }
+
+  private async processDirectSend(data: DirectSendRequest): Promise<void> {
     // Voice calls are not chats: only approval requests for an open call reach them.
     if (data.channel === VOICE_CHANNEL) {
       let result: { success: boolean; messageId?: string; error?: string };

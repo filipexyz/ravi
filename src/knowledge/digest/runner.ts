@@ -166,6 +166,8 @@ export async function runMorningDigestTick(deps: MorningDigestDeps = {}): Promis
         accountId: owner.accountId,
         to: owner.to,
         text,
+        // Same key on every retry of the day: a delivery the gateway confirmed late is not sent twice.
+        idempotencyKey: `knowledge-digest:${clock.date}`,
       });
     }
     writeKnowledgeMeta(DIGEST_LAST_DATE_KEY, clock.date);

@@ -32,11 +32,18 @@ const GAP_UPLOAD_BATCH = 50;
 const ANSWERED_BATCH = 100;
 const QUESTION_MAX_CHARS = 200;
 
+/** The gateway did not answer in time: the message may or may not have been delivered. */
+export class OutboundDeliveryUncertainError extends Error {
+  readonly code = "OUTBOUND_DELIVERY_UNCERTAIN";
+}
+
 export type OutboundDeliver = (payload: {
   channel: string;
   accountId: string;
   to: string;
   text: string;
+  /** The gateway delivers a key once: a retry after an uncertain attempt never duplicates the message. */
+  idempotencyKey?: string;
 }) => Promise<void>;
 
 export interface KnowledgeMirrorSyncDeps {
@@ -59,20 +66,27 @@ export interface KnowledgeMirrorSyncResult {
 }
 
 /** The default delivery: `ravi.outbound.deliver`, as `ravi whatsapp dm send` sends. */
-export const deliverThroughOutbound: OutboundDeliver = async (payload) => {
-  // Waits for the gateway's answer: a refusal (for example a Knowledge guard that cannot be read) rejects, so the
-  // caller puts the message back instead of recording it as sent. A timeout may still have delivered it: that one is
-  // not retried, a duplicate to a contact is worse than a late one.
-  try {
-    await requestReply("ravi.outbound.deliver", { ...payload }, 30_000);
-  } catch (error) {
-    if (error instanceof RequestReplyTimeoutError) {
-      log.warn("outbound delivery gave no answer in time; not retried", { error: error.message });
-      return;
+export function createOutboundDeliver(timeoutMs: number): OutboundDeliver {
+  return async (payload) => {
+    // Waits for the gateway's answer: a refusal (for example a Knowledge guard that cannot be read) rejects, so the
+    // caller puts the message back instead of recording it as sent. No answer in time is neither: it rejects as
+    // uncertain, the caller keeps the message pending, and the retry carries the same idempotency key, so a late
+    // delivery is not repeated.
+    try {
+      await requestReply("ravi.outbound.deliver", { ...payload }, timeoutMs);
+    } catch (error) {
+      if (error instanceof RequestReplyTimeoutError) {
+        throw new OutboundDeliveryUncertainError(
+          `The gateway did not answer in time; the message may have been delivered: ${error.message}`,
+          { cause: error },
+        );
+      }
+      throw error;
     }
-    throw error;
-  }
-};
+  };
+}
+
+export const deliverThroughOutbound: OutboundDeliver = createOutboundDeliver(30_000);
 
 export async function syncKnowledgeMirror(deps: KnowledgeMirrorSyncDeps = {}): Promise<KnowledgeMirrorSyncResult> {
   const now = deps.now ?? Date.now();
@@ -236,15 +250,18 @@ export async function notifyAnsweredProposal(
         accountId: gap.accountId,
         to: gap.chatId,
         text: buildGapAnswerText({ question: gap.question, answer, link }),
+        idempotencyKey: `knowledge-gap-answer:${gap.id}:${proposal.id}`,
       });
       sent += 1;
     } catch (error) {
       // Put it back for the next sync rather than lose the answer.
       updateGap(gap.id, { status: "answered", notifiedAt: null });
-      log.warn("knowledge gap answer delivery failed; retried on the next sync", {
-        gapId: gap.id,
-        error: error instanceof Error ? error.message : String(error),
-      });
+      log.warn(
+        error instanceof OutboundDeliveryUncertainError
+          ? "knowledge gap answer delivery unconfirmed; retried on the next sync with the same key"
+          : "knowledge gap answer delivery failed; retried on the next sync",
+        { gapId: gap.id, error: error instanceof Error ? error.message : String(error) },
+      );
     }
   }
   return sent;

@@ -574,6 +574,65 @@ describe("gateway egress", () => {
     expect(emitted.find(([topic]) => topic === "test.edit.reply")?.[1]).toMatchObject({ success: false });
   });
 
+  describe("keyed direct sends", () => {
+    const request = (replyTopic: string) => ({
+      channel: "whatsapp",
+      accountId: "wa-main",
+      to: CHAT,
+      text: "oi",
+      idempotencyKey: "knowledge-gap-answer:g1:prop-1",
+      replyTopic,
+    });
+
+    it("delivers once: a retry with the same key reuses the outcome instead of sending again", async () => {
+      const { gateway, send, emitted } = await makeGateway();
+      await gateway.handleDirectSendEvent(request("test.reply.1"));
+      await gateway.handleDirectSendEvent(request("test.reply.2"));
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(emitted.find(([topic]) => topic === "test.reply.1")?.[1]).toMatchObject({ success: true });
+      expect(emitted.find(([topic]) => topic === "test.reply.2")?.[1]).toMatchObject({ success: true });
+    });
+
+    it("makes a retry that arrives while the first is still delivering wait for it", async () => {
+      const { gateway, send, emitted } = await makeGateway();
+      let release!: () => void;
+      send.mockImplementationOnce(
+        () =>
+          new Promise<{ messageId: string }>((resolve) => {
+            release = () => resolve({ messageId: "omni-late" });
+          }),
+      );
+      const first = gateway.handleDirectSendEvent(request("test.reply.1"));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      const retry = gateway.handleDirectSendEvent(request("test.reply.2"));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      release();
+      await Promise.all([first, retry]);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(emitted.find(([topic]) => topic === "test.reply.2")?.[1]).toMatchObject({ success: true });
+    });
+
+    it("sends again when the earlier attempt with that key failed", async () => {
+      const { gateway, send, emitted } = await makeGateway();
+      send.mockImplementationOnce(async () => {
+        throw new Error("provider down");
+      });
+      await gateway.handleDirectSendEvent(request("test.reply.1"));
+      expect(emitted.find(([topic]) => topic === "test.reply.1")?.[1]).toMatchObject({ success: false });
+      await gateway.handleDirectSendEvent(request("test.reply.2"));
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(emitted.find(([topic]) => topic === "test.reply.2")?.[1]).toMatchObject({ success: true });
+    });
+
+    it("does not deduplicate sends without a key", async () => {
+      const { gateway, send } = await makeGateway();
+      const unkeyed = { ...request("test.reply.1"), idempotencyKey: undefined };
+      await gateway.handleDirectSendEvent(unkeyed);
+      await gateway.handleDirectSendEvent({ ...unkeyed, replyTopic: "test.reply.2" });
+      expect(send).toHaveBeenCalledTimes(2);
+    });
+  });
+
   it("guards a TTS request bound to a guarded session", async () => {
     upsertGuardedSession(guardRow());
     const { guardKnowledgeTtsRequest } = await import("../../gateway.js");

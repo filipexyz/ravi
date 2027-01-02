@@ -9,7 +9,7 @@ import { contractDryRun, contractFail, pickFields, suggestSimilar } from "../age
 import { hashForAudit } from "../provenance.js";
 import { commandEnvelopeReturnSchema, declareCommandReturns } from "./operational-return-schemas.js";
 import { nats } from "../../nats.js";
-import { requestReply } from "../../utils/request-reply.js";
+import { RequestReplyTimeoutError, requestReply } from "../../utils/request-reply.js";
 import { getContact, getContactIdentities, normalizePhone, formatPhone, searchContacts } from "../../contacts.js";
 import { resolveWhatsAppAccount } from "../whatsapp-account.js";
 import { phoneToJid, jidToSessionId } from "../../utils/phone.js";
@@ -80,6 +80,46 @@ function resolveWhatsAppJid(op: string, contactRef: string, asJson?: boolean): {
   return { jid, displayName: formatPhone(normalized) };
 }
 
+/**
+ * Sends through the gateway and waits for its answer: a refusal (for example a Knowledge guard that cannot be read)
+ * fails the command, and no answer in time is reported as uncertain, never as a plain failure or a "sent".
+ */
+export async function sendDmThroughGateway(input: {
+  accountId: string;
+  jid: string;
+  text: string;
+  displayName: string;
+  asJson?: boolean;
+  timeoutMs?: number;
+  request?: typeof requestReply;
+}): Promise<void> {
+  const timeoutMs = input.timeoutMs ?? 30_000;
+  try {
+    await (input.request ?? requestReply)(
+      "ravi.outbound.deliver",
+      { channel: "whatsapp", accountId: input.accountId, to: input.jid, text: input.text },
+      timeoutMs,
+    );
+  } catch (error) {
+    // No answer in time is not a failure: the gateway may still deliver it. Repeating it blindly sends it twice.
+    if (!(error instanceof RequestReplyTimeoutError)) throw error;
+    contractFail(
+      "whatsapp dm send",
+      "DELIVERY_UNCERTAIN",
+      `The gateway did not answer in ${Math.round(timeoutMs / 1000)} s; the message to ${input.displayName} may have been sent.`,
+      {
+        asJson: input.asJson,
+        details: {
+          mayHaveRun: true,
+          retryable: false,
+          suggestedAction: "Check the chat before sending it again; repeating it blindly may send it twice.",
+        },
+        diagnostic: errorDiagnostic(error, { operation: "whatsapp dm send" }),
+      },
+    );
+  }
+}
+
 @Group({
   name: "whatsapp.dm",
   description: "WhatsApp direct messages",
@@ -130,18 +170,7 @@ export class WhatsAppDmCommands {
       );
     }
 
-    // Waits for the gateway's answer: a refusal (for example a Knowledge guard that cannot be read) is a failure of
-    // this command, never a "sent".
-    await requestReply(
-      "ravi.outbound.deliver",
-      {
-        channel: "whatsapp",
-        accountId,
-        to: jid,
-        text: cleanMessage,
-      },
-      30_000,
-    );
+    await sendDmThroughGateway({ accountId, jid, text: cleanMessage, displayName, asJson });
 
     const payload = {
       status: "sent" as const,
