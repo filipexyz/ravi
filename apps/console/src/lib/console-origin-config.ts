@@ -15,7 +15,8 @@ export const HOSTED_CONSOLE_ORIGIN = "https://console.ravi.bot";
  * Names the origin may be set under, strongest first. `RAVI_CONSOLE_ORIGIN` is the name of the standalone installation;
  * `NEXT_PUBLIC_CONSOLE_URL` is the name the hosted Console and the self-host pilot already set at runtime.
  */
-const ORIGIN_KEYS = ["RAVI_CONSOLE_ORIGIN", "NEXT_PUBLIC_CONSOLE_URL"] as const;
+export const STANDALONE_ORIGIN_KEY = "RAVI_CONSOLE_ORIGIN";
+const ORIGIN_KEYS = [STANDALONE_ORIGIN_KEY, "NEXT_PUBLIC_CONSOLE_URL"] as const;
 
 export type OriginEnv = Readonly<Record<string, string | undefined>>;
 
