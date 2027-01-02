@@ -61,7 +61,7 @@ describe("oidcUnauthenticatedAction", () => {
   // `format` counts by one rule: the FIRST value of the exact, lower-case key `format`, percent-decoded, equal to the
   // lower-case word `json`. Nothing else is guessed, so the SPEC says exactly this and no more.
   test("format counts by its first decoded value, exact key and exact lower-case value", () => {
-    const login = (query: string) => ({ kind: "login-redirect", returnTo: `${START}${SEARCH}${query}` });
+    const login = (query: string): OidcUnauthenticatedAction => ({ kind: "login-redirect", returnTo: `${START}${SEARCH}${query}` });
     expect(act({ search: `${SEARCH}&format=json` })).toEqual(json401);
     expect(act({ search: `${SEARCH}&format=%6Ason` })).toEqual(json401);
     expect(act({ search: `${SEARCH}&format=json&format=html` })).toEqual(json401);
