@@ -22128,10 +22128,11 @@ class PagesShipOptions {
 }
 
 class PagesShipReturn {
-  const PagesShipReturn({required this.artifactId, required this.commentFollow, required this.kit, required this.presentation, required this.route, required this.site, required this.slug, required this.success, required this.url, this.uses, required this.visibility, this.warnings});
+  const PagesShipReturn({required this.artifactId, required this.commentFollow, required this.effectiveVisibility, required this.kit, required this.presentation, required this.route, required this.site, required this.slug, required this.success, required this.url, this.uses, required this.visibility, this.warnings});
 
   final RaviJson artifactId;
   final RaviJson commentFollow;
+  final String effectiveVisibility;
   final RaviJson kit;
   final RaviJson presentation;
   final String route;
@@ -22147,6 +22148,7 @@ class PagesShipReturn {
     return PagesShipReturn(
       artifactId: RaviJson.from(json["artifactId"]),
       commentFollow: RaviJson.from(json["commentFollow"]),
+      effectiveVisibility: raviJsonAsString(json["effectiveVisibility"]),
       kit: RaviJson.from(json["kit"]),
       presentation: RaviJson.from(json["presentation"]),
       route: raviJsonAsString(json["route"]),

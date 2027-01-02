@@ -26008,6 +26008,7 @@ public struct PagesShipOptions: Codable, Sendable {
 public struct PagesShipReturn: Codable, Sendable {
   public var artifactId: RaviJSON
   public var commentFollow: RaviJSON
+  public var effectiveVisibility: String
   public var kit: RaviJSON
   public var presentation: RaviJSON
   public var route: String
@@ -26019,9 +26020,10 @@ public struct PagesShipReturn: Codable, Sendable {
   public var visibility: String
   public var warnings: [String]?
 
-  public init(artifactId: RaviJSON, commentFollow: RaviJSON, kit: RaviJSON, presentation: RaviJSON, route: String, site: [String: RaviJSON], slug: String, success: Bool, url: RaviJSON, uses: [String]? = nil, visibility: String, warnings: [String]? = nil) {
+  public init(artifactId: RaviJSON, commentFollow: RaviJSON, effectiveVisibility: String, kit: RaviJSON, presentation: RaviJSON, route: String, site: [String: RaviJSON], slug: String, success: Bool, url: RaviJSON, uses: [String]? = nil, visibility: String, warnings: [String]? = nil) {
     self.artifactId = artifactId
     self.commentFollow = commentFollow
+    self.effectiveVisibility = effectiveVisibility
     self.kit = kit
     self.presentation = presentation
     self.route = route
@@ -26037,6 +26039,7 @@ public struct PagesShipReturn: Codable, Sendable {
   enum CodingKeys: String, CodingKey {
     case artifactId = "artifactId"
     case commentFollow = "commentFollow"
+    case effectiveVisibility = "effectiveVisibility"
     case kit = "kit"
     case presentation = "presentation"
     case route = "route"

@@ -1545,6 +1545,7 @@ describe("pages agent-first contract", () => {
       success: true,
       url: "https://acme-proj.ravi.page/",
       visibility: "private",
+      effectiveVisibility: "private",
     });
     expect(listAndCreate.some((call) => call.method === "POST" && call.path === "/api/cli/projects/proj/pages")).toBe(
       false,
@@ -2637,6 +2638,73 @@ describe("pages agent-first contract", () => {
   });
 });
 
+describe("pages ship says what visitors get when the site default limits the route", () => {
+  const shipWith = (client: ConsoleApiClient, visibility: string | undefined, asJson: boolean) =>
+    new PagesCommands({ client, readCredentials: makeReadCredentials() }).ship(
+      [],
+      "proj",
+      "Estoque",
+      "<h1>OK</h1>",
+      undefined,
+      undefined,
+      visibility,
+      "/estoque",
+      undefined,
+      [],
+      undefined,
+      asJson,
+    );
+  const LIMIT_WARNING =
+    "The route is private, not public: the site default visibility (private) limits it. To make public routes open to everyone, run: ravi pages visibility acme-proj public --project proj --execute (this changes the default for the whole site).";
+
+  it("--visibility public on a private site reports the effective visibility and the command that changes the default", async () => {
+    stateDir = await createIsolatedRaviState("ravi-pages-ship-limited-");
+    const { client } = makeShipClient("private");
+
+    const json = JSON.parse((await captureConsole(() => shipWith(client, "public", true))).output);
+    expect(json).toMatchObject({
+      success: true,
+      visibility: "public",
+      effectiveVisibility: "private",
+      warnings: [LIMIT_WARNING],
+    });
+
+    const text = (await captureConsole(() => shipWith(client, "public", false))).output;
+    expect(text).toContain("Visibility private (requested public)");
+    expect(text).toContain(`warning: ${LIMIT_WARNING}`);
+  });
+
+  it("stays silent when the site default does not limit the route", async () => {
+    stateDir = await createIsolatedRaviState("ravi-pages-ship-not-limited-");
+    const cases: Array<[string | undefined, string | undefined, string]> = [
+      ["public", "public", "public"],
+      [undefined, "public", "private"],
+      [undefined, "private", "private"],
+      ["public", undefined, "public"],
+      ["protected_link", "private", "protected_link"],
+    ];
+    for (const [requested, siteDefault, effective] of cases) {
+      const { client } = makeShipClient(siteDefault);
+      const json = JSON.parse((await captureConsole(() => shipWith(client, requested, true))).output);
+      expect(json.effectiveVisibility).toBe(effective);
+      expect(json).not.toHaveProperty("warnings");
+      const text = (await captureConsole(() => shipWith(client, requested, false))).output;
+      expect(text).toContain(`Visibility ${effective}\n`);
+      expect(text).not.toContain("requested");
+    }
+  });
+
+  it("a protected_link site default limits a public route to protected_link", async () => {
+    stateDir = await createIsolatedRaviState("ravi-pages-ship-limited-link-");
+    const { client } = makeShipClient("protected_link");
+    const json = JSON.parse((await captureConsole(() => shipWith(client, "public", true))).output);
+    expect(json.effectiveVisibility).toBe("protected_link");
+    expect(json.warnings).toEqual([
+      "The route is protected_link, not public: the site default visibility (protected_link) limits it. To make public routes open to everyone, run: ravi pages visibility acme-proj public --project proj --execute (this changes the default for the whole site).",
+    ]);
+  });
+});
+
 describe("pages ship page kit", () => {
   type KitBody = {
     project: string;
@@ -3576,7 +3644,10 @@ function kitUnchanged(body: unknown) {
   return { files, uses: [], presentation: null, diagnostics: [], warnings: [] };
 }
 
-function makeShipClient(): { client: ConsoleApiClient; finalizeBodies: Array<Record<string, unknown>> } {
+function makeShipClient(siteDefaultVisibility?: string): {
+  client: ConsoleApiClient;
+  finalizeBodies: Array<Record<string, unknown>>;
+} {
   const finalizeBodies: Array<Record<string, unknown>> = [];
   const client = {
     me: mock(async () => ({
@@ -3598,7 +3669,12 @@ function makeShipClient(): { client: ConsoleApiClient; finalizeBodies: Array<Rec
       finalizeBodies.push(input);
       return {
         artifact: { id: `cloud_art_live_data_${finalizeBodies.length}` },
-        site: { id: "site_1", slug: "acme-proj", defaultHostname: "acme-proj.ravi.page" },
+        site: {
+          id: "site_1",
+          slug: "acme-proj",
+          defaultHostname: "acme-proj.ravi.page",
+          ...(siteDefaultVisibility ? { defaultVisibility: siteDefaultVisibility } : {}),
+        },
         url: "https://acme-proj.ravi.page/estoque",
       };
     }),

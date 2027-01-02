@@ -81,6 +81,22 @@ const REASON_COPY: Readonly<Record<string, string>> = {
   domain_binding_target_required: "the domain needs a target site",
   domain_binding_target_unavailable: "the target site is not available for this domain",
   domain_claim_not_verified: "the domain ownership has not been verified yet",
+  members_managed_by_operator:
+    "that person has no account on this installation, and only its operator can add people (sharing by email cannot create an account here)",
+  invites_managed_by_operator: "invite links are not available on this installation: only its operator can add people",
+  user_inactive: "that person's account is disabled",
+};
+
+/**
+ * The step a reason implies on its own, written by Ravi. It wins over the generic step of the code, and a field or role
+ * step only applies to a reason that has none here.
+ */
+const REASON_NEXT_STEP: Readonly<Record<string, string>> = {
+  members_managed_by_operator:
+    'ask the installation operator to add the person (see "Adding people" in the standalone README), then share again',
+  invites_managed_by_operator:
+    'ask the installation operator to add the person (see "Adding people" in the standalone README)',
+  user_inactive: "ask an organization admin to re-enable the account, then share again",
 };
 
 /** A value that passes, per reason, for the reasons about a name the caller chose. Never from the Console. */
@@ -127,6 +143,8 @@ export function describeConsoleRefusal(refusal: ConsoleRefusal): string {
 
 /** The next step the refusal implies, or `undefined` to keep the code's generic one. */
 export function consoleRefusalNextStep(refusal: ConsoleRefusal): string | undefined {
+  const reasonStep = REASON_NEXT_STEP[refusal.reason];
+  if (reasonStep) return reasonStep;
   if (refusal.example && refusal.field) return `use a ${refusal.field} such as ${refusal.example}, then retry`;
   if (refusal.requiredRole)
     return `ask someone with the ${refusal.requiredRole} role to run it or to grant the role, then retry`;

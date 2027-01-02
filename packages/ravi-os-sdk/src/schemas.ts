@@ -103144,6 +103144,9 @@ export const PagesShipReturnSchema = {
       ],
       "type": "object"
     },
+    "effectiveVisibility": {
+      "type": "string"
+    },
     "kit": {
       "additionalProperties": false,
       "properties": {
@@ -103276,7 +103279,8 @@ export const PagesShipReturnSchema = {
     "slug",
     "success",
     "url",
-    "visibility"
+    "visibility",
+    "effectiveVisibility"
   ],
   "type": "object"
 } as const satisfies SdkJsonSchema;

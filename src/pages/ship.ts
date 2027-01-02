@@ -151,6 +151,34 @@ export const SHIP_LIVE_DATA_REFUSAL_LINES = [
 
 export const SHIP_LIVE_DATA_OVERRIDE_WARNING = `${SHIP_MEMBERS_BEST_EFFORT_FLAG}: this public route calls ravi.bases.*. Only org members already signed in get live data; everyone else gets connector_session_required.`;
 
+/**
+ * What visitors get for a shipped route, by the Console rule (`effectiveVisibility`): a route that is not `public` keeps
+ * its own policy, and a `public` route follows the site default. `siteDefault` is what the Console returned for the
+ * site; when it named none the effective visibility is not known to differ, so nothing is claimed.
+ */
+export function shipEffectiveVisibility(
+  requested: string,
+  siteDefault: string | null | undefined,
+): { effective: string; limitedBySite: boolean } {
+  if (requested !== "public" || !siteDefault || siteDefault === "public") {
+    return { effective: requested, limitedBySite: false };
+  }
+  return { effective: siteDefault, limitedBySite: true };
+}
+
+/**
+ * The warning for a public ship the site default limits, with the command that changes the default. The command carries
+ * the project (and Console) this ship used, so pasting it elsewhere does not change another project's site.
+ */
+export function shipSiteLimitWarning(
+  effective: string,
+  siteDefault: string,
+  scope: { siteRef: string; project: string; console?: string },
+): string {
+  const flags = `--project ${scope.project}${scope.console ? ` --console ${scope.console}` : ""}`;
+  return `The route is ${effective}, not public: the site default visibility (${siteDefault}) limits it. To make public routes open to everyone, run: ravi pages visibility ${scope.siteRef} public ${flags} --execute (this changes the default for the whole site).`;
+}
+
 export type ShipLiveDataCheck =
   | { status: "ok" }
   | { status: "refused"; connector: "salas"; visibility: string }

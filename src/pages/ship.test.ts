@@ -10,6 +10,8 @@ import {
   isReservedPageHostSlug,
   materializeShipSource,
   projectOwnedHostSlug,
+  shipEffectiveVisibility,
+  shipSiteLimitWarning,
   requireShipTitle,
   resolveShipContentKind,
   selectProjectDefaultHost,
@@ -256,5 +258,26 @@ describe("pages ship helpers", () => {
     expect(text).toContain("drop --visibility (private is the default)");
     expect(text).toContain("no ravi.bases.* in --uses");
     expect(text).toContain("--members-best-effort");
+  });
+});
+
+describe("shipSiteLimitWarning keeps the scope of the ship in the command it suggests", () => {
+  it("names the project, and the Console when the ship used one, so the command changes the same site", () => {
+    expect(shipSiteLimitWarning("private", "private", { siteRef: "acme", project: "other" })).toContain(
+      "ravi pages visibility acme public --project other --execute",
+    );
+    expect(
+      shipSiteLimitWarning("private", "private", {
+        siteRef: "acme",
+        project: "other",
+        console: "https://console.example.test",
+      }),
+    ).toContain("ravi pages visibility acme public --project other --console https://console.example.test --execute");
+  });
+
+  it("only a public route is limited, and only by a site default the Console named", () => {
+    expect(shipEffectiveVisibility("public", "private")).toEqual({ effective: "private", limitedBySite: true });
+    expect(shipEffectiveVisibility("public", null)).toEqual({ effective: "public", limitedBySite: false });
+    expect(shipEffectiveVisibility("private", "public")).toEqual({ effective: "private", limitedBySite: false });
   });
 });
