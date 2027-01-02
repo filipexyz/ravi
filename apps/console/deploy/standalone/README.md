@@ -354,10 +354,23 @@ section to follow. **It never goes back by itself.**
 
 ### Upgrading to the version with sign-in lineages
 
-From this version every Console credential of a person comes from one sign-in and ends within 300 seconds of the last
-time Keycloak confirmed that sign-in (`console/auth/single-tenant-oidc`, "Login lineage"). Credentials made before it
-carry no lineage and are refused, so after the upgrade everyone signs in to the Console again, and every machine runs
-`ravi login` again; the Ravi daemon reports that its login was lost and the owner approves it again.
+From this version a person's browser session, CLI session (with the device approval it came from) and Pages session
+(with its claim code) come from one sign-in, its login lineage (`console/auth/single-tenant-oidc`, "Login lineage").
+Once that lineage is revoked (the person removed in the Console, or Keycloak refusing the refresh, for example because
+the person was disabled there), none of them is renewed or accepted later than 300 seconds after the last time Keycloak
+confirmed that sign-in. The SPEC lists what is not part of this contract; in short:
+
+- installation credentials (they belong to the organization, even when an admin created one from their CLI login),
+  daemon and operator tokens, and MCP OAuth tokens;
+- signed storage URLs already handed out, which live until their own expiry (a Pages read URL at most 300 seconds, a
+  Pages upload policy 900 seconds by default, an MCP upload link at most 60 minutes);
+- a Pages viewer assertion (at most 60 seconds) and a Pages capture session (at most 120 seconds);
+- a chat contact linked to the person with `ravi link`: the daemon acts as the person through that link until the
+  person is removed in the Console. Disabling the person in Keycloak does not end it; remove them in the Console.
+
+Credentials made before this version carry no lineage and are refused, so after the upgrade everyone signs in to the
+Console again, and every machine runs `ravi login --console https://<address>` again; the Ravi daemon reports that its
+login was lost and the owner approves it again.
 
 The daemon's login is renewed through the Keycloak session of the browser sign-in that approved it, so it ends when that
 session ends. The installer sets the realm to keep a session 30 days idle and 365 days at most; an installation made
