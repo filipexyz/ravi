@@ -187,6 +187,8 @@ function createFacadeServer(server: string, options: BuildGatewayMcpServersOptio
 
   facade.server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
     try {
+      const context = options.getContext();
+      if (!context) return errorResult("The turn that registered this server has ended.");
       const gateway = getGateway();
       if (!gateway) {
         return errorResult(
@@ -197,7 +199,7 @@ function createFacadeServer(server: string, options: BuildGatewayMcpServersOptio
       const args = request.params.arguments ?? {};
       const approvalWait = options.getApprovalWait?.() ?? undefined;
       const result = await gateway.call(
-        { context: options.getContext(), agentId: options.agentId, ...(approvalWait ? { approvalWait } : {}) },
+        { context, agentId: options.agentId, ...(approvalWait ? { approvalWait } : {}) },
         {
           server,
           tool,
@@ -277,11 +279,22 @@ export interface ClaudeGatewayFacadesOptions extends BuildGatewayMcpServersOptio
 export function createClaudeGatewayFacades(options: ClaudeGatewayFacadesOptions): RuntimeGatewayMcpServers {
   let current: Record<string, ClaudeFacadeServerConfig> = {};
   let names: readonly string[] = Object.freeze([]);
+  let generation = 0;
   return {
     prepareTurn() {
       let built: BuiltGatewayMcpServers;
       try {
-        built = buildGatewayMcpServers(options);
+        // A context can rotate in place before prepareTurn runs. Also retire
+        // the last generation on a rebuild even if the context id is reused.
+        const owner = ++generation;
+        const contextId = options.getContext()?.contextId;
+        built = buildGatewayMcpServers({
+          ...options,
+          getContext: () => {
+            const live = options.getContext();
+            return owner === generation && live?.contextId === contextId ? live : undefined;
+          },
+        });
       } catch (error) {
         // no-cause: the turn runs without facades; the error text may carry context.
         log.error("MCP facades could not be built; the turn has none", {

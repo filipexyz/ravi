@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { getDb } from "../router/router-db.js";
-import { getOrCreateSession } from "../router/sessions.js";
+import { runThreadMutation } from "../threads/schema-fence.js";
+import { reconcileThreadWaitBlocked, THREAD_WAIT_BLOCKED_FIRST_MS } from "../threads/wait-blocked.js";
+import { findThreadBackgroundTask, readThreadWaitsBatch } from "../threads/wait.js";
+import { getOrCreateSession, getSession } from "../router/sessions.js";
+import { readNativeWake, boundTaskPublisher, nativeWakeDestination } from "./background-task-target.js";
 import { recordSessionEvent } from "../session-trace/session-trace-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import {
@@ -31,7 +35,14 @@ afterEach(async () => {
   stateDir = null;
 });
 
-function task(eventType: string, taskId: string, timestamp: number, key = sessionKey, description = "focused tests") {
+function task(
+  eventType: string,
+  taskId: string,
+  timestamp: number,
+  key = sessionKey,
+  description = "focused tests",
+  runId?: string,
+) {
   recordSessionEvent({
     sessionKey: key,
     sessionName: key === sessionKey ? sessionName : key,
@@ -39,15 +50,50 @@ function task(eventType: string, taskId: string, timestamp: number, key = sessio
     eventType,
     eventGroup: "session",
     timestamp,
-    payloadJson: { taskId, toolUseId: `tool-${taskId}`, description, turnActive: false },
+    payloadJson: {
+      taskId,
+      runId,
+      sessionCreatedAt: getSession(key)?.createdAt,
+      origin: { turnAuthority: "unrestricted" },
+      toolUseId: `tool-${taskId}`,
+      description,
+      turnActive: false,
+    },
   });
 }
 
 async function recover(excludeSessionKeys?: Set<string>) {
   return recoverLostBackgroundTasks(
     { restartEpoch: "restart_test", reason: "supervised_restart", bootStartedAt, excludeSessionKeys },
-    createStoreLostBackgroundTaskDeps(publish),
+    { ...createStoreLostBackgroundTaskDeps(publish), now: () => bootStartedAt },
   );
+}
+
+// The reminder uses the age of the failed turn, separately from the one-hour
+// task lifetime. No CI follow, handoff or decision can mask the task in this fixture.
+async function blockedReminder(now: number) {
+  const failedAt = bootStartedAt - THREAD_WAIT_BLOCKED_FIRST_MS;
+  const waits: string[] = [];
+  await reconcileThreadWaitBlocked(
+    {
+      requestId: "task-wait",
+      open: true,
+      childSessionKey: sessionKey,
+      childSessionName: sessionName,
+      turn: { turnId: "failed", startedAt: failedAt - 1, completedAt: failedAt },
+      health: { state: "attention", reason: "failed", turnId: "failed", since: failedAt },
+      queuedPrompt: false,
+      retained: false,
+    },
+    {
+      now,
+      informParent: async ({ wait }) => {
+        waits.push(wait.kind + "-" + wait.ref);
+        return "sent";
+      },
+    },
+  );
+  return waits;
 }
 
 describe("background tasks lost in a daemon restart", () => {
@@ -99,12 +145,95 @@ describe("background tasks lost in a daemon restart", () => {
     },
   );
 
+  it("B8 separates held and eligible starts before boot publication", async () => {
+    recordSessionEvent({
+      sessionKey,
+      sessionName,
+      agentId: "main",
+      eventType: "background_task.started",
+      eventGroup: "session",
+      timestamp: bootStartedAt - 200,
+      payloadJson: {
+        taskId: "held",
+        sessionCreatedAt: getSession(sessionKey)!.createdAt,
+        origin: { turnAuthority: "restricted" },
+      },
+    });
+    task("background_task.started", "allowed", bootStartedAt - 100);
+
+    const boot = await recover();
+    // A late refusal by the publisher would add publish_failed here.
+    expect(boot.skipped).toEqual([{ sessionKey, reason: "no_turn_authority" }]);
+    expect(boot.woken).toEqual([sessionName]);
+    expect(publish).toHaveBeenCalledTimes(1);
+    const notice = readNativeWake(publish.mock.calls[0]![1]._nativeWakeId);
+    expect(notice?.prompt._backgroundTask?.taskIds).toEqual(["allowed"]);
+    expect(await recover()).toEqual({ woken: [], skipped: [] });
+  });
+
+  it("B8 never revives a held, missing or malformed registration through a report", async () => {
+    for (const [taskId, turnAuthority] of [
+      ["held", "restricted"],
+      ["legacy", undefined],
+      ["bad", true],
+      ["good", "unrestricted"],
+    ] as const) {
+      // An earlier eligible start must not rescue its restricted replacement.
+      task("background_task.started", taskId, bootStartedAt - 200);
+      recordSessionEvent({
+        sessionKey,
+        sessionName,
+        agentId: "main",
+        eventType: "background_task.started",
+        eventGroup: "session",
+        timestamp: bootStartedAt - 100,
+        payloadJson: {
+          taskId,
+          sessionCreatedAt: getSession(sessionKey)!.createdAt,
+          ownerAgentId: "main",
+          automationRunId: null,
+          origin: { turnAuthority },
+        },
+      });
+    }
+    const deps = createStoreLostBackgroundTaskDeps(publish);
+    reportRestartTasks(deps, bootStartedAt, sessionKey, "main", "b8", sessionName, new Set());
+    const returned = takeRestartTaskReport({
+      sessionKey,
+      sessionName,
+      agentId: "main",
+      restartEpoch: "b8",
+      at: bootStartedAt,
+    });
+    expect(returned.map((item) => item.taskId)).toEqual(["good"]);
+  });
+
+  it("B8 requires proof before writing a receipt and when restoring it", async () => {
+    const owner = getSession(sessionKey)!;
+    const send = boundTaskPublisher(owner, sessionName, publish);
+    const meta = { kind: "native_task_finished", taskIds: ["b8"] };
+    for (const originTurnAuthority of [undefined, "restricted", "unknown", true]) {
+      await expect(send(sessionName, { _backgroundTask: { ...meta, originTurnAuthority } })).rejects.toMatchObject({
+        retryable: false,
+        mayHaveRun: false,
+      });
+    }
+    expect(publish).not.toHaveBeenCalled();
+    expect(getDb().query("SELECT id FROM native_task_wakes").all()).toHaveLength(0);
+    await send(sessionName, { _backgroundTask: { ...meta, originTurnAuthority: "unrestricted" } });
+    const id = publish.mock.calls[0]![1]._nativeWakeId;
+    expect(readNativeWake(id)).toBeDefined();
+    getDb().query("UPDATE native_task_wakes SET binding=json_remove(binding,'$.turnAuthority') WHERE id=?").run(id);
+    expect(readNativeWake(id)).toBeUndefined();
+  });
+
   it("wakes the session once for a task the previous process left open", async () => {
     task("background_task.started", "bjl2volve", bootStartedAt - 6 * 60_000);
     const outcome = await recover();
     expect(outcome.woken).toEqual([sessionName]);
     expect(publish).toHaveBeenCalledTimes(1);
-    const [target, payload, options] = publish.mock.calls[0]!;
+    const [target, wire, options] = publish.mock.calls[0]!;
+    const payload = readNativeWake(wire._nativeWakeId)?.prompt;
     expect(target).toBe(sessionName);
     expect((payload as { prompt: string }).prompt).toContain("bjl2volve (focused tests)");
     expect((payload as { prompt: string }).prompt).toContain("O daemon reiniciou");
@@ -124,6 +253,17 @@ describe("background tasks lost in a daemon restart", () => {
     task("background_task.started", "ancient", bootStartedAt - 2 * 60 * 60_000);
     expect((await recover()).woken).toEqual([]);
     expect(publish).not.toHaveBeenCalled();
+  });
+
+  it("does not wake a replacement with the previous generation's open task", async () => {
+    task("background_task.started", "previous", bootStartedAt - 100);
+    getDb().query("UPDATE sessions SET created_at=created_at+1 WHERE session_key=?").run(sessionKey);
+    task("background_task.started", "current", bootStartedAt - 50);
+    expect((await recover()).woken).toEqual([sessionName]);
+    expect(publish).toHaveBeenCalledTimes(1);
+    expect(readNativeWake(publish.mock.calls[0]![1]._nativeWakeId)?.prompt._backgroundTask?.taskIds).toEqual([
+      "current",
+    ]);
   });
 
   it("does not wake a session the restart already resumes", async () => {
@@ -147,12 +287,129 @@ describe("background tasks lost in a daemon restart", () => {
     expect((await recover()).woken).toEqual([sessionName]);
   });
 
+  it("delivers to the open parent and rechecks the link on a retry after closure", async () => {
+    const parentKey = "agent:main:main";
+    getOrCreateSession(parentKey, "main", "/tmp/ravi", { name: "parent" });
+    runThreadMutation(
+      getDb(),
+      `INSERT INTO slack_thread_lifecycle (request_id, source, status, parent_session_key, parent_session_name,
+         account_id, instance_id, platform_chat_id, initial_prompt, child_session_key, child_session_name, created_at, updated_at)
+       VALUES ('task-parent', 'action', 'open', ?, 'parent', 'test', 'test', 'D1', 'test', ?, ?, ?, ?)`,
+      parentKey,
+      sessionKey,
+      sessionName,
+      bootStartedAt,
+      bootStartedAt,
+    );
+    const send = boundTaskPublisher(getSession(sessionKey)!, sessionName, publish);
+    const payload = {
+      prompt: "deadline",
+      _backgroundTask: { originTurnAuthority: "unrestricted", kind: "native_task_overdue", taskIds: ["one"] },
+    };
+    await send("parent", payload);
+    const queued = publish.mock.calls[0]![1];
+    expect(nativeWakeDestination(queued)).toBe("parent");
+    expect(publish.mock.calls[0]![0]).toBe("parent");
+    runThreadMutation(getDb(), "UPDATE slack_thread_lifecycle SET status = 'closed' WHERE request_id = 'task-parent'");
+    expect(nativeWakeDestination(queued)).toBeUndefined();
+    await expect(send("parent", payload)).rejects.toThrow("destination changed");
+    expect(publish).toHaveBeenCalledTimes(1);
+  });
+
+  it("checks the destination at delivery and never forwards to an unrelated parent or owner", async () => {
+    const send = boundTaskPublisher(getSession(sessionKey)!, sessionName, publish);
+    const payload = {
+      _backgroundTask: { originTurnAuthority: "unrestricted", kind: "native_task_finished", taskIds: ["one"] },
+    };
+    await send(sessionName, payload);
+    await expect(send("unrelated", payload)).rejects.toThrow("destination changed");
+    await expect(
+      boundTaskPublisher({ ...getSession(sessionKey)!, agentId: "other" }, sessionName, publish)(sessionName, payload),
+    ).rejects.toThrow("destination changed");
+    await expect(
+      boundTaskPublisher(
+        { ...getSession(sessionKey)!, sessionKey: "other-key" },
+        sessionName,
+        publish,
+      )(sessionName, payload),
+    ).rejects.toThrow("destination changed");
+    expect(publish).toHaveBeenCalledTimes(1);
+  });
+
+  for (const terminal of ["background_task.finished", BACKGROUND_TASK_LOST_EVENT]) {
+    for (const closed of [false, true]) {
+      it(`orders equal timestamps by insertion for ${terminal}, replacement closed=${closed}`, async () => {
+        const at = bootStartedAt - 1;
+        task("background_task.started", "same", at);
+        task(terminal, "same", at);
+        task("background_task.started", "same", at);
+        if (closed) task(terminal, "same", at);
+        const individual = () => findThreadBackgroundTask(sessionKey, bootStartedAt + 1);
+        const batch = () => readThreadWaitsBatch(bootStartedAt + 1, () => null).get(sessionKey);
+        expect(individual()).toEqual(closed ? null : { taskId: "same", startedAt: at });
+        expect(batch()).toEqual(closed ? undefined : { kind: "task", ref: "same", since: at });
+        expect(await blockedReminder(bootStartedAt - 1)).toEqual([]);
+        expect(await blockedReminder(bootStartedAt)).toEqual(closed ? [] : ["task-same"]);
+        expect(await blockedReminder(bootStartedAt + 1)).toEqual([]);
+        expect((await recover()).woken).toEqual(closed ? [] : [sessionName]);
+        expect(individual()).toBeNull();
+        expect(batch()).toBeUndefined();
+        expect((await recover()).woken).toEqual([]);
+        expect(publish).toHaveBeenCalledTimes(closed ? 0 : 1);
+      });
+    }
+  }
+
+  it("replaces an open run and ignores its late terminal in every durable reader", async () => {
+    const at = bootStartedAt - 1;
+    task("background_task.started", "same", at, sessionKey, "old", "01");
+    task("background_task.started", "same", at, sessionKey, "current", "02");
+    task("background_task.finished", "same", at, sessionKey, "old", "01");
+    expect(findThreadBackgroundTask(sessionKey, bootStartedAt)?.taskId).toBe("same");
+    expect(readThreadWaitsBatch(bootStartedAt, () => null).get(sessionKey)?.ref).toBe("same");
+    expect(await blockedReminder(bootStartedAt)).toEqual(["task-same"]);
+    expect((await recover()).woken).toEqual([sessionName]);
+    const prompt = readNativeWake(publish.mock.calls[0]![1]._nativeWakeId)?.prompt;
+    expect(prompt?._backgroundTask?.taskIds).toEqual(["same"]);
+    expect(prompt?.prompt).toContain("current");
+    expect(prompt?.prompt).not.toContain("(old)");
+    expect((await recover()).woken).toEqual([]);
+    expect(publish).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not keep a six-hour-old task alive just to issue a blocked-wait reminder", async () => {
+    task("background_task.started", "expired", bootStartedAt - THREAD_WAIT_BLOCKED_FIRST_MS);
+    expect(await blockedReminder(bootStartedAt)).toEqual([]);
+    expect((await recover()).woken).toEqual([]);
+  });
+
+  it("recovers a silent run once even if a prior run with its task id finished", async () => {
+    task("background_task.started", "again", bootStartedAt - 60000);
+    task("background_task.finished", "again", bootStartedAt - 50000);
+    task("background_task.started", "again", bootStartedAt - 40000);
+    task("background_task.overdue", "again", bootStartedAt - 10000);
+    const startedAt = bootStartedAt - 40000;
+    const batch = () => readThreadWaitsBatch(bootStartedAt + 1, () => null).get(sessionKey);
+    expect(findThreadBackgroundTask(sessionKey, bootStartedAt)).toEqual({ taskId: "again", startedAt });
+    expect(batch()).toEqual({ kind: "task", ref: "again", since: startedAt });
+    await recover();
+    expect(findThreadBackgroundTask(sessionKey, bootStartedAt + 1)).toBeNull();
+    expect(batch()).toBeUndefined();
+    await recover();
+    expect(publish).toHaveBeenCalledTimes(1);
+    expect(readNativeWake(publish.mock.calls[0]![1]._nativeWakeId)?.prompt).toMatchObject({
+      _backgroundTask: { kind: "native_task_lost", taskIds: ["again"] },
+    });
+  });
+
   it("groups several open tasks of one session into a single wake", async () => {
     task("background_task.started", "a", bootStartedAt - 60_000);
     task("background_task.started", "b", bootStartedAt - 50_000);
     await recover();
     expect(publish).toHaveBeenCalledTimes(1);
-    expect(publish.mock.calls[0]![1]).toMatchObject({ _backgroundTask: { taskIds: ["a", "b"] } });
+    expect(readNativeWake(publish.mock.calls[0]![1]._nativeWakeId)?.prompt).toMatchObject({
+      _backgroundTask: { taskIds: ["a", "b"] },
+    });
   });
 
   it("skips a session that no longer exists", async () => {
@@ -222,6 +479,126 @@ describe("giving a restart task report back needs the claim it undoes (security 
     );
   };
 
+  it.each([-1, 0, 1])("checks an unversioned start against session creation at offset %i", (offset) => {
+    const startedAt = bootStartedAt - 100;
+    getDb()
+      .query("UPDATE sessions SET created_at=? WHERE session_key=?")
+      .run(startedAt + offset, sessionKey);
+    recordSessionEvent({
+      sessionKey,
+      sessionName,
+      agentId: "main",
+      eventType: "background_task.started",
+      eventGroup: "session",
+      timestamp: startedAt,
+      payloadJson: { taskId: "old" },
+    });
+    const deps = { ...createStoreLostBackgroundTaskDeps(publish), now: () => bootStartedAt };
+    const [open] = deps.listOpenTasks({ since: startedAt, before: bootStartedAt, sessionKey });
+    expect(open!.sessionCreatedAt).toBeNull();
+    expect(deps.resolveSession(open!)?.sessionKey).toBe(offset <= 0 ? sessionKey : undefined);
+    reportRestartTasks(deps, bootStartedAt, sessionKey, "main", "restart_test", sessionName, new Set());
+    expect(count(BACKGROUND_TASK_LOST_EVENT)).toBe(offset <= 0 ? 1 : 0);
+    expect(deps.listOpenTasks({ since: startedAt, before: bootStartedAt, sessionKey })).toHaveLength(
+      offset <= 0 ? 0 : 1,
+    );
+  });
+
+  it.each([false, true])("never infers generation from a report timestamp — replaced=%s", (replaced) => {
+    const startedAt = bootStartedAt - 100;
+    getDb()
+      .query("UPDATE sessions SET created_at=? WHERE session_key=?")
+      .run(startedAt - 1, sessionKey);
+    recordSessionEvent({
+      sessionKey,
+      sessionName,
+      agentId: "main",
+      eventType: BACKGROUND_TASK_LOST_EVENT,
+      eventGroup: "session",
+      timestamp: bootStartedAt,
+      payloadJson: { taskId: "old", restartEpoch: "legacy", reason: "reported_by_restart_turn" },
+    });
+    if (replaced)
+      getDb()
+        .query("UPDATE sessions SET created_at=? WHERE session_key=?")
+        .run(startedAt + 1, sessionKey);
+    expect(
+      takeRestartTaskReport({
+        sessionKey,
+        sessionName,
+        agentId: "main",
+        restartEpoch: "legacy",
+        at: bootStartedAt + 1,
+      }),
+    ).toEqual([]);
+  });
+
+  it.each(["expired", "replaced"] as const)(
+    "records an accepted turn after expiry only for its own generation — %s",
+    async (mode) => {
+      task("background_task.started", "t1", bootStartedAt - 60_000, sessionKey, "held", "run-1");
+      getDb()
+        .query("UPDATE sessions SET ephemeral=1, expires_at=1, created_at=created_at+? WHERE session_key=?")
+        .run(mode === "replaced" ? 1 : 0, sessionKey);
+      const deps = createStoreLostBackgroundTaskDeps(publish);
+      expect((await recover()).woken).toEqual([]);
+      expect(count(BACKGROUND_TASK_LOST_EVENT)).toBe(0);
+      for (let attempt = 0; attempt < 2; attempt++)
+        reportRestartTasks(deps, bootStartedAt, sessionKey, "main", "restart_test", sessionName, new Set());
+      expect(count(BACKGROUND_TASK_LOST_EVENT)).toBe(mode === "expired" ? 1 : 0);
+      expect(publish).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not return an earlier generation's report after the same agent reuses the session key", () => {
+    attribute();
+    expect(count(BACKGROUND_TASK_LOST_EVENT)).toBe(1);
+    getDb().query("UPDATE sessions SET created_at=created_at+1 WHERE session_key=?").run(sessionKey);
+    expect(
+      takeRestartTaskReport({
+        sessionKey,
+        sessionName,
+        agentId: "main",
+        restartEpoch: "restart_test",
+        at: bootStartedAt,
+      }),
+    ).toEqual([]);
+  });
+
+  it.each(["released", "return_pending", "delivered"] as const)(
+    "B29 retries only an exact pending return and respects intervening admission — %s",
+    async (state) => {
+      attribute();
+      const claim = { sessionKey, restartEpoch: "restart_test", taskIds: ["t1"] };
+      expect(
+        takeRestartTaskReport({
+          sessionKey,
+          sessionName,
+          agentId: "main",
+          restartEpoch: claim.restartEpoch,
+          at: bootStartedAt,
+        }),
+      ).toHaveLength(1);
+      getDb().exec(`CREATE TEMP TRIGGER block_loss BEFORE DELETE ON session_events WHEN OLD.event_type='background_task.lost'
+        BEGIN SELECT RAISE(ABORT, 'fixture loss retained'); END`);
+      try {
+        expect(returnRestartTaskReport({ ...claim, taskIds: ["t2"] })).toBeFalse();
+        if (state !== "released") {
+          expect(returnRestartTaskReport(claim)).toBeTrue();
+          expect(markRestartTaskReportDelivered({ ...claim, taskIds: ["t2"] })).toBeFalse();
+          if (state === "delivered") expect(markRestartTaskReportDelivered(claim)).toBeTrue();
+        }
+      } finally {
+        getDb().exec("DROP TRIGGER block_loss");
+      }
+      const retry = state === "return_pending";
+      expect((await recover()).woken).toEqual(retry ? [sessionName] : []);
+      expect(count(RESTART_TASK_REPORT_RELEASED_EVENT)).toBe(retry ? 0 : 1);
+      expect((await recover()).woken).toEqual([]);
+      expect(publish).toHaveBeenCalledTimes(retry ? 1 : 0);
+    },
+  );
+
   it.each([
     "forged",
     "otherTasks",
@@ -271,6 +648,48 @@ describe("giving a restart task report back needs the claim it undoes (security 
 // B1 of 6cbe58f: the restart turn's report holds only the task; its origin is read back from the start, one
 // release per origin group, and a start no longer on record proves no origin (refused, as an unread one).
 describe("a restart task report keeps the origin of each start (B1 of 6cbe58f)", () => {
+  for (const field of ["sessionCreatedAt", "runId", "ownerAgentId"] as const) {
+    it(`N3 ignores a later start with a different ${field}`, () => {
+      const generation = getSession(sessionKey)!.createdAt;
+      const identity = {
+        origin: { turnAuthority: "unrestricted" },
+        taskId: "shared",
+        runId: "provider-run",
+        ownerAgentId: "main",
+        sessionCreatedAt: generation,
+      };
+      const event = (eventType: string, timestamp: number, payloadJson: Record<string, unknown>) =>
+        recordSessionEvent({
+          sessionKey,
+          sessionName,
+          agentId: "main",
+          eventType,
+          eventGroup: "session",
+          timestamp,
+          payloadJson,
+        });
+      event("background_task.started", bootStartedAt - 2, { ...identity, automationRunId: "original" });
+      event("background_task.started", bootStartedAt - 1, {
+        ...identity,
+        [field]: field === "sessionCreatedAt" ? generation + 1 : "different",
+        automationRunId: "foreign",
+      });
+      event(BACKGROUND_TASK_LOST_EVENT, bootStartedAt, {
+        ...identity,
+        restartEpoch: "epoch",
+        reason: "reported_by_restart_turn",
+      });
+      const taken = takeRestartTaskReport({
+        sessionKey,
+        sessionName,
+        agentId: "main",
+        restartEpoch: "epoch",
+        at: bootStartedAt,
+      });
+      expect(taken.map((task) => task.automationRunId)).toEqual(["original"]);
+    });
+  }
+
   it("reads each origin from its start, claims each group apart and marks a missing start unread", () => {
     const count = (eventType: string) =>
       (
@@ -286,7 +705,14 @@ describe("a restart task report keeps the origin of each start (B1 of 6cbe58f)",
         eventType: "background_task.started",
         eventGroup: "session",
         timestamp: bootStartedAt - 1000,
-        payloadJson: { taskId, ownerAgentId: "main", ...origin },
+        payloadJson: {
+          taskId,
+          sessionCreatedAt: getSession(sessionKey)!.createdAt,
+          runId: "provider-" + taskId,
+          ownerAgentId: "main",
+          origin: { turnAuthority: "unrestricted" },
+          ...origin,
+        },
       });
     started("run-a", { automationRunId: "run-a-id" });
     started("free", { automationRunId: null });
@@ -299,8 +725,15 @@ describe("a restart task report keeps the origin of each start (B1 of 6cbe58f)",
         eventType: BACKGROUND_TASK_LOST_EVENT,
         eventGroup: "session",
         timestamp: bootStartedAt,
-        payloadJson: { taskId, restartEpoch: "origin_epoch", reason: "reported_by_restart_turn" },
+        payloadJson: {
+          taskId,
+          sessionCreatedAt: getSession(sessionKey)!.createdAt,
+          runId: "provider-" + taskId,
+          restartEpoch: "origin_epoch",
+          reason: "reported_by_restart_turn",
+        },
       });
+    started("run-a", { automationRunId: "replacement" });
     const tasks = takeRestartTaskReport({
       sessionKey,
       sessionName,
@@ -312,9 +745,8 @@ describe("a restart task report keeps the origin of each start (B1 of 6cbe58f)",
       ["run-a", "run-a-id", false],
       ["free", null, false],
       ["legacy", undefined, false],
-      ["no-start", null, true],
     ]);
-    expect(count(RESTART_TASK_REPORT_RELEASED_EVENT)).toBe(4);
+    expect(count(RESTART_TASK_REPORT_RELEASED_EVENT)).toBe(3);
     // A second take of the same epoch claims nothing.
     expect(
       takeRestartTaskReport({
@@ -329,11 +761,37 @@ describe("a restart task report keeps the origin of each start (B1 of 6cbe58f)",
     expect(markRestartTaskReportDelivered({ sessionKey, restartEpoch: "origin_epoch", taskIds: ["run-a"] })).toBe(true);
     expect(returnRestartTaskReport({ sessionKey, restartEpoch: "origin_epoch", taskIds: ["free"] })).toBe(true);
     expect(returnRestartTaskReport({ sessionKey, restartEpoch: "origin_epoch", taskIds: ["run-a"] })).toBe(false);
-    expect(count(RESTART_TASK_REPORT_RELEASED_EVENT)).toBe(3);
+    expect(count(RESTART_TASK_REPORT_RELEASED_EVENT)).toBe(2);
   });
 });
 
 describe("boot recovery and a session without a name (B2 of 6cbe58f)", () => {
+  it("B5 rejects a changed owner before retrying the receipt transport", async () => {
+    const owner = getSession(sessionKey)!;
+    const meta = {
+      kind: "native_task_finished",
+      taskIds: ["test"],
+      originTurnAuthority: "unrestricted",
+      originSessionKey: sessionKey,
+      originAgentId: owner.agentId,
+      originAutomationRunId: null,
+    };
+    const outbox = () => getDb().query("SELECT id FROM native_task_wakes ORDER BY id").all();
+    const transport = mock(async () => {
+      throw new Error("first send failed");
+    });
+    const send = boundTaskPublisher(owner, sessionName, transport);
+    const payload = { prompt: "done", _backgroundTask: meta };
+    await expect(send(sessionName, payload)).rejects.toThrow("first send failed");
+    const pending = outbox();
+    expect(pending).toHaveLength(1);
+    getDb().query("UPDATE sessions SET agent_id='replacement' WHERE session_key=?").run(sessionKey);
+    const rejection = await send(sessionName, payload).catch((error: unknown) => error);
+    expect(rejection).toMatchObject({ mayHaveRun: false, retryable: false });
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(outbox()).toEqual(pending);
+  });
+
   it("skips a session without a name and leaves its task open", async () => {
     const nameless = "agent:owner-o:chat:visible:nameless-boot";
     getOrCreateSession(nameless, "owner-o", "/tmp/ravi");
@@ -387,7 +845,7 @@ describe("native recovery after a restart turn that emptied before its receipt (
     expect(outcome.woken).toEqual(decided ? [sessionName] : []);
     expect(publish).toHaveBeenCalledTimes(decided ? 1 : 0);
     if (decided) {
-      const meta = (publish.mock.calls[0] as unknown[])[1] as { _backgroundTask?: { taskIds?: string[] } };
+      const meta = readNativeWake(publish.mock.calls[0]![1]._nativeWakeId)!.prompt;
       expect(meta._backgroundTask?.taskIds).toEqual(["t1"]);
       // A second recovery in the same epoch does not wake it again.
       await recoverLostBackgroundTasks(
@@ -419,7 +877,12 @@ describe("reopening an earlier restart's report when its hold expired at a later
       eventType: BACKGROUND_TASK_LOST_EVENT,
       eventGroup: "session",
       timestamp: bootStartedAt - 1,
-      payloadJson: { taskId: "t1", restartEpoch: epoch, reason: "reported_by_restart_turn" },
+      payloadJson: {
+        taskId: "t1",
+        sessionCreatedAt: getSession(sessionKey)!.createdAt,
+        restartEpoch: epoch,
+        reason: "reported_by_restart_turn",
+      },
     });
 
   it.each(["reopens", "decided", "current"] as const)("%s", async (mode) => {

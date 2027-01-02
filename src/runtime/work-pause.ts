@@ -1558,6 +1558,9 @@ export async function drainReleasedWork(
           // Its normal intake still strips the unverified task claim.
           if (row.admitted && run) Object.assign(prompt, { [unverifiedRelease]: true });
         }
+        // Only the release queue can attest the manual receipt. Never trust
+        // a serialized copy. Native readmission reloads the actual envelope.
+        if (!row.admitted && prompt._nativeWakeId) prompt._workReceipt = row.receipt;
         await run(name, prompt, !!row.admitted, row.session_key, row.session_created_at);
       } catch (error) {
         if (error instanceof ReleasedContactRejected) {

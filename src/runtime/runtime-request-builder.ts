@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { activeQuotaWindow, beginQuotaEpisode, quotaEpisode } from "./credential-episode.js";
 import { RUNTIME_TREE_ENV } from "./runtime-tree.js";
 import {
@@ -93,6 +94,7 @@ import {
 import { describeRuntimeCredentialOutage, RuntimeCredentialUnavailableError } from "./credential-unavailable.js";
 import { attachesRemoteSpawn, buildRuntimeHostAttachments } from "./runtime-host-attachments.js";
 import { resolveObservationAllowedTools } from "./observation-plane.js";
+import { resolveRuntimeContext } from "./context-registry.js";
 import { guardNativeToolCalls, readInitialNativeDynamicTools } from "./native-tools.js";
 import { prepareRuntimeProviderBootstrap } from "./runtime-provider-bootstrap.js";
 import {
@@ -104,6 +106,7 @@ import {
 import { resolveRuntimeSessionContinuity } from "./runtime-session-continuity.js";
 import { isSkillAuthorizedForAgent } from "./skill-authorization.js";
 import { isStoredSkillVisibilityCompatible } from "./skill-visibility.js";
+import { nativeTaskTurnAuthority } from "../permissions/source/hold.js";
 import { buildRuntimeContextRecoveryPrompt } from "./context-window-recovery.js";
 import { resolvePersistedUserText } from "./session-surface-hint.js";
 import { validateRuntimeSessionState } from "./session-state.js";
@@ -125,8 +128,8 @@ import {
   type RuntimeModelBrokerBinding,
 } from "./model-broker.js";
 import { createModelBroker } from "./model-broker-registry.js";
+import { reportAbandonedPlan } from "./model-broker-abandonment.js";
 import {
-  abandonClaimedRuntimeModelBrokerPlan,
   buildRuntimeModelBrokerPlanIdentity,
   claimRuntimeModelBrokerPlan,
   type ClaimedRuntimeModelBrokerPlan,
@@ -346,7 +349,7 @@ export interface RuntimeStartRequestBuildOptions {
   approvalSource?: RuntimeMessageTarget;
   streamingSession: RuntimeHostStreamingSession;
   stashedMessages: Map<string, RuntimeUserMessage[]>;
-  beforeStashPull?: () => void;
+  beforeStashPull?: (pending?: RuntimeUserMessage[]) => undefined | (() => void);
   judgeFirstPull?: (messages: RuntimeUserMessage[]) => RuntimeUserMessage[];
   restartNotices?: RuntimeRestartNotices;
   defaultRuntimeProviderId: RuntimeProviderId;
@@ -619,9 +622,7 @@ export async function buildRuntimeStartRequest(
     return await buildRuntimeStartRequestInternal(options, lifecycle);
   } catch (error) {
     if (options.modelBrokerPlanClaim) {
-      await abandonClaimedRuntimeModelBrokerPlan(options.modelBrokerPlanClaim, "runtime_request_build_failed").catch(
-        () => undefined,
-      );
+      await reportAbandonedPlan(options.modelBrokerPlanClaim, "runtime_request_build_failed");
     } else if (lifecycle.pendingModelBroker) {
       await reportAbandonedModelBrokerBinding(lifecycle.pendingModelBroker, options.dbSessionKey);
     }
@@ -882,9 +883,18 @@ async function buildRuntimeStartRequestInternal(
       : undefined;
   const hostDynamicToolsMode = runtimeCapabilities.dynamicTools.mode === "host";
   const nativeDynamicToolSet = hostDynamicToolsMode && runtimeCapabilities.dynamicTools.set === "native";
-  // The tool list of the current turn: the native set reads the turn's record on every call.
+  // The lease can stop locally even if persistence fails. Conversely a stored
+  // revocation or expiry can precede renewal (and narrowed relays never renew).
+  // Resolve without extending the lease before both discovery and admission.
   const listTurnDynamicTools = nativeDynamicToolSet
-    ? () => hostServices.listNativeDynamicTools()
+    ? () => {
+        if (runtimeContext.revokedAt !== undefined) return [];
+        const current = resolveRuntimeContext(runtimeContext.contextKey, { touch: false });
+        if (current?.contextId !== runtimeContext.contextId) return [];
+        // The host uses the shared snapshot. Never advertise stale grants.
+        if (!isDeepStrictEqual(current.capabilities, runtimeContext.capabilities)) return [];
+        return hostServices.listNativeDynamicTools();
+      }
     : () => hostServices.listDynamicTools();
   // A native list that cannot be read starts the turn with none, as every later read does; the
   // provider reads the list again for each turn.
@@ -1144,7 +1154,7 @@ async function buildRuntimeStartRequestInternal(
       });
     } catch (error) {
       if (planned) {
-        await abandonClaimedRuntimeModelBrokerPlan(planned, "provider_reconfiguration_failed").catch(() => undefined);
+        await reportAbandonedPlan(planned, "provider_reconfiguration_failed");
       } else {
         await reportAbandonedModelBrokerBinding(candidate, dbSessionKey);
       }
@@ -1649,6 +1659,7 @@ async function buildRuntimeStartRequestInternal(
       }
       turnRuntimeContextActivated = true;
       streamingSession.currentRuntimeContextKey = runtimeEnv.RAVI_CONTEXT_KEY;
+      streamingSession.nativeTaskAuthority = nativeTaskTurnAuthority(turnContext);
       const turnContextKey = runtimeEnv.RAVI_CONTEXT_KEY;
       streamingSession.currentBridgeTurnId = boundTurnPrompt._bridgeTurnId;
       stopActiveContextLease = startActiveRuntimeRequestContextLease({

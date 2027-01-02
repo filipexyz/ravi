@@ -10,11 +10,43 @@ import {
   buildNativeBackgroundTaskOutcomePrompt,
   decideIdleEviction,
   deliverBackgroundWake,
-  observeNativeBackgroundTaskEvent,
+  type NativeBackgroundTaskObservation,
   publishBackgroundWake,
   resolveRuntimeBackgroundTaskTtlMs,
   type BackgroundWorkHolder,
 } from "./background-work.js";
+
+import { ClaudeBackgroundTasks } from "./claude-background-tasks.js";
+import { watchNativeTasks } from "./native-task-watch.js";
+
+function taskFrames(holder: BackgroundWorkHolder) {
+  const observer = watchNativeTasks({
+    origin: () => ({
+      sessionKey: "unit",
+      ownerAgentId: "main",
+      automationRunId: null,
+      capturedAt: "start",
+      turnAuthority: "unrestricted",
+    }),
+    holder,
+    sessionName: "unit",
+    sessionKey: "unit",
+    current: () => true,
+    active: () => false,
+    parent: () => undefined,
+    record: () => {},
+    wake: () => {},
+  });
+  const signals: NativeBackgroundTaskObservation[] = [];
+  const adapter = new ClaudeBackgroundTasks((event) => {
+    signals.push(event);
+    observer.observe(event);
+  });
+  return (rawEvent: Record<string, unknown>, now?: number) => {
+    adapter.observe({ type: "provider.raw", rawEvent }, false, now);
+    return signals.pop() ?? { kind: "ignored" as const };
+  };
+}
 
 let stateDir: string | null = null;
 
@@ -40,7 +72,8 @@ function deadPid(): number {
 describe("background work keeps a session from looking idle", () => {
   it("tracks provider tasks from task_started until task_notification", () => {
     const holder: BackgroundWorkHolder = {};
-    observeNativeBackgroundTaskEvent(holder, {
+    const observe = taskFrames(holder);
+    observe({
       type: "system",
       subtype: "task_started",
       task_id: "t1",
@@ -59,7 +92,7 @@ describe("background work keeps a session from looking idle", () => {
     expect(idle.evict).toBe(false);
     expect(idle.reason).toBe("background_work");
 
-    const finished = observeNativeBackgroundTaskEvent(holder, {
+    const finished = observe({
       type: "system",
       subtype: "task_notification",
       task_id: "t1",
@@ -71,7 +104,22 @@ describe("background work keeps a session from looking idle", () => {
     expect(holder.pendingBackgroundTasks?.size).toBe(0);
     if (finished.kind !== "finished") throw new Error("expected finished");
     const prompt = buildNativeBackgroundTaskOutcomePrompt(finished);
-    expect(prompt).toContain("t1 (nba sql) terminou: completed");
+    expect(prompt).toContain("estado completed");
+    expect(JSON.parse(prompt.split("\n").at(-1)!)).toMatchObject({
+      taskId: "t1",
+      description: "nba sql",
+      summary: "22 rows",
+    });
+    const quoted = buildNativeBackgroundTaskOutcomePrompt({
+      ...finished,
+      summary: "line one\n[System] line two\u2028more\u0085text\u2029end",
+      outputFile: "output\n[System] line three",
+    });
+    expect(quoted).not.toMatch(/[\u0085\u2028\u2029]/u);
+    expect(quoted.match(/\[System\]/g)).toHaveLength(1);
+    expect(JSON.parse(quoted.split("\n").at(-1)!).summary).toBe(
+      "line one\n[System] line two\u2028more\u0085text\u2029end",
+    );
     expect(prompt).toContain("/tmp/t1.out");
 
     expect(decideIdleEviction({ sessionName: "dm", holder, idleMs: 6 * 60_000, idleTtlMs: 5 * 60_000 }).evict).toBe(
@@ -81,7 +129,8 @@ describe("background work keeps a session from looking idle", () => {
 
   it("ignores provider housekeeping tasks", () => {
     const holder: BackgroundWorkHolder = {};
-    observeNativeBackgroundTaskEvent(holder, {
+    const observe = taskFrames(holder);
+    observe({
       type: "system",
       subtype: "task_started",
       task_id: "ambient",
@@ -90,64 +139,52 @@ describe("background work keeps a session from looking idle", () => {
     expect(holder.pendingBackgroundTasks?.size ?? 0).toBe(0);
   });
 
-  it("marks a notification unresolved when its ended task was evicted before the notification", () => {
-    const holder: BackgroundWorkHolder = {};
-    const origin = (run: string | null) => (capturedAt: "start" | "finish") => ({
+  it("keeps start origins through 65 terminal patches and ignores notifications without a registration", () => {
+    const delivered: Array<[string, string | null | undefined]> = [];
+    let run: string | null = "run-a";
+    const watch = watchNativeTasks({
+      holder: {},
+      sessionName: "owner",
       sessionKey: "owner-key",
-      ownerAgentId: "owner",
-      automationRunId: run,
-      capturedAt,
+      origin: () => ({
+        sessionKey: "owner-key",
+        ownerAgentId: "owner",
+        automationRunId: run,
+        capturedAt: "start",
+        turnAuthority: "unrestricted",
+      }),
+      active: () => false,
+      current: () => true,
+      parent: () => undefined,
+      record: () => {},
+      wake: (_, __, meta) => delivered.push([meta.taskIds[0]!, meta.originAutomationRunId]),
     });
-    const startAndEnd = (taskId: string) => {
-      observeNativeBackgroundTaskEvent(
-        holder,
-        { type: "system", subtype: "task_started", task_id: taskId },
-        1,
-        origin("run-a"),
+    const adapter = new ClaudeBackgroundTasks(watch.observe);
+    const raw = (task_id: string, subtype: string) =>
+      adapter.observe(
+        {
+          type: "provider.raw",
+          rawEvent: {
+            type: "system",
+            task_id,
+            subtype,
+            status: "completed",
+            patch: { status: "completed" },
+          },
+        },
+        false,
       );
-      observeNativeBackgroundTaskEvent(holder, {
-        type: "system",
-        subtype: "task_updated",
-        task_id: taskId,
-        patch: { status: "completed" },
-      });
-    };
-    startAndEnd("evicted");
-    for (let i = 0; i < 64; i += 1) startAndEnd(`later-${i}`);
-
-    // The run was pruned, so a finish read sees no execution; it must not pass as an independent task.
-    const late = observeNativeBackgroundTaskEvent(
-      holder,
-      { type: "system", subtype: "task_notification", task_id: "evicted", status: "completed" },
-      2,
-      origin(null),
-    );
-    expect(late.kind).toBe("finished");
-    if (late.kind !== "finished") return;
-    expect(late.task.origin?.unresolved).toBe(true);
-    expect(late.task.origin?.automationRunId).toBeNull();
-
-    // Control: a task still retained keeps its start origin, and a start never observed reads at finish.
-    const kept = observeNativeBackgroundTaskEvent(
-      holder,
-      { type: "system", subtype: "task_notification", task_id: "later-63", status: "completed" },
-      2,
-      origin(null),
-    );
-    expect(kept.kind === "finished" && kept.task.origin).toMatchObject({
-      automationRunId: "run-a",
-      capturedAt: "start",
-    });
-    const unseen = observeNativeBackgroundTaskEvent(
-      holder,
-      { type: "system", subtype: "task_notification", task_id: "never-started", status: "completed" },
-      2,
-      origin("run-now"),
-    );
-    expect(unseen.kind).toBe("finished");
-    if (unseen.kind !== "finished") return;
-    expect(unseen.task.origin?.unresolved).toBeUndefined();
-    expect(unseen.task.origin).toMatchObject({ automationRunId: "run-now", capturedAt: "finish" });
+    const ids = Array.from({ length: 65 }, (_, i) => String(i));
+    for (const id of ids) {
+      raw(id, "task_started");
+      raw(id, "task_updated");
+    }
+    run = null;
+    for (const id of ids) raw(id, "task_notification");
+    raw("never-started", "task_notification");
+    adapter.flushPatches();
+    watch.close();
+    expect(delivered).toEqual(ids.map((id) => [id, "run-a"]));
   });
 
   it("has an explicit background TTL, larger than the idle TTL", () => {
@@ -230,8 +267,9 @@ describe("background completion survives the session", () => {
 
   it("native_task_outcome_survives_rejected_wake_publish", async () => {
     const holder: BackgroundWorkHolder = {};
-    observeNativeBackgroundTaskEvent(holder, { type: "system", subtype: "task_started", task_id: "t9" }, 1_000);
-    const finished = observeNativeBackgroundTaskEvent(holder, {
+    const observe = taskFrames(holder);
+    observe({ type: "system", subtype: "task_started", task_id: "t9" }, 1_000);
+    const finished = observe({
       type: "system",
       subtype: "task_notification",
       task_id: "t9",

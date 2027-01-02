@@ -1,11 +1,19 @@
-import { bootstrapBinding, CancelledBootstrapInput } from "./message-types.js";
-import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import { bootstrapBinding, CancelledBootstrapInput, type RuntimeLaunchPrompt } from "./message-types.js";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { RESTART_TURN_AUTHORITY_METADATA_KEY } from "./daemon-restart-resume.js";
 import { createRuntimeBootEpoch, createRuntimeTurnAttempt, getRuntimeTurnAttempt } from "./crash-recovery-store.js";
 import type { RuntimeCrashRecoveryStartTurnAttemptInput } from "./crash-recovery.js";
 import { judgeRestartInterruptedAttempt, RESTART_RESUME_ATTEMPT_METADATA_KEY } from "./restart-turn-recovery.js";
 import { getOrCreateSession, type AgentConfig, type SessionEntry } from "../router/index.js";
-import { dbUpdateAgent } from "../router/router-db.js";
+import * as appHooks from "../apps/hooks/tool-before.js";
+import {
+  type ContextRecord,
+  dbDeleteContext,
+  dbUpdateAgent,
+  dbUpdateContextCapabilities,
+} from "../router/router-db.js";
 import { getSessionTurn } from "../session-trace/session-trace-db.js";
 import { saveMessage } from "../db.js";
 import { listSessionEventsForTest } from "../test/session-trace-events.js";
@@ -15,7 +23,9 @@ import { createQueuedRuntimeUserMessage } from "./delivery-queue.js";
 import type { RuntimeHostStreamingSession, RuntimeMessageTarget } from "./host-session.js";
 import { authorizePiToolCall, createPiApprovalHandler } from "./pi-tool-permissions.js";
 import { installCrashRecoveryApprovalFences } from "./runtime-request-builder.js";
-import { RAVI_NATIVE_TOOL_NAMES } from "./native-tools.js";
+import { buildSessionRelayTurnOrigin } from "./turn-origin.js";
+import { createRuntimeContext, revokeRuntimeContext } from "./context-registry.js";
+import { createRaviNativeMcpServer, RAVI_NATIVE_TOOL_NAMES } from "./native-tools.js";
 import { buildRuntimeStartRequest } from "./runtime-request-builder.js";
 import {
   attachMcpServer,
@@ -23,6 +33,11 @@ import {
   recordMcpServerProbe,
   setMcpConfigChangedEmitterForTests,
 } from "../mcp/registry-db.js";
+import {
+  claimRuntimeModelBrokerPlan,
+  planRuntimeModelBrokerRoute,
+  readRuntimeModelBrokerPlan,
+} from "./model-broker-planning.js";
 import { registerModelBroker, unregisterModelBroker } from "./model-broker-registry.js";
 import type { ModelBrokerAttemptFeedback, ModelBrokerResolveRequest } from "./model-broker.js";
 import type {
@@ -609,10 +624,20 @@ describe("runtime request durable attempt preparation", () => {
     stateDir = null;
   });
 
-  it.each(["restored retry expires before preparation", "bootstrap cancellation"])(
-    "reserves a fresh broker turn for the successor after %s",
-    async (phase) => {
+  for (const phase of [
+    "restored retry expires before preparation",
+    "bootstrap cancellation",
+    "claimed build failure",
+    "claimed reconfiguration failure",
+  ] as const) {
+    const title = phase.startsWith("claimed")
+      ? "records rejected feedback without masking " + phase
+      : "reserves a fresh broker turn for the successor after " + phase;
+    it(title, async () => {
       const cancel = phase === "bootstrap cancellation";
+      const failBuild = phase === "claimed build failure";
+      const failRotation = phase === "claimed reconfiguration failure";
+      const failure = new Error("provider preparation rejected");
       let feedbackState: unknown;
       let prepared = false;
       const brokerId = "capacity-expiry-builder-test";
@@ -654,6 +679,7 @@ describe("runtime request durable attempt preparation", () => {
             abandoned: built?.runtimeCredentialAttempt?.modelBrokerAttemptTerminal,
           };
           reported.push(input);
+          if (failBuild || failRotation) throw new Error("broker feedback failed");
           return { recorded: true, nextAction: "retain" };
         },
       }));
@@ -678,20 +704,39 @@ describe("runtime request durable attempt preparation", () => {
         modelBroker: { protocols: ["openai-responses"], principalIsolation: "uid" },
       };
       let built: Awaited<ReturnType<typeof buildRuntimeStartRequest>> | undefined;
+      const agent: AgentConfig = {
+        ...traceAgent(stateDir!),
+        defaults: { modelBroker: { brokerId, profileRef: "test", required: true } },
+      };
+      let preparations = 0;
       try {
-        built = await buildRuntimeStartRequest({
+        // Claim the initial route for build failure. For rotation, expire the
+        // first attempt and give the successor its own preflighted route.
+        const plan =
+          failBuild || failRotation
+            ? await planRuntimeModelBrokerRoute({
+                agent,
+                sessionKey: TRACE_SESSION_KEY,
+                turnId: "claimed-turn",
+              })
+            : undefined;
+        if (failRotation) streamingSession.pendingMessages[1]!.launchPrompt!._modelBrokerTurnId = plan!.turnId;
+        const build = buildRuntimeStartRequest({
+          modelBrokerPlanClaim: failBuild ? claimRuntimeModelBrokerPlan(plan!) : undefined,
           runId: "run-expired-capacity-builder",
           sessionName: TRACE_SESSION_NAME,
           prompt: retry.launchPrompt!,
           session: traceSession(stateDir!),
-          agent: {
-            ...traceAgent(stateDir!),
-            defaults: { modelBroker: { brokerId, profileRef: "test", required: true } },
-          },
+          agent,
           runtimeProviderId: TRACE_PROVIDER_ID,
           runtimeProvider: {
             id: TRACE_PROVIDER_ID,
             getCapabilities: () => capabilities,
+            prepareSession: () => {
+              preparations++;
+              if (failBuild || (failRotation && preparations === 2)) throw failure;
+              return {};
+            },
             startSession: () => emptyRuntimeSession(),
           },
           runtimeCapabilities: capabilities,
@@ -725,6 +770,32 @@ describe("runtime request durable attempt preparation", () => {
             built!.runtimeCredentialAttempt!.modelBrokerAttemptTerminal = true;
           },
         });
+        if (plan) {
+          if (failBuild) {
+            expect(await build.catch((error) => error)).toBe(failure);
+          } else {
+            built = await build;
+            expect(await built.runtimeRequest.prompt.next().catch((error) => error)).toBe(failure);
+          }
+          expect(preparations).toBe(failBuild ? 1 : 2);
+          expect(readRuntimeModelBrokerPlan(plan)).toBeUndefined();
+          const reason = failBuild ? "runtime_request_build_failed" : "provider_reconfiguration_failed";
+          expect(reported).toMatchObject([
+            { attemptId: plan.lease.attemptId, outcome: "abandoned", failureKind: reason },
+          ]);
+          const abandonmentEvents = listSessionEventsForTest(TRACE_SESSION_KEY)
+            .filter((event) => event.eventType === "dispatch.broker_abandonment_failed")
+            .map((event) => event.payloadJson);
+          expect(abandonmentEvents).toEqual([
+            expect.objectContaining({
+              reason,
+              cause: "broker feedback failed",
+              context: { operation: "report abandoned plan" },
+            }),
+          ]);
+          return;
+        }
+        built = await build;
         const yielded = await built.runtimeRequest.prompt.next();
         expect(yielded.value?.message.content).toBe("successor");
         expect(resolved).toHaveLength(2);
@@ -753,8 +824,8 @@ describe("runtime request durable attempt preparation", () => {
         if (previousRuntimeId === undefined) delete process.env.RAVI_RUNTIME_ID;
         else process.env.RAVI_RUNTIME_ID = previousRuntimeId;
       }
-    },
-  );
+    });
+  }
 
   it("prepares the turn's MCP facades and traces the host and gateway servers it declares", async () => {
     const sessionCwd = stateDir!;
@@ -842,7 +913,10 @@ describe("runtime request durable attempt preparation", () => {
     }
   });
 
-  it("gives a native-set provider the turn's native list and a guarded handler (spec runtime/native-tools)", async () => {
+  function buildNativeRequest(
+    prepareSession?: SessionRuntimeProvider["prepareSession"],
+    prompt: RuntimeLaunchPrompt = { prompt: "native" },
+  ) {
     const sessionCwd = stateDir!;
     dbUpdateAgent(TRACE_AGENT_ID, {
       defaults: { runtimePermissions: { profile: "explicit-only", capabilities: ["use:tool:*"] } },
@@ -855,18 +929,17 @@ describe("runtime request durable attempt preparation", () => {
     const runtimeProvider: SessionRuntimeProvider = {
       id: TRACE_PROVIDER_ID,
       getCapabilities: () => nativeCapabilities,
+      prepareSession,
       startSession: () => emptyRuntimeSession(),
     };
     const crashRecovery = {
-      startTurnAttempt: () => {
-        throw new Error("attempt ledger unavailable");
-      },
+      startTurnAttempt: () => ({ attemptId: "native-attempt" }),
       markTurnAttemptSafety: () => undefined,
     } as unknown as RuntimeCrashRecoveryCoordinator;
-    const { runtimeRequest } = await buildRuntimeStartRequest({
+    return buildRuntimeStartRequest({
       runId: "run-builder-native",
       sessionName: TRACE_SESSION_NAME,
-      prompt: { prompt: "native" },
+      prompt,
       session: traceSession(sessionCwd),
       agent: traceAgent(sessionCwd),
       runtimeProviderId: TRACE_PROVIDER_ID,
@@ -885,13 +958,138 @@ describe("runtime request durable attempt preparation", () => {
       streamingSession: {
         ...traceStreamingSession(),
         currentSource: undefined,
-        pendingMessages: [createQueuedRuntimeUserMessage({ prompt: "native" })],
+        pendingMessages: [createQueuedRuntimeUserMessage(prompt)],
       },
       stashedMessages: new Map(),
       defaultRuntimeProviderId: "claude",
       crashRecovery,
     });
+  }
 
+  for (const loss of [
+    "persisted revocation",
+    "reduced grants",
+    "expired relay",
+    "missing row",
+    "local stop",
+  ] as const) {
+    it(`B11 stops native MCP access on ${loss} with the same query and key`, async () => {
+      const list = mock(() => [{ name: "media_send", description: "send", inputSchema: { type: "object" } }]);
+      const execute = mock(async () => ({ success: true, contentItems: [] }));
+      const prompt: RuntimeLaunchPrompt = { prompt: "native" };
+      if (loss === "expired relay") {
+        const caller = createRuntimeContext({
+          kind: "turn-runtime",
+          agentId: TRACE_AGENT_ID,
+          capabilities: [{ permission: "use", objectType: "tool", objectId: "media_send" }],
+          metadata: { relayNarrowing: true },
+        });
+        prompt._turnOrigin = buildSessionRelayTurnOrigin("inform", caller);
+      }
+      const { runtimeRequest, toolContext } = await buildNativeRequest(({ hostServices }) => {
+        hostServices!.listNativeDynamicTools = list;
+        hostServices!.executeDynamicTool = execute;
+        return {};
+      }, prompt);
+      const client = new Client({ name: "test", version: "1.0.0" });
+      const schedule = spyOn(globalThis, "setInterval");
+      const clock = spyOn(Date, "now");
+      try {
+        expect((await runtimeRequest.prompt.next()).done).toBeFalsy();
+        const renewals = schedule.mock.calls.filter(([, ms]) => ms === 60_000);
+        expect(renewals).toHaveLength(loss === "expired relay" ? 0 : 1);
+        const context = toolContext.context as ContextRecord;
+        const key = runtimeRequest.env!.RAVI_CONTEXT_KEY;
+        expect(Boolean(key)).toBe(true);
+        const { instance } = createRaviNativeMcpServer({
+          listTools: runtimeRequest.listDynamicTools!,
+          callTool: runtimeRequest.handleRuntimeToolCall!,
+        });
+        const [local, remote] = InMemoryTransport.createLinkedPair();
+        await instance.connect(remote);
+        await client.connect(local);
+        const call = () => client.callTool({ name: "media_send", arguments: {} });
+        const names = async () => (await client.listTools()).tools.map((tool) => tool.name);
+        if (loss === "expired relay") {
+          expect(context.metadata?.relayNarrowing).toBe(true);
+          expect(context.expiresAt).toBeNumber();
+          clock.mockReturnValue(context.expiresAt! - 1);
+        }
+        expect(await names()).toEqual(["media_send"]);
+        expect((await call()).isError).toBeFalsy();
+        expect(execute).toHaveBeenCalledTimes(1);
+        const reads = list.mock.calls.length;
+        const expectBlocked = async () => {
+          expect(runtimeRequest.env!.RAVI_CONTEXT_KEY === key).toBe(true);
+          expect(runtimeRequest.abortController.signal.aborted).toBe(false);
+          const visible = await names();
+          const refused = (await call()).isError;
+          expect({ visible, refused, reads: list.mock.calls.length, executions: execute.mock.calls.length }).toEqual({
+            visible: [],
+            refused: true,
+            reads,
+            executions: 1,
+          });
+        };
+
+        if (loss === "expired relay") clock.mockReturnValue(context.expiresAt!);
+        else if (loss === "missing row") expect(dbDeleteContext(context.contextId)).toBe(true);
+        else if (loss === "reduced grants") {
+          expect(context.capabilities.length).toBeGreaterThan(0);
+          dbUpdateContextCapabilities(context.contextId, []);
+        } else if (loss === "local stop") {
+          // stop() marks the shared copy even if the database write fails.
+          context.revokedAt = Date.now();
+        } else {
+          revokeRuntimeContext(context.contextId);
+          expect(context.revokedAt).toBeUndefined();
+          await expectBlocked();
+          const renew = renewals[0]![0] as () => void;
+          renew();
+          expect(context.revokedAt).toBeNumber();
+        }
+        await expectBlocked();
+      } finally {
+        clock.mockRestore();
+        schedule.mockRestore();
+        await runtimeRequest.prompt.return(undefined);
+        await client.close();
+      }
+    });
+  }
+
+  it("B11 refuses a persisted revocation before the app tool-before hook", async () => {
+    const { runtimeRequest, toolContext } = await buildNativeRequest(({ hostServices }) => {
+      hostServices!.listNativeDynamicTools = () => [
+        { name: "media_send", description: "send", inputSchema: { type: "object" } },
+      ];
+      return {};
+    });
+    const enabled = spyOn(appHooks, "appToolBeforeHooksOn").mockReturnValue(true);
+    const chain = spyOn(appHooks, "runAppToolBeforeChain").mockResolvedValue({
+      kind: "respond",
+      appId: "probe",
+      result: "handled",
+      modifiedBy: [],
+    });
+    try {
+      const call = () => runtimeRequest.handleRuntimeToolCall!({ toolName: "media_send", arguments: {} });
+      expect((await call()).success).toBe(true);
+      expect(chain).toHaveBeenCalledTimes(1);
+      revokeRuntimeContext((toolContext.context as ContextRecord).contextId);
+      const refused = await call();
+      expect({ success: refused.success, hookCalls: chain.mock.calls.length }).toEqual({
+        success: false,
+        hookCalls: 1,
+      });
+    } finally {
+      chain.mockRestore();
+      enabled.mockRestore();
+    }
+  });
+
+  it("gives a native-set provider the turn's native list and a guarded handler (spec runtime/native-tools)", async () => {
+    const { runtimeRequest } = await buildNativeRequest();
     // The list read per turn is the native set, not the whole catalog.
     const listed = runtimeRequest.listDynamicTools!().map((tool) => tool.name);
     expect(listed.length).toBeGreaterThan(0);

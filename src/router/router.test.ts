@@ -187,6 +187,17 @@ describe("router context queries", () => {
     expect(value).not.toBe(2);
   });
 
+  it("indexes both reconciliation and expiry of native task notices", () => {
+    const db = getDb();
+    const indexes = db.query("PRAGMA index_list(native_task_wakes)").all() as { name: string }[];
+    expect(indexes.map((row) => row.name)).toContain("native_task_wakes_due");
+    expect(indexes.map((row) => row.name)).toContain("native_task_wakes_expiry");
+    db.query("INSERT INTO native_task_wakes(id,binding,payload,retry_at) VALUES ('pending','{}','{}',10)").run();
+    db.query("INSERT INTO native_task_wakes(id,binding,expires_at) VALUES ('accepted','{}',10)").run();
+    db.query("DELETE FROM native_task_wakes WHERE expires_at<=10").run();
+    expect(db.query("SELECT id FROM native_task_wakes WHERE retry_at<=10").all()).toEqual([{ id: "pending" }]);
+  });
+
   it("creates trace indexes, shell trigger columns, and the reaction ledger during schema bootstrap", () => {
     const db = getDb();
     const sessionEventIndexes = new Set(

@@ -23,8 +23,8 @@ import { logger } from "../utils/logger.js";
 import { DEFAULT_RUNTIME_PROVIDER_ID, assertRuntimeCompatibility } from "./provider-registry.js";
 import { completeRuntimeCredentialAttempt, markRuntimeCredentialAttemptStarted } from "./credential-store.js";
 import { createModelBroker } from "./model-broker-registry.js";
+import { reportAbandonedPlan } from "./model-broker-abandonment.js";
 import {
-  abandonClaimedRuntimeModelBrokerPlan,
   buildRuntimeModelBrokerPlanIdentity,
   claimRuntimeModelBrokerPlan,
   planRuntimeModelBrokerRoute,
@@ -58,7 +58,12 @@ import {
   type RuntimeUserMessage,
 } from "./host-session.js";
 import { acceptsRunInput } from "../automation/run-admission.js";
-import { bootstrapBinding, isThreadAttentionPrompt, type RuntimeLaunchPrompt } from "./message-types.js";
+import {
+  bootstrapBinding,
+  isThreadAttentionPrompt,
+  parentWakeReceipt,
+  type RuntimeLaunchPrompt,
+} from "./message-types.js";
 import type { RuntimeSessionStartLane } from "./session-pool.js";
 import { shouldUseTurnScopedAuthorityForPrompt } from "./runtime-request-context.js";
 import { buildRuntimeStartRequest, resolveRuntimePromptSource } from "./runtime-request-builder.js";
@@ -113,15 +118,19 @@ export interface StartRuntimeSessionOptions {
   instanceId: string;
   streamingSessions: Map<string, RuntimeHostStreamingSession>;
   stashedMessages: Map<string, RuntimeUserMessage[]>;
+  beforeStashPull?: (pending?: RuntimeUserMessage[]) => undefined | (() => void);
   /** These atoms belong to this launch alone, never to a reusable session name. */
   restartMessages?: RuntimeUserMessage[];
-  beforeStashPull?: () => void;
   judgeFirstPull?: (messages: RuntimeUserMessage[]) => RuntimeUserMessage[];
   /** Notices of restarts that cut a turn; the new runtime's generator delivers and consumes them. */
   restartNotices?: RuntimeRestartNotices;
   safeEmit: RuntimeSafeEmit;
   /** From registration onward, even a later exception cannot prove no handoff occurred. */
   onRuntimeRegistered?(): void;
+  /** Check the other queued notices after a route lookup, before committing its claim. */
+  assertRestartNotices?(): void;
+  /** Only the launcher can certify a binding refusal before invoking the provider. */
+  onTargetRefusedBeforeProvider?(): void;
   deferAbandonment?(attemptId: string, reason: string): void;
   holdPausedRecovery?(key: string): boolean;
   drainPendingStarts(failedTransfer?: FailedSuccessorTransfer): void;
@@ -360,13 +369,13 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     if (!acceptsRunInput(sessionIdentity.dbSessionKey, prompt)) {
       // A thrown refusal releases the plan in the catch below.
       rejectReleasedContact();
-      if (modelBrokerPlanClaim)
-        await abandonClaimedRuntimeModelBrokerPlan(modelBrokerPlanClaim, "provider_resolution_failed");
+      if (modelBrokerPlanClaim) await reportAbandonedPlan(modelBrokerPlanClaim, "provider_resolution_failed");
       return;
     }
     // A broker cache miss can yield after identity resolution. An attention
     // receipt still belongs to the exact parent and executor captured upstream.
     assertRecoveryTarget(prompt, sessionName, sessionIdentity.dbSessionKey);
+    if (modelBrokerPlanClaim) options.assertRestartNotices?.();
     if (isThreadAttentionPrompt(prompt) || prompt._daemonRestartResume)
       resolveRuntimeSessionIdentity({ sessionName, prompt });
     resolvedSession = resolveRuntimeSession({
@@ -378,7 +387,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     });
   } catch (error) {
     if (modelBrokerPlanClaim) {
-      await abandonClaimedRuntimeModelBrokerPlan(modelBrokerPlanClaim, "provider_resolution_failed");
+      await reportAbandonedPlan(modelBrokerPlanClaim, "provider_resolution_failed");
     }
     throw error;
   }
@@ -414,7 +423,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
   const approvalSource = prompt._approvalSource;
 
   updateRuntimeSessionMetadata(dbSessionKey, prompt);
-  if (!resumeStashedMessages && !prompt[bootstrapBinding]) {
+  if (!resumeStashedMessages && !prompt[bootstrapBinding] && !parentWakeReceipt(prompt)) {
     saveMessage(
       sessionName,
       "user",
@@ -546,7 +555,18 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     );
   };
   streamingSessions.set(sessionName, streamingSession);
-  options.onRuntimeRegistered?.();
+  try {
+    options.onRuntimeRegistered?.();
+  } catch (error) {
+    // The restart report filter can fail before a consumer exists. Detach
+    // this provisional handle before yielding and propagate the original failure.
+    streamingSession.done = true;
+    streamingSession.starting = false;
+    if (streamingSessions.get(sessionName) === streamingSession) streamingSessions.delete(sessionName);
+    abortController.abort();
+    if (modelBrokerPlanClaim) await reportAbandonedPlan(modelBrokerPlanClaim, "runtime_registration_failed");
+    throw error;
+  }
   updateRuntimeLiveState(sessionName, {
     activity: "thinking",
     summary: "starting runtime",
@@ -788,9 +808,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     // Stale starts have already released the runtime and attempt above.
     if (err instanceof ReleasedContactRejected) throw err;
     if (modelBrokerPlanClaim && !modelBrokerPlanHandedToBuilder) {
-      await abandonClaimedRuntimeModelBrokerPlan(modelBrokerPlanClaim, "runtime_preparation_failed").catch(
-        () => undefined,
-      );
+      await reportAbandonedPlan(modelBrokerPlanClaim, "runtime_preparation_failed");
     }
     runtimeTree?.release("runtime_start_failed");
     const errorMessage = err instanceof Error ? err.message : String(err);
@@ -816,6 +834,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
           error,
         });
       }
+      if (err instanceof RecoveryTargetChanged) options.onTargetRefusedBeforeProvider?.();
       drainPendingStarts(failedTransfer);
       throw err;
     }

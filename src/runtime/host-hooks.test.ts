@@ -706,6 +706,17 @@ describe("tool gate on the registered PreToolUse chain", () => {
     expect(await runPreToolUse(plainSession.preToolUse, [], hostCall)).toContain(`tool:mcp__${name}__enter_spec_mode`);
   });
 
+  it("gives overlapping queries separate spec server transports under the same name", () => {
+    const { attachments } = buildSession({ specMode: true });
+    const first = { ...attachments.mcpServers };
+    const second = { ...attachments.mcpServers };
+    expect(Object.keys(first)).toEqual(["spec"]);
+    expect(Object.keys(second)).toEqual(["spec"]);
+    expect(first.spec?.instance).toBeDefined();
+    expect(second.spec?.instance).toBeDefined();
+    expect(first.spec?.instance).not.toBe(second.spec?.instance);
+  });
+
   it("exempts the native tools server `ravi` only when the runtime advertises the native set (spec runtime/native-tools)", async () => {
     const build = (runtimeCapabilities: RuntimeCapabilities) =>
       buildRuntimeHostAttachments({

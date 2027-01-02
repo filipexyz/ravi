@@ -1,3 +1,6 @@
+import { boundTaskPublisher, readNativeWake, reconcileNativeWakes } from "../runtime/background-task-target.js";
+import { watchNativeTasks } from "../runtime/native-task-watch.js";
+import { ClaudeBackgroundTasks } from "../runtime/claude-background-tasks.js";
 // Contract: a closed automation child run (cron or trigger) never starts another turn (filipexyz/ravi#1454).
 // Adapted from the independent review's probes (Codex, 11/12): a cron run fires, a job is queued for it, the run
 // returns once to its parent and closes, and whatever reaches the run afterwards (a job notice published after
@@ -1834,7 +1837,7 @@ describe("admission follows execution identity through asynchronous boundaries",
         else if (inTransit) {
           // The daemon has published the wake. Pause before subscription intake.
           const db = getDb();
-          const { runtimeStartReceiptKey } = await import("../runtime/start-admission-inbox.js");
+          const { runtimeStartReceiptKey } = await import("../runtime/start-admission.js");
           const { workInputRecorded } = await import("../runtime/work-pause.js");
           const receipt = runtimeStartReceiptKey(name, wake, "synthetic:1:1");
           const observed: unknown[] = [];
@@ -3780,40 +3783,59 @@ describe("native task outcomes keep the execution of their origin (B2 and B5 of 
     const holder: import("../runtime/background-work.js").BackgroundWorkHolder = {};
     const session = getSession(key)!;
     const owner = bg.nativeTaskOwnerOf({ sessionKey: key, sessionAgentId: session.agentId }, key, executorAgentId);
-    const origin = (at: "start" | "finish") => bg.resolveNativeTaskOrigin(owner, at);
-    bg.observeNativeBackgroundTaskEvent(
+    const receipts: string[] = [];
+    const send = async (_: string, wire: Record<string, unknown>) => {
+      expect(wire._backgroundTask).toBeUndefined();
+      receipts.push(String(wire._nativeWakeId));
+    };
+    let publication: Promise<void> | undefined;
+    const watch = watchNativeTasks({
       holder,
-      { type: "system", subtype: "task_started", task_id: taskId },
-      1,
-      origin,
-    );
-    return {
-      /** The provider reports the task: the wake the host would publish, built by the same helpers. */
-      async finish() {
-        // The provider ends the process first (`task_updated` terminal), then notifies: the real order.
-        bg.observeNativeBackgroundTaskEvent(
-          holder,
-          { type: "system", subtype: "task_updated", task_id: taskId, patch: { status: "completed" } },
-          2,
-          origin,
-        );
-        const done = bg.observeNativeBackgroundTaskEvent(
-          holder,
-          { type: "system", subtype: "task_notification", task_id: taskId, status: "completed" },
-          2,
-          origin,
-        );
-        if (done.kind !== "finished") throw new Error("expected a finished task");
-        const payloads: Array<Record<string, unknown>> = [];
-        await bg.publishBackgroundWake(
-          session.name!,
-          bg.buildNativeBackgroundTaskOutcomePrompt(done),
-          bg.nativeTaskWakeMeta("native_task_finished", [done.task]),
-          async (_name, payload) => {
-            payloads.push(payload);
+      sessionKey: key,
+      sessionName: session.name!,
+      current: () => true,
+      active: () => false,
+      parent: () => undefined,
+      origin: () => bg.resolveNativeTaskOrigin(owner, "unrestricted"),
+      record: () => {},
+      wake: (target, prompt, meta) => {
+        publication = bg.publishBackgroundWake(target, prompt, meta, boundTaskPublisher(session, session.name!, send));
+      },
+    });
+    const tasks = new ClaudeBackgroundTasks(watch.observe);
+    const raw = (subtype: string) =>
+      tasks.observe(
+        {
+          type: "provider.raw",
+          rawEvent: {
+            type: "system",
+            subtype,
+            task_id: taskId,
+            run_id: "provider-" + taskId,
+            patch: { status: "completed" },
+            status: "completed",
           },
-        );
-        return payloads[0]!;
+        },
+        false,
+      );
+    raw("task_started");
+    return {
+      async finish(reconcile = false) {
+        raw("task_updated");
+        raw("task_notification");
+        await publication;
+        watch.close();
+        expect(receipts).toHaveLength(1);
+        if (reconcile) {
+          await reconcileNativeWakes(
+            async (target, wire) => {
+              if (wire._nativeWakeId === receipts[0]) await send(target, wire);
+            },
+            Date.now() + 19 * 60_000,
+          );
+          expect(receipts).toEqual([receipts[0]!, receipts[0]!]);
+        }
+        return readNativeWake(receipts.at(-1))!.prompt;
       },
     };
   }
@@ -3826,7 +3848,7 @@ describe("native task outcomes keep the execution of their origin (B2 and B5 of 
     await closeChildRun(run, null);
     expect(pruneClosedChildRuns("cron", "fixture", 0, Date.now() + 2 * 86400_000)).toContain(key);
     const { dispatcher, starts } = observeStarts();
-    const stale = await inTransit.finish();
+    const stale = await inTransit.finish(true);
     expect((stale._backgroundTask as { originAutomationRunId?: unknown }).originAutomationRunId).toBe(run.id);
     await dispatcher.handlePrompt(name, stale as never);
     expect(starts).not.toHaveBeenCalled();
@@ -3850,9 +3872,12 @@ describe("native task outcomes keep the execution of their origin (B2 and B5 of 
     // Naming the new execution as producer does not launder the old origin.
     const { acceptsRunInput } = await import("../automation/run-admission.js");
     expect(acceptsRunInput(key, { ...(stale as object), _automationChildRunId: next.id } as never)).toBeFalse();
+    expect(acceptsRunInput(PARENT_KEY, stale)).toBeFalse();
 
     // A task of the new execution reaches it, with its own execution and nobody else's.
     const own = await (await nativeTask(key, "task-c")).finish();
+    expect(own._automationChildRunId).toBeUndefined();
+    expect(acceptsRunInput(PARENT_KEY, own)).toBeTrue();
     await dispatcher.handlePrompt(name, own as never);
     expect(starts).toHaveBeenCalledTimes(1);
     expect(starts.mock.calls[0]![1]._automationChildRunId).toBe(next.id);
@@ -3916,7 +3941,13 @@ describe("native task outcomes keep the execution of their origin (B2 and B5 of 
         eventType: "background_task.started",
         eventGroup: "session",
         timestamp: bootStartedAt - 1000,
-        payloadJson: { taskId, ownerAgentId: "main", automationRunId },
+        payloadJson: {
+          origin: { turnAuthority: "unrestricted" },
+          taskId,
+          sessionCreatedAt: getSession(key)!.createdAt,
+          ownerAgentId: "main",
+          automationRunId,
+        },
       });
     started("boot-a", run.id);
     await closeChildRun(run, null);
@@ -3926,7 +3957,7 @@ describe("native task outcomes keep the execution of their origin (B2 and B5 of 
     await recoverLostBackgroundTasks(
       { restartEpoch: "native-boot", reason: "supervised_restart", bootStartedAt },
       createStoreLostBackgroundTaskDeps(async (_name, payload) => {
-        payloads.push(payload);
+        payloads.push(readNativeWake(payload._nativeWakeId)!.prompt as unknown as Record<string, unknown>);
       }),
     );
     expect(payloads.map((payload) => (payload._backgroundTask as { taskIds: string[] }).taskIds)).toEqual([
@@ -3953,18 +3984,27 @@ describe("native task outcomes keep the execution of their origin (B2 and B5 of 
     // The owner is absent; the resolver runs the default executor in its place.
     const owner = bg.nativeTaskOwnerOf({ sessionKey: key, sessionAgentId: "owner-a" }, key, "main");
     expect(owner).toEqual({ sessionKey: key, ownerAgentId: "owner-a", executorAgentId: "main" });
-    const origin = bg.resolveNativeTaskOrigin(owner, "start")!;
+    const origin = bg.resolveNativeTaskOrigin(owner, "unrestricted")!;
     const meta = bg.nativeTaskWakeMeta("native_task_finished", [{ taskId: "fb", startedAt: 1, origin }]);
     expect(meta.originAgentId).toBe("owner-a");
+    for (const executor of ["main", "owner-a", "other"]) {
+      const receipt = await (await nativeTask(key, "task-" + executor, executor)).finish();
+      expect(receipt._backgroundTask).toMatchObject({
+        originAgentId: "owner-a",
+        originSessionKey: key,
+        originAutomationRunId: null,
+      });
+    }
     const sent: string[] = [];
     const base = async (target: string) => {
       sent.push(target);
     };
+    const originalOwner = getSession(key)!;
     const live = await bg.deliverBackgroundWake({
       sessionName: name,
       prompt: "done",
       meta,
-      publish: bg.originGuardedWakePublisher(meta, base),
+      publish: boundTaskPublisher(originalOwner, name, base),
       retryDelaysMs: [1, 1],
       sleep: async () => {},
     });
@@ -3982,21 +4022,24 @@ describe("native task outcomes keep the execution of their origin (B2 and B5 of 
     // The executor changes: the origin still names the owner, so nothing else moves.
     const swapped = bg.resolveNativeTaskOrigin(
       bg.nativeTaskOwnerOf({ sessionKey: key, sessionAgentId: "owner-a" }, key, "other"),
-      "start",
+      "unrestricted",
     )!;
     expect(swapped.ownerAgentId).toBe("owner-a");
 
     // The name now belongs to another owner: refused once, definitively, before any send.
     getDb().query("UPDATE sessions SET agent_id='owner-b' WHERE session_key=?").run(key);
+    const outbox = () => getDb().query("SELECT id FROM native_task_wakes ORDER BY id").all();
+    const beforeRefusal = outbox();
     const refused = await bg.deliverBackgroundWake({
       sessionName: name,
       prompt: "done",
       meta,
-      publish: bg.originGuardedWakePublisher(meta, base),
+      publish: boundTaskPublisher(originalOwner, name, base),
       retryDelaysMs: [1, 1],
       sleep: async () => {},
     });
     expect(refused).toMatchObject({ delivered: false, attempts: 1 });
+    expect(outbox()).toEqual(beforeRefusal);
     expect(sent).toEqual([name]);
     getDb().query("UPDATE sessions SET agent_id='owner-a' WHERE session_key=?").run(key);
 
@@ -4009,11 +4052,17 @@ describe("native task outcomes keep the execution of their origin (B2 and B5 of 
       eventType: "background_task.started",
       eventGroup: "session",
       timestamp: bootStartedAt - 1000,
-      payloadJson: { taskId: "fb-boot", ownerAgentId: "owner-a", automationRunId: null },
+      payloadJson: {
+        origin: { turnAuthority: "unrestricted" },
+        sessionCreatedAt: getSession(key)!.createdAt,
+        taskId: "fb-boot",
+        ownerAgentId: "owner-a",
+        automationRunId: null,
+      },
     });
     const deps = createStoreLostBackgroundTaskDeps(async () => {});
     const [open] = deps.listOpenTasks({ since: 0, before: bootStartedAt, sessionKey: key });
-    expect(deps.resolveSessionName(open!)).toBe(name);
+    expect(deps.resolveSession(open!)?.name).toBe(name);
     reportRestartTasks(deps, bootStartedAt, key, "owner-a", "fallback-epoch", name, new Set());
     expect(deps.listOpenTasks({ since: 0, before: bootStartedAt, sessionKey: key })).toEqual([]);
   });
@@ -4025,7 +4074,7 @@ describe("native task origin edge cases from review (B2 and B5 of #1500)", () =>
     const { acceptsRunInput } = await import("../automation/run-admission.js");
     const key = "agent:main:chat:visible:native-unread";
     createParent(key, "main", "main-native-unread");
-    const origin = bg.resolveNativeTaskOrigin({ sessionKey: key, ownerAgentId: "main" }, "start", () => {
+    const origin = bg.resolveNativeTaskOrigin({ sessionKey: key, ownerAgentId: "main" }, "unrestricted", () => {
       throw new Error("database is locked");
     });
     expect(origin.unresolved).toBeTrue();
@@ -4066,7 +4115,7 @@ describe("native task origin edge cases from review (B2 and B5 of #1500)", () =>
         const key = `agent:owner-o:chat:visible:nameless-${ownerConfigured ? "on" : "off"}`;
         getOrCreateSession(key, "owner-o", stateDir!);
         expect(getSession(key)?.name ?? null).toBeNull();
-        const origin = bg.resolveNativeTaskOrigin({ sessionKey: key, ownerAgentId: "owner-o" }, "start");
+        const origin = bg.resolveNativeTaskOrigin({ sessionKey: key, ownerAgentId: "owner-o" }, "unrestricted");
         const meta = bg.nativeTaskWakeMeta("native_task_finished", [{ taskId: "nameless", startedAt: 1, origin }]);
         const wake = {
           prompt: "done",
@@ -4075,13 +4124,17 @@ describe("native task origin edge cases from review (B2 and B5 of #1500)", () =>
           _backgroundTask: meta,
         };
         // The publisher refuses it before any send, definitively.
+        const { getDb } = await import("../router/router-db.js");
+        const outbox = () => getDb().query("SELECT id FROM native_task_wakes ORDER BY id").all();
+        const beforeRefusal = outbox();
         const sent: string[] = [];
         await expect(
-          bg.originGuardedWakePublisher(meta, async (target) => {
+          boundTaskPublisher(getSession(key)!, key, async (target) => {
             sent.push(target);
-          })(key, {}),
+          })(key, wake),
         ).rejects.toMatchObject({ retryable: false, mayHaveRun: false });
         expect(sent).toEqual([]);
+        expect(outbox()).toEqual(beforeRefusal);
         // The dispatcher refuses it too: the launch, which resolves by name, is never reached.
         const dispatcher = createDispatcher();
         const starts = spyOn(dispatcher, "startStreamingSession").mockImplementation(async (name, prompt) => {
@@ -4120,13 +4173,18 @@ describe("native task origin edge cases from review (B2 and B5 of #1500)", () =>
         eventType: "background_task.started",
         eventGroup: "session",
         timestamp: bootStartedAt - 1000,
-        payloadJson: { taskId, ...(automationRunId === undefined ? {} : { ownerAgentId: "main", automationRunId }) },
+        payloadJson: {
+          origin: { turnAuthority: "unrestricted" },
+          taskId,
+          sessionCreatedAt: getSession(key)!.createdAt,
+          ...(automationRunId === undefined ? {} : { ownerAgentId: "main", automationRunId }),
+        },
       });
     const published: string[][] = [];
     const outcome = await recoverLostBackgroundTasks(
       { restartEpoch: "native-groups", reason: "supervised_restart", bootStartedAt },
       createStoreLostBackgroundTaskDeps(async (_name, payload) => {
-        published.push((payload._backgroundTask as { taskIds: string[] }).taskIds);
+        published.push(readNativeWake(payload._nativeWakeId)!.prompt._backgroundTask!.taskIds);
         // The name changes owner while the first group is being sent.
         getDb().query("UPDATE sessions SET agent_id='someone-else' WHERE session_key=?").run(key);
       }),
@@ -4155,7 +4213,9 @@ describe("native task origin edge cases from review (B2 and B5 of #1500)", () =>
         eventGroup: "session",
         timestamp: bootStartedAt - 1000,
         payloadJson: {
+          origin: { turnAuthority: "unrestricted" },
           taskId,
+          sessionCreatedAt: getSession(key)!.createdAt,
           ownerAgentId: "main",
           automationRunId: null,
           ...(unread ? { originUnresolved: true } : {}),
@@ -4167,14 +4227,11 @@ describe("native task origin edge cases from review (B2 and B5 of #1500)", () =>
     await recoverLostBackgroundTasks(
       { restartEpoch: "native-boot-unread", reason: "supervised_restart", bootStartedAt },
       createStoreLostBackgroundTaskDeps(async (_name, payload) => {
-        payloads.push(payload);
+        payloads.push(readNativeWake(payload._nativeWakeId)!.prompt as unknown as Record<string, unknown>);
       }),
     );
     const wakes = payloads.map((payload) => payload._backgroundTask as { taskIds: string[]; originUnresolved?: true });
-    expect(wakes.map((wake) => [wake.taskIds, wake.originUnresolved === true])).toEqual([
-      [["boot-unread"], true],
-      [["boot-free"], false],
-    ]);
+    expect(wakes.map((wake) => [wake.taskIds, wake.originUnresolved === true])).toEqual([[["boot-free"], false]]);
     const { dispatcher, starts } = observeStarts();
     for (const payload of payloads) await dispatcher.handlePrompt(name, payload as never);
     expect(starts).toHaveBeenCalledTimes(1);

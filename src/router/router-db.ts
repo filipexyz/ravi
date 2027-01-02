@@ -1756,6 +1756,12 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
       PRIMARY KEY(assignment_id,pause_id)
     );
     CREATE INDEX IF NOT EXISTS work_pause_executor ON work_pause_assignments(executor_key);
+    CREATE TABLE IF NOT EXISTS native_task_wakes (
+      id TEXT PRIMARY KEY, binding TEXT NOT NULL,
+      expires_at INTEGER, payload TEXT, message_id TEXT, retry_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS native_task_wakes_expiry ON native_task_wakes(expires_at);
+    CREATE INDEX IF NOT EXISTS native_task_wakes_due ON native_task_wakes(retry_at) WHERE retry_at IS NOT NULL;
     CREATE TABLE IF NOT EXISTS work_control_receipts (receipt TEXT PRIMARY KEY, result TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS work_pause_inputs (
       receipt TEXT PRIMARY KEY, pause_id TEXT REFERENCES work_pauses(id), session_key TEXT NOT NULL,

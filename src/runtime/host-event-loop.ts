@@ -103,23 +103,22 @@ import {
   captureDirectInterruptedRequest,
   mayProjectDirectInterruptedRequest,
 } from "./direct-interrupted-retention.js";
+import { boundTaskPublisher } from "./background-task-target.js";
+import { backgroundTaskParent, watchNativeTasks } from "./native-task-watch.js";
 import { classifyFatalToolFailure, FATAL_TOOL_FAILURE_REASON, type FatalToolFailure } from "./fatal-tool-failure.js";
 import {
   BACKGROUND_TASK_LOST_REASON,
   buildBackgroundTaskLostPrompt,
-  buildNativeBackgroundTaskOutcomePrompt,
   decideIdleEviction,
-  observeNativeBackgroundTaskEvent,
   deliverBackgroundWake,
-  groupNativeTasksByOrigin,
+  allowsNativeWake,
+  expiredNativeTaskGroups,
   nativeTaskOwnerOf,
   nativeTaskWakeMeta,
-  originGuardedWakePublisher,
   resolveNativeTaskOrigin,
   resolveRuntimeBackgroundTaskTtlMs,
   type BackgroundWakeMeta,
   type NativeBackgroundTask,
-  type NativeTaskOrigin,
 } from "./background-work.js";
 import {
   decideSilentTurnReplay,
@@ -1063,58 +1062,8 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       source,
     });
   };
-  const terminalizeCurrentCrashRecoveryAttempt = (
-    status: RuntimeTurnAttemptTerminalStatus,
-    requestedCompletedAt?: number,
-  ) => {
-    if (streaming.currentCrashRecoveryTerminal) {
-      return streaming.currentCrashRecoveryTerminal;
-    }
-
-    const completedAt = requestedCompletedAt ?? Date.now();
-    const crashRecoveryAttemptId = streaming.currentCrashRecoveryAttemptId;
-    const activeAttempt =
-      crashRecoveryAttemptId && crashRecovery ? crashRecovery.getActiveTurnAttempt?.(crashRecoveryAttemptId) : null;
-    let terminalAttempt = activeAttempt;
-    if (!crashRecoveryAttemptId && crashRecovery?.ownershipFailure) {
-      // Ownership loss means this process cannot prove a first-terminal ledger
-      // write. Do not fabricate an in-memory terminal latch that could later be
-      // projected or recorded as though durability had succeeded.
-      return undefined;
-    }
-    if (!crashRecoveryAttemptId && streaming.currentTraceTurnId && crashRecovery && !crashRecovery.ownershipFailure) {
-      throw new Error("Crash recovery attempt binding missing before terminal provider state");
-    }
-    if (crashRecoveryAttemptId) {
-      if (!crashRecovery) {
-        throw new Error(`Crash recovery coordinator missing for active attempt ${crashRecoveryAttemptId}`);
-      }
-      terminalAttempt = crashRecovery.terminalizeTurnAttempt({
-        attemptId: crashRecoveryAttemptId,
-        status,
-        completedAt,
-      });
-      if (terminalAttempt.status !== status || terminalAttempt.completedAt !== completedAt) {
-        throw new Error(
-          `Crash recovery attempt ${crashRecoveryAttemptId} terminalized with an unexpected first-terminal state`,
-        );
-      }
-      // Release the in-memory binding only after the terminal ledger write is durable.
-      streaming.currentCrashRecoveryAttemptId = undefined;
-    }
-    const terminal = {
-      attemptId: crashRecoveryAttemptId,
-      status,
-      completedAt,
-      startedTool: terminalAttempt?.startedTool === true || streaming.currentTurnToolStarted === true,
-      materializedOutput: terminalAttempt?.materializedOutput === true,
-      inputMutated:
-        (terminalAttempt ? hasRuntimeTurnAttemptInputMutation(terminalAttempt) : false) ||
-        streaming.currentTurnInputMutated === true,
-    };
-    streaming.currentCrashRecoveryTerminal = terminal;
-    return terminal;
-  };
+  const terminalizeCurrentCrashRecoveryAttempt = (status: RuntimeTurnAttemptTerminalStatus, at?: number) =>
+    terminalizeHostTurn(streaming, crashRecovery, status, at);
   const recordTerminalTraceOnce = (
     input: Omit<
       Parameters<typeof recordTerminalTurnTrace>[0],
@@ -1899,23 +1848,22 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
    * Entrega pela fila durável um aviso de background. Se nem a fila aceitar, o
    * motivo fica no trace da sessão: ninguém pode ficar sem resposta em silêncio.
    */
-  /**
-   * A origem da task (dono persistido e execução de automação) é fixada no início, nunca no fim: depois da
-   * poda a conversa visível sobrevive igual, e o executor de contingência não é o dono (B2 e B5 da #1500).
-   */
-  const nativeTaskOrigin = (capturedAt: NativeTaskOrigin["capturedAt"]) =>
-    resolveNativeTaskOrigin(nativeTaskOwnerOf(streaming, session.sessionKey, agent.id), capturedAt);
-  const wakeSessionForBackgroundWork = (prompt: string, meta: BackgroundWakeMeta) => {
+  const nativeOwner = nativeTaskOwnerOf(streaming, session.sessionKey, agent.id);
+  const taskOwner = {
+    sessionKey: nativeOwner.sessionKey,
+    agentId: nativeOwner.ownerAgentId,
+    createdAt: session.createdAt,
+  };
+  streaming.backgroundTaskOwner = taskOwner;
+  const wakeSessionForBackgroundWork = (prompt: string, meta: BackgroundWakeMeta, target = sessionName) => {
     // O desfecho de uma task terminada fica pendente na sessão até a fila
     // aceitar; o de uma task perdida sai depois do despejo, sem sessão para segurar.
     void deliverBackgroundWake({
-      sessionName,
+      sessionName: target,
       prompt,
       meta,
-      ...(meta.kind === "native_task_finished" ? { holder: streaming } : {}),
-      // Cada tentativa confere que o nome ainda é da chave e do dono da origem: outro dono nunca recebe o
-      // desfecho, e a recusa definitiva não é repetida (B5 da #1500).
-      ...(meta.originSessionKey ? { publish: originGuardedWakePublisher(meta) } : {}),
+      ...(meta.kind !== "native_task_lost" || meta.instanceId !== undefined ? { holder: streaming } : {}),
+      publish: boundTaskPublisher(taskOwner, sessionName),
       onAttemptFailed: ({ error, attempt, willRetry, retryInMs }) => {
         log.error("Could not wake session for background work", { sessionName, meta, attempt, willRetry, error });
         recordTraceEvent({
@@ -1936,9 +1884,49 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       },
     });
   };
+  const taskWatch = watchNativeTasks({
+    holder: streaming,
+    sessionKey: session.sessionKey,
+    sessionName,
+    current: () => ownsRuntimeSlot() && !streaming.done && !streaming.abortController.signal.aborted,
+    active: () => streaming.turnActive,
+    parent: backgroundTaskParent,
+    origin: () => resolveNativeTaskOrigin(nativeOwner, streaming.nativeTaskAuthority ?? "unknown"),
+    wake: (target, prompt, meta) => wakeSessionForBackgroundWork(prompt, meta, target),
+    record: (signal) =>
+      recordTraceEvent({
+        provider: runtimeSession.provider,
+        model,
+        eventType: `background_task.${signal.kind}`,
+        eventGroup: "session",
+        source: null,
+        status: signal.kind === "finished" ? signal.status : signal.kind === "started" ? "running" : signal.kind,
+        payloadJson: {
+          ...signal.task,
+          // Local text only. Never route by the current turn's (possibly different) reply target.
+          ...(!allowsNativeWake(signal.task.origin) && signal.kind !== "started"
+            ? {
+                notice: `Tarefa em segundo plano: ${signal.kind === "finished" ? signal.status : signal.kind}. Sem retomada automática.`,
+              }
+            : {}),
+          ...(signal.task.origin
+            ? {
+                ownerAgentId: signal.task.origin.ownerAgentId,
+                automationRunId: signal.task.origin.automationRunId,
+                originCapturedAt: signal.task.origin.capturedAt,
+                ...(signal.task.origin.unresolved ? { originUnresolved: true } : {}),
+              }
+            : {}),
+          sessionCreatedAt: taskOwner.createdAt,
+          turnActive: streaming.turnActive,
+          ...(signal.kind === "lost" ? { reason: signal.reason } : {}),
+        },
+      }),
+  });
+  runtimeSession.observeBackgroundTasks?.(taskWatch.observe);
   const reportLostBackgroundTasks = (tasks: NativeBackgroundTask[], idleMs: number) => {
     // Uma task de cada execução: o aviso é admitido, ou barrado, pela origem do grupo.
-    for (const group of groupNativeTasksByOrigin(tasks))
+    for (const group of expiredNativeTaskGroups(tasks, sessionName, taskOwner))
       wakeSessionForBackgroundWork(
         buildBackgroundTaskLostPrompt({ tasks: group, idleMs }),
         nativeTaskWakeMeta("native_task_lost", group),
@@ -3629,46 +3617,6 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       // canonical assistant/tool event. Hold that raw envelope until the
       // canonical event has crossed its durable write-ahead fence.
       if (event.type === "provider.raw") {
-        const backgroundTask = observeNativeBackgroundTaskEvent(
-          streaming,
-          event.rawEvent,
-          Date.now(),
-          nativeTaskOrigin,
-        );
-        if (backgroundTask.kind !== "ignored") {
-          recordTraceEvent({
-            provider: runtimeSession.provider,
-            model,
-            eventType: backgroundTask.kind === "started" ? "background_task.started" : "background_task.finished",
-            eventGroup: "session",
-            status: backgroundTask.kind === "started" ? "running" : backgroundTask.status,
-            payloadJson: {
-              taskId: backgroundTask.task.taskId,
-              toolUseId: backgroundTask.task.toolUseId ?? null,
-              description: backgroundTask.task.description ?? null,
-              turnActive: streaming.turnActive,
-              // O boot lê dono e execução daqui, não do agente que gravou o evento (o executor).
-              ...(backgroundTask.task.origin
-                ? {
-                    ownerAgentId: backgroundTask.task.origin.ownerAgentId,
-                    automationRunId: backgroundTask.task.origin.automationRunId,
-                    originCapturedAt: backgroundTask.task.origin.capturedAt,
-                    // Persisted so a restart still refuses an origin that could not be read at start.
-                    ...(backgroundTask.task.origin.unresolved ? { originUnresolved: true } : {}),
-                  }
-                : {}),
-            },
-          });
-          // Dentro de um turno o provider entrega a notificação ao próprio
-          // modelo. Fora de turno ninguém começa um turno sozinho: a conclusão
-          // entra pela fila durável e acorda a sessão.
-          if (backgroundTask.kind === "finished" && !streaming.turnActive && !streaming.done) {
-            wakeSessionForBackgroundWork(
-              buildNativeBackgroundTaskOutcomePrompt(backgroundTask),
-              nativeTaskWakeMeta("native_task_finished", [backgroundTask.task]),
-            );
-          }
-        }
         await settlePreviousProviderRawEvents();
         pendingProviderRawEvents.push({ event, safetyFenced: false });
         continue;
@@ -5856,6 +5804,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
     clearProviderInactivityWatch();
     clearIdleSessionEvictionTimer();
     toolLivenessLease.clear();
+    taskWatch.close();
     streaming.done = true;
     streaming.starting = false;
     streaming.turnActive = false;
@@ -5981,4 +5930,59 @@ async function reportModelBrokerAbandoned(
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+export function terminalizeHostTurn(
+  streaming: RuntimeHostStreamingSession,
+  crashRecovery: RuntimeCrashRecoveryCoordinator | undefined,
+  status: RuntimeTurnAttemptTerminalStatus,
+  requestedCompletedAt?: number,
+) {
+  if (streaming.currentCrashRecoveryTerminal) {
+    return streaming.currentCrashRecoveryTerminal;
+  }
+
+  const completedAt = requestedCompletedAt ?? Date.now();
+  const crashRecoveryAttemptId = streaming.currentCrashRecoveryAttemptId;
+  const activeAttempt =
+    crashRecoveryAttemptId && crashRecovery ? crashRecovery.getActiveTurnAttempt?.(crashRecoveryAttemptId) : null;
+  let terminalAttempt = activeAttempt;
+  if (!crashRecoveryAttemptId && crashRecovery?.ownershipFailure) {
+    // Ownership loss means this process cannot prove a first-terminal ledger
+    // write. Do not fabricate an in-memory terminal latch that could later be
+    // projected or recorded as though durability had succeeded.
+    return undefined;
+  }
+  if (!crashRecoveryAttemptId && streaming.currentTraceTurnId && crashRecovery && !crashRecovery.ownershipFailure) {
+    throw new Error("Crash recovery attempt binding missing before terminal provider state");
+  }
+  if (crashRecoveryAttemptId) {
+    if (!crashRecovery) {
+      throw new Error(`Crash recovery coordinator missing for active attempt ${crashRecoveryAttemptId}`);
+    }
+    terminalAttempt = crashRecovery.terminalizeTurnAttempt({
+      attemptId: crashRecoveryAttemptId,
+      status,
+      completedAt,
+    });
+    if (terminalAttempt.status !== status || terminalAttempt.completedAt !== completedAt) {
+      throw new Error(
+        `Crash recovery attempt ${crashRecoveryAttemptId} terminalized with an unexpected first-terminal state`,
+      );
+    }
+    // Release the in-memory binding only after the terminal ledger write is durable.
+    streaming.currentCrashRecoveryAttemptId = undefined;
+  }
+  const terminal = {
+    attemptId: crashRecoveryAttemptId,
+    status,
+    completedAt,
+    startedTool: terminalAttempt?.startedTool === true || streaming.currentTurnToolStarted === true,
+    materializedOutput: terminalAttempt?.materializedOutput === true,
+    inputMutated:
+      (terminalAttempt ? hasRuntimeTurnAttemptInputMutation(terminalAttempt) : false) ||
+      streaming.currentTurnInputMutated === true,
+  };
+  streaming.currentCrashRecoveryTerminal = terminal;
+  return terminal;
 }

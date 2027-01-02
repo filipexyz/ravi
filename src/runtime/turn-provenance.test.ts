@@ -78,7 +78,7 @@ describe("classifyTurnProvenance", () => {
   });
 
   it("the runtime's own background-task wake is background, never unknown (#1089)", () => {
-    for (const kind of ["native_task_lost", "native_task_finished"] as const) {
+    for (const kind of ["native_task_lost", "native_task_finished", "native_task_overdue"] as const) {
       expect(
         classifyTurnProvenance({
           prompt: { prompt: "[System] ...", _backgroundTask: { kind, taskIds: ["boewm20yp"] } },
