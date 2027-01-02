@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
+import { Database } from "bun:sqlite";
 import { configStore } from "../../config-store.js";
 import { dbCreateAgent, dbSetSetting, dbUpdateAgent, dbUpsertInstance, getDb } from "../../router/router-db.js";
 import type { ResponseMessage } from "../../runtime/message-types.js";
@@ -6,21 +7,31 @@ import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ra
 import { saveMessage } from "../../db.js";
 import { listGapsByStatus } from "../gaps/store.js";
 import { replaceMarkedPages } from "../mirror/store.js";
-import { closeKnowledgeDb, getKnowledgeDb, getKnowledgeDbPath, writeKnowledgeMeta } from "../store/db.js";
+import {
+  acquireKnowledgeDbReadonlyShared,
+  closeKnowledgeDb,
+  getKnowledgeDb,
+  getKnowledgeDbPath,
+  writeKnowledgeMeta,
+} from "../store/db.js";
 import {
   type EgressGuardContext,
   type GuardedSession,
   guardedSessionForChat,
+  guardedSessionForChatStrict,
   guardedSessionForInstanceChat,
+  guardedSessionForInstanceChatStrict,
   guardEgressText,
   guardTextForGuardedSession,
   isGuardedSession,
+  isGuardedSessionStrict,
+  KnowledgeGuardUnavailableError,
   normalizeOutboundJid,
   readChatEgressPolicy,
   REMOVED_LINK_TEXT,
   upsertGuardedSession,
 } from "./guard.js";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 
 const OMNI_UUID = "11111111-2222-4333-8444-555555555555";
 const CHAT = "5511999990000@s.whatsapp.net";
@@ -143,6 +154,74 @@ describe("guard rows", () => {
     mkdirSync(getKnowledgeDbPath(), { recursive: true });
     expect(() => readChatEgressPolicy("whatsapp", CHAT)).toThrow();
     expect(guardedSessionForChat("whatsapp", CHAT)).toBeNull();
+  });
+
+  it("keeps one read-only handle for every lookup and never closes a connection per lookup", () => {
+    upsertGuardedSession(guardRow());
+    dbUpsertInstance({ name: "wa-main", instanceId: OMNI_UUID, channel: "whatsapp" });
+    const shared = acquireKnowledgeDbReadonlyShared();
+    expect(shared).not.toBeNull();
+    const closeSpy = spyOn(Database.prototype, "close");
+    try {
+      for (let i = 0; i < 40; i++) {
+        expect(guardedSessionForChat("whatsapp", CHAT)?.sessionName).toBe("kagent-dm-1");
+        expect(isGuardedSession("kagent-dm-1")?.sessionName).toBe("kagent-dm-1");
+        expect(guardedSessionForInstanceChat(OMNI_UUID, CHAT)?.sessionName).toBe("kagent-dm-1");
+        expect(readChatEgressPolicy("whatsapp", CHAT)?.instanceId).toBe("wa-main");
+      }
+      // Opening and closing a connection per lookup made Bun close each one twice (libsqlite3 "misuse" noise).
+      expect(closeSpy).not.toHaveBeenCalled();
+    } finally {
+      closeSpy.mockRestore();
+    }
+    expect(acquireKnowledgeDbReadonlyShared()).toBe(shared);
+    expect(shared?.query("SELECT 1 AS ok").get()).toEqual({ ok: 1 });
+  });
+
+  it("follows the store path and a vanished file instead of keeping a stale handle", () => {
+    upsertGuardedSession(guardRow());
+    const first = acquireKnowledgeDbReadonlyShared();
+    expect(first).not.toBeNull();
+    const otherDir = `${stateDir}-other`;
+    mkdirSync(otherDir, { recursive: true });
+    try {
+      expect(acquireKnowledgeDbReadonlyShared({ ...process.env, RAVI_STATE_DIR: otherDir })).toBeNull();
+      expect(acquireKnowledgeDbReadonlyShared()).not.toBe(first);
+    } finally {
+      rmSync(otherDir, { recursive: true, force: true });
+    }
+    rmSync(getKnowledgeDbPath(), { force: true });
+    expect(guardedSessionForChatStrict("whatsapp", CHAT)).toBeNull();
+    expect(acquireKnowledgeDbReadonlyShared()).toBeNull();
+  });
+
+  it("throws from the strict lookups when the store cannot be read, and recovers once it can", () => {
+    dbUpsertInstance({ name: "wa-main", instanceId: OMNI_UUID, channel: "whatsapp" });
+    writeFileSync(
+      getKnowledgeDbPath(),
+      "this is not a sqlite database, only bytes long enough to look like a header. ".repeat(80),
+    );
+    expect(() => guardedSessionForChatStrict("whatsapp", CHAT)).toThrow(KnowledgeGuardUnavailableError);
+    expect(() => isGuardedSessionStrict("kagent-dm-1")).toThrow(KnowledgeGuardUnavailableError);
+    expect(() => guardedSessionForInstanceChatStrict(OMNI_UUID, CHAT)).toThrow(KnowledgeGuardUnavailableError);
+    expect(() => readChatEgressPolicy("whatsapp", CHAT)).toThrow();
+    // The lenient lookups keep reading an unreadable store as unguarded, for the callers not yet fail-closed.
+    expect(guardedSessionForChat("whatsapp", CHAT)).toBeNull();
+    expect(isGuardedSession("kagent-dm-1")).toBeNull();
+    expect(guardedSessionForInstanceChat(OMNI_UUID, CHAT)).toBeNull();
+
+    rmSync(getKnowledgeDbPath(), { force: true });
+    upsertGuardedSession(guardRow());
+    expect(guardedSessionForChatStrict("whatsapp", CHAT)?.sessionName).toBe("kagent-dm-1");
+    expect(isGuardedSessionStrict("kagent-dm-1")?.sessionName).toBe("kagent-dm-1");
+    expect(guardedSessionForInstanceChatStrict(OMNI_UUID, CHAT)?.sessionName).toBe("kagent-dm-1");
+  });
+
+  it("reads a missing store as confirmed absence in the strict lookups", () => {
+    expect(guardedSessionForChatStrict("whatsapp", CHAT)).toBeNull();
+    expect(isGuardedSessionStrict("kagent-dm-1")).toBeNull();
+    expect(guardedSessionForInstanceChatStrict(OMNI_UUID, CHAT)).toBeNull();
+    expect(existsSync(getKnowledgeDbPath())).toBe(false);
   });
 
   it("requires all policy reads for guarded chats and skips mirror reads for unguarded ones", () => {
@@ -388,6 +467,37 @@ describe("gateway egress", () => {
     expect(send.mock.calls[1]?.[2]).toBe(`Qual? ${REMOVED_LINK_TEXT}\n1. ${REMOVED_LINK_TEXT}\n2. outro`);
     expect(sendMedia.mock.calls[0]?.[5]).toBe(REMOVED_LINK_TEXT);
     expect(editMessage.mock.calls[0]?.[3]).toBe(`corrigido: ${REMOVED_LINK_TEXT}`);
+  });
+
+  it("refuses a direct send when the Knowledge store cannot be read, instead of sending it unguarded", async () => {
+    writeFileSync(
+      getKnowledgeDbPath(),
+      "this is not a sqlite database, only bytes long enough to look like a header. ".repeat(80),
+    );
+    const { gateway, send, emitted } = await makeGateway();
+    await gateway.handleDirectSendEvent({
+      channel: "whatsapp",
+      accountId: "wa-main",
+      to: CHAT,
+      text: "https://acme.ravi.page/x",
+      replyTopic: "test.direct.reply",
+    });
+    expect(send).not.toHaveBeenCalled();
+    expect(emitted.find(([topic]) => topic === "test.direct.reply")?.[1]).toMatchObject({
+      success: false,
+      error: "Knowledge guard unavailable; message held.",
+    });
+
+    // Once the store is readable again the same send goes out, guarded.
+    rmSync(getKnowledgeDbPath(), { force: true });
+    upsertGuardedSession(guardRow());
+    await gateway.handleDirectSendEvent({
+      channel: "whatsapp",
+      accountId: "wa-main",
+      to: CHAT,
+      text: "https://acme.ravi.page/x",
+    });
+    expect(send.mock.calls[0]?.[2]).toBe(REMOVED_LINK_TEXT);
   });
 
   it("guards a TTS request bound to a guarded session", async () => {

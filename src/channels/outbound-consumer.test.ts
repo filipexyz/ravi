@@ -98,6 +98,48 @@ describe("channel outbound consumer", () => {
     );
   });
 
+  it("holds a send whose Knowledge guard lookup throws, instead of sending it unguarded", async () => {
+    const emitEvent = mock(async () => {});
+    const delivery: NativeTextDelivery = {
+      channelId: "slack",
+      supports: (target) => target.channel === "slack",
+      deliverText: mock(async () => ({
+        provider: "slack",
+        messageId: "slack:C123:1711111111.000100",
+        platformMessageId: "1711111111.000100",
+      })),
+    };
+
+    const result = await processChannelOutboundJob(makeJob(), {
+      deliveries: [delivery],
+      emitEvent,
+      persistDelivery: false,
+      knowledgeGuard: () => {
+        throw new Error("disk I/O error");
+      },
+    });
+
+    expect(result).toMatchObject({ disposition: "nak", status: "failed", retryable: true, phase: "knowledge_guard" });
+    expect(result.error).toContain("disk I/O error");
+    expect(delivery.deliverText).not.toHaveBeenCalled();
+    expect(emitEvent).not.toHaveBeenCalledWith(expect.stringContaining(".delivery"), expect.anything());
+  });
+
+  it("lets a media caption guard lookup error propagate to the processor", () => {
+    const job = makeJob();
+    job.request.content = {
+      type: "media",
+      media: { kind: "image", path: "/tmp/x.png", caption: "see https://acme.ravi.page/x" },
+    } as never;
+    expect(() =>
+      guardChannelOutboundJob(job, {
+        knowledgeGuard: () => {
+          throw new Error("disk I/O error");
+        },
+      }),
+    ).toThrow("disk I/O error");
+  });
+
   it("drain preserves a pending queue item with no adapter and does not ACK it", async () => {
     const consumer = new ChannelOutboundConsumer({
       deliveries: [],

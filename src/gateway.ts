@@ -27,6 +27,7 @@ import { LIBRARY_REQUEST_CHANNEL } from "./library/request-channel.js";
 import {
   type GuardedSession,
   guardedSessionForChat,
+  guardedSessionForChatStrict,
   guardTextForChat,
   guardTextForGuardedSession,
   isGuardedSession,
@@ -2858,8 +2859,19 @@ export class Gateway {
       if (data.replyTopic) await this.emitEvent(data.replyTopic, result);
       return;
     }
-    // Knowledge egress guard for packet conversations, text and poll alike.
-    const guarded = guardedSessionForChat(data.channel, data.to);
+    // Knowledge egress guard for packet conversations, text and poll alike. An unreadable store is not "unguarded":
+    // the send is refused, so nothing goes out unfiltered.
+    let guarded: GuardedSession | null;
+    try {
+      guarded = guardedSessionForChatStrict(data.channel, data.to);
+    } catch (error) {
+      this.workDrain.recordFailure("response-knowledge-guard");
+      log.warn("Knowledge guard lookup failed; direct send refused", { channel: data.channel, error });
+      if (data.replyTopic) {
+        await this.emitEvent(data.replyTopic, { success: false, error: "Knowledge guard unavailable; message held." });
+      }
+      return;
+    }
     if (guarded) {
       const guard = (text: string) => guardTextForGuardedSession(text, guarded).text;
       data = {
