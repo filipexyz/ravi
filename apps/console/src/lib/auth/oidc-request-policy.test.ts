@@ -51,6 +51,13 @@ describe("oidcUnauthenticatedAction", () => {
     expect(act({ search })).toEqual({ kind: "login-redirect", returnTo: `${START}${search}` });
   });
 
+  test("format=json on the start query keeps the JSON 401 for a navigation, however it is written", () => {
+    expect(act({ search: `${SEARCH}&format=json` })).toEqual(json401);
+    expect(act({ search: `?format=json&${SEARCH.slice(1)}` })).toEqual(json401);
+    expect(act({ search: `${SEARCH}&format=%6Ason` })).toEqual(json401);
+    expect(act({ search: `${SEARCH}&format=html` })).toEqual({ kind: "login-redirect", returnTo: `${START}${SEARCH}&format=html` });
+  });
+
   test("only GET and HEAD navigate; a POST stays a JSON 401", () => {
     expect(act({ method: "POST" })).toEqual(json401);
     expect(act({ method: "head" })).toEqual(redirect);

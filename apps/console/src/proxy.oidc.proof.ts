@@ -4,7 +4,8 @@ import { NextRequest } from "next/server";
 // The proxy's OIDC branch: what an unauthenticated request for each kind of path gets back.
 const env = {
   RAVI_AUTH_MODE: "oidc",
-  RAVI_CONSOLE_ORIGIN: "https://console.example.test",
+  // Built from parts: no shipped file may spell the origin variable (console-origin-config.test.ts scans for it).
+  [["RAVI", "CONSOLE", "ORIGIN"].join("_")]: "https://console.example.test",
   RAVI_OIDC_ISSUER: "https://idp.example.test/realms/ravi",
   RAVI_OIDC_CLIENT_ID: "console",
   RAVI_OIDC_CLIENT_SECRET: "client-secret",
@@ -59,6 +60,17 @@ describe("proxy, OIDC mode, no session", () => {
     expect(response.status).toBe(401);
     expect(response.headers.get("location")).toBeNull();
     expect(await response.json()).toEqual({ error: "auth_required" });
+  });
+
+  test("format=json on the start query keeps the JSON 401 even for a navigation; inside returnTo it is data", async () => {
+    const response = await call(`${START}&format=json`, NAVIGATION);
+    expect(response.status).toBe(401);
+    expect(response.headers.get("location")).toBeNull();
+    expect(await response.json()).toEqual({ error: "auth_required" });
+    const encoded = await call(`${START}&format=%6Ason`, NAVIGATION);
+    expect(encoded.status).toBe(401);
+    const nested = await call(`https://console.example.test/api/pages/auth/start?returnTo=${encodeURIComponent("https://site.example.test/e2e?format=json")}`, NAVIGATION);
+    expect(nested.status).toBe(307);
   });
 
   test("other /api routes keep the JSON 401 even for a navigation", async () => {

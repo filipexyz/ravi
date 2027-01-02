@@ -40,6 +40,9 @@ export function oidcUnauthenticatedAction(input: {
     NAVIGATION_API_PATHS.includes(input.pathname as (typeof NAVIGATION_API_PATHS)[number]) &&
     oidcRequestIsDocumentNavigation(input.headers)
   ) {
+    // The route answers in JSON when the caller asks for it on its own query; without a session that is the
+    // proxy's answer too. A `format=json` inside the page URL in `returnTo` is data and does not count.
+    if (new URLSearchParams(input.search).get("format") === "json") return { kind: "json-401" };
     const returnTo = safeAuthReturnTo(`${input.pathname}${input.search}`);
     if (returnTo) return { kind: "login-redirect", returnTo };
   }
