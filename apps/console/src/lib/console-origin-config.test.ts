@@ -190,7 +190,11 @@ describe("no shipped file bakes the origin into the build", () => {
   const CODE = /\.(ts|tsx|mts|js|mjs)$/;
   const TEST = /\.test\.(ts|tsx)$/;
   // A database harness, run by hand and never imported by the server, that sets the older name on purpose.
-  const HARNESSES = new Set(["scripts/test-oidc-store.ts"]);
+  // Each entry is named here on purpose, with its reason, and is excluded from every scan below.
+  //  - scripts/test-oidc-store.ts: see above.
+  //  - src/proxy.oidc.proof.ts: a proof of the proxy, run by the test runner and never imported by the server. It has to set
+  //    the standalone origin in a synthetic environment, so it names the variable literally.
+  const HARNESSES = new Set(["scripts/test-oidc-store.ts", "src/proxy.oidc.proof.ts"]);
 
   const shippedFiles = () => {
     const files: string[] = [];
@@ -220,12 +224,25 @@ describe("no shipped file bakes the origin into the build", () => {
     expect(offenders).toEqual([HELPER]);
   });
 
+  // The exceptions are an explicit list, not a pattern: a file that is not in it and names the variable fails the test above,
+  // and an entry that no longer exists or no longer names the variable is a stale exception.
+  test("a shipped file that names RAVI_CONSOLE_ORIGIN is not excused, and every exception is live", () => {
+    const names = (source: string) => /\bRAVI_CONSOLE_ORIGIN\b/.test(source);
+    expect(names("const origin = process.env.RAVI_CONSOLE_ORIGIN;")).toBe(true);
+    expect(names('const origin = process.env["RAVI_CONSOLE_ORIGIN"];')).toBe(true);
+    const proof = "src/proxy.oidc.proof.ts";
+    expect(HARNESSES.has(proof)).toBe(true);
+    expect(names(readFileSync(join(root, proof), "utf8"))).toBe(true);
+    expect(shippedFiles()).not.toContain(proof);
+  });
+
   test("the scan sees the folders it claims to", () => {
     const files = shippedFiles();
     expect(files).toContain(HELPER);
     expect(files.some((path) => path.startsWith("scripts/"))).toBe(true);
     expect(files).toContain("instrumentation.ts");
     expect(files).not.toContain("scripts/test-oidc-store.ts");
+    expect(files).not.toContain("src/proxy.oidc.proof.ts");
   });
 
   // Four callers once parsed the raw string themselves, each wrongly for an uppercase scheme or a value without one. A caller

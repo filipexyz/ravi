@@ -61,3 +61,32 @@
   origin are forbidden even with the valid cookie.
 - Restart must preserve still-valid sessions through Postgres and static secret,
   while expired/revoked sessions stay refused. Actual client IdP remains pending.
+- Private Pages link with no session, OIDC mode (`src/lib/auth/oidc-request-policy.test.ts`,
+  `src/proxy.oidc.proof.ts`, and the "Standalone E2E with Pages" job):
+  - "a browser navigation to the Pages auth start goes to login and comes back to the same URL"
+    proves the redirect to `/login?returnTo=` for navigate + document on GET;
+    "only GET and HEAD navigate; a POST stays a JSON 401" proves the method limit.
+  - "a script, or a client that does not say it is a browser, keeps the JSON 401" proves cors
+    and no Fetch Metadata keep the 401. "a navigation is decided by its Fetch Metadata alone,
+    whatever Accept it carries" proves the same answer for a valid navigation with
+    `application/json`, HTML, `*/*` or `text/html;q=0`. That `Accept` is never read is shown by
+    reading `oidc-request-policy.ts` and `proxy.ts`, not by this test.
+  - "every other /api route without a session stays a JSON 401, even as a navigation" proves
+    no other route changes.
+  - "format on the start query keeps the JSON 401 ..." and "format counts by its first decoded
+    value, exact key and exact lower-case value" prove the `format` rule above (first value,
+    decoded, case-sensitive, repeated keys); "a format=json inside the page URL is data in
+    returnTo" proves the `returnTo` case.
+  - "the returnTo validator is what stops an unsafe query" proves `safeAuthReturnTo` is applied.
+  - The proxy proof repeats, through the real proxy, the redirect, the `format=json` 401, other
+    routes, a POST from the Console's own origin (which reaches the decision and gets the 401),
+    a page path and the with-session pass-through. It does not cover the public auth paths,
+    the incomplete configuration or the 403 for a foreign `Origin`: those answers come before
+    the decision and are the proxy's existing behavior. The E2E follows the real chain page
+    to start to login and checks each Location's origin, path and `returnTo`.
+  - Not covered: the return to the page after the IdP login (no loggable browser user in the
+    E2E); it was proved by hand on AWS on 02/01/2027.
+- Naming the origin variable (`src/lib/console-origin-config.test.ts`): "only the helper names
+  RAVI_CONSOLE_ORIGIN outside tests" proves the SPEC rule for every shipped file not in the
+  exception list; "a shipped file that names RAVI_CONSOLE_ORIGIN is not excused, and every
+  exception is live" proves the proxy proof is a named exception that still names the variable.

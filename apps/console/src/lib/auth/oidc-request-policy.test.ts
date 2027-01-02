@@ -58,6 +58,26 @@ describe("oidcUnauthenticatedAction", () => {
     expect(act({ search: `${SEARCH}&format=html` })).toEqual({ kind: "login-redirect", returnTo: `${START}${SEARCH}&format=html` });
   });
 
+  // `format` counts by one rule: the FIRST value of the exact, lower-case key `format`, percent-decoded, equal to the
+  // lower-case word `json`. Nothing else is guessed, so the SPEC says exactly this and no more.
+  test("format counts by its first decoded value, exact key and exact lower-case value", () => {
+    const login = (query: string): OidcUnauthenticatedAction => ({ kind: "login-redirect", returnTo: `${START}${SEARCH}${query}` });
+    expect(act({ search: `${SEARCH}&format=json` })).toEqual(json401);
+    expect(act({ search: `${SEARCH}&format=%6Ason` })).toEqual(json401);
+    expect(act({ search: `${SEARCH}&format=json&format=html` })).toEqual(json401);
+    expect(act({ search: `${SEARCH}&format=JSON` })).toEqual(login("&format=JSON"));
+    expect(act({ search: `${SEARCH}&Format=json` })).toEqual(login("&Format=json"));
+    expect(act({ search: `${SEARCH}&format=html&format=json` })).toEqual(login("&format=html&format=json"));
+    expect(act({ search: `${SEARCH}&xformat=json` })).toEqual(login("&xformat=json"));
+  });
+
+  test("a navigation is decided by its Fetch Metadata alone, whatever Accept it carries", () => {
+    for (const accept of ["application/json", HTML, "*/*", "text/html;q=0"]) {
+      expect(act({ headers: h({ ...NAVIGATION, accept }) })).toEqual(redirect);
+    }
+    expect(act({ headers: h(NAVIGATION) })).toEqual(redirect);
+  });
+
   test("only GET and HEAD navigate; a POST stays a JSON 401", () => {
     expect(act({ method: "POST" })).toEqual(json401);
     expect(act({ method: "head" })).toEqual(redirect);
