@@ -368,14 +368,26 @@ jobs:
           echo "anonymous $PAGE_URL -> $status"
           if grep -q "$PAGE_MARKER" <<<"$body"; then echo "an anonymous request read the private page"; exit 1; fi
           case "$status" in 30? | 401 | 403) ;; *) exit 1 ;; esac
-          # Someone with no Console session who follows the page link is sent to the login screen, not shown JSON.
-          start="https://$ADDRESS/api/pages/auth/start?returnTo=$(jq -rn --arg u "$PAGE_URL" '$u|@uri')"
-          nav="$(curl -sS --cacert "$ca" -o /dev/null -w '%{http_code} %{redirect_url}' -H 'Sec-Fetch-Dest: document' -H 'Sec-Fetch-Mode: navigate' "$start")"
-          echo "anonymous navigation to Pages auth start -> $nav"
-          case "$nav" in 30?\ *"/login?returnTo=%2Fapi%2Fpages%2Fauth%2Fstart"*) ;; *) echo "expected a redirect to the login screen"; exit 1 ;; esac
-          # The same route asked by a script (no navigation) keeps the JSON 401.
-          api="$(curl -sS --cacert "$ca" -o /dev/null -w '%{http_code}' "$start" -H 'Sec-Fetch-Dest: empty' -H 'Sec-Fetch-Mode: cors')"
-          [ "$api" = "401" ] || { echo "expected 401 for a non-navigation request, got $api"; exit 1; }
+          # Someone with no Console session who follows the page link is sent, hop by hop, to the login screen
+          # (never shown JSON). Each Location is checked, not only its prefix; no redirect is followed blindly.
+          hop() { curl -sS --cacert "$ca" -o /dev/null -w '%{http_code} %{redirect_url}' "$@"; }
+          url_part() { python3 -I -c 'import sys,urllib.parse as u; p=u.urlparse(sys.argv[1]); q=u.parse_qs(p.query, keep_blank_values=True); print({"path":p.path,"return":(q.get("returnTo") or [""])[0],"n":len(q.get("returnTo") or [])}[sys.argv[2]])' "$1" "$2"; }
+          read -r code1 loc1 <<<"$(hop "$PAGE_URL")"
+          echo "anonymous $PAGE_URL -> $code1 $loc1"
+          case "$code1" in 30?) ;; *) echo "the private page did not send the anonymous visitor to the Console auth start"; exit 1 ;; esac
+          [ "$(url_part "$loc1" path)" = "/api/pages/auth/start" ] || { echo "hop 1 is not the Pages auth start: $loc1"; exit 1; }
+          [ "$(url_part "$loc1" return)" = "$PAGE_URL" ] || { echo "hop 1 lost the page URL in returnTo: $loc1"; exit 1; }
+          start="https://$ADDRESS$(python3 -I -c 'import sys,urllib.parse as u; p=u.urlparse(sys.argv[1]); print(p.path+("?"+p.query if p.query else ""))' "$loc1")"
+          read -r code2 loc2 <<<"$(hop -H 'Sec-Fetch-Dest: document' -H 'Sec-Fetch-Mode: navigate' -H 'Accept: text/html' "$start")"
+          echo "anonymous navigation to Pages auth start -> $code2 $loc2"
+          case "$code2" in 30?) ;; *) echo "expected a redirect to the login screen"; exit 1 ;; esac
+          [ "$(url_part "$loc2" path)" = "/login" ] || { echo "hop 2 is not the login screen: $loc2"; exit 1; }
+          [ "$(url_part "$loc2" return)" = "$(python3 -I -c 'import sys,urllib.parse as u; p=u.urlparse(sys.argv[1]); print(p.path+("?"+p.query if p.query else ""))' "$loc1")" ] || { echo "hop 2 lost the auth start URL in returnTo: $loc2"; exit 1; }
+          # The same route asked by a script (cors, or JSON, or no hint) keeps the JSON 401 and sends nowhere.
+          for h in "Sec-Fetch-Mode: cors" "Accept: application/json"; do
+            read -r api _ <<<"$(hop -H "$h" "$start")"
+            [ "$api" = "401" ] || { echo "expected 401 for a script request ($h), got $api"; exit 1; }
+          done
           # The owner reads it through the CLI: published files came back from the storage.
           # The site host is not under ravi.page, so the CLI is told it is a custom Pages domain on purpose.
           ravi pages read "$PAGE_URL" --custom-domain --console "https://$ADDRESS" --json | tee "$RUNNER_TEMP/evidence/pages-read.json"
