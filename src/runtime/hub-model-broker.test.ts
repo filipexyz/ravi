@@ -1,5 +1,6 @@
+import { spawn } from "node:child_process";
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type RequestListener, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -182,10 +183,43 @@ describe("HubModelBroker adapter", () => {
     const capabilityPath = join(root!, "capability");
     writeFileSync(capabilityPath, `${CAPABILITY}\n`, { mode: 0o600 });
     const capabilityFd = openSync(capabilityPath, "r");
-    const broker = createHubModelBroker({ capabilityFd, socketPath, skipSocketSecurityCheck: true });
-
-    await broker.resolveRoute(resolveInput());
-    await broker.reportAttempt({ ...feedbackInput("none"), outcome: "abandoned" });
+    // The broker only accepts an inherited descriptor numbered 3..1024, and the number `openSync` returns in this
+    // shared test process depends on how many descriptors earlier suites leaked. A child process gets the file
+    // at descriptor 3 whatever this process holds, which is also how the supervised broker inherits it.
+    const childScript = join(root!, "child.ts");
+    writeFileSync(
+      childScript,
+      [
+        `import { createHubModelBroker } from ${JSON.stringify(new URL("./hub-model-broker.ts", import.meta.url).pathname)};`,
+        "const input = JSON.parse(process.env.BROKER_TEST_INPUT!);",
+        "const broker = createHubModelBroker({ socketPath: process.env.BROKER_TEST_SOCKET!, skipSocketSecurityCheck: true });",
+        "await broker.resolveRoute(input.resolve);",
+        "await broker.reportAttempt(input.feedback);",
+      ].join("\n"),
+    );
+    const child = spawn(process.execPath, [childScript], {
+      stdio: ["ignore", "pipe", "pipe", capabilityFd],
+      env: {
+        PATH: process.env.PATH ?? "",
+        RAVI_IDENTITYD_CAPABILITY_FD: "3",
+        BROKER_TEST_SOCKET: socketPath,
+        BROKER_TEST_INPUT: JSON.stringify({
+          resolve: resolveInput(),
+          feedback: { ...feedbackInput("none"), outcome: "abandoned" },
+        }),
+      },
+    });
+    let output = "";
+    child.stdout?.on("data", (chunk) => {
+      output += chunk;
+    });
+    child.stderr?.on("data", (chunk) => {
+      output += chunk;
+    });
+    const exitCode = await new Promise<number | null>((resolve) => child.on("close", resolve));
+    closeSync(capabilityFd);
+    expect(output).toBe("");
+    expect(exitCode).toBe(0);
 
     expect(authorizations).toEqual([`Bearer ${CAPABILITY}`, `Bearer ${CAPABILITY}`]);
   });

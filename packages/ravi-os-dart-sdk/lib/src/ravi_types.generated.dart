@@ -3375,6 +3375,42 @@ class AuthorityParityReturn {
 
 AuthorityParityReturn authorityParityReturnFromJson(Object? json) => AuthorityParityReturn.fromJsonValue(json);
 
+class AuthorityShadowOptions {
+  const AuthorityShadowOptions({this.limit});
+
+  final String? limit;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (limit != null) {
+      into["limit"] = RaviJson.from(limit);
+    }
+  }
+}
+
+class AuthorityShadowReturn {
+  const AuthorityShadowReturn({required this.log, required this.notSimulated, required this.summary, required this.writer});
+
+  final String log;
+  final List<RaviJson> notSimulated;
+  final RaviJson summary;
+  final RaviJson writer;
+
+  factory AuthorityShadowReturn.fromJson(Map<String, Object?> json) {
+    return AuthorityShadowReturn(
+      log: raviJsonAsString(json["log"]),
+      notSimulated: raviJsonAsList(json["notSimulated"], RaviJson.from),
+      summary: RaviJson.from(json["summary"]),
+      writer: RaviJson.from(json["writer"]),
+    );
+  }
+
+  static AuthorityShadowReturn fromJsonValue(Object? json) {
+    return AuthorityShadowReturn.fromJson(raviJsonObject(json, "AuthorityShadowReturn"));
+  }
+}
+
+AuthorityShadowReturn authorityShadowReturnFromJson(Object? json) => AuthorityShadowReturn.fromJsonValue(json);
+
 class AuthorityStatusReturn {
   const AuthorityStatusReturn({required this.expiresInSeconds, required this.record, required this.state});
 
@@ -22092,10 +22128,11 @@ class PagesShipOptions {
 }
 
 class PagesShipReturn {
-  const PagesShipReturn({required this.artifactId, required this.commentFollow, required this.kit, required this.presentation, required this.route, required this.site, required this.slug, required this.success, required this.url, this.uses, required this.visibility, this.warnings});
+  const PagesShipReturn({required this.artifactId, required this.commentFollow, required this.effectiveVisibility, required this.kit, required this.presentation, required this.route, required this.site, required this.slug, required this.success, required this.url, this.uses, required this.visibility, this.warnings});
 
   final RaviJson artifactId;
   final RaviJson commentFollow;
+  final String effectiveVisibility;
   final RaviJson kit;
   final RaviJson presentation;
   final String route;
@@ -22111,6 +22148,7 @@ class PagesShipReturn {
     return PagesShipReturn(
       artifactId: RaviJson.from(json["artifactId"]),
       commentFollow: RaviJson.from(json["commentFollow"]),
+      effectiveVisibility: raviJsonAsString(json["effectiveVisibility"]),
       kit: RaviJson.from(json["kit"]),
       presentation: RaviJson.from(json["presentation"]),
       route: raviJsonAsString(json["route"]),
@@ -25132,19 +25170,23 @@ class RuntimeProvidersClaudeConfigureOptions {
 }
 
 class RuntimeProvidersClaudeConfigureReturn {
-  const RuntimeProvidersClaudeConfigureReturn({required this.agents, required this.credential, required this.credentialCreated, required this.env});
+  const RuntimeProvidersClaudeConfigureReturn({required this.agents, required this.credential, required this.credentialCreated, required this.daemonReloadRequired, required this.env, required this.secretStore});
 
   final List<RaviJson> agents;
   final RaviJson credential;
   final bool credentialCreated;
+  final bool daemonReloadRequired;
   final RaviJson env;
+  final String secretStore;
 
   factory RuntimeProvidersClaudeConfigureReturn.fromJson(Map<String, Object?> json) {
     return RuntimeProvidersClaudeConfigureReturn(
       agents: raviJsonAsList(json["agents"], RaviJson.from),
       credential: RaviJson.from(json["credential"]),
       credentialCreated: raviJsonAsBool(json["credentialCreated"]),
+      daemonReloadRequired: raviJsonAsBool(json["daemonReloadRequired"]),
       env: RaviJson.from(json["env"]),
+      secretStore: raviJsonAsString(json["secretStore"]),
     );
   }
 

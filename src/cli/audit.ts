@@ -138,6 +138,8 @@ export interface CliAuditEventOptions {
    * is not another trigger's to act on.
    */
   fromTriggerOwnSession?: boolean;
+  /** Ran under the Console control credential: the event is recorded, and no trigger acts on it. */
+  fromConsoleControl?: boolean;
 }
 
 export async function emitCliAuditEvent(options: CliAuditEventOptions): Promise<void> {
@@ -185,7 +187,9 @@ export function buildCliAuditPayload(options: CliAuditEventOptions, explicitTool
     ...(options.agentId !== undefined ? { agentId: options.agentId } : {}),
     ...(options.fromTriggerOwnSession
       ? { _turnProvenance: { origin: "trigger", reason: "command.trigger_own_session" } }
-      : {}),
+      : options.fromConsoleControl
+        ? { _turnProvenance: { origin: "console-control", reason: "command.console_control" } }
+        : {}),
     timestamp: new Date().toISOString(),
     sessionKey: "_cli",
     cliInvocation,

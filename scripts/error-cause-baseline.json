@@ -3790,13 +3790,6 @@
       "count": 1
     },
     {
-      "id": "src/pr/test-fixture.ts:7bfdcaa0eb9fb376d4a9f61d",
-      "file": "src/pr/test-fixture.ts",
-      "boundary": "pr",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
       "id": "src/pr/test-fixture.ts:cafd5f68270c88168afab8e4",
       "file": "src/pr/test-fixture.ts",
       "boundary": "pr",
@@ -5513,7 +5506,7 @@
     }
   ],
   "totals": {
-    "violations": 824,
+    "violations": 823,
     "byDirectory": {
       "src/access": 2,
       "src/adapters": 2,
@@ -5574,7 +5567,7 @@
       "src/permissions": 20,
       "src/plugins": 1,
       "src/policy": 1,
-      "src/pr": 14,
+      "src/pr": 13,
       "src/prox/calls": 5,
       "src/reference": 1,
       "src/router": 24,

@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+table=ravi_managed_provider_broker
+action=${1:-}
+
+remove_table() {
+  if nft list table inet "$table" >/dev/null 2>&1; then
+    nft delete table inet "$table"
+  fi
+}
+
+case "$action" in
+  install)
+    remove_table
+    nft -f - <<'EOF'
+table inet ravi_managed_provider_broker {
+  chain input {
+    type filter hook input priority -20; policy accept;
+    iifname "lo" tcp dport 7443 accept
+    iifname "rvh*" ip saddr 172.30.0.0/16 ip daddr 100.127.0.0/16 tcp dport 7443 accept
+    tcp dport 7443 drop
+  }
+}
+EOF
+    ;;
+  remove)
+    remove_table
+    ;;
+  *)
+    echo "Usage: ravi-managed-provider-firewall install|remove" >&2
+    exit 2
+    ;;
+esac

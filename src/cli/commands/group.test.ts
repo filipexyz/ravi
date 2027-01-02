@@ -118,6 +118,15 @@ mock.module("../../nats.js", () => ({
   },
 }));
 
+// `whatsapp dm send` waits for the gateway's answer (request/reply): record the request like an emit.
+mock.module("../../utils/request-reply.js", () => ({
+  RequestReplyTimeoutError: class RequestReplyTimeoutError extends Error {},
+  requestReply: async (topic: string, payload: Record<string, unknown>) => {
+    natsEmits.push({ topic, payload });
+    return { success: true };
+  },
+}));
+
 mock.module("../../contacts.js", () => ({
   getContact: (ref: string) => findMockContact(ref),
   getContactById: (id: string) => contactsMock.find((c) => c.id === id) ?? null,

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { CloudAuthError } from "../../cloud-auth/errors.js";
 import type { InstanceConfig } from "../../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
@@ -13,7 +13,14 @@ import {
   listRaviHosts,
   replaceMarkedPages,
 } from "./store.js";
-import { buildGapAnswerText, syncKnowledgeMirror } from "./sync.js";
+import { nats } from "../../nats.js";
+import {
+  buildGapAnswerText,
+  createOutboundDeliver,
+  deliverThroughOutbound,
+  OutboundDeliveryUncertainError,
+  syncKnowledgeMirror,
+} from "./sync.js";
 
 let stateDir: string | null = null;
 
@@ -307,6 +314,33 @@ describe("syncKnowledgeMirror", () => {
     expect(getKnowledgeGap(answered.id)?.status).toBe("notified");
   });
 
+  it("keeps an answer pending when the gateway gives no answer or refuses, and retries it on the next sync", async () => {
+    const answered = gap();
+    updateGap(answered.id, { status: "answered", proposalId: "prop-1" });
+    const faqPage = page({ routeId: "route-faq", url: "https://acme.ravi.page/faq", path: "/faq", sections: [] });
+    const client = fakeClient({ mirror: mirror([page(), faqPage]) }).client;
+    const outcomes: Array<Error | null> = [
+      new OutboundDeliveryUncertainError("no answer in time"),
+      new Error("Knowledge guard unavailable: disk I/O error"),
+      null,
+    ];
+    let attempts = 0;
+    const deliver = async () => {
+      attempts += 1;
+      const outcome = outcomes.shift();
+      if (outcome) throw outcome;
+    };
+    const run = () => syncKnowledgeMirror({ client, now: NOW, listInstances: () => [instance("wa-main")], deliver });
+
+    for (const expectedStatus of ["answered", "answered"]) {
+      expect((await run()).notified).toBe(0);
+      expect(getKnowledgeGap(answered.id)).toMatchObject({ status: expectedStatus, notifiedAt: null });
+    }
+    expect((await run()).notified).toBe(1);
+    expect(getKnowledgeGap(answered.id)?.status).toBe("notified");
+    expect(attempts).toBe(3);
+  });
+
   it("notifies every waiting recipient of a deduped proposal, with independent retries and instance marks", async () => {
     const first = gap();
     const second = gap(undefined, "wa-main", { contactId: "contact-2", chatId: "chat-2" });
@@ -418,5 +452,52 @@ describe("syncKnowledgeMirror", () => {
     const text = buildGapAnswerText({ question: "a".repeat(300), answer: "Sim.", link: "https://x.ravi.page/faq#a" });
     const quoted = text.slice(text.indexOf('"') + 1, text.indexOf('":'));
     expect([...quoted]).toHaveLength(200);
+  });
+});
+
+describe("deliverThroughOutbound", () => {
+  afterEach(() => {
+    mock.restore();
+  });
+
+  /** A gateway that answers the request on its replyTopic with `reply`. */
+  function gatewayAnswering(reply: Record<string, unknown>) {
+    let answer!: (result: IteratorResult<{ data: unknown }>) => void;
+    const first = new Promise<IteratorResult<{ data: unknown }>>((resolve) => {
+      answer = resolve;
+    });
+    spyOn(nats, "subscribe").mockImplementation(
+      () => ({ next: () => first, return: async () => ({ done: true, value: undefined }) }) as never,
+    );
+    const requests: Array<{ topic: string; data: Record<string, unknown> }> = [];
+    spyOn(nats, "emit").mockImplementation(async (topic: string, data: Record<string, unknown>) => {
+      requests.push({ topic, data });
+      answer({ done: false, value: { data: reply } });
+    });
+    return requests;
+  }
+
+  const payload = { channel: "whatsapp", accountId: "main", to: "5511999990000@s.whatsapp.net", text: "oi" };
+
+  it("waits for the gateway's answer and rejects when the gateway refuses, so the caller keeps the message", async () => {
+    const requests = gatewayAnswering({ success: false, error: "Knowledge guard unavailable: disk I/O error" });
+    await expect(deliverThroughOutbound(payload)).rejects.toThrow("Knowledge guard unavailable");
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.topic).toBe("ravi.outbound.deliver");
+    expect(typeof requests[0]?.data.replyTopic).toBe("string");
+    expect(requests[0]?.data).toMatchObject(payload);
+  });
+
+  it("rejects as uncertain when the gateway gives no answer in time, so the caller does not record it as sent", async () => {
+    spyOn(nats, "subscribe").mockImplementation(
+      () => ({ next: () => new Promise(() => {}), return: async () => ({ done: true, value: undefined }) }) as never,
+    );
+    spyOn(nats, "emit").mockImplementation(async () => {});
+    await expect(createOutboundDeliver(20)(payload)).rejects.toBeInstanceOf(OutboundDeliveryUncertainError);
+  });
+
+  it("resolves when the gateway accepts the delivery", async () => {
+    gatewayAnswering({ success: true, messageId: "m1" });
+    await expect(deliverThroughOutbound(payload)).resolves.toBeUndefined();
   });
 });

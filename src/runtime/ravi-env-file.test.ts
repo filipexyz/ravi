@@ -14,6 +14,7 @@ import {
   ENV_FILE_BUSY_MESSAGE,
 } from "./ravi-env-file.js";
 import { markRaviEnvFileSourced } from "./ravi-env-file-origin.js";
+import { resetDaemonProcessForTests } from "../daemon-profile/process-role.js";
 
 describe("ravi-env-file", () => {
   let previous: Record<string, string | undefined> = {};
@@ -29,11 +30,29 @@ describe("ravi-env-file", () => {
   });
 
   afterEach(async () => {
+    resetDaemonProcessForTests(false);
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
     await cleanupIsolatedRaviState(process.env.RAVI_STATE_DIR);
+  });
+
+  it("needs no daemon reload when the write runs inside the daemon on its own environment", () => {
+    const token = "sk-ant-oat01-in-daemon-secret";
+    resetDaemonProcessForTests(true);
+    // A gateway call: the daemon's process.env is the env just written, so the next session start reads it.
+    const inDaemon = setRaviEnvKey("CLAUDE_CODE_OAUTH_TOKEN", token);
+    expect(inDaemon.daemonReloadRequired).toBe(false);
+    expect(process.env.CLAUDE_CODE_OAUTH_TOKEN).toBe(token);
+
+    // Inside the daemon but on another env object, the daemon's environment did not change.
+    const other: NodeJS.ProcessEnv = { RAVI_STATE_DIR: process.env.RAVI_STATE_DIR };
+    expect(setRaviEnvKey("CLAUDE_CODE_OAUTH_TOKEN", token, other).daemonReloadRequired).toBe(true);
+
+    // Outside the daemon (the operator's CLI runs in its own process) only the file changed.
+    resetDaemonProcessForTests(false);
+    expect(setRaviEnvKey("CLAUDE_CODE_OAUTH_TOKEN", token).daemonReloadRequired).toBe(true);
   });
 
   it("writes allowlisted keys atomically with mode 0600 and redacts secrets on get", () => {

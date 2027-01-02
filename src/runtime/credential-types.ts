@@ -204,6 +204,8 @@ export interface RuntimeCredentialAttemptBinding {
   authProfileRef?: string;
   /** Process auth env keys removed because this credential is the auth authority. */
   blockedProcessAuthEnvKeys?: string[];
+  /** `ravi-secret` references the resolved values were read from (in memory only; see `recordRuntimeCredentialFailure`). */
+  secretRefs?: string[];
   resolvedEnv: Record<string, string>;
   sensitiveEnvKeys: string[];
   remoteForwardEnvKeys: string[];

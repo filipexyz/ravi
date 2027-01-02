@@ -344,3 +344,36 @@ describe("a permission source that cannot answer", () => {
     expect(audits.find((event) => event.type === "sdk.gateway.stream.closed")?.reason).toBe("authority_unavailable");
   });
 });
+
+describe("the Console control key", () => {
+  it("cannot open a stream, even with a grant that would pass the resource check", async () => {
+    const grant = { ...liveContext(), capabilities: [{ permission: "admin", objectType: "system", objectId: "*" }] };
+    const open = async (kind: string) => {
+      let subscriptions = 0;
+      const channel: StreamChannel = {
+        ...pushChannel().channel,
+        async *subscribe() {
+          subscriptions += 1;
+          yield { event: "message", data: { value: "authorized" } };
+        },
+      };
+      const response = await handleStreamingRequest(
+        new Request("http://gateway.test/api/v1/_stream/events", {
+          headers: { authorization: "Bearer rctx_stream_live" },
+        }),
+        new URL("http://gateway.test/api/v1/_stream/events"),
+        {
+          auth: { resolveContext: () => ({ ...grant, kind }) },
+          authFailureMessage: () => "unauthorized",
+          streaming: { channels: [channel], emitAudit: () => {} },
+        },
+      );
+      const status = response?.status;
+      await response?.body?.cancel();
+      return { status, subscriptions };
+    };
+    expect(await open("console-control")).toEqual({ status: 403, subscriptions: 0 });
+    // Control: the same grant on another kind is not refused by this rule.
+    expect((await open("turn-runtime")).status).toBe(200);
+  });
+});

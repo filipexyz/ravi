@@ -285,6 +285,8 @@ export function isTriggerOriginatedEvent(topic: string, data: unknown): boolean 
   const record = data as Record<string, unknown>;
   const origin = (record._turnProvenance as { origin?: unknown } | undefined)?.origin;
   if (origin === "trigger" || record._trigger === true) return true;
+  // A command the Console ran under its control credential: recorded, but no trigger turns it into agent work.
+  if (origin === "console-control") return true;
   // A command run by a turn in a trigger's own session: its audit event is
   // published under `ravi._cli.*` and names the session in the invocation
   // record. What such a turn does is not another trigger's to act on.

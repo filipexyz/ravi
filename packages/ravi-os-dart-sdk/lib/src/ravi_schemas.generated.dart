@@ -17560,6 +17560,235 @@ class RaviSchemas {
 }
 ''';
 
+  static const authorityShadowInputSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "limit": {
+      "description": "How many person, agent and chat rows to print (default 20)",
+      "type": "string"
+    }
+  },
+  "type": "object"
+}
+''';
+
+  static const authorityShadowReturnSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "log": {
+      "type": "string"
+    },
+    "notSimulated": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "what": {
+            "type": "string"
+          },
+          "where": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "where",
+          "what"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "summary": {
+      "additionalProperties": false,
+      "properties": {
+        "decisions": {
+          "type": "number"
+        },
+        "diverges": {
+          "type": "number"
+        },
+        "equal": {
+          "type": "number"
+        },
+        "missing": {
+          "additionalProperties": false,
+          "properties": {
+            "dropped": {
+              "type": "number"
+            },
+            "failed": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "dropped",
+            "failed"
+          ],
+          "type": "object"
+        },
+        "noDocument": {
+          "type": "number"
+        },
+        "rows": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "agentId": {
+                "type": "string"
+              },
+              "chatId": {
+                "type": "string"
+              },
+              "contactId": {
+                "type": "string"
+              },
+              "decisions": {
+                "type": "number"
+              },
+              "gains": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "lastAt": {
+                "type": "number"
+              },
+              "lastOutcome": {
+                "enum": [
+                  "equal",
+                  "diverges",
+                  "no_document"
+                ],
+                "type": "string"
+              },
+              "linked": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "losses": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "agentId",
+              "contactId",
+              "chatId",
+              "decisions",
+              "lastAt",
+              "lastOutcome",
+              "linked",
+              "gains",
+              "losses"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "since": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "unreadable": {
+          "type": "number"
+        },
+        "until": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "decisions",
+        "equal",
+        "diverges",
+        "noDocument",
+        "unreadable",
+        "missing",
+        "since",
+        "until",
+        "rows"
+      ],
+      "type": "object"
+    },
+    "writer": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "dropped": {
+              "type": "number"
+            },
+            "failed": {
+              "type": "number"
+            },
+            "lastError": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "queued": {
+              "type": "number"
+            },
+            "written": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "queued",
+            "written",
+            "dropped",
+            "failed",
+            "lastError"
+          ],
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "log",
+    "summary",
+    "writer",
+    "notSimulated"
+  ],
+  "type": "object"
+}
+''';
+
   static const authorityStatusInputSchema = r'''
 {
   "additionalProperties": false,
@@ -104011,6 +104240,9 @@ class RaviSchemas {
       ],
       "type": "object"
     },
+    "effectiveVisibility": {
+      "type": "string"
+    },
     "kit": {
       "additionalProperties": false,
       "properties": {
@@ -104143,7 +104375,8 @@ class RaviSchemas {
     "slug",
     "success",
     "url",
-    "visibility"
+    "visibility",
+    "effectiveVisibility"
   ],
   "type": "object"
 }
@@ -112144,11 +112377,11 @@ class RaviSchemas {
   "additionalProperties": false,
   "properties": {
     "agents": {
-      "description": "Comma-separated agent allowlist (default: main)",
+      "description": "Comma-separated agent allowlist (default: main; a rotation keeps its agents unless given)",
       "type": "string"
     },
     "label": {
-      "description": "Credential label (default: claude-oauth)",
+      "description": "Credential label (default: claude-oauth, or claude-api-key for an API key)",
       "type": "string"
     },
     "setProvider": {
@@ -112160,7 +112393,7 @@ class RaviSchemas {
       "type": "boolean"
     },
     "token": {
-      "description": "OAuth token for gateway/JSON callers; redacted from audit",
+      "description": "OAuth token or API key for gateway/JSON callers; redacted from audit",
       "type": "string"
     }
   },
@@ -112467,80 +112700,99 @@ class RaviSchemas {
     "credentialCreated": {
       "type": "boolean"
     },
+    "daemonReloadRequired": {
+      "type": "boolean"
+    },
     "env": {
-      "additionalProperties": false,
-      "properties": {
-        "action": {
-          "enum": [
-            "set",
-            "unset"
-          ],
-          "type": "string"
-        },
-        "daemonReloadRequired": {
-          "type": "boolean"
-        },
-        "key": {
-          "type": "string"
-        },
-        "origin": {
-          "enum": [
-            "file",
-            "process",
-            "file+process",
-            "absent"
-          ],
-          "type": "string"
-        },
-        "path": {
-          "type": "string"
-        },
-        "present": {
-          "type": "boolean"
-        },
-        "processPresent": {
-          "type": "boolean"
-        },
-        "redacted": {
-          "type": "boolean"
-        },
-        "secret": {
-          "type": "boolean"
-        },
-        "value": {
-          "anyOf": [
-            {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "enum": [
+                "set",
+                "unset"
+              ],
               "type": "string"
             },
-            {
-              "type": "null"
+            "daemonReloadRequired": {
+              "type": "boolean"
+            },
+            "key": {
+              "type": "string"
+            },
+            "origin": {
+              "enum": [
+                "file",
+                "process",
+                "file+process",
+                "absent"
+              ],
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            },
+            "present": {
+              "type": "boolean"
+            },
+            "processPresent": {
+              "type": "boolean"
+            },
+            "redacted": {
+              "type": "boolean"
+            },
+            "secret": {
+              "type": "boolean"
+            },
+            "value": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "warnings": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
             }
-          ]
-        },
-        "warnings": {
-          "items": {
-            "type": "string"
           },
-          "type": "array"
+          "required": [
+            "key",
+            "present",
+            "processPresent",
+            "origin",
+            "secret",
+            "redacted",
+            "value",
+            "path",
+            "action",
+            "daemonReloadRequired"
+          ],
+          "type": "object"
+        },
+        {
+          "type": "null"
         }
-      },
-      "required": [
-        "key",
-        "present",
-        "processPresent",
-        "origin",
-        "secret",
-        "redacted",
-        "value",
-        "path",
-        "action",
-        "daemonReloadRequired"
+      ]
+    },
+    "secretStore": {
+      "enum": [
+        "env",
+        "ravi-secret"
       ],
-      "type": "object"
+      "type": "string"
     }
   },
   "required": [
     "env",
+    "secretStore",
+    "daemonReloadRequired",
     "credential",
     "credentialCreated",
     "agents"

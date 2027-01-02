@@ -113,6 +113,8 @@ type KnowledgeDbState = {
   fts5: boolean;
   /** Tests force the LIKE fallback with this. */
   forceFts5Off: boolean;
+  /** The one read-only handle every guard lookup of this process shares (see `acquireKnowledgeDbReadonlyShared`). */
+  sharedReadonly?: { path: string; dev: number; ino: number; db: Database } | null;
 };
 
 type KnowledgeDbGlobal = typeof globalThis & {
@@ -203,7 +205,59 @@ export function openKnowledgeDbReadonlyChecked(env: NodeJS.ProcessEnv = process.
   }
 }
 
+/**
+ * The read-only handle every guard lookup of this process shares. The lookups run on every outbound message and every
+ * retry of a queued one, and opening and closing a SQLite connection per lookup makes Bun 1.3 close the same
+ * connection twice: macOS libsqlite3 logged tens of thousands of "misuse" lines an hour from the channel runner.
+ * One long-lived handle opens once; it is reopened only when the file was replaced or a read failed.
+ *
+ * Null only when the file does not exist (confirmed absence: no guarded chats). An unreadable file throws: the caller
+ * must not read a failure as "nothing is guarded". The caller must not close the handle.
+ */
+export function acquireKnowledgeDbReadonlyShared(env: NodeJS.ProcessEnv = process.env): Database | null {
+  const path = getKnowledgeDbPath(env);
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (!stat) {
+    dropKnowledgeDbReadonlyShared();
+    return null;
+  }
+  const current = knowledgeDbState.sharedReadonly;
+  if (current && current.path === path && current.dev === stat.dev && current.ino === stat.ino) return current.db;
+  dropKnowledgeDbReadonlyShared();
+  const db = new Database(path, { readonly: true });
+  try {
+    db.exec("PRAGMA busy_timeout = 5000");
+  } catch (error) {
+    try {
+      db.close();
+    } catch (closeError) {
+      // The open already failed; the original error is the one to report.
+      log.warn("knowledge.db shared read-only close after a failed open also failed", {
+        error: closeError instanceof Error ? closeError.message : String(closeError),
+      });
+    }
+    throw error;
+  }
+  knowledgeDbState.sharedReadonly = { path, dev: stat.dev, ino: stat.ino, db };
+  return db;
+}
+
+/** Closes the shared read-only handle. The next lookup opens a new one. */
+export function dropKnowledgeDbReadonlyShared(): void {
+  const shared = knowledgeDbState.sharedReadonly;
+  knowledgeDbState.sharedReadonly = null;
+  if (!shared) return;
+  try {
+    shared.db.close();
+  } catch (error) {
+    log.warn("knowledge.db shared read-only close failed", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
 export function closeKnowledgeDb(): void {
+  dropKnowledgeDbReadonlyShared();
   if (knowledgeDbState.db !== null) {
     knowledgeDbState.db.close();
   }

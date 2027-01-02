@@ -1,9 +1,12 @@
-import { describe, expect, it, mock } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { linkSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ChannelConfig } from "../../router/router-db.js";
 import { SensitiveUploadPathError } from "../../security/sensitive-upload-path.js";
+import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
+import { REMOVED_LINK_TEXT, upsertGuardedSession } from "../../knowledge/egress/guard.js";
+import { getKnowledgeDbPath } from "../../knowledge/store/db.js";
 import { resolveSlackMediaChannel, sendSlackMedia } from "./media.js";
 
 function slackChannel(overrides: Partial<ChannelConfig> = {}): ChannelConfig {
@@ -45,6 +48,78 @@ describe("resolveSlackMediaChannel", () => {
 });
 
 describe("sendSlackMedia", () => {
+  let stateDir: string | null = null;
+
+  beforeEach(async () => {
+    stateDir = await createIsolatedRaviState("ravi-slack-media-");
+  });
+
+  afterEach(async () => {
+    await cleanupIsolatedRaviState(stateDir);
+    stateDir = null;
+  });
+
+  function uploadFetch(requests: Array<{ url: string; init?: RequestInit }>) {
+    return (async (url: string | URL | Request, init?: RequestInit) => {
+      requests.push({ url: String(url), init });
+      if (String(url).endsWith("/files.getUploadURLExternal")) {
+        return Response.json({ ok: true, upload_url: "https://files.slack.test/upload/v1/ticket", file_id: "F123" });
+      }
+      if (String(url) === "https://files.slack.test/upload/v1/ticket") return new Response("OK - 3", { status: 200 });
+      return Response.json({ ok: true, files: [{ id: "F123" }] });
+    }) as typeof fetch;
+  }
+
+  async function sendWithCaption(requests: Array<{ url: string; init?: RequestInit }>, caption: string) {
+    return sendSlackMedia(
+      {
+        accountId: "hana-slack",
+        chatId: "C123",
+        filePath: "/tmp/a.png",
+        fileBytes: Buffer.from("png"),
+        filename: "a.png",
+        caption,
+      },
+      {
+        channels: { hana: slackChannel() },
+        resolveSecret: async () => ({ secret: JSON.stringify({ appToken: "xapp-test", botToken: "xoxb-test" }) }),
+        fetchImpl: uploadFetch(requests),
+        apiBaseUrl: "https://slack.test/api/",
+      },
+    );
+  }
+
+  it("removes an unmarked link from the caption of a Knowledge-guarded chat before uploading", async () => {
+    upsertGuardedSession({
+      sessionName: "s",
+      agentId: "a",
+      instanceId: "hana-slack",
+      channel: "slack",
+      chatId: "C123",
+      normalizedChatId: "C123",
+      contactId: "c",
+      guardedUntil: Date.now() + 60_000,
+    });
+    const requests: Array<{ url: string; init?: RequestInit }> = [];
+    await sendWithCaption(requests, "veja https://acme.ravi.page/x");
+    const completion = requests.find((request) => request.url.endsWith("/files.completeUploadExternal"));
+    expect(new URLSearchParams(String(completion?.init?.body)).get("initial_comment")).toBe(
+      `veja ${REMOVED_LINK_TEXT}`,
+    );
+  });
+
+  it("rejects before any request leaves when the Knowledge guard cannot be read", async () => {
+    writeFileSync(
+      getKnowledgeDbPath(),
+      "this is not a sqlite database, only bytes long enough to look like a header. ".repeat(80),
+    );
+    const requests: Array<{ url: string; init?: RequestInit }> = [];
+    await expect(sendWithCaption(requests, "veja https://acme.ravi.page/x")).rejects.toThrow(
+      "Knowledge guard unavailable",
+    );
+    expect(requests).toEqual([]);
+  });
+
   it("forwards explicit delivery authority and stops before transport access on denial", async () => {
     const dir = mkdtempSync(join(tmpdir(), "ravi-slack-media-"));
     const filePath = join(dir, "photo.png");

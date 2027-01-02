@@ -10,6 +10,8 @@ import {
   isReservedPageHostSlug,
   materializeShipSource,
   projectOwnedHostSlug,
+  shipEffectiveVisibility,
+  shipSiteLimitWarning,
   requireShipTitle,
   resolveShipContentKind,
   selectProjectDefaultHost,
@@ -256,5 +258,42 @@ describe("pages ship helpers", () => {
     expect(text).toContain("drop --visibility (private is the default)");
     expect(text).toContain("no ravi.bases.* in --uses");
     expect(text).toContain("--members-best-effort");
+  });
+});
+
+describe("shipSiteLimitWarning keeps the scope of the ship in the command it suggests", () => {
+  it("names the project, and the Console when the ship used one, so the command changes the same site", () => {
+    expect(shipSiteLimitWarning("private", "private", { siteRef: "acme", project: "other" })).toContain(
+      "ravi pages visibility acme public --project other (a dry run",
+    );
+    expect(
+      shipSiteLimitWarning("private", "private", {
+        siteRef: "acme",
+        project: "other",
+        console: "https://console.example.test",
+      }),
+    ).toContain("ravi pages visibility acme public --project other --console https://console.example.test (a dry run");
+  });
+
+  it("suggests a dry run (no --execute) and says it opens every public route of the site", () => {
+    const text = shipSiteLimitWarning("private", "private", { siteRef: "acme", project: "p" });
+    expect(text).toContain("add --execute to apply it");
+    expect(text).toContain("opens every public route of the site");
+    expect(text).not.toMatch(/public --project p --execute/);
+  });
+
+  it("quotes a Console URL with a query so a pasted command keeps it whole", () => {
+    const text = shipSiteLimitWarning("private", "private", {
+      siteRef: "acme",
+      project: "p",
+      console: "https://console.example.test/?a=1&b=2",
+    });
+    expect(text).toContain("--console 'https://console.example.test/?a=1&b=2' (a dry run");
+  });
+
+  it("only a public route is limited, and only by a site default the Console named", () => {
+    expect(shipEffectiveVisibility("public", "private")).toEqual({ effective: "private", limitedBySite: true });
+    expect(shipEffectiveVisibility("public", null)).toEqual({ effective: "public", limitedBySite: false });
+    expect(shipEffectiveVisibility("private", "public")).toEqual({ effective: "private", limitedBySite: false });
   });
 });

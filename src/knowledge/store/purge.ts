@@ -9,6 +9,12 @@ const DAY_MS = 24 * 60 * 60_000;
 const SUBJECT_IDLE_MS = 180 * DAY_MS;
 const ARCHIVED_ITEM_GRACE_MS = 30 * DAY_MS;
 const THIRTY_DAYS_MS = 30 * DAY_MS;
+/**
+ * A guard row outlives its TTL by this much. A reply held back while the guard could not be read is sent later and is
+ * judged by the guard of the moment it was produced (`job.createdAt`); that row must still exist then. The outbound
+ * stream keeps a job for at most seven days.
+ */
+export const GUARD_ROW_RETENTION_MS = 8 * DAY_MS;
 
 export function purgeKnowledgeLocal(now: number = Date.now()): Record<string, number> {
   const db = getKnowledgeDb();
@@ -45,7 +51,7 @@ export function purgeKnowledgeLocal(now: number = Date.now()): Record<string, nu
         .run(now - THIRTY_DAYS_MS).changes;
       result.guardedSessionsDeleted = tx
         .prepare("DELETE FROM knowledge_guarded_sessions WHERE guarded_until < ?")
-        .run(now).changes;
+        .run(now - GUARD_ROW_RETENTION_MS).changes;
       return result;
     },
     { label: "knowledge_purge" },

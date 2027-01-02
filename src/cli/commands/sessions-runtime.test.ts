@@ -27,6 +27,7 @@ mock.module("../context.js", () => ({
 }));
 
 mock.module("../../utils/request-reply.js", () => ({
+  RequestReplyTimeoutError: class RequestReplyTimeoutError extends Error {},
   requestReply: mock(async (topic: string, data: Record<string, unknown>, timeoutMs?: number) => {
     requestReplyCalls.push({ topic, data, timeoutMs });
     if (requestReplyError) throw requestReplyError;

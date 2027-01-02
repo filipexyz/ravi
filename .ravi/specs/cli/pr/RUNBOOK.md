@@ -58,7 +58,7 @@ thread publications hand CI to their durable parent.
 - `RUNTIME_CONTEXT_INACTIVE`: the context that started publish is no longer
   live (revoked, e.g. its turn ended, or expired), possibly mid-upload. The grant is not the problem; do not ask for
   one. Rerun the same command with the same `--expect-sha` from a live turn and
-  keep that turn open until it exits. Uploaded objects are skipped. Run it in
+  keep that turn open until it exits. A push that already moved the branch is reused. Run it in
   the foreground: the runtime does not detach `pr publish` into a job and
   turns provider background off, so do not wait for it with a Monitor or a
   detached job.
@@ -87,8 +87,10 @@ states, not reasons to skip CI follow. Use `partial.phase`, `refPublished`,
 `GIT_OBJECT_MISMATCH`: stop and inspect hashes; never accept the remote SHA as
 a replacement. `NON_FAST_FORWARD`/`REMOTE_REF_CHANGED`: integrate the remote
 work explicitly or choose a new work branch. `PR_CONFLICT`: resolve the
-existing PR explicitly. No force, auto-rebase, automatic retry loop or cleanup
-of uploaded objects is part of publication.
+existing PR explicitly. `GIT_PUSH_FAILED`: read the git lines in the result
+(a failing pre-push hook or a GitHub rule), fix, commit and rerun with the new
+`--expect-sha`. No force, `--no-verify`, auto-rebase or automatic retry loop is
+part of publication.
 
 `PUBLICATION_AUDIT_FAILED` from local journal access: the installed daemon
 prepares the journal. Run `ravi daemon restart -m "prepare state"`, then rerun

@@ -12,9 +12,9 @@
 
 import { z } from "zod";
 import type { ContextCapability } from "../router/router-db.js";
-import { buildEffectiveCapabilities, capabilitySetCovers } from "../permissions/delegation.js";
+import { capabilitySetCovers } from "../permissions/delegation.js";
 import type { AuthorityDocument } from "./authority-document.js";
-import { capabilitiesForActions } from "./authority-capabilities.js";
+import { consoleTurnCapabilities } from "./authority-simulation.js";
 
 export const AUTHORITY_PARITY_DEFAULT_DAYS = 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -110,9 +110,8 @@ export function buildParityReport(deps: ParityDeps, days: number = AUTHORITY_PAR
     const { today, ceiling } = deps.contactTurnAuthority(triple);
     const person = people.get(triple.contactId);
     const actions = person?.actions ?? [];
-    const next = person
-      ? buildEffectiveCapabilities({ agentCapabilities: ceiling, actorCapabilities: capabilitiesForActions(actions) })
-      : [];
+    // The same answer the live simulation records (`authority-simulation.ts`).
+    const next = document ? consoleTurnCapabilities(document, triple.contactId, ceiling).capabilities : [];
     // What today actually allows: a capability the agent carries but a `deny_*` of this turn withholds (break-glass)
     // is not the person's, so it is neither listed for today nor reported as a loss.
     const grants = today.filter(

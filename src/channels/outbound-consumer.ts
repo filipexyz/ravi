@@ -20,7 +20,11 @@ import {
 // Namespace import: a test that mocks the router database partially must still load this module.
 import * as sentRecord from "../router/router-db.js";
 import { recordDeliveryTrace } from "../session-trace/channel-trace.js";
-import { type GuardedSession, guardedSessionForChat, guardTextForGuardedSession } from "../knowledge/egress/guard.js";
+import {
+  type GuardedSession,
+  guardedSessionForChatStrict,
+  guardTextForGuardedSession,
+} from "../knowledge/egress/guard.js";
 import { logger } from "../utils/logger.js";
 import { errorDiagnostic } from "../utils/error-diagnostic.js";
 import { reportErrorDiagnostic } from "../utils/error-reporting.js";
@@ -62,7 +66,12 @@ export const CHANNEL_OUTBOUND_MISSING_ADAPTER_RETRY_BASE_MS = 30_000;
 export const CHANNEL_OUTBOUND_MISSING_ADAPTER_RETRY_MAX_MS = 5 * 60_000;
 
 export type ChannelOutboundJobDisposition = "ack" | "nak";
-export type ChannelOutboundProcessingPhase = ChannelOutboundReceiptErrorPhase | "adapter_lookup" | "send" | "policy";
+export type ChannelOutboundProcessingPhase =
+  | ChannelOutboundReceiptErrorPhase
+  | "adapter_lookup"
+  | "send"
+  | "policy"
+  | "knowledge_guard";
 
 export interface ChannelOutboundProcessingResult {
   disposition: ChannelOutboundJobDisposition;
@@ -125,8 +134,12 @@ export interface ChannelOutboundConsumerOptions {
   recordDeliveryTrace?: typeof recordDeliveryTrace;
   claimLeaseMs?: number;
   now?: () => number;
-  /** Knowledge guard row for `(target.channel, target.chatId)`; defaults to the read-only knowledge.db lookup. */
-  knowledgeGuard?: (channel: string, chatId: string) => GuardedSession | null;
+  /**
+   * Knowledge guard row for `(target.channel, target.chatId)`; defaults to the read-only knowledge.db lookup. `asOf` is
+   * the moment the reply was produced (`job.createdAt`, never later than now): a reply held back and redelivered after
+   * the guard expired is still judged by the guard it was produced under.
+   */
+  knowledgeGuard?: (channel: string, chatId: string, asOf?: number) => GuardedSession | null;
   /** Rewrites a guarded text; defaults to the live allow list and mirror. */
   guardKnowledgeText?: (text: string, guarded: GuardedSession) => string;
 }
@@ -389,19 +402,25 @@ function logNativeOutboundSendFailure(
  * chat (`text` content, `chat_action` text and a thread card's note). Other
  * jobs are returned as is.
  */
+/** The guard is judged as of the moment the reply was produced, so a redelivery after the TTL cannot release it. */
+function guardAsOf(job: ChannelOutboundJob, options: Pick<ChannelOutboundConsumerOptions, "now">): number {
+  const now = (options.now ?? Date.now)();
+  return Number.isFinite(job.createdAt) && job.createdAt > 0 ? Math.min(now, job.createdAt) : now;
+}
+
 export function guardChannelOutboundJob(
   job: ChannelOutboundJob,
-  options: Pick<ChannelOutboundConsumerOptions, "knowledgeGuard" | "guardKnowledgeText"> = {},
+  options: Pick<ChannelOutboundConsumerOptions, "knowledgeGuard" | "guardKnowledgeText" | "now"> = {},
 ): ChannelOutboundJob {
   const content = job.request.content as { type?: unknown; text?: unknown };
   if (content.type === "media") return guardChannelOutboundMediaCaption(job, options);
   if ((content.type !== "text" && content.type !== "chat_action") || typeof content.text !== "string") return job;
-  let guarded: GuardedSession | null = null;
-  try {
-    guarded = (options.knowledgeGuard ?? guardedSessionForChat)(job.request.target.channel, job.request.target.chatId);
-  } catch (error) {
-    log.warn("Knowledge guard lookup failed", { jobId: job.jobId, error: errorMessage(error) });
-  }
+  // A lookup that throws is not "unguarded": it propagates and the processor holds the job (phase `knowledge_guard`).
+  const guarded: GuardedSession | null = (options.knowledgeGuard ?? guardedSessionForChatStrict)(
+    job.request.target.channel,
+    job.request.target.chatId,
+    guardAsOf(job, options),
+  );
   if (!guarded) return job;
   const guardText = options.guardKnowledgeText ?? ((value, row) => guardTextForGuardedSession(value, row).text);
   const text = guardText(content.text, guarded);
@@ -484,16 +503,16 @@ function guardThreadCardText<T extends GuardableThreadCard>(card: T, guard: (val
 /** The caption of a media job passes the same egress guard as a text. The file itself is never rewritten. */
 function guardChannelOutboundMediaCaption(
   job: ChannelOutboundJob,
-  options: Pick<ChannelOutboundConsumerOptions, "knowledgeGuard" | "guardKnowledgeText">,
+  options: Pick<ChannelOutboundConsumerOptions, "knowledgeGuard" | "guardKnowledgeText" | "now">,
 ): ChannelOutboundJob {
   const content = job.request.content;
   if (content.type !== "media" || typeof content.media.caption !== "string" || !content.media.caption) return job;
-  let guarded: GuardedSession | null = null;
-  try {
-    guarded = (options.knowledgeGuard ?? guardedSessionForChat)(job.request.target.channel, job.request.target.chatId);
-  } catch (error) {
-    log.warn("Knowledge guard lookup failed", { jobId: job.jobId, error: errorMessage(error) });
-  }
+  // A lookup that throws is not "unguarded": it propagates and the processor holds the job (phase `knowledge_guard`).
+  const guarded: GuardedSession | null = (options.knowledgeGuard ?? guardedSessionForChatStrict)(
+    job.request.target.channel,
+    job.request.target.chatId,
+    guardAsOf(job, options),
+  );
   if (!guarded) return job;
   const guardText = options.guardKnowledgeText ?? ((value, row) => guardTextForGuardedSession(value, row).text);
   const caption = guardText(content.media.caption, guarded);
@@ -545,7 +564,19 @@ export async function processChannelOutboundJob(
   }
   // Always apply the last-hop guard. Frozen automatic parts additionally
   // require unchanged bytes before sending under their canonical identity.
-  let job = guardChannelOutboundJob(inputJob, options);
+  let job: ChannelOutboundJob;
+  try {
+    job = guardChannelOutboundJob(inputJob, options);
+  } catch (error) {
+    // Whether this chat is a guarded Knowledge conversation is unknown: hold the send instead of sending it unguarded.
+    log.warn("Knowledge guard lookup failed; send deferred", { jobId: inputJob.jobId, error: errorMessage(error) });
+    return outboundProcessingFailure(error, {
+      disposition: "nak",
+      status: "failed",
+      retryable: true,
+      phase: "knowledge_guard",
+    });
+  }
   const emitEvent = options.emitEvent ?? nats.emit;
   const flushTelemetry = options.flushNats ?? flushNatsConnection;
   const recordTrace = options.recordDeliveryTrace ?? recordDeliveryTrace;

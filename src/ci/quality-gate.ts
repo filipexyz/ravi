@@ -268,7 +268,11 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/distribution/legacy-proof.test.ts",
     "src/distribution/legacy-path.test.ts",
     "src/distribution/first-hop-eligibility.test.ts",
+    "src/distribution/legacy-cleanup.test.ts",
+    "src/distribution/legacy-sandbox.test.ts",
     "src/distribution/legacy-references.test.ts",
+    // `ravi update` fetches the signed catalog: every refusal leaves the installed catalog unchanged.
+    "src/distribution/catalog-fetch.test.ts",
     "src/cli/commands/github-distribution.test.ts",
     "scripts/bootstrap-env.test.ts",
   ],
@@ -465,6 +469,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/runtime/runtime-request-builder.context-key.test.ts",
     // A trigger fire through the real turn start: its session, where it answers, and what Bases decides.
     "src/runtime/runtime-request-builder.trigger-owner.test.ts",
+    // A secret kept on this host only through the real turn start: in the local provider's env, refused for a remote one.
+    "src/runtime/runtime-request-builder.local-secret.test.ts",
     "src/runtime/runtime-request-builder.handoff-freshness.test.ts",
     "src/runtime/runtime-request-builder.held-turn-history.test.ts",
     "src/runtime/runtime-session-continuity.test.ts",
@@ -503,6 +509,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/runtime/pi-tool-permissions.test.ts",
     // Closed-box provider auth: allowlisted env file + Codex/Grok device login.
     "src/runtime/ravi-env-file.test.ts",
+    // Runtime secret store: model keys kept by Ravi, resolved at session start with no env file or restart.
+    "src/runtime/runtime-secret-store.test.ts",
     "src/runtime/provider-device-login.test.ts",
     // Provider auth-stub detection on the assistant-message path.
     "src/runtime/provider-login-stub.test.ts",

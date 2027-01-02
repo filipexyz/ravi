@@ -84,6 +84,7 @@ import type {
   AudioTtsReturn,
   AudioVoicesReturn,
   AuthorityParityReturn,
+  AuthorityShadowReturn,
   AuthorityStatusReturn,
   BasesAggregateReturn,
   BasesArchiveReturn,
@@ -2011,6 +2012,16 @@ export class RaviClient {
       return this.transport.call({
         groupSegments: ["authority"],
         command: "parity",
+        body: { ...(options ?? {}) },
+      });
+    },
+    /** Show the simulation of the Console as the authority: each live decision next to what the document would give (read-only) */
+    shadow: async (options?: {
+      limit?: string;
+    }): Promise<AuthorityShadowReturn> => {
+      return this.transport.call({
+        groupSegments: ["authority"],
+        command: "shadow",
         body: { ...(options ?? {}) },
       });
     },
@@ -8827,7 +8838,7 @@ export class RaviClient {
     },
     providers: {
       claude: {
-        /** Set CLAUDE_CODE_OAUTH_TOKEN and attach a claude-oauth runtime credential */
+        /** Store a Claude OAuth token or API key and attach a runtime credential */
         configure: async (options?: {
           agents?: string;
           label?: string;

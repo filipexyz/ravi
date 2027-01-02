@@ -1,0 +1,72 @@
+{
+  "id": "cloud-agents",
+  "version": "1.0.0",
+  "distribution": "cloud",
+  "description": "Cloud agents, the catalog and credits.",
+  "provides": {
+    "cloud-agents/agents": {
+      "version": "1.0.0"
+    }
+  },
+  "requires": {
+    "core/tenancy": "^1",
+    "library-artifacts/artifacts": "^1",
+    "ravi-link/installations": "^1",
+    "usage/ledger": "^1"
+  },
+  "features": [
+    "console.cloud_agents"
+  ],
+  "tables": {
+    "prefix": [
+      "cloud_agent",
+      "cloud_catalog_",
+      "cloud_credit_"
+    ]
+  },
+  "fkTargets": [
+    "core",
+    "library-artifacts",
+    "ravi-link"
+  ],
+  "jobs": [
+    {
+      "id": "tick",
+      "path": "/api/internal/cloud-agents/tick",
+      "schedule": "* * * * *"
+    }
+  ],
+  "connectors": [],
+  "sources": [
+    "src/server/console/cloud-agents/**",
+    "src/server/console/operations/cloud-*.ts",
+    "src/features/cloud-agents/**",
+    "src/app/api/cloud-agents/**",
+    "src/app/api/console/cloud-agents/**",
+    "src/app/(org)/[org]/p/[projectId]/cloud/**",
+    "src/app/api/cli/cloud-agents/**",
+    "src/app/api/internal/admin/cloud-catalog/**",
+    "src/app/api/internal/cloud-agents/**"
+  ],
+  "events": {
+    "emits": [],
+    "consumes": {
+      "inbox.item.recorded": "src/server/console/cloud-agents/trigger-events.ts#onInboxItemRecorded"
+    }
+  },
+  "contributes": {
+    "core/operations": [
+      "src/server/console/operations/cloud-agents.ts#CLOUD_AGENTS_OPERATIONS",
+      "src/server/console/operations/cloud-questions.ts#CLOUD_QUESTIONS_OPERATIONS",
+      "src/server/console/operations/cloud-delivery.ts#CLOUD_DELIVERY_OPERATIONS",
+      "src/server/console/operations/cloud-actions.ts#ACTIONS_OPERATIONS",
+      "src/server/console/operations/cloud-runs.ts#CLOUD_RUNS_OPERATIONS"
+    ],
+    "mcp/agent-bridges": [
+      "src/server/console/cloud-agents/mcp.ts#cloudAgentBridge"
+    ],
+    "core/org-settings-panels": [
+      "src/features/cloud-agents/credential-panel.tsx#OrgSettingsCloudAgentsPanel"
+    ]
+  }
+}

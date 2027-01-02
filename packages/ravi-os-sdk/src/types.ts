@@ -3328,6 +3328,52 @@ export type AuthorityParityReturn = {
   };
 };
 
+/** Input shape for `authority.shadow`. */
+export type AuthorityShadowInput = {
+  limit?: string;
+};
+
+/** Return shape for `authority.shadow`. */
+export type AuthorityShadowReturn = {
+  log: string;
+  notSimulated: Array<{
+    id: string;
+    what: string;
+    where: string;
+  }>;
+  summary: {
+    decisions: number;
+    diverges: number;
+    equal: number;
+    missing: {
+      dropped: number;
+      failed: number;
+    };
+    noDocument: number;
+    rows: Array<{
+      agentId: string;
+      chatId: string;
+      contactId: string;
+      decisions: number;
+      gains: string[];
+      lastAt: number;
+      lastOutcome: "equal" | "diverges" | "no_document";
+      linked: boolean | null;
+      losses: string[];
+    }>;
+    since: number | null;
+    unreadable: number;
+    until: number | null;
+  };
+  writer: ({
+    dropped: number;
+    failed: number;
+    lastError: string | null;
+    queued: number;
+    written: number;
+  }) | null;
+};
+
 /** Input shape for `authority.status`. */
 export type AuthorityStatusInput = Record<string, never>;
 
@@ -19391,6 +19437,7 @@ export type PagesShipReturn = {
     triggerId?: string;
     warning?: string;
   };
+  effectiveVisibility: string;
   kit: {
     changedFiles: string[];
     status: "applied" | "unavailable" | "skipped";
@@ -21298,7 +21345,8 @@ export type RuntimeProvidersClaudeConfigureReturn = {
     weight: number | null;
   };
   credentialCreated: boolean;
-  env: {
+  daemonReloadRequired: boolean;
+  env: ({
     action: "set" | "unset";
     daemonReloadRequired: boolean;
     key: string;
@@ -21310,7 +21358,8 @@ export type RuntimeProvidersClaudeConfigureReturn = {
     secret: boolean;
     value: string | null;
     warnings?: string[];
-  };
+  }) | null;
+  secretStore: "env" | "ravi-secret";
 };
 
 /** Input shape for `runtime.providers.codex.login.cancel`. */

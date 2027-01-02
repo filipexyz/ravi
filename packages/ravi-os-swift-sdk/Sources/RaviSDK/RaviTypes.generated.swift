@@ -4007,6 +4007,45 @@ public struct AuthorityParityReturn: Codable, Sendable {
   }
 }
 
+public struct AuthorityShadowOptions: Codable, Sendable {
+  public var limit: String?
+
+  public init(limit: String? = nil) {
+    self.limit = limit
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case limit = "limit"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct AuthorityShadowReturn: Codable, Sendable {
+  public var log: String
+  public var notSimulated: [RaviJSON]
+  public var summary: RaviJSON
+  public var writer: RaviJSON
+
+  public init(log: String, notSimulated: [RaviJSON], summary: RaviJSON, writer: RaviJSON) {
+    self.log = log
+    self.notSimulated = notSimulated
+    self.summary = summary
+    self.writer = writer
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case log = "log"
+    case notSimulated = "notSimulated"
+    case summary = "summary"
+    case writer = "writer"
+  }
+}
+
 public struct AuthorityStatusReturn: Codable, Sendable {
   public var expiresInSeconds: RaviJSON
   public var record: RaviJSON
@@ -25969,6 +26008,7 @@ public struct PagesShipOptions: Codable, Sendable {
 public struct PagesShipReturn: Codable, Sendable {
   public var artifactId: RaviJSON
   public var commentFollow: RaviJSON
+  public var effectiveVisibility: String
   public var kit: RaviJSON
   public var presentation: RaviJSON
   public var route: String
@@ -25980,9 +26020,10 @@ public struct PagesShipReturn: Codable, Sendable {
   public var visibility: String
   public var warnings: [String]?
 
-  public init(artifactId: RaviJSON, commentFollow: RaviJSON, kit: RaviJSON, presentation: RaviJSON, route: String, site: [String: RaviJSON], slug: String, success: Bool, url: RaviJSON, uses: [String]? = nil, visibility: String, warnings: [String]? = nil) {
+  public init(artifactId: RaviJSON, commentFollow: RaviJSON, effectiveVisibility: String, kit: RaviJSON, presentation: RaviJSON, route: String, site: [String: RaviJSON], slug: String, success: Bool, url: RaviJSON, uses: [String]? = nil, visibility: String, warnings: [String]? = nil) {
     self.artifactId = artifactId
     self.commentFollow = commentFollow
+    self.effectiveVisibility = effectiveVisibility
     self.kit = kit
     self.presentation = presentation
     self.route = route
@@ -25998,6 +26039,7 @@ public struct PagesShipReturn: Codable, Sendable {
   enum CodingKeys: String, CodingKey {
     case artifactId = "artifactId"
     case commentFollow = "commentFollow"
+    case effectiveVisibility = "effectiveVisibility"
     case kit = "kit"
     case presentation = "presentation"
     case route = "route"
@@ -29560,20 +29602,26 @@ public struct RuntimeProvidersClaudeConfigureReturn: Codable, Sendable {
   public var agents: [RaviJSON]
   public var credential: RaviJSON
   public var credentialCreated: Bool
+  public var daemonReloadRequired: Bool
   public var env: RaviJSON
+  public var secretStore: String
 
-  public init(agents: [RaviJSON], credential: RaviJSON, credentialCreated: Bool, env: RaviJSON) {
+  public init(agents: [RaviJSON], credential: RaviJSON, credentialCreated: Bool, daemonReloadRequired: Bool, env: RaviJSON, secretStore: String) {
     self.agents = agents
     self.credential = credential
     self.credentialCreated = credentialCreated
+    self.daemonReloadRequired = daemonReloadRequired
     self.env = env
+    self.secretStore = secretStore
   }
 
   enum CodingKeys: String, CodingKey {
     case agents = "agents"
     case credential = "credential"
     case credentialCreated = "credentialCreated"
+    case daemonReloadRequired = "daemonReloadRequired"
     case env = "env"
+    case secretStore = "secretStore"
   }
 }
 
