@@ -175,8 +175,9 @@ export function shipSiteLimitWarning(
   siteDefault: string,
   scope: { siteRef: string; project: string; console?: string },
 ): string {
-  const flags = `--project ${scope.project}${scope.console ? ` --console ${scope.console}` : ""}`;
-  return `The route is ${effective}, not public: the site default visibility (${siteDefault}) limits it. To make public routes open to everyone, run: ravi pages visibility ${scope.siteRef} public ${flags} --execute (this changes the default for the whole site).`;
+  const quote = (value: string) => (/^[A-Za-z0-9._@:/-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`);
+  const flags = `--project ${quote(scope.project)}${scope.console ? ` --console ${quote(scope.console)}` : ""}`;
+  return `The route is ${effective}, not public: the site default visibility (${siteDefault}) limits it. To make public routes open to everyone, run: ravi pages visibility ${scope.siteRef} public ${flags} (a dry run that shows what changes; add --execute to apply it, which changes the default for the whole site and opens every public route of the site).`;
 }
 
 export type ShipLiveDataCheck =
