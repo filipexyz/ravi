@@ -809,6 +809,7 @@ mock.module("../../runtime/context-registry.js", () => ({
 }));
 
 mock.module("../../utils/request-reply.js", () => ({
+  RequestReplyTimeoutError: class RequestReplyTimeoutError extends Error {},
   requestReply: mock(async (topic: string, data: Record<string, unknown>, timeoutMs: number) => {
     providerRequestCalls.push({ topic, data, timeoutMs });
     return providerRequestResponse;

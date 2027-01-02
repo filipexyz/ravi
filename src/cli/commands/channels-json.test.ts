@@ -66,6 +66,7 @@ mock.module("../../runtime/context-registry.js", () => ({
 }));
 
 mock.module("../../utils/request-reply.js", () => ({
+  RequestReplyTimeoutError: class RequestReplyTimeoutError extends Error {},
   requestReply: mock(async (topic: string, data: Record<string, unknown>) => {
     requestCalls.push({ topic, data });
     if (topic.endsWith(".list")) {
@@ -709,7 +710,8 @@ describe("channel command --json output", () => {
     expect(payload.status).toBe("sent");
     expect(payload.to).toBe("5511999999999@s.whatsapp.net");
     expect(payload.text).toBe("hello!");
-    expect(emitted[0].topic).toBe("ravi.outbound.deliver");
+    // The send waits for the gateway's answer (request/reply), it no longer fires and forgets.
+    expect(requestCalls.find((call) => call.topic === "ravi.outbound.deliver")).toBeDefined();
   });
 
   it("prints WhatsApp DM reads as typed JSON without emitting a receipt", async () => {
