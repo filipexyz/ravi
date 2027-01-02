@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { pageChatEngineEnabled } from "./engine";
+import { pageChatAnswersWithRavi, pageChatEngineEnabled, pageChatRaviChatEnabled, pageChatRoomsEnabled } from "./engine";
 import { resolveConsoleFeatureAccess } from "../../feature-access";
 import { authorizePageChatSession } from "./session";
 import { updatePageChatSettingsFromCli } from "./cli";
@@ -71,5 +71,52 @@ describe("installation excludes Pages AI without provider, store, dispatch or ef
     ]) await expect(action()).rejects.toThrow("page_chat_engine_disabled");
     expect(await postRaviFollowUp("old", "request", forbidden)).toEqual({ done: true });
     await finishTurn("old", "failed", "disabled", forbidden);
+  });
+});
+
+describe("text rooms answered by the installation's Ravi", () => {
+  test("only an explicit 1 turns the Ravi chat on; it never turns the Console model on", () => {
+    expect(pageChatRaviChatEnabled({})).toBe(false);
+    for (const flag of ["0", "", "true", "yes"]) expect(pageChatRaviChatEnabled({ RAVI_PAGES_RAVI_CHAT_ENABLED: flag })).toBe(false);
+    const standalone = { RAVI_AUTH_MODE: "oidc", RAVI_PAGES_AI_ENABLED: "0", RAVI_PAGES_RAVI_CHAT_ENABLED: "1" };
+    expect(pageChatEngineEnabled(standalone)).toBe(false);
+    expect(pageChatRoomsEnabled(standalone)).toBe(true);
+    expect(pageChatAnswersWithRavi(standalone)).toBe(true);
+  });
+  test("the site settings command works when only the Ravi chat is on, so a site can name its agent", async () => {
+    const previous = process.env.RAVI_PAGES_RAVI_CHAT_ENABLED;
+    process.env.RAVI_PAGES_RAVI_CHAT_ENABLED = "1";
+    try {
+      const deps = { resolveSite: async () => { throw new Error("site_lookup_reached"); } } as any;
+      await expect(updatePageChatSettingsFromCli({ body: {} } as any, deps)).rejects.toThrow("site_lookup_reached");
+    } finally {
+      if (previous === undefined) delete process.env.RAVI_PAGES_RAVI_CHAT_ENABLED;
+      else process.env.RAVI_PAGES_RAVI_CHAT_ENABLED = previous;
+    }
+  });
+  test("a single-tenant install with the Ravi chat on has Page Chat without an entitlement, unless one says no", () => {
+    const previous = { mode: process.env.RAVI_AUTH_MODE, ravi: process.env.RAVI_PAGES_RAVI_CHAT_ENABLED };
+    try {
+      process.env.RAVI_PAGES_RAVI_CHAT_ENABLED = "1";
+      process.env.RAVI_AUTH_MODE = "oidc";
+      const on = resolveConsoleFeatureAccess({ organizationId: "org", plan: "free", role: testRole("owner"), entitlements: [] });
+      expect(on.byKey["console.pages.chat"]).toMatchObject({ available: true, enabled: true });
+      const refused = resolveConsoleFeatureAccess({ organizationId: "org", plan: "free", role: testRole("owner"), entitlements: [{ key: "console.pages.chat", valueJson: { enabled: false } }] });
+      expect(refused.byKey["console.pages.chat"].available).toBe(false);
+      delete process.env.RAVI_AUTH_MODE;
+      const cloud = resolveConsoleFeatureAccess({ organizationId: "org", plan: "free", role: testRole("owner"), entitlements: [] });
+      expect(cloud.byKey["console.pages.chat"].available).toBe(false);
+    } finally {
+      if (previous.mode === undefined) delete process.env.RAVI_AUTH_MODE;
+      else process.env.RAVI_AUTH_MODE = previous.mode;
+      if (previous.ravi === undefined) delete process.env.RAVI_PAGES_RAVI_CHAT_ENABLED;
+      else process.env.RAVI_PAGES_RAVI_CHAT_ENABLED = previous.ravi;
+    }
+  });
+  test("with the Console model on, turns stay model turns", () => {
+    const both = { RAVI_PAGES_AI_ENABLED: "1", RAVI_PAGES_RAVI_CHAT_ENABLED: "1" };
+    expect(pageChatRoomsEnabled(both)).toBe(true);
+    expect(pageChatAnswersWithRavi(both)).toBe(false);
+    expect(pageChatRoomsEnabled({ RAVI_PAGES_AI_ENABLED: "0" })).toBe(false);
   });
 });

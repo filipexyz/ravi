@@ -15,7 +15,7 @@ import { type PagesAuthSite, verifyPagesGuestSessionForRoute, verifyPagesSession
 import { verifyPagesPasswordSessionForRoute } from "./password-access";
 import { isFinalObjectKeyForArtifact } from "./storage-keys";
 import { parsePageChatSiteSettings } from "./chat/site-settings";
-import { pageChatEngineEnabled } from "./chat/engine";
+import { pageChatRoomsEnabled } from "./chat/engine";
 import { getConsoleFeatureAccessForOrganizationRole } from "../feature-access";
 import { markHasAudience, readActiveRouteMark } from "../knowledge/marks";
 
@@ -544,7 +544,7 @@ export async function resolvePagesRoute({
 }
 
 async function pageChatAvailabilitySafe(check: PagesPageChatAvailability, site: PagesResolveSite) {
-  if (!pageChatEngineEnabled()) return false;
+  if (!pageChatRoomsEnabled()) return false;
   try {
     return await check(site);
   } catch (error) {

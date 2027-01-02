@@ -332,12 +332,19 @@ class PagesInstallationTest(unittest.TestCase):
             values[key] = json.loads(value)
         return values
 
+    def test_the_text_chat_is_answered_by_this_machines_ravi_and_no_model_runs(self):
+        for name in ["console", "pages"]:
+            values = self.env(name)
+            self.assertEqual(values["RAVI_PAGES_RAVI_CHAT_ENABLED"], "1", name)
+            self.assertEqual(values["RAVI_PAGES_AI_ENABLED"], "0", name)
+
     def test_without_pages_nothing_of_it_is_generated(self):
         root = self.tmp / "plain"
         prepare.prepare(root, "203.0.113.10", REPO, "ravi-console:test", "boss@example.com", "Acme", tls_run=fake_openssl)
         self.assertFalse((root / "config/Corefile").exists())
         self.assertFalse((root / "secrets/pages.env").exists())
         self.assertNotIn("RAVI_PAGES_HOSTED_DOMAIN", (root / "secrets/console.env").read_text())
+        self.assertNotIn("RAVI_PAGES_RAVI_CHAT_ENABLED", (root / "secrets/console.env").read_text())
         self.assertNotIn("9443", (root / "config/Caddyfile").read_text())
 
     def test_both_the_domain_and_the_image_are_required(self):
@@ -771,6 +778,18 @@ class UpgradePlanTest(unittest.TestCase):
         self.assertEqual(plan["compose"]["services"]["pages"]["image"], "ravi-pages:b")
         self.assertEqual(plan["compose"]["services"]["capture"]["image"], "ravi-pages:b")
         self.assertEqual(plan["manifest"]["pages"]["image"], "ravi-pages:b")
+
+    def test_a_pages_installation_from_before_the_ravi_chat_upgrades(self):
+        shutil.rmtree(self.root)
+        root = self.install(pages_domain="pages.acme.internal", pages_image="ravi-pages:a")
+        for name in ("secrets/console.env", "secrets/pages.env"):
+            env = root / name
+            env.write_text("".join(line + "\n" for line in env.read_text().splitlines() if not line.startswith("RAVI_PAGES_RAVI_CHAT_ENABLED=")))
+            self.assertNotIn("RAVI_PAGES_RAVI_CHAT_ENABLED", env.read_text())
+        before = (root / "secrets/console.env").read_bytes()
+        self.assertEqual(self.plan(root, pages_image="ravi-pages:b")["differences"], [])
+        # The plan never writes the key: such an installation keeps the chat off until the operator adds it.
+        self.assertEqual((root / "secrets/console.env").read_bytes(), before)
 
 
 @unittest.skipUnless(openssl_is_3(), "needs OpenSSL 3 (the installer's target); LibreSSL differs")

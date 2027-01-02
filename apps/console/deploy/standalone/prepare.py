@@ -637,6 +637,8 @@ def prepare(root: Path, address: str, source_root: Path, console_image: str, own
         "WORKFLOW_LOCAL_BASE_URL": "http://127.0.0.1:3000",
         "WORKFLOW_POSTGRES_WORKER_CONCURRENCY": "2", "WORKFLOW_POSTGRES_MAX_POOL_SIZE": "5",
         "RAVI_PAGES_AI_ENABLED": "0",
+        # With Pages, the text chat of the sites is answered by this machine's Ravi agent (no model runs in the Console).
+        **({"RAVI_PAGES_RAVI_CHAT_ENABLED": "1"} if pages_domain else {}),
         "NODE_EXTRA_CA_CERTS": "/run/tls/ca.crt",
         **pages_console_env,
     })
@@ -657,7 +659,7 @@ def prepare(root: Path, address: str, source_root: Path, console_image: str, own
             "PORT": "8787", "RAVI_PAGES_BIND": "0.0.0.0", "RAVI_PAGES_TRUST_PROXY": "1",
             "RAVI_PAGES_STATE_DIR": "/var/lib/ravi-pages", "RAVI_CONSOLE_API_URL": urls["console"],
             "RAVI_PAGES_HOSTED_DOMAIN": pages_domain, "RAVI_PAGES_CONTROL_TOKEN": pages_console_env["RAVI_PAGES_CONTROL_TOKEN"],
-            "RAVI_PAGES_AI_ENABLED": "0", "NODE_EXTRA_CA_CERTS": "/run/tls/ca.crt",
+            "RAVI_PAGES_AI_ENABLED": "0", "RAVI_PAGES_RAVI_CHAT_ENABLED": "1", "NODE_EXTRA_CA_CERTS": "/run/tls/ca.crt",
             # Reads stay inside the backend network; only the Console's signed upload URLs use the public host.
             "RAVI_PAGES_R2_ENDPOINT": "http://s3:8333",
             **{key: value for key, value in pages_console_env.items() if key.startswith("RAVI_PAGES_R2_") and key != "RAVI_PAGES_R2_ENDPOINT"},
@@ -695,6 +697,11 @@ def prepare(root: Path, address: str, source_root: Path, console_image: str, own
 # an upgrade compares them byte for byte with the installed ones.
 DERIVED_FILES = ["config/Caddyfile", "config/jobs.json", "config/scheduler.mjs", "config/postgres-init.sh", "config/Corefile",
                  "config/chromium-seccomp.json"]
+
+
+# Keys a newer bundle writes that an older installation may lack: the upgrade keeps the installation's files, so it simply
+# keeps the feature off (RAVI_PAGES_RAVI_CHAT_ENABLED: the text chat answered by this machine's Ravi, see README "Messages").
+OPTIONAL_ENV_KEYS = {"RAVI_PAGES_RAVI_CHAT_ENABLED"}
 
 
 def _env_keys(path: Path) -> set[str]:
@@ -763,7 +770,7 @@ def upgrade_plan(root: Path, scratch: Path, source_root: Path, console_image: st
             if path.read_bytes() != target.read_bytes():
                 differences.append(f"{rel}: this bundle derives other contents")
         elif rel.endswith(".env"):
-            missing = _env_keys(path) - _env_keys(target)
+            missing = _env_keys(path) - _env_keys(target) - OPTIONAL_ENV_KEYS
             if missing:
                 differences.append(f"{rel}: this bundle needs {', '.join(sorted(missing))}")
         elif rel.endswith(".json"):

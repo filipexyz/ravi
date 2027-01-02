@@ -118,7 +118,10 @@ with `pageChat.enabled`, or `guestChat.enabled`.
   unread dot (skipped on the isolated origin).
 - The bar shows "Fale com o Ravi" (a field-like button with an unread dot) next
   to the existing "Falar"; the guest floating button opens the same dock when it
-  is on the page and keeps its voice link otherwise.
+  is on the page and keeps its voice link otherwise. With only the
+  installation's Ravi answering (the Console model off), the guest still gets
+  the dock and the button, but the button only opens the dock: no voice link,
+  no head shim and no same-origin framing.
 - `<ravi-chat>` in served HTML (`<ravi-chat></ravi-chat>`, `<ravi-chat/>`, with
   attributes, any case) becomes an iframe to
   `/_ravi/chat?mode=page&kind=shared&path=<path>` filling its container, `height`

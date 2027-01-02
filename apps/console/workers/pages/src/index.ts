@@ -12,7 +12,7 @@ import {
   type ChatRoomDurableObjectNamespace,
 } from "./chat-room";
 import { chatDockSnippet, containsRaviChatTag, replaceRaviChatTags } from "./chat-panel";
-import { pagesAiEnabled } from "./ai-policy";
+import { pagesAiEnabled, pagesTextChatEnabled } from "./ai-policy";
 import { consoleEndpoint } from "./console-endpoint";
 
 export { PageChatSession } from "./page-chat";
@@ -51,6 +51,8 @@ export interface PagesWorkerEnv {
   /** Isolated origin for the chat panel iframe (K10); unset = the page's own origin. */
   RAVI_PAGES_CHAT_ORIGIN?: string;
   RAVI_PAGES_AI_ENABLED?: string;
+  /** "1": the text chat is answered by the installation's Ravi agent (no Console model). */
+  RAVI_PAGES_RAVI_CHAT_ENABLED?: string;
 }
 
 type PageVisibility = "public" | "private" | "protected_link" | "password";
@@ -446,7 +448,7 @@ export default {
     }
 
     if (isChatRoomPath(url.pathname, reservedPrefix)) {
-      if (!pagesAiEnabled(env)) return Response.json({ error: "page_chat_engine_disabled" }, { status: 503, headers: { "cache-control": "private, no-store" } });
+      if (!pagesTextChatEnabled(env)) return Response.json({ error: "page_chat_engine_disabled" }, { status: 503, headers: { "cache-control": "private, no-store" } });
       const chatRoomResponse = await handleChatRoomRequest({
         request,
         env,
@@ -2706,6 +2708,8 @@ async function serveR2Object(
   }
   if (resolvedVisibility(resolved) !== "public") appendVaryHeader(headers, "Cookie");
   const pageChat = pagesAiEnabled(env) && isPageChatResponse(request, resolved, contentType);
+  // The text panel (dock and <ravi-chat>) also runs when only the installation's Ravi answers; it needs no framing of the page.
+  const textChat = pagesTextChatEnabled(env) && isPageChatResponse(request, resolved, contentType);
   applyDefaultSecurityHeaders(headers, contentType, resolved.route?.browserPermissions, {
     allowSameOriginFrame: pageChat,
   });
@@ -2730,7 +2734,7 @@ async function serveR2Object(
   ) {
     const body = await new Response(object.body).text();
     const withShim = pageChat ? injectPageChatHeadShim(body) : body;
-    const withChat = injectPageChatRoom(withShim, request, env, resolved, pageChat);
+    const withChat = injectPageChatRoom(withShim, request, env, resolved, textChat);
     const withPreview = injectPagePreviewMeta(withChat, pagePreviewImageUrl(request, env, resolved, object));
     const response = new Response(injectPagesToolbar(withPreview, env, resolved), {
       status: 200,
@@ -2744,11 +2748,13 @@ async function serveR2Object(
     return response;
   }
 
-  if (pageChat && resolved.guestChat?.enabled) {
+  if (textChat && resolved.guestChat?.enabled) {
+    // A guest gets the text panel whenever text chat runs; the shim, framing and voice link stay with the Console model.
     const body = await new Response(object.body).text();
-    const withChat = injectPageChatRoom(injectPageChatHeadShim(body), request, env, resolved, true);
+    const withShim = pageChat ? injectPageChatHeadShim(body) : body;
+    const withChat = injectPageChatRoom(withShim, request, env, resolved, true);
     const withPreview = injectPagePreviewMeta(withChat, pagePreviewImageUrl(request, env, resolved, object));
-    const response = new Response(injectGuestChatButton(withPreview), {
+    const response = new Response(injectGuestChatButton(withPreview, { voice: pageChat }), {
       status: 200,
       headers,
     });
@@ -2960,7 +2966,7 @@ function injectPageChatRoom(
   const chatOrigin = parsedChatOrigin(env)?.origin ?? null;
   const chatPath = "/_ravi/chat";
   const replaced = replaceRaviChatTags(html, {
-    excluded: !pagesAiEnabled(env),
+    excluded: !pagesTextChatEnabled(env),
     enabled,
     path: url.pathname,
     chatPath,
@@ -2973,7 +2979,7 @@ function injectPageChatRoom(
   const dock = chatDockSnippet({
     chatPath,
     chatOrigin,
-    voiceUrl: "/_ravi/page-chat",
+    voiceUrl: pagesAiEnabled(env) ? "/_ravi/page-chat" : null,
     peekUnread: Boolean(resolved.toolbar?.enabled),
     barId: resolved.toolbar?.enabled ? "ravi-pages-toolbar" : null,
   });
@@ -3325,12 +3331,16 @@ function isPageChatResponse(request: Request, resolved: ResolveOkResponse, conte
  * focus ring, and animates only without prefers-reduced-motion. Pure ASCII,
  * no backticks or dollar-brace sequences.
  */
-function injectGuestChatButton(html: string) {
-  const snippet = guestChatButtonSnippet();
+function injectGuestChatButton(html: string, options: { voice: boolean }) {
+  const snippet = guestChatButtonSnippet(options);
   return html.match(/<\/body\s*>/i) ? html.replace(/<\/body\s*>/i, `${snippet}</body>`) : `${html}${snippet}`;
 }
 
-function guestChatButtonSnippet() {
+function guestChatButtonSnippet(options: { voice: boolean }) {
+  const label = "Falar com o assistente";
+  const icon = options.voice
+    ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5"/></svg>'
+    : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg>';
   const css = [
     ":host{all:initial}",
     "a{position:fixed;right:16px;bottom:16px;z-index:2147483646;display:inline-flex;align-items:center;gap:8px;" +
@@ -3352,13 +3362,22 @@ function guestChatButtonSnippet() {
     "var host=document.createElement('div');host.id='ravi-page-guest-chat';",
     "var root=host.attachShadow?host.attachShadow({mode:'closed'}):host;",
     "var style=document.createElement('style');style.textContent=" + JSON.stringify(css) + ";root.appendChild(style);",
-    "var link=document.createElement('a');link.setAttribute('aria-label','Falar com o assistente');",
-    "link.innerHTML='<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\" focusable=\"false\"><rect x=\"9\" y=\"2\" width=\"6\" height=\"12\" rx=\"3\"/><path d=\"M5 10a7 7 0 0 0 14 0M12 17v5\"/></svg>';",
-    "var label=document.createElement('span');label.textContent='Falar com o assistente';link.appendChild(label);",
-    // The frame reopens this same page inside it, so the conversation survives navigation.
-    "var href=function(){return '/_ravi/page-chat?path='+encodeURIComponent(location.pathname+location.search+location.hash);};",
-    // With the chat dock on the page the button opens the conversation panel; voice is a button inside it.
-    "link.href=href();link.addEventListener('click',function(e){var dock=window.__raviChatDock;if(dock){e.preventDefault();dock.toggle(link);return;}link.href=href();});",
+    "var link=document.createElement('a');link.setAttribute('aria-label'," + JSON.stringify(label) + ");",
+    "link.innerHTML=" + JSON.stringify(icon) + ";",
+    "var label=document.createElement('span');label.textContent=" + JSON.stringify(label) + ";link.appendChild(label);",
+    ...(options.voice
+      ? [
+          // The frame reopens this same page inside it, so the conversation survives navigation.
+          "var href=function(){return '/_ravi/page-chat?path='+encodeURIComponent(location.pathname+location.search+location.hash);};",
+          // With the chat dock on the page the button opens the conversation panel; voice is a button inside it.
+          "link.href=href();link.addEventListener('click',function(e){var dock=window.__raviChatDock;if(dock){e.preventDefault();dock.toggle(link);return;}link.href=href();});",
+        ]
+      : [
+          // Text only: the button only opens the conversation panel; there is no voice page to fall back to.
+          "link.href='#';link.setAttribute('role','button');var open=function(e){e.preventDefault();var dock=window.__raviChatDock;if(dock)dock.toggle(link);};",
+          // A role=button link must answer Space too (Enter already clicks it).
+          "link.addEventListener('click',open);link.addEventListener('keydown',function(e){if(e.key===' '||e.key==='Spacebar')open(e);});",
+        ]),
     "root.appendChild(link);(document.body||document.documentElement).appendChild(host);",
     "if(current)current.remove();",
     "})();",
@@ -3435,7 +3454,7 @@ function pagesToolbarSnippet(env: PagesWorkerEnv, resolved: ResolveOkResponse) {
     releasesUrl: "/_ravi/operator/releases",
     visibilityUrl: "/_ravi/operator/visibility",
     pageChatUrl: pagesAiEnabled(env) && toolbar.pageChat?.enabled ? "/_ravi/page-chat" : null,
-    chatUrl: pagesAiEnabled(env) && toolbar.pageChat?.enabled ? "/_ravi/chat" : null,
+    chatUrl: pagesTextChatEnabled(env) && toolbar.pageChat?.enabled ? "/_ravi/chat" : null,
     visibility: toolbar.effectiveVisibility ?? resolvedVisibility(resolved),
     release: toolbar.releaseNumber ?? resolved.release?.number ?? null,
     version: toolbar.artifactVersionNumber ?? resolved.artifact?.versionNumber ?? null,

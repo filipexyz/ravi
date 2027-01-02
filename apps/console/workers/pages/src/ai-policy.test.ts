@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import worker, { type PagesWorkerEnv } from "./index";
-import { pagesAiEnabled } from "./ai-policy";
+import { pagesAiEnabled, pagesRaviChatEnabled, pagesTextChatEnabled } from "./ai-policy";
 import { replaceRaviChatTags } from "./chat-panel";
 const originalFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = originalFetch; });
@@ -23,4 +23,19 @@ test("explicit exclusion beats embedded enabled metadata and signed-out login in
   expect(actual).toBe('<main>Keep data<ravi-view id="v"></ravi-view></main>');
   expect(pagesAiEnabled({})).toBe(true);
   for (const flag of ["0", "", "true", "invalid"]) expect(pagesAiEnabled({ RAVI_PAGES_AI_ENABLED: flag })).toBe(false);
+});
+test("the Ravi chat serves text rooms without the voice engine", async () => {
+  expect(pagesRaviChatEnabled({})).toBe(false);
+  for (const flag of ["0", "", "true"]) expect(pagesRaviChatEnabled({ RAVI_PAGES_RAVI_CHAT_ENABLED: flag })).toBe(false);
+  expect(pagesTextChatEnabled({ RAVI_PAGES_AI_ENABLED: "0", RAVI_PAGES_RAVI_CHAT_ENABLED: "1" })).toBe(true);
+  expect(pagesAiEnabled({ RAVI_PAGES_AI_ENABLED: "0" })).toBe(false);
+  let calls = 0;
+  globalThis.fetch = (() => { calls++; throw new Error("network_forbidden"); }) as any;
+  const env = { RAVI_PAGES_AI_ENABLED: "0", RAVI_PAGES_RAVI_CHAT_ENABLED: "1", RAVI_CONSOLE_API_URL: "https://console.test", RAVI_PAGES_ASSETS: { get: async () => { calls++; throw new Error("storage_forbidden"); } } } as PagesWorkerEnv;
+  for (const path of ["page-chat", "page-chat/session", "page-chat/ask-ravi"]) {
+    const response = await worker.fetch(new Request(`https://demo.servico.example.test/_ravi/${path}`, { method: "POST" }), env);
+    expect(response.status).toBe(503);
+    expect(await response.text()).toContain("page_chat_engine_disabled");
+  }
+  expect(calls).toBe(0);
 });

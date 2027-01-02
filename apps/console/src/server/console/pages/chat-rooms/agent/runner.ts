@@ -1,12 +1,13 @@
 // Starts and resumes Page chat workflows from route handlers.
 
 import { start } from "workflow/api";
-import { requirePageChatEngine } from "../../chat/engine";
+import { requirePageChatEngine, requirePageChatRooms } from "../../chat/engine";
 
 import {
   pageChatConfirmationHook,
   pageChatConfirmationToken,
   pageChatRaviFollowUpWorkflow,
+  pageChatRaviTurnWorkflow,
   pageChatTurnWorkflow,
 } from "@/workflows/page-chat-turn";
 
@@ -16,8 +17,15 @@ export async function startPageChatTurn(turnId: string): Promise<string | null> 
   return run.runId ?? null;
 }
 
+/** A text turn answered by the installation's Ravi agent, with no Console model (RAVI_PAGES_RAVI_CHAT_ENABLED). */
+export async function startPageChatRaviTurn(turnId: string): Promise<string | null> {
+  requirePageChatRooms();
+  const run = await start(pageChatRaviTurnWorkflow, [turnId]);
+  return run.runId ?? null;
+}
+
 export async function startRaviFollowUp(turnId: string, requestId: string): Promise<void> {
-  requirePageChatEngine();
+  requirePageChatRooms();
   await start(pageChatRaviFollowUpWorkflow, [turnId, requestId]);
 }
 

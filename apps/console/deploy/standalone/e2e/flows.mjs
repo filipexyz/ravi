@@ -2,6 +2,7 @@
 //
 //   node flows.mjs onboarding   first sign-in of the owner with the temporary password, forced password change
 //   node flows.mjs approve      approve the device code `ravi login` printed
+//   node flows.mjs messages     open the private page, ask in its text conversation, wait for the agent's reply, reopen
 //
 // Inputs come from the environment, never from argv, so no secret lands in a process list:
 //   ORIGIN          https://<address>
@@ -10,6 +11,8 @@
 //   OUT_DIR         screenshots and page text, kept as the run's artifact
 //   STORAGE_STATE   where the signed-in session is written (onboarding) and read (approve)
 //   USER_CODE       the code of `ravi login` (approve)
+//   PAGE_URL, PAGE_MARKER  the published page and the text it shows (messages)
+//   EXPECT_REPLY    a regular expression the agent's reply must match (messages)
 //
 // Run from a directory that has `playwright` in its node_modules.
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -122,7 +125,74 @@ async function approve() {
   }
 }
 
-const flows = { onboarding, approve };
+// The text conversation of a page, through the Pages runtime's own chat endpoints, from the page itself: same origin, the
+// owner's Pages session cookie, no token in the script. The agent of this machine answers through a Library request.
+async function messages() {
+  const { browser, context } = await launch({ storageState: env("STORAGE_STATE") });
+  try {
+    const target = new URL(env("PAGE_URL"));
+    const page = await context.newPage();
+    // Every top-level URL the sign-in to the private page goes through, kept with the evidence.
+    const hops = [];
+    page.on("framenavigated", (frame) => { if (frame === page.mainFrame()) hops.push(frame.url()); });
+    try {
+      await page.goto(target.toString());
+      // The page text, not the URL: the sign-in may come back with a different path form or a query.
+      await page.getByText(env("PAGE_MARKER")).waitFor({ timeout: 90_000 });
+    } catch (error) {
+      await snapshot(page, "20-page-failed");
+      writeFileSync(join(outDir, "20-hops.json"), `${JSON.stringify(hops, null, 2)}\n`);
+      throw new Error(`the private page did not open (${error.message.split("\n")[0]}); last URL ${page.url()}; hops ${JSON.stringify(hops)}`);
+    }
+    writeFileSync(join(outDir, "20-hops.json"), `${JSON.stringify(hops, null, 2)}\n`);
+    check(new URL(page.url()).host === target.host, `the private page opened on its own host (${page.url()})`);
+    await snapshot(page, "20-page");
+    const question = `Pergunta de teste ${Date.now()}`;
+    const result = await page.evaluate(async ({ question, waitMs }) => {
+      const post = async (name, body) => {
+        const response = await fetch(`/_ravi/chat/${name}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+        return { status: response.status, json: await response.json().catch(() => null) };
+      };
+      const opened = await post("open", { path: location.pathname, kind: "private" });
+      if (opened.status !== 200) return { step: "open", status: opened.status, json: opened.json };
+      const roomId = opened.json.room.id;
+      const sent = await post("send", { roomId, clientMessageId: crypto.randomUUID(), text: question });
+      if (sent.status !== 200) return { step: "send", status: sent.status, json: sent.json };
+      const askedSeq = sent.json?.message?.seq ?? 0;
+      const deadline = Date.now() + waitMs;
+      while (Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 5_000));
+        const listed = await post("list", { roomId, limit: 50 });
+        const messages = listed.json?.messages ?? [];
+        // The reply to this question: the agent's message after it, once it stopped streaming (the wire field is `text`).
+        const reply = messages.find((message) => message.author?.type === "agent" && message.seq > askedSeq && message.status !== "streaming" && message.text);
+        if (reply) return { step: "replied", roomId, question, turn: sent.json?.turn ?? null, reply: reply.text, replyStatus: reply.status, messages: messages.map((m) => ({ seq: m.seq, author: m.author?.type, status: m.status, text: m.text })) };
+      }
+      return { step: "timeout", roomId, question, turn: sent.json?.turn ?? null };
+    }, { question, waitMs: 240_000 });
+    writeFileSync(join(outDir, "21-conversation.json"), `${JSON.stringify(result, null, 2)}\n`);
+    check(result.step === "replied", `the agent replied in the conversation (${result.step}${result.status ? ` ${result.status} ${JSON.stringify(result.json)}` : ""})`);
+    check(new RegExp(env("EXPECT_REPLY")).test(result.reply), `the reply matches ${env("EXPECT_REPLY")}: ${JSON.stringify(result.reply)}`);
+    check(Boolean(result.turn?.id), "the message started a turn");
+
+    // Another tab with the same sign-in: the conversation is still there.
+    const again = await context.newPage();
+    await again.goto(target.toString());
+    await again.getByText(env("PAGE_MARKER")).waitFor();
+    const reopened = await again.evaluate(async () => {
+      const response = await fetch("/_ravi/chat/open", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ path: location.pathname, kind: "private" }) });
+      const json = await response.json().catch(() => null);
+      return { status: response.status, roomId: json?.room?.id ?? null, texts: (json?.messages ?? []).map((m) => m.text) };
+    });
+    writeFileSync(join(outDir, "22-reopened.json"), `${JSON.stringify(reopened, null, 2)}\n`);
+    check(reopened.status === 200 && reopened.roomId === result.roomId, "reopening finds the same conversation");
+    check(reopened.texts.includes(question) && reopened.texts.includes(result.reply), "the question and the reply are both there after reopening");
+  } finally {
+    await browser.close();
+  }
+}
+
+const flows = { onboarding, approve, messages };
 const flow = flows[process.argv[2]];
 if (!flow) {
   console.error(`usage: flows.mjs ${Object.keys(flows).join("|")}`);

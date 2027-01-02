@@ -119,6 +119,73 @@ The Worker side (routes, room Durable Object, panel) is `WORKER.md` in this fold
     `page-chat` as the person. The turn waits briefly for the answer; a late
     answer is posted into the room by a follow-up workflow.
 
+### Rooms answered by the installation's Ravi (no Console model)
+
+22a. The installation capability `RAVI_PAGES_RAVI_CHAT_ENABLED=1` turns the
+     text rooms on without the Console model: open, send, list, read and
+     delete work, and the Pages Worker serves the text panel and
+     `<ravi-chat>`, and the site settings command (`ravi pages chat set`)
+     works so a site can name its `raviAgent`. Voice, comment mirroring and
+     confirmations stay behind
+     `RAVI_PAGES_AI_ENABLED` and remain off: a send with `source: "voice"` or
+     `speaker: "assistant"` is refused with `page_chat_engine_disabled`, and
+     the room reports `voiceEnabled: false`. The Worker hides the voice link
+     when the model is off.
+22b. When the Console model is off and this capability is on, a text turn is
+     not a model turn: the person's message (at most 4 000 characters) and
+     at most the 10 earlier non-system messages of the room (each cut to 600
+     characters, the whole request to 8 000; deleted messages and the
+     turn's own notices, its refusals, failures and "still working" text,
+     never go, and the 10 are counted after leaving them out, reading back
+     at most 1 000 messages; a notice is known by the mark the turn stores
+     on it, not by its text, so an answer with the same words stays; the
+     fixed texts are kept first and a history line that does not fit whole
+     within the 8 000 stays out) go
+     to the site's `pageChat.raviAgent` as one Library agent request (24 h
+     TTL) that names the person who asked. The daemon runs it as an unknown
+     sender from outside the machine, with no capabilities and no tool that
+     needs authority: the agent answers, it does not act on the person's
+     behalf. The request id is derived from the turn id, so a
+     retried step reuses the request it already made while the same agent
+     still takes requests on an active installation; otherwise the retry
+     closes the turn with the refusal. A question deleted before a retry
+     also closes the turn with the refusal, even when the same agent still
+     takes requests. No tool, widget or confirmation runs in the Console.
+22c. The turn checks the request about every 3 s for one minute and every
+     10 s for four more. An answer replaces the reply's text and closes the
+     turn complete. A failed, expired, cancelled or missing request writes a
+     Portuguese sentence into the reply and closes the turn failed ("O agente
+     da organização não conseguiu responder (…)", the same words when the
+     follow-up posts a late failure); for a failed request the reason inside
+     it is the text the daemon recorded, which is not guaranteed to be
+     Portuguese. An empty answer, quick or late, shows "…". Still
+     open after the last check: the follow-up workflow of rule 22 is started
+     first, then the reply says the answer will come and the turn closes
+     complete (it no longer holds the room); the follow-up posts the late
+     answer as a new message. A follow-up that cannot start closes the turn
+     failed with its failure text.
+22d. A site without `pageChat.raviAgent` gets a system notice instead of a
+     turn. The speaker must be a member whose current organization role is
+     known when the request is made; a guest, or a member removed since,
+     gets a visible refusal in the reply and no request. In a shared room a
+     guest's earlier messages can still reach a member's request as context:
+     each history line is one line (every line break in the name or text,
+     CR, LF, VT, FF, NEL, U+001C to U+001E, U+2028 and U+2029, becomes a
+     space) and starts with its author's kind from the server, before the
+     name: `- [membro] <nome>: <texto>`, `[convidado]` or `[agente]`; the
+     name loses brackets and colons, so it cannot read as another author;
+     the request says a guest's text is context, not the asker's request.
+22e. Metering records the turn like any other, with model `ravi:<agentId>`
+     naming the agent the request went to (the site's agent when the request
+     is made, not when the turn was queued) and no tokens or cost; the daily
+     and budget allowance of rule 23 still applies.
+22f. In a single-tenant install (`RAVI_AUTH_MODE=oidc`) with the Console
+     model off and this capability on, the feature `console.pages.chat` is
+     available to the organization without an entitlement row (there is no
+     billing module to grant one). An entitlement with `enabled: false` still
+     turns it off, and the role's `console.pages.chat.access` action still
+     decides who may use it. Elsewhere the entitlement stays required.
+
 ### Metering (K12)
 
 23. Every finished turn records `pages.chat.text_turns` (with

@@ -25,7 +25,8 @@ stays as it is.
 With `--pages-domain` it also runs **Pages** (see [Pages](#pages)): the Pages runtime, an S3-compatible store and a
 small resolver. Pages is the only piece that needs DNS: one name per site, under the domain you give.
 
-Not here yet: Ravi Messages, the Cloudflare Workers, Omni and the channels that need it (WhatsApp), and removal. A
+With Pages it also offers a text conversation with the Ravi agent of this machine (see [Messages](#messages)). Not here
+yet: the Cloudflare Workers, Omni and the channels that need it (WhatsApp), and removal. A
 verified backup is below ([Backup](#backup)), and an in-place upgrade of the Console and Pages images
 ([Upgrade](#upgrade)); going back after an upgrade, or restoring a backup, is not a command yet. See [Limits](#limits).
 
@@ -232,6 +233,61 @@ for these sites.
 The choice is made once: a run that resumes keeps the domain the files were generated with, and a different one is refused.
 Port 9443 joins 443 and 8443 as a port only the people who administer the machine should reach; the store answers only
 signed requests and the bucket is never public (the installer checks that an unsigned request for the bucket is refused).
+
+## Messages
+
+With `--pages-domain`, every site has a text conversation: the panel of the Pages toolbar and `<ravi-chat>` in a page. It
+is answered by the Ravi agent of this machine, never by a model in the Console: the installer sets
+`RAVI_PAGES_RAVI_CHAT_ENABLED=1` and keeps `RAVI_PAGES_AI_ENABLED=0` for the Console and Pages, so voice stays off. A
+person's message (with the last messages of the conversation) goes to the agent as one request of the organization's
+Library; the agent answers in a session of its own and the answer appears in the conversation. The request names who
+asked, but the agent does not act as that person: it runs as an unknown sender from outside the machine, with no
+capabilities and no tool that needs authority, so it answers without acting on their behalf. Reopening
+the conversation shows the same exchange: it is stored in the Console's Postgres.
+
+To turn it on for a site, as the user who runs the daemon, after `ravi login` and a model credential
+(see [The Ravi daemon](#the-ravi-daemon)):
+
+```
+ravi agents create pages ~/ravi/pages
+read -rs CLAUDE_TOKEN
+printf '%s' "$CLAUDE_TOKEN" | ravi runtime providers claude configure --stdin --agents pages --label claude-oauth-pages --set-provider
+unset CLAUDE_TOKEN
+ravi agents requests pages on --execute
+ravi daemon restart -m "pages takes requests"
+ravi agents directory --json
+ravi pages chat set <site> --project <project> --ravi-agent <installationId>/pages --execute
+```
+
+Use an agent made for the Pages (here `pages`), not `main`: every member who can chat on the site talks to it, and its
+workspace instructions go to the model with each request, so they can show up in an answer. The agent needs its own
+provider and a credential that allows it: the credential set up for `main` above covers only `main`, so the block gives
+`pages` its own label (Claude shown, like above). Paste the same token you gave `main`. The label is separate, but the
+token is not: both credentials read the one `CLAUDE_CODE_OAUTH_TOKEN`, so a different token here also replaces the
+token `main` uses after the restart. `ravi agents directory --json` shows the installation id of this
+machine next to the agent. The daemon looks for new requests every 30 seconds while an agent takes them, so an answer
+can take up to that long plus the agent's turn. The conversation waits five minutes; a later answer is posted in it as a
+new message. Turning requests on does not wake an idle daemon: until its next scheduled pull (up to the five-minute pin
+interval) it does not look, and the same holds for a daemon that started before its `ravi login`. The restart in the
+block makes it look right away; run it again after the first `ravi login` if the daemon was already running.
+
+A site without an agent gets a notice instead of an answer. Only a member of the organization gets an answer; a guest
+of a site gets a refusal and no request is sent. In a shared conversation a guest's earlier messages can still reach a
+member's request as context, one line per message, each starting with `[convidado]`; a name cannot imitate another
+author's mark.
+
+Without `RAVI_PAGES_CHAT_ORIGIN` the conversation runs on the page's own origin, so the code of any page published on
+the site acts as the person visiting it: it can read that person's private conversation and send in it. Publish only
+pages you trust on a site with conversations on; an isolated chat origin is a follow-up.
+
+`RAVI_PAGES_RAVI_CHAT_ENABLED` is optional: `upgrade.sh` accepts an installation made before it and leaves its files as
+they are, so that installation keeps this chat off. To turn it on, add `RAVI_PAGES_RAVI_CHAT_ENABLED="1"` to
+`secrets/console.env` and `secrets/pages.env`, then recreate those two containers so they read the new files (a restart
+keeps the old environment):
+
+```
+sudo docker compose -p ravi-standalone -f /opt/ravi-standalone/compose.json up -d --force-recreate --no-deps console pages
+```
 
 ## Backup
 
