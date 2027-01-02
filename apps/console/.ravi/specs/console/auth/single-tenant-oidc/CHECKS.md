@@ -66,19 +66,28 @@
   - "a browser navigation to the Pages auth start goes to login and comes back to the same URL"
     proves the redirect to `/login?returnTo=` for navigate + document on GET;
     "only GET and HEAD navigate; a POST stays a JSON 401" proves the method limit.
-  - "a script, or a client that does not say it is a browser, keeps the JSON 401" proves cors,
-    no Fetch Metadata and any `Accept` (it is never read) keep the 401;
-    "every other /api route without a session stays a JSON 401, even as a navigation" proves
+  - "a script, or a client that does not say it is a browser, keeps the JSON 401" proves cors
+    and no Fetch Metadata keep the 401. "a navigation is decided by its Fetch Metadata alone,
+    whatever Accept it carries" proves `Accept` is not read: a valid navigation with
+    `application/json`, HTML, `*/*` or `text/html;q=0` redirects.
+  - "every other /api route without a session stays a JSON 401, even as a navigation" proves
     no other route changes.
-  - "format=json on the start query keeps the JSON 401 for a navigation, however it is written"
-    and "a format=json inside the page URL is data in returnTo" prove the `format=json` rule.
+  - "format on the start query keeps the JSON 401 ..." and "format counts by its first decoded
+    value, exact key and exact lower-case value" prove the `format` rule above (first value,
+    decoded, case-sensitive, repeated keys); "a format=json inside the page URL is data in
+    returnTo" proves the `returnTo` case.
   - "the returnTo validator is what stops an unsafe query" proves `safeAuthReturnTo` is applied.
-  - The proxy proof repeats the redirect, the `format=json` 401, other routes, a POST, a page
-    path and the with-session pass-through through the real proxy; the E2E follows the real
-    chain page to start to login and checks each Location's origin, path and `returnTo`.
+  - The proxy proof repeats, through the real proxy, the redirect, the `format=json` 401, other
+    routes, a POST from the Console's own origin (which reaches the decision and gets the 401),
+    a page path and the with-session pass-through. It does not cover the public auth paths,
+    the incomplete configuration or the 403 for a foreign `Origin`: those answers come before
+    the decision and are the proxy's existing behavior. The E2E follows the real chain page
+    to start to login and checks each Location's origin, path and `returnTo`.
   - Not covered: the return to the page after the IdP login (no loggable browser user in the
     E2E); it was proved by hand on AWS on 02/01/2027.
 - The origin key constant (`src/lib/console-origin-config.test.ts`): "only the helper and the
   declared proofs name STANDALONE_ORIGIN_KEY" and "no shipped file outside the helper looks
-  the raw origin up through STANDALONE_ORIGIN_KEY" prove the SPEC rule above; a file that reads
-  `process.env[STANDALONE_ORIGIN_KEY]` makes both fail.
+  the raw origin up through STANDALONE_ORIGIN_KEY" prove the SPEC rule above for every shipped
+  file; in the declared proof only the import and a string-valued object key count, so an alias,
+  a destructuring or a lookup through another variable fail the same test, and "the writer check
+  tells a write from every way of reading the key" proves that classification on sample sources.

@@ -237,11 +237,37 @@ describe("no shipped file bakes the origin into the build", () => {
       .filter((path) => path !== HELPER)
       .filter((path) => lookup.test(readFileSync(join(root, path), "utf8")));
     expect(offenders).toEqual([]);
-    // the declared writer uses the name only as an object-literal key, with a colon right after the bracket
     for (const path of KEY_WRITERS) {
-      const source = readFileSync(join(root, path), "utf8");
-      expect(source).toMatch(/\[STANDALONE_ORIGIN_KEY\]\s*:/);
-      expect(source).not.toMatch(/(?:env|process\.env)\[\s*STANDALONE_ORIGIN_KEY\s*\]\s*[^:\s]/);
+      const { all, allowed } = keyUses(readFileSync(join(root, path), "utf8"));
+      expect(allowed).toBeGreaterThan(1); // the import and at least one write
+      expect(all).toBe(allowed);
+    }
+  });
+
+  // The declared writer may use the name in exactly two forms: the import, and the KEY of an object literal whose value is a
+  // string literal (a write). Every other occurrence (an alias, a destructuring `{ [KEY]: origin } = process.env`, a lookup
+  // through another variable) is a read around the guards and is counted as not allowed.
+  const keyUses = (source: string) => ({
+    all: source.match(/\bSTANDALONE_ORIGIN_KEY\b/g)?.length ?? 0,
+    allowed:
+      (source.match(/^import \{ STANDALONE_ORIGIN_KEY \} from "@\/lib\/console-origin-config";$/gm)?.length ?? 0) +
+      (source.match(/\[STANDALONE_ORIGIN_KEY\]\s*:\s*["'`]/g)?.length ?? 0),
+  });
+
+  test("the writer check tells a write from every way of reading the key", () => {
+    const head = 'import { STANDALONE_ORIGIN_KEY } from "@/lib/console-origin-config";\n';
+    const ok = `${head}const env = { [STANDALONE_ORIGIN_KEY]: "https://console.example.test" };\n`;
+    expect(keyUses(ok)).toEqual({ all: 2, allowed: 2 });
+    const reads = [
+      "const { [STANDALONE_ORIGIN_KEY]: origin } = process.env;",
+      "const K = STANDALONE_ORIGIN_KEY;\nconst origin = process.env[K];",
+      "const origin = process.env[STANDALONE_ORIGIN_KEY];",
+      "const origin = (Bun.env as Record<string, string>)[ STANDALONE_ORIGIN_KEY ];",
+      "const { [STANDALONE_ORIGIN_KEY]: origin = 'x' } = process.env;",
+    ];
+    for (const read of reads) {
+      const { all, allowed } = keyUses(`${ok}${read}\n`);
+      expect(all).toBeGreaterThan(allowed);
     }
   });
 

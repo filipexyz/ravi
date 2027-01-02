@@ -60,14 +60,23 @@ or end an interactive session; only document navigation is accepted. This preven
 an absent static resource redirect from silently restarting sign-in after logout.
 
 A private Pages link opened with no Console session MUST lead the person to the login
-screen and back, in OIDC mode. Exactly one unauthenticated `/api/*` request is turned into
-a login redirect (`/login?returnTo=<the same path and query>`): a GET or HEAD to
+screen and back, in OIDC mode. The rule applies to a protected `/api/*` request that
+reaches the session check: the proxy answers earlier for the public auth paths (they pass,
+for example `/api/pages/auth/optional`), for an incomplete OIDC configuration (a redirect
+to `/login?auth=missing-config`) and for a mutation whose `Origin` is not the Console's
+(403). Of the requests that do reach it with no session, exactly one kind is turned into a
+login redirect (`/login?returnTo=<the same path and query>`): a GET or HEAD to
 `/api/pages/auth/start` that carries `Sec-Fetch-Mode: navigate` AND
-`Sec-Fetch-Dest: document`. Every other unauthenticated `/api/*` request keeps the JSON
-401, including the same route called by a script (cors, same-origin fetch, iframe, image),
-by a client with no Fetch Metadata, by a POST, or with `format=json` on its own query
-(however it is spelled, even on a navigation). `Accept` is never read: a navigation is not
-guessed from it, and a `format=json` inside the page URL carried in `returnTo` is data.
+`Sec-Fetch-Dest: document`. Every other such request keeps the JSON 401, including the
+same route called by a script (cors, same-origin fetch, iframe, image), by a client with
+no Fetch Metadata, or by a POST from the Console's own origin.
+
+`Accept` is never read: whatever it carries, a navigation is decided by its Fetch Metadata
+alone. The query key `format` counts by one rule: the FIRST value of the exact lower-case
+key `format`, percent-decoded, equal to the lower-case word `json` keeps the JSON 401 even
+on a navigation (`format=json`, `format=%6Ason`, `format=json&format=html`). Anything else
+redirects (`format=JSON`, `Format=json`, `format=html&format=json`). A `format=json` inside
+the page URL carried in `returnTo` is data and changes nothing.
 `returnTo` MUST pass `safeAuthReturnTo` (no absolute or protocol-relative target, no
 backslash, no control character) and is the request path on this Console's own origin.
 A very old browser that sends no Fetch Metadata still sees the JSON 401 on this link.
