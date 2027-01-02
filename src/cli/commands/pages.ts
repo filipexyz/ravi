@@ -788,7 +788,11 @@ export class PagesCommands {
             shipSiteLimitWarning(
               effectiveVisibility,
               stringValue(shippedSite.defaultVisibility) ?? effectiveVisibility,
-              stringValue(shippedSite.slug) ?? slug,
+              {
+                siteRef: stringValue(shippedSite.slug) ?? slug,
+                project: resolved.projectRef,
+                ...(stringValue(consoleUrl) ? { console: stringValue(consoleUrl) as string } : {}),
+              },
             ),
           );
         }

@@ -166,9 +166,17 @@ export function shipEffectiveVisibility(
   return { effective: siteDefault, limitedBySite: true };
 }
 
-/** The warning for a public ship the site default limits, with the command that changes the default. */
-export function shipSiteLimitWarning(effective: string, siteDefault: string, siteRef: string): string {
-  return `The route is ${effective}, not public: the site default visibility (${siteDefault}) limits it. To make public routes open to everyone, run: ravi pages visibility ${siteRef} public --execute (this changes the default for the whole site).`;
+/**
+ * The warning for a public ship the site default limits, with the command that changes the default. The command carries
+ * the project (and Console) this ship used, so pasting it elsewhere does not change another project's site.
+ */
+export function shipSiteLimitWarning(
+  effective: string,
+  siteDefault: string,
+  scope: { siteRef: string; project: string; console?: string },
+): string {
+  const flags = `--project ${scope.project}${scope.console ? ` --console ${scope.console}` : ""}`;
+  return `The route is ${effective}, not public: the site default visibility (${siteDefault}) limits it. To make public routes open to everyone, run: ravi pages visibility ${scope.siteRef} public ${flags} --execute (this changes the default for the whole site).`;
 }
 
 export type ShipLiveDataCheck =

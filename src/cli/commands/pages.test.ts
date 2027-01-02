@@ -1545,6 +1545,7 @@ describe("pages agent-first contract", () => {
       success: true,
       url: "https://acme-proj.ravi.page/",
       visibility: "private",
+      effectiveVisibility: "private",
     });
     expect(listAndCreate.some((call) => call.method === "POST" && call.path === "/api/cli/projects/proj/pages")).toBe(
       false,
@@ -2654,7 +2655,7 @@ describe("pages ship says what visitors get when the site default limits the rou
       asJson,
     );
   const LIMIT_WARNING =
-    "The route is private, not public: the site default visibility (private) limits it. To make public routes open to everyone, run: ravi pages visibility acme-proj public --execute (this changes the default for the whole site).";
+    "The route is private, not public: the site default visibility (private) limits it. To make public routes open to everyone, run: ravi pages visibility acme-proj public --project proj --execute (this changes the default for the whole site).";
 
   it("--visibility public on a private site reports the effective visibility and the command that changes the default", async () => {
     stateDir = await createIsolatedRaviState("ravi-pages-ship-limited-");
@@ -2699,7 +2700,7 @@ describe("pages ship says what visitors get when the site default limits the rou
     const json = JSON.parse((await captureConsole(() => shipWith(client, "public", true))).output);
     expect(json.effectiveVisibility).toBe("protected_link");
     expect(json.warnings).toEqual([
-      "The route is protected_link, not public: the site default visibility (protected_link) limits it. To make public routes open to everyone, run: ravi pages visibility acme-proj public --execute (this changes the default for the whole site).",
+      "The route is protected_link, not public: the site default visibility (protected_link) limits it. To make public routes open to everyone, run: ravi pages visibility acme-proj public --project proj --execute (this changes the default for the whole site).",
     ]);
   });
 });
