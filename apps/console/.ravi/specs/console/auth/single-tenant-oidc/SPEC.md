@@ -81,10 +81,10 @@ the page URL carried in `returnTo` is data and changes nothing.
 backslash, no control character) and is the request path on this Console's own origin.
 A very old browser that sends no Fetch Metadata still sees the JSON 401 on this link.
 
-The installation origin key (`STANDALONE_ORIGIN_KEY`) is exported by the origin helper
-only so a proof can WRITE a synthetic environment with it. No shipped file outside the
-helper MAY look the raw origin up through it, and only the helper and the declared proof
-MAY name it.
+Only the origin helper MAY name `RAVI_CONSOLE_ORIGIN` in shipped code. The two exceptions are
+named in `console-origin-config.test.ts` with their reason: a database harness and the proxy
+proof `src/proxy.oidc.proof.ts`, which sets the variable in a synthetic environment. Any other
+file that names it fails the test.
 
 OIDC sign-up and provider org switching MUST NOT create another organization.
 No production behavior, client IdP certification or remote test result is implied

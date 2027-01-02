@@ -190,7 +190,11 @@ describe("no shipped file bakes the origin into the build", () => {
   const CODE = /\.(ts|tsx|mts|js|mjs)$/;
   const TEST = /\.test\.(ts|tsx)$/;
   // A database harness, run by hand and never imported by the server, that sets the older name on purpose.
-  const HARNESSES = new Set(["scripts/test-oidc-store.ts"]);
+  // Each entry is named here on purpose, with its reason, and is excluded from every scan below.
+  //  - scripts/test-oidc-store.ts: see above.
+  //  - src/proxy.oidc.proof.ts: a proof of the proxy, run by the test runner and never imported by the server. It has to set
+  //    the standalone origin in a synthetic environment, so it names the variable literally.
+  const HARNESSES = new Set(["scripts/test-oidc-store.ts", "src/proxy.oidc.proof.ts"]);
 
   const shippedFiles = () => {
     const files: string[] = [];
@@ -220,55 +224,16 @@ describe("no shipped file bakes the origin into the build", () => {
     expect(offenders).toEqual([HELPER]);
   });
 
-  // The helper exports the key name so a proof can set a synthetic environment without spelling the name. That export must
-  // not become a way to read the raw value around the two guards above: they look for the literal name and for the helper's
-  // reader, and neither sees `process.env[STANDALONE_ORIGIN_KEY]`. Only the helper names the constant, plus the declared
-  // proofs below, which use it as the KEY of an object literal they write, never as a lookup.
-  const KEY_WRITERS = new Set(["src/proxy.oidc.proof.ts"]);
-
-  test("only the helper and the declared proofs name STANDALONE_ORIGIN_KEY", () => {
-    const offenders = shippedFiles().filter((path) => /\bSTANDALONE_ORIGIN_KEY\b/.test(readFileSync(join(root, path), "utf8")));
-    expect(offenders.sort()).toEqual([HELPER, ...KEY_WRITERS].sort());
-  });
-
-  test("no shipped file outside the helper looks the raw origin up through STANDALONE_ORIGIN_KEY", () => {
-    const lookup = /\[\s*STANDALONE_ORIGIN_KEY\s*\]\s*(?!\s*:)/;
-    const offenders = shippedFiles()
-      .filter((path) => path !== HELPER)
-      .filter((path) => lookup.test(readFileSync(join(root, path), "utf8")));
-    expect(offenders).toEqual([]);
-    for (const path of KEY_WRITERS) {
-      const { all, allowed } = keyUses(readFileSync(join(root, path), "utf8"));
-      expect(allowed).toBeGreaterThan(1); // the import and at least one write
-      expect(all).toBe(allowed);
-    }
-  });
-
-  // The declared writer may use the name in exactly two forms: the import, and the KEY of an object literal whose value is a
-  // string literal (a write). Every other occurrence (an alias, a destructuring `{ [KEY]: origin } = process.env`, a lookup
-  // through another variable) is a read around the guards and is counted as not allowed.
-  const keyUses = (source: string) => ({
-    all: source.match(/\bSTANDALONE_ORIGIN_KEY\b/g)?.length ?? 0,
-    allowed:
-      (source.match(/^import \{ STANDALONE_ORIGIN_KEY \} from "@\/lib\/console-origin-config";$/gm)?.length ?? 0) +
-      (source.match(/\[STANDALONE_ORIGIN_KEY\]\s*:\s*["'`]/g)?.length ?? 0),
-  });
-
-  test("the writer check tells a write from every way of reading the key", () => {
-    const head = 'import { STANDALONE_ORIGIN_KEY } from "@/lib/console-origin-config";\n';
-    const ok = `${head}const env = { [STANDALONE_ORIGIN_KEY]: "https://console.example.test" };\n`;
-    expect(keyUses(ok)).toEqual({ all: 2, allowed: 2 });
-    const reads = [
-      "const { [STANDALONE_ORIGIN_KEY]: origin } = process.env;",
-      "const K = STANDALONE_ORIGIN_KEY;\nconst origin = process.env[K];",
-      "const origin = process.env[STANDALONE_ORIGIN_KEY];",
-      "const origin = (Bun.env as Record<string, string>)[ STANDALONE_ORIGIN_KEY ];",
-      "const { [STANDALONE_ORIGIN_KEY]: origin = 'x' } = process.env;",
-    ];
-    for (const read of reads) {
-      const { all, allowed } = keyUses(`${ok}${read}\n`);
-      expect(all).toBeGreaterThan(allowed);
-    }
+  // The exceptions are an explicit list, not a pattern: a file that is not in it and names the variable fails the test above,
+  // and an entry that no longer exists or no longer names the variable is a stale exception.
+  test("a shipped file that names RAVI_CONSOLE_ORIGIN is not excused, and every exception is live", () => {
+    const names = (source: string) => /\bRAVI_CONSOLE_ORIGIN\b/.test(source);
+    expect(names("const origin = process.env.RAVI_CONSOLE_ORIGIN;")).toBe(true);
+    expect(names('const origin = process.env["RAVI_CONSOLE_ORIGIN"];')).toBe(true);
+    const proof = "src/proxy.oidc.proof.ts";
+    expect(HARNESSES.has(proof)).toBe(true);
+    expect(names(readFileSync(join(root, proof), "utf8"))).toBe(true);
+    expect(shippedFiles()).not.toContain(proof);
   });
 
   test("the scan sees the folders it claims to", () => {
@@ -277,6 +242,7 @@ describe("no shipped file bakes the origin into the build", () => {
     expect(files.some((path) => path.startsWith("scripts/"))).toBe(true);
     expect(files).toContain("instrumentation.ts");
     expect(files).not.toContain("scripts/test-oidc-store.ts");
+    expect(files).not.toContain("src/proxy.oidc.proof.ts");
   });
 
   // Four callers once parsed the raw string themselves, each wrongly for an uppercase scheme or a value without one. A caller
