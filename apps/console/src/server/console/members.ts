@@ -2,6 +2,7 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { oidcModeEnabled } from "@/lib/auth/oidc-config";
+import { revokeLoginLineagesForMember } from "@/lib/auth/oidc-lineage";
 import { MEMBERS_MANAGED_BY_OPERATOR, OPERATOR_ADDS_PEOPLE_API_MESSAGE } from "@/lib/auth/operator-adds-people";
 import type { SettingsData } from "@/features/console/types";
 import { revokeRemovedMemberConnectorAccess } from "@/server/connectors/member-removal";
@@ -342,6 +343,10 @@ export async function revokeMemberSignInSessions(
   input: { organizationId: string; userId: string; now?: Date },
 ): Promise<{ browser: number; cli: number; deviceAuthorizations: number }> {
   const now = input.now ?? new Date();
+  // Every OIDC sign-in of the person: what any credential issued from it inherits (`oidc-lineage.ts`). A sign-in racing
+  // this removal takes the same members lock (`oidc-store.ts`), so it either sees the removal or is revoked here.
+  await revokeLoginLineagesForMember(tx, { organizationId: input.organizationId, userId: input.userId,
+    now, reason: "membership_changed" });
   const browser = await tx
     .update(schema.consoleBrowserSessions)
     .set({ revokedAt: now })

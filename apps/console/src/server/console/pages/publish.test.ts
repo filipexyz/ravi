@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import * as Sentry from "@sentry/nextjs";
 
 import type { ConsoleAuthState } from "@/lib/auth/session";
-import { consumePagesClaimCode, createPagesClaimCode } from "./auth";
+import { consumePagesClaimCode, createPagesClaimCode, setPagesLineageCutoffForTests } from "./auth";
 import { inMemoryPagesPrivateAuthRepository } from "./auth.test-helpers";
 import { SALAS_AGENTS_LIST_ACTION_ID, SALAS_AGENTS_CREATE_ACTION_ID } from "./connectors/catalog";
 import { connectorUsesForOrigin } from "./connectors/origin-policy";
@@ -2066,9 +2066,12 @@ describe("single-installation origin grant boundaries", () => {
     test(`Salas revision migration across two active routes (${mode}, ${firstPath} first)`, async () => {
       const prior = process.env.RAVI_PAGES_AUTH_SESSION_SECRET;
       process.env.RAVI_PAGES_AUTH_SESSION_SECRET = "test-pages-session-secret-32-bytes";
+      // An OIDC claim carries its sign-in lineage; with no database here, the lineage reads as confirmed.
+      setPagesLineageCutoffForTests(async () => Date.now() + 300_000);
       try {
         await inMode(mode, () => migrateSalasRoutes(mode, firstPath));
       } finally {
+        setPagesLineageCutoffForTests(undefined);
         if (prior === undefined) delete process.env.RAVI_PAGES_AUTH_SESSION_SECRET;
         else process.env.RAVI_PAGES_AUTH_SESSION_SECRET = prior;
       }
@@ -2084,7 +2087,7 @@ describe("single-installation origin grant boundaries", () => {
     const claim = await createPagesClaimCode({
       repository: auth, requestId: "login", returnTo: `https://${host}/a`,
       auth: (mode === "oidc"
-        ? { mode, oidc: { issuer: "https://issuer.example.test", userId: "user_1", subject: "member", emailVerified: true } }
+        ? { mode, oidc: { issuer: "https://issuer.example.test", userId: "user_1", subject: "member", emailVerified: true, lineageId: "lineage-1" } }
         : { mode, initialAuth: { user: { id: "member" }, sessionId: "session" } }) as ConsoleAuthState,
       workspace: { mode, user: { id: "user_1" }, organization: { id: "org_1" }, membership: { role: testRole("owner") } },
     });

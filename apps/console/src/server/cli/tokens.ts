@@ -77,6 +77,8 @@ export async function generateCliCredentials(input: {
   subjectType?: CliSubjectType;
   scopes: string[];
   now?: Date;
+  /** Login-lineage deadline (`oidc-lineage.ts`): the access token never outlives it. */
+  notAfter?: Date | null;
 }): Promise<GeneratedCliCredentials> {
   const refreshToken = generateRefreshToken();
   const refreshTokenHash = hashToken(refreshToken);
@@ -100,10 +102,12 @@ export async function signCliAccessToken(input: {
   subjectType?: CliSubjectType;
   scopes: string[];
   now?: Date;
+  notAfter?: Date | null;
 }): Promise<SignedCliAccessToken> {
   const now = input.now ?? new Date();
   const accessTokenJti = randomUUID();
-  const accessTokenExpiresAt = addSeconds(now, CLI_ACCESS_TOKEN_TTL_SECONDS);
+  const ownExpiry = addSeconds(now, CLI_ACCESS_TOKEN_TTL_SECONDS);
+  const accessTokenExpiresAt = input.notAfter && input.notAfter.getTime() < ownExpiry.getTime() ? input.notAfter : ownExpiry;
   const subjectType = input.subjectType ?? "user";
 
   const accessToken = await new SignJWT({

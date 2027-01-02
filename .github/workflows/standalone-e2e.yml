@@ -604,6 +604,66 @@ jobs:
           ravi bases rows query e2e --project standalone --console "$console" --json | tee "$RUNNER_TEMP/evidence/bases-query-after-upgrade.json"
           grep -q "$BASE_MARKER" "$RUNNER_TEMP/evidence/bases-query-after-upgrade.json"
 
+      - name: idp-session-lifetime
+        run: |
+          set -euo pipefail
+          # A CLI login renews through the Keycloak session of the sign-in it came from (login lineage). This step uses the
+          # real Keycloak of the installation: the realm keeps a session as long as a CLI login (installer values), a due
+          # renewal is confirmed by Keycloak, and once the realm's maximum session lifespan has passed the same renewal is
+          # refused and the login ends. Only the lineage's deadline is moved in the database, standing in for 300 s passing.
+          compose() { sudo docker compose -p ravi-standalone -f "$ROOT/compose.json" "$@"; }
+          ca=/usr/local/share/ca-certificates/ravi-standalone.crt
+          console="https://$ADDRESS"
+          kc() { compose exec -T keycloak /opt/keycloak/bin/kcadm.sh "$@" --config /tmp/kcadm.config; }
+          compose exec -T keycloak bash -c 'exec /opt/keycloak/bin/kcadm.sh config credentials --config /tmp/kcadm.config \
+            --server http://localhost:8080 --realm master --user "$KC_BOOTSTRAP_ADMIN_USERNAME" --password "$KC_BOOTSTRAP_ADMIN_PASSWORD"' >/dev/null
+          sql() { compose exec -T postgres psql -U postgres -d console -Atc "$1"; }
+          lifetimes="$(kc get realms/ravi --fields ssoSessionIdleTimeout,ssoSessionMaxLifespan | jq -c '[.ssoSessionIdleTimeout, .ssoSessionMaxLifespan]')"
+          echo "realm session lifetimes (idle, max): $lifetimes"
+          test "$lifetimes" = "[2592000,31536000]"
+
+          # A CLI login from the owner's browser sign-in, as `ravi login` makes it.
+          device="$(curl -sS --cacert "$ca" -X POST -d client_id=ravi-e2e "$console/api/cli/auth/device")"
+          code="$(jq -r .userCode <<<"$device")"
+          device_code="$(jq -r .deviceCode <<<"$device")"
+          echo "::add-mask::$device_code"
+          (cd "$RUNNER_TEMP/pw" && ORIGIN="$console" SPKI="$SPKI" USER_CODE="$code" OUT_DIR="$RUNNER_TEMP/evidence/browser" \
+            STORAGE_STATE="$RUNNER_TEMP/owner-session.json" node flows.mjs approve)
+          issued="$(curl -sS --cacert "$ca" -H 'content-type: application/json' -d "{\"deviceCode\": \"$device_code\"}" "$console/api/cli/auth/exchange")"
+          refresh_token="$(jq -r .refreshToken <<<"$issued")"
+          echo "::add-mask::$refresh_token"
+          test -n "$refresh_token" && test "$refresh_token" != null
+          lineage="select lineage_id from cli_sessions where status = 'active' and lineage_id is not null order by created_at desc limit 1"
+          lineage_state() { sql "select version, revoked_at is not null, coalesce(revoked_reason, '') from oidc_login_lineages where id = ($lineage)"; }
+          # Inside the 90 s refresh window: the next refresh must renew at Keycloak before it rotates.
+          due() { sql "update oidc_login_lineages set verified_until = now() + interval '60 seconds' where id = ($lineage)" >/dev/null; }
+          refresh() { curl -sS --cacert "$ca" -o "$RUNNER_TEMP/refresh.json" -w '%{http_code}' -H 'content-type: application/json' \
+            -d "{\"refreshToken\": \"$1\"}" "$console/api/cli/auth/refresh"; }
+
+          before="$(lineage_state)"
+          due
+          status="$(refresh "$refresh_token")"
+          after="$(lineage_state)"
+          echo "renewal with the installer's realm: HTTP $status, lineage $before -> $after" | tee "$RUNNER_TEMP/evidence/idp-session-lifetime.txt"
+          test "$status" = 200
+          test "$(cut -d'|' -f1 <<<"$after")" = "$(( $(cut -d'|' -f1 <<<"$before") + 1 ))"
+          refresh_token="$(jq -r .refreshToken "$RUNNER_TEMP/refresh.json")"
+          echo "::add-mask::$refresh_token"
+
+          # The same renewal once the realm's maximum session lifespan has passed: Keycloak refuses it, the lineage is
+          # revoked and the CLI login ends (401). With Keycloak's default of 10 hours, a daemon would see this every day.
+          kc update realms/ravi -s ssoSessionMaxLifespan=1
+          sleep 2
+          due
+          status="$(refresh "$refresh_token")"
+          ended="$(lineage_state)"
+          echo "renewal past the realm's maximum: HTTP $status $(jq -c .error.code "$RUNNER_TEMP/refresh.json"), lineage $ended" | tee -a "$RUNNER_TEMP/evidence/idp-session-lifetime.txt"
+          kc update realms/ravi -s ssoSessionMaxLifespan=31536000
+          test "$status" = 401
+          jq -e '.error.code == "AUTH_EXPIRED"' "$RUNNER_TEMP/refresh.json" >/dev/null
+          case "$ended" in *"|t|idp_refused:invalid_grant") ;; *) echo "the lineage was not revoked by Keycloak's refusal"; exit 1 ;; esac
+          rm -f "$RUNNER_TEMP/refresh.json"
+
       - name: Collect evidence
         if: always()
         run: |

@@ -20,6 +20,9 @@ const configSchema = z.object({
 
 export type OidcConfig = z.infer<typeof configSchema>;
 
+/** Seconds every HTTP call to the IdP (discovery, code exchange, refresh) may take before it is treated as unreachable. */
+export const OIDC_HTTP_TIMEOUT_SECONDS = 10;
+
 export function oidcModeEnabled() {
   return process.env.RAVI_AUTH_MODE === "oidc";
 }

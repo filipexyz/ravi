@@ -266,6 +266,20 @@ describe("Page chat agent turn", () => {
     expect(messages.at(-1)).toMatchObject({ authorType: "agent", body: "Deploy ok às 14h." });
   });
 
+  test("ask_ravi reads the person's Pages session again first: an ended session or sign-in creates no request in their name", async () => {
+    const t = await setup();
+    let created = 0;
+    t.deps.askRavi = { ...t.deps.askRavi!, createRequest: async () => { created += 1; return "req-x"; } };
+    t.deps.sessionActive = async () => false;
+    t.script.push(reply({ toolCalls: [{ toolCallId: "call-r", toolName: "ask_ravi", input: { question: "Qual o status?" } }] }));
+    await runModelRound(t.turn.id, t.deps);
+    expect(await askRavi(t.turn.id, "call-r", t.deps)).toEqual({ ok: false });
+    expect(created).toBe(0);
+    const state = (await t.store.getTurn(t.turn.id))!.state as { calls: Record<string, { done?: boolean }>; messages: unknown[] };
+    expect(state.calls["call-r"]?.done).toBe(true);
+    expect(JSON.stringify(state.messages.at(-1))).toContain("session_expired");
+  });
+
   test("a failed turn says so on an empty reply", async () => {
     const t = await setup();
     await finishTurn(t.turn.id, "failed", "model_error", t.deps);

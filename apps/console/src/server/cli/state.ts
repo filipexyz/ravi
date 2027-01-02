@@ -169,7 +169,9 @@ export function cliCredentialResponse(
     tokenType: "Bearer",
     accessToken: tokens.accessToken,
     accessTokenExpiresAt: tokens.accessTokenExpiresAt.toISOString(),
-    expiresIn: CLI_ACCESS_TOKEN_TTL_SECONDS,
+    // The token may be capped below the TTL (an OIDC sign-in lineage deadline): report what it really lasts.
+    expiresIn: Math.min(CLI_ACCESS_TOKEN_TTL_SECONDS,
+      Math.max(0, Math.floor((tokens.accessTokenExpiresAt.getTime() - Date.now()) / 1000))),
     refreshToken: tokens.refreshToken,
     refreshTokenExpiresAt: tokens.refreshTokenExpiresAt.toISOString(),
   };

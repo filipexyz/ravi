@@ -53,6 +53,7 @@ function loginNotice(value: string | string[] | undefined): LoginNotice {
   if (auth === "error") return "error";
   if (auth === "missing-config") return "missing-config";
   if (auth === "access-denied") return "access-denied";
+  if (auth === "idp-refresh-unavailable") return "idp-refresh-unavailable";
   if (auth === "signed-out") return "signed-out";
   return null;
 }

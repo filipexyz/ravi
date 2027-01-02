@@ -2,7 +2,7 @@ import { afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { EncryptJWT, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { getOidcConfig, oidcProvider } from "./oidc-config";
-import { beginOidcLogin, completeOidcLogin, verifiedOidcIdentity } from "./oidc-client";
+import { beginOidcLogin, completeOidcLogin, refreshOidcTokens, verifiedOidcIdentity } from "./oidc-client";
 import { hashBrowserSessionToken, newBrowserSessionToken, openOidcTransaction, sealOidcTransaction } from "./oidc-transaction";
 import { addOidcBootstrapUser, oidcBootstrapUserId, parseOidcBootstrap } from "./oidc-bootstrap";
 import { getCliAuthPublicConfig, getCliWorkosValidationConfig } from "@/server/cli/config";
@@ -150,7 +150,7 @@ describe("real OIDC library protocol checks with isolated signed fixtures", () =
   const callback = () => new URL(`${config.origin}/callback?code=fixture-code&state=${transaction.state}`);
   test("valid exchange verifies signature and binds PKCE verifier", async () => {
     const received = await providerFixture();
-    const identity = await completeOidcLogin(callback(), transaction, config);
+    const { identity } = await completeOidcLogin(callback(), transaction, config);
     expect(identity.subject).toBe("known-subject"); expect(received()).toBe(transaction.verifier);
   });
   test("authorization request always includes S256, state, nonce, canonical callback", async () => {
@@ -181,4 +181,30 @@ describe("real OIDC library protocol checks with isolated signed fixtures", () =
     await providerFixture({}, true);
     await expect(completeOidcLogin(callback(), transaction, config)).rejects.toThrow();
   });
+});
+
+describe("an IdP renewal through the real openid-client ends with its signal", () => {
+  test("a token request that never answers is aborted by the renewal's signal, well before its own 10 s timeout", async () => {
+    const abortIssuer = "https://idp-abort.example.test/realms/test";
+    const abortConfig = getOidcConfig({ RAVI_OIDC_ISSUER: abortIssuer, RAVI_OIDC_CLIENT_ID: "console",
+      RAVI_OIDC_CLIENT_SECRET: "synthetic-client-secret", RAVI_AUTH_SECRET: "synthetic-test-only-secret-at-least-32-characters",
+      NEXT_PUBLIC_CONSOLE_URL: "https://console.example.test", RAVI_SINGLE_TENANT_ORGANIZATION_ID: "00000000-0000-4000-8000-000000000001" });
+    let tokenRequestAborted = false;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url === `${abortIssuer}/.well-known/openid-configuration`) {
+        return Response.json({ issuer: abortIssuer, authorization_endpoint: `${abortIssuer}/auth`,
+          token_endpoint: `${abortIssuer}/token`, jwks_uri: `${abortIssuer}/certs` });
+      }
+      // The token endpoint never answers: only an abort ends this request.
+      return new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener("abort", () => { tokenRequestAborted = true; reject(init.signal!.reason); });
+      });
+    }) as typeof fetch;
+    const startedAt = Date.now();
+    const outcome = await refreshOidcTokens("synthetic-refresh-token", abortConfig, AbortSignal.timeout(300));
+    expect(outcome).toEqual({ kind: "unreachable" });
+    expect(tokenRequestAborted).toBe(true);
+    expect(Date.now() - startedAt).toBeLessThan(5000);
+  }, 20_000);
 });

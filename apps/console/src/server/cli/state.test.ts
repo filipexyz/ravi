@@ -7,6 +7,7 @@ import {
   cliMeResponse,
   type CliAuthRecords,
 } from "./state";
+import { CLI_ACCESS_TOKEN_TTL_SECONDS } from "./tokens";
 import { testRole } from "@/server/console/authorization/test-helpers";
 
 const now = new Date("2026-05-09T12:00:00.000Z");
@@ -27,6 +28,20 @@ describe("CLI auth state", () => {
     expect(response.cliSession.id).toBe("session-1");
     expect(response.scopes).toEqual(["console.me.read"]);
     expect(JSON.stringify(response)).not.toContain("hash");
+  });
+
+  test("expiresIn reports the real lifetime of a token capped below the TTL, never more than the TTL", () => {
+    const capped = cliCredentialResponse(activeRecords(), {
+      accessToken: "access-token", accessTokenExpiresAt: new Date(Date.now() + 120_000),
+      refreshToken: "refresh-token", refreshTokenExpiresAt: new Date(Date.now() + 86_400_000),
+    });
+    expect(capped.expiresIn).toBeGreaterThan(115);
+    expect(capped.expiresIn).toBeLessThanOrEqual(120);
+    const full = cliCredentialResponse(activeRecords(), {
+      accessToken: "access-token", accessTokenExpiresAt: new Date(Date.now() + 3_600_000),
+      refreshToken: "refresh-token", refreshTokenExpiresAt: new Date(Date.now() + 86_400_000),
+    });
+    expect(full.expiresIn).toBe(CLI_ACCESS_TOKEN_TTL_SECONDS);
   });
 
   test("rejects revoked local installations", () => {

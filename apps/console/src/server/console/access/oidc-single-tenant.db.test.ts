@@ -6,6 +6,7 @@ import { and, eq, inArray } from "drizzle-orm";
 import type { ConsoleAuthState } from "@/lib/auth/session";
 import type { OidcVerifiedIdentity } from "@/lib/auth/oidc-client";
 import { getOidcConfig, oidcProvider } from "@/lib/auth/oidc-config";
+import { createLoginLineage } from "@/lib/auth/oidc-lineage";
 import { createOidcBrowserSession, OidcAccessDeniedError, readOidcBrowserSession } from "@/lib/auth/oidc-store";
 import { authenticateCliRequest } from "@/server/cli/auth";
 import { DEFAULT_CLI_SCOPES } from "@/server/cli/config";
@@ -75,7 +76,7 @@ const identityOf = (who: typeof owner, overrides: Partial<OidcVerifiedIdentity> 
 });
 
 async function signIn(who: typeof owner, overrides: Partial<OidcVerifiedIdentity> = {}) {
-  const session = await createOidcBrowserSession(identityOf(who, overrides), config());
+  const session = await createOidcBrowserSession(identityOf(who, overrides), config(), { refreshToken: "synthetic-idp-refresh", confirmedAt: new Date() });
   return session.token;
 }
 
@@ -83,6 +84,17 @@ async function authFromSession(token: string): Promise<ConsoleAuthState> {
   const read = await readOidcBrowserSession(token, config());
   if (!read) throw new Error("the session does not read back");
   return { mode: "oidc", oidc: read, viewer: { name: read.name, email: read.email, mark: read.name.slice(0, 1) } };
+}
+
+/** A login lineage of `who`, as an OIDC sign-in creates it: in OIDC mode every CLI credential carries one. */
+async function fixtureLineage(who: { id: string }, organization = organizationId) {
+  const [identity] = await db.select({ id: schema.authIdentities.id }).from(schema.authIdentities)
+    .where(eq(schema.authIdentities.userId, who.id)).limit(1);
+  const lineage = await db.transaction((tx) => createLoginLineage(tx, {
+    organizationId: organization, userId: who.id, authIdentityId: identity!.id, refreshToken: "synthetic-idp-refresh",
+    confirmedAt: new Date(), now: new Date(), config: config(),
+  }));
+  return lineage.id;
 }
 
 async function cliToken(who: typeof owner) {
@@ -96,7 +108,7 @@ async function cliToken(who: typeof owner) {
   await db.insert(schema.cliSessions).values({
     id: sessionId, localInstallationId: installationId, organizationId, userId: who.id,
     refreshTokenHash: `oidc-flows-refresh-${randomUUID()}`, accessTokenJti: signed.accessTokenJti, scopesJson: scopes,
-    expiresAt: new Date(Date.now() + 3_600_000),
+    expiresAt: new Date(Date.now() + 3_600_000), lineageId: await fixtureLineage(who),
   });
   return signed.accessToken;
 }
@@ -186,7 +198,7 @@ describeDb("single-tenant OIDC: invite, revocation and member link (db)", () => 
     // needs a Console session, and no session opens.
     // MUST STAY, whatever happens to invites: an identity that was not provisioned is refused and nothing is created
     // for it, so no identity is ever linked by email.
-    await expect(createOidcBrowserSession(identityOf(invitee), config())).rejects.toBeInstanceOf(OidcAccessDeniedError);
+    await expect(createOidcBrowserSession(identityOf(invitee), config(), { refreshToken: "synthetic-idp-refresh", confirmedAt: new Date() })).rejects.toBeInstanceOf(OidcAccessDeniedError);
     expect(await db.select().from(schema.users).where(eq(schema.users.primaryEmail, invitee.email))).toEqual([]);
     expect(await db.select().from(schema.authIdentities).where(eq(schema.authIdentities.providerUserId, invitee.subject))).toEqual([]);
     expect(await memberships()).toEqual(membershipsBefore);
@@ -219,7 +231,7 @@ describeDb("single-tenant OIDC: invite, revocation and member link (db)", () => 
       mode: "oidc", oidc: { ...identityOf(leaver), userId: leaver.id }, viewer: { name: leaver.name, email: leaver.email, mark: "L" },
     })).rejects.toBeInstanceOf(ConsoleWorkspaceSelectionRequiredError);
     // Signing in again at the IdP opens nothing and reactivates nothing.
-    await expect(createOidcBrowserSession(identityOf(leaver), config())).rejects.toBeInstanceOf(OidcAccessDeniedError);
+    await expect(createOidcBrowserSession(identityOf(leaver), config(), { refreshToken: "synthetic-idp-refresh", confirmedAt: new Date() })).rejects.toBeInstanceOf(OidcAccessDeniedError);
     const [after] = await db.select({ status: schema.organizationMemberships.status }).from(schema.organizationMemberships)
       .where(and(eq(schema.organizationMemberships.organizationId, organizationId), eq(schema.organizationMemberships.userId, leaver.id)));
     expect(after?.status).toBe("removed");
@@ -228,7 +240,7 @@ describeDb("single-tenant OIDC: invite, revocation and member link (db)", () => 
 
   test("a member is linked by issuer and subject only: the email at the IdP neither links another account nor rewrites the Ravi person", async () => {
     // A second IdP account carrying the member's email (another subject) is refused, and no user or identity is created.
-    await expect(createOidcBrowserSession(identityOf(linked, { subject: `kc-other-${suffix}` }), config()))
+    await expect(createOidcBrowserSession(identityOf(linked, { subject: `kc-other-${suffix}` }), config(), { refreshToken: "synthetic-idp-refresh", confirmedAt: new Date() }))
       .rejects.toBeInstanceOf(OidcAccessDeniedError);
     expect(await db.select().from(schema.authIdentities).where(eq(schema.authIdentities.providerUserId, `kc-other-${suffix}`))).toEqual([]);
     expect(await db.select().from(schema.users).where(eq(schema.users.primaryEmail, linked.email))).toHaveLength(1);
@@ -236,7 +248,7 @@ describeDb("single-tenant OIDC: invite, revocation and member link (db)", () => 
     // The same subject from another issuer is someone else and is refused. This case checks that result only: the test
     // configuration keeps the original issuer, so the issuer guard at the top of `resolveOidcWorkspace` returns before the
     // identity lookup, and the `provider` filter of that lookup is not isolated here.
-    await expect(createOidcBrowserSession(identityOf(linked, { issuer: `https://other-${suffix}.example.test/realms/ravi` }), config()))
+    await expect(createOidcBrowserSession(identityOf(linked, { issuer: `https://other-${suffix}.example.test/realms/ravi` }), config(), { refreshToken: "synthetic-idp-refresh", confirmedAt: new Date() }))
       .rejects.toBeInstanceOf(OidcAccessDeniedError);
 
     // The email changed at the IdP, verified: the same Ravi person signs in, under the Ravi email, which is not rewritten.
@@ -250,7 +262,7 @@ describeDb("single-tenant OIDC: invite, revocation and member link (db)", () => 
     expect(identity?.email).toBe(linked.email);
 
     // An email the IdP has not verified never opens a session.
-    await expect(createOidcBrowserSession({ ...identityOf(linked, { email: changed }), emailVerified: false as never }, config()))
+    await expect(createOidcBrowserSession({ ...identityOf(linked, { email: changed }), emailVerified: false as never }, config(), { refreshToken: "synthetic-idp-refresh", confirmedAt: new Date() }))
       .rejects.toBeInstanceOf(OidcAccessDeniedError);
     expect(fetched).toEqual([]);
   });

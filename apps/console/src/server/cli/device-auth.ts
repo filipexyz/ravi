@@ -118,6 +118,8 @@ export async function approveCliDeviceAuthorization(input: {
       userId: workspace.user.id,
       organizationId: workspace.organization.id,
       membershipId: workspace.membership.id,
+      // Ties the approval, and the CLI session it becomes, to the browser sign-in that approved it.
+      lineageId: input.auth.oidc?.lineageId ?? null,
       approvedAt: now,
       updatedAt: now,
     })

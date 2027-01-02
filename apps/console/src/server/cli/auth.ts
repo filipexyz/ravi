@@ -1,3 +1,5 @@
+import { getOidcConfig, oidcModeEnabled } from "@/lib/auth/oidc-config";
+import { confirmLoginLineage, OidcLineageRefusedError, readUsableLineageDeadline } from "@/lib/auth/oidc-lineage";
 import { and, eq, or, sql } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -115,10 +117,16 @@ export async function exchangeCliAuth(input: {
   }
 
   const scopes = [...resolved.scopes];
+  // A CLI session approved from an OIDC sign-in inherits that sign-in's lineage and never outlives its deadline.
+  await refuseCliWithoutLineage(resolved.lineageId, input.requestId, "cli.auth.exchange.denied");
+  const lineageDeadline = resolved.lineageId
+    ? await confirmCliLineage(resolved.lineageId, input.requestId, "cli.auth.exchange.denied")
+    : null;
   const now = new Date();
   const sessionId = randomUUID();
 
-  const result = await db.transaction(async (tx) => {
+  const result = await inLineageTransaction(resolved.lineageId, lineageDeadline, input.requestId,
+    "cli.auth.exchange.denied", undefined, undefined, async (tx, recheckLineage) => {
     if (resolved.deviceAuthorizationId) {
       await consumeCliDeviceAuthorization({
         tx,
@@ -136,6 +144,7 @@ export async function exchangeCliAuth(input: {
       userAgent: input.userAgent,
       now,
     });
+    await recheckLineage();
 
     const credentials = await generateCliCredentials({
       secret,
@@ -145,12 +154,14 @@ export async function exchangeCliAuth(input: {
       userId: workspace.user.id,
       scopes,
       now,
+      notAfter: lineageDeadline,
     });
 
     const [session] = await tx
       .insert(schema.cliSessions)
       .values({
         id: sessionId,
+        lineageId: resolved.lineageId,
         localInstallationId: installation.id,
         organizationId: workspace.organization.id,
         userId: workspace.user.id,
@@ -215,7 +226,7 @@ export async function exchangeCliAuth(input: {
         tx,
       ),
     };
-  });
+    });
 
   return cliCredentialResponse(result.records, result.credentials);
 }
@@ -273,6 +284,15 @@ export async function refreshCliAuth(input: {
   }
 
   await assertActiveAndAudit(records, input.requestId, "cli.auth.refresh.denied", now);
+  await refuseCliWithoutLineage(row.cliSession.lineageId, input.requestId, "cli.auth.refresh.denied",
+    row.user.id, row.cliSession.id);
+  const lineageDeadline = row.cliSession.lineageId
+    ? await confirmCliLineage(row.cliSession.lineageId, input.requestId, "cli.auth.refresh.denied", row.user.id,
+      row.cliSession.id)
+    : null;
+  // The rotation is stamped after the lineage check (which may wait for the IdP): a concurrent refresh of the same
+  // token is then compared with a time no older than its own.
+  const rotatedAt = new Date();
 
   const secret = getCliAccessTokenSecret();
   if (!secret) {
@@ -286,38 +306,66 @@ export async function refreshCliAuth(input: {
     organizationId: row.organization.id,
     userId: row.user.id,
     scopes: row.cliSession.scopesJson,
-    now,
+    now: rotatedAt,
+    notAfter: lineageDeadline,
   });
 
-  const [session] = await db
-    .update(schema.cliSessions)
-    .set({
-      refreshTokenHash: refresh.refreshTokenHash,
-      previousRefreshTokenHash: row.cliSession.refreshTokenHash,
-      accessTokenJti: refresh.accessTokenJti,
-      expiresAt: refresh.refreshTokenExpiresAt,
-      lastUsedAt: now,
-      updatedAt: now,
-    })
-    .where(
-      and(
-        eq(schema.cliSessions.id, row.cliSession.id),
-        eq(schema.cliSessions.refreshTokenHash, refreshTokenHash),
-        eq(schema.cliSessions.status, "active"),
-      ),
-    )
-    .returning();
+  // One transaction: the rotation, the installation touch, the response's records and the audit commit together.
+  const rotated = await inLineageTransaction(row.cliSession.lineageId, lineageDeadline, input.requestId,
+    "cli.auth.refresh.denied", row.user.id, row.cliSession.id, async (tx, recheckLineage) => {
+    // Same lock order as revoking an installation (installation, then session): no deadlock with a revocation.
+    await tx.execute(sql`select 1 from ${schema.localInstallations} where ${schema.localInstallations.id} = ${row.localInstallation.id} for update`);
+    await recheckLineage();
+    const [session] = await tx
+      .update(schema.cliSessions)
+      .set({
+        refreshTokenHash: refresh.refreshTokenHash,
+        previousRefreshTokenHash: row.cliSession.refreshTokenHash,
+        accessTokenJti: refresh.accessTokenJti,
+        expiresAt: refresh.refreshTokenExpiresAt,
+        lastUsedAt: rotatedAt,
+        updatedAt: rotatedAt,
+      })
+      .where(
+        and(
+          eq(schema.cliSessions.id, row.cliSession.id),
+          eq(schema.cliSessions.refreshTokenHash, refreshTokenHash),
+          eq(schema.cliSessions.status, "active"),
+        ),
+      )
+      .returning();
+    if (!session) return null;
+    await tx
+      .update(schema.localInstallations)
+      .set({ lastSeenAt: now, updatedAt: now })
+      .where(eq(schema.localInstallations.id, row.localInstallation.id));
+    const refreshedRecords = await recordsFromJoined({
+      ...row,
+      cliSession: session,
+      localInstallation: { ...row.localInstallation, lastSeenAt: now },
+    }, tx);
+    await auditCliEvent({
+      records: refreshedRecords,
+      action: "cli_session.refreshed",
+      requestId: input.requestId,
+      metadata: { source: "cli-auth" },
+      executor: tx,
+    });
+    return refreshedRecords;
+  });
 
-  if (!session) {
+  if (!rotated) {
+    // Another request rotated or revoked this session first; this one wrote nothing.
     const latest = await findSessionByRefreshTokenHash(refreshTokenHash);
     if (
       latest?.cliSession.id === row.cliSession.id &&
       latest.cliSession.status === "active" &&
       latest.cliSession.previousRefreshTokenHash === refreshTokenHash &&
-      isRefreshReuseRace(latest.cliSession.updatedAt, now)
+      isRefreshReuseRace(latest.cliSession.updatedAt, new Date())
     ) {
+      const latestRecords = await recordsFromJoined(latest);
       await auditCliEvent({
-        records: await recordsFromJoined(latest),
+        records: latestRecords,
         action: "cli_session.refresh_reuse_race_ignored",
         requestId: input.requestId,
         metadata: { reason: "refresh_token_race" },
@@ -338,28 +386,7 @@ export async function refreshCliAuth(input: {
     throw cliApiError(401, "AUTH_EXPIRED");
   }
 
-  await db
-    .update(schema.localInstallations)
-    .set({ lastSeenAt: now, updatedAt: now })
-    .where(eq(schema.localInstallations.id, row.localInstallation.id));
-
-  const refreshedRecords = await recordsFromJoined({
-    ...row,
-    cliSession: session,
-    localInstallation: {
-      ...row.localInstallation,
-      lastSeenAt: now,
-    },
-  });
-
-  await auditCliEvent({
-    records: refreshedRecords,
-    action: "cli_session.refreshed",
-    requestId: input.requestId,
-    metadata: { source: "cli-auth" },
-  });
-
-  return cliCredentialResponse(refreshedRecords, refresh);
+  return cliCredentialResponse(rotated, refresh);
 }
 
 export async function logoutCliAuth(input: {
@@ -446,6 +473,17 @@ export async function authenticateCliRequest(
 
   const records = await recordsFromJoined(row);
   await assertActiveAndAudit(records, requestId, "cli.auth.access.denied");
+  // Per request the lineage is read, never refreshed at the IdP: the access token already ends at its deadline.
+  await refuseCliWithoutLineage(row.cliSession.lineageId, requestId, "cli.auth.access.denied", claims.userId,
+    claims.sessionId);
+  if (row.cliSession.lineageId) {
+    try { await readUsableLineageDeadline(row.cliSession.lineageId); } catch (error) {
+      if (!(error instanceof OidcLineageRefusedError)) throw error;
+      await auditCliDenial({ action: "cli.auth.access.denied", requestId, reason: `lineage_${error.reason}`,
+        actorId: claims.userId, targetId: claims.sessionId });
+      throw cliApiError(401, "AUTH_EXPIRED", CLI_LINEAGE_REFUSED_MESSAGE);
+    }
+  }
 
   if (options.touch === false) {
     return withCliActor({ ...records, accessTokenJti: claims.jti }, request, requestId, options);
@@ -522,6 +560,7 @@ async function resolveExchangeWorkspace(
   requestId: string,
 ): Promise<{
   deviceAuthorizationId: string | null;
+  lineageId: string | null;
   scopes: string[];
   workspace: {
     user: typeof schema.users.$inferSelect;
@@ -536,6 +575,7 @@ async function resolveExchangeWorkspace(
     });
     return {
       deviceAuthorizationId: resolved.authorization.id,
+      lineageId: resolved.authorization.lineageId ?? null,
       scopes: resolved.scopes,
       workspace: {
         user: resolved.user,
@@ -565,6 +605,7 @@ async function resolveExchangeWorkspace(
 
   return {
     deviceAuthorizationId: null,
+    lineageId: null,
     scopes: [...DEFAULT_CLI_SCOPES],
     workspace: await resolveCliExchangeWorkspace({
       identity: workosIdentity.identity,
@@ -851,8 +892,9 @@ async function auditCliEvent(input: {
   action: string;
   requestId: string;
   metadata?: Record<string, unknown>;
+  executor?: Pick<typeof db, "insert">;
 }) {
-  await db.insert(schema.auditEvents).values({
+  await (input.executor ?? db).insert(schema.auditEvents).values({
     organizationId: input.records.organization.id,
     actorType: "cli",
     actorId: input.records.user.id,
@@ -904,4 +946,80 @@ function cleanText(value: string | undefined, maxLength: number) {
   if (!value) return null;
   const cleaned = value.replace(/[\u0000-\u001f\u007f]/g, "").trim();
   return cleaned ? cleaned.slice(0, maxLength) : null;
+}
+
+const CLI_LINEAGE_UNCONFIRMED_MESSAGE =
+  "The Console could not confirm this sign-in with the identity provider right now. Retry shortly; nothing was revoked.";
+const CLI_LINEAGE_REFUSED_MESSAGE =
+  "The Console sign-in behind this Ravi login was revoked or could not be confirmed with the identity provider. Run `ravi login` again.";
+
+/**
+ * In OIDC mode every person's CLI login comes from an OIDC sign-in and carries its lineage. One without a lineage (an
+ * approval or a session made before the lineage existed) is refused, so no CLI login escapes the deadline.
+ */
+async function refuseCliWithoutLineage(lineageId: string | null | undefined,
+  requestId: string, action: string, actorId?: string, targetId?: string) {
+  if (lineageId || !oidcModeEnabled()) return;
+  await auditCliDenial({ action, requestId, reason: "lineage_missing", ...(actorId ? { actorId } : {}),
+    ...(targetId ? { targetId } : {}) });
+  throw cliApiError(401, "AUTH_EXPIRED", CLI_LINEAGE_REFUSED_MESSAGE);
+}
+
+/**
+ * Confirms the login lineage of a CLI credential before issuing one, mapping a refusal to the CLI error contract. The
+ * credential carries the deadline it returns, so a renewal that was due must have an IdP answer recorded first
+ * (`requireAnswer`): without one, nothing is issued or rotated and the CLI gets 503.
+ */
+async function confirmCliLineage(lineageId: string, requestId: string, action: string,
+  actorId?: string, targetId?: string) {
+  try {
+    return await confirmLoginLineage(lineageId, getOidcConfig(), new Date(), { requireAnswer: true });
+  } catch (error) {
+    if (!(error instanceof OidcLineageRefusedError)) throw error;
+    return refuseCliLineage(error, requestId, action, actorId, targetId);
+  }
+}
+
+/** Maps a lineage that does not hold to the CLI error contract, after auditing the denial. */
+async function refuseCliLineage(error: OidcLineageRefusedError, requestId: string, action: string,
+  actorId?: string, targetId?: string): Promise<never> {
+  await auditCliDenial({ action, requestId, reason: `lineage_${error.reason}`, ...(actorId ? { actorId } : {}),
+    ...(targetId ? { targetId } : {}) });
+  // Not confirmed (the renewal that was due got no IdP answer, or the deadline passed): the sign-in is not revoked,
+  // nothing was issued or rotated, and a later confirmation recovers it, so the CLI keeps its login and retries.
+  if (error.reason === "expired") throw cliApiError(503, "SERVER_UNAVAILABLE", CLI_LINEAGE_UNCONFIRMED_MESSAGE);
+  throw cliApiError(401, "AUTH_EXPIRED", CLI_LINEAGE_REFUSED_MESSAGE);
+}
+
+/**
+ * The transaction that issues or rotates a CLI credential carrying `signedUntil`, the lineage deadline confirmed before
+ * it. The confirmation and this transaction may be far apart (the transaction can wait for rows), so `work` calls
+ * `recheckLineage` before it writes the session, after the locks it takes anyway (the installation): a plain read, no
+ * lock on the lineage, so the lock order of the other paths does not change. A revocation committed before that read, or
+ * a `signedUntil` already past, rolls the whole transaction back: 401 if revoked, 503 if the deadline passed. The clock is
+ * checked again after the work, before the commit. A revocation that commits after the read can still let this rotation
+ * commit; its access token already ends by `signedUntil`, and the next refresh reads the revocation.
+ */
+async function inLineageTransaction<T>(lineageId: string | null | undefined, signedUntil: Date | null, requestId: string,
+  action: string, actorId: string | undefined, targetId: string | undefined,
+  work: (tx: Parameters<Parameters<typeof db.transaction>[0]>[0], recheckLineage: () => Promise<void>) => Promise<T>,
+): Promise<T> {
+  if (!lineageId || !signedUntil) return db.transaction((tx) => work(tx, async () => undefined));
+  try {
+    return await db.transaction(async (tx) => {
+      const recheckLineage = async () => {
+        const [lineage] = await tx.select({ revokedAt: schema.oidcLoginLineages.revokedAt })
+          .from(schema.oidcLoginLineages).where(eq(schema.oidcLoginLineages.id, lineageId)).limit(1);
+        if (!lineage) throw new OidcLineageRefusedError("missing");
+        if (lineage.revokedAt) throw new OidcLineageRefusedError("revoked");
+        if (signedUntil.getTime() <= Date.now()) throw new OidcLineageRefusedError("expired");
+      };
+      const value = await work(tx, recheckLineage);
+      if (signedUntil.getTime() <= Date.now()) throw new OidcLineageRefusedError("expired");
+      return value;
+    });
+  } catch (error) {
+    if (error instanceof OidcLineageRefusedError) return refuseCliLineage(error, requestId, action, actorId, targetId);
+    throw error;
+  }
 }

@@ -267,6 +267,11 @@ def corefile(pages_domain: str) -> str:
     )
 
 
+# Keycloak session lifetime of the realm (seconds); see `realm`.
+SSO_SESSION_IDLE_SECONDS = 30 * 24 * 60 * 60
+SSO_SESSION_MAX_SECONDS = 365 * 24 * 60 * 60
+
+
 def realm(address: str, owner: dict, client_secret: str, password: str) -> dict:
     """The Keycloak realm. The owner's password is temporary: the first login must replace it."""
     origin = origins(address)["console"]
@@ -279,6 +284,12 @@ def realm(address: str, owner: dict, client_secret: str, password: str) -> dict:
         "loginWithEmailAllowed": True,
         "duplicateEmailsAllowed": False,
         "bruteForceProtected": True,
+        # A sign-in's Console credentials, the Ravi daemon's `ravi login` included, are renewed with the refresh token of
+        # the Keycloak session (no offline tokens), so they end when that session ends. Keycloak's defaults (30 minutes
+        # idle, 10 hours at most) would log the daemon out every evening; these follow the CLI login's own 30 days of
+        # idle. Removing or disabling a person still ends every credential of their sign-ins within 300 s (login lineage).
+        "ssoSessionIdleTimeout": SSO_SESSION_IDLE_SECONDS,
+        "ssoSessionMaxLifespan": SSO_SESSION_MAX_SECONDS,
         "clients": [{
             "clientId": CLIENT_ID,
             "enabled": True,
@@ -766,6 +777,11 @@ def upgrade_plan(root: Path, scratch: Path, source_root: Path, console_image: st
             missing = _env_keys(path) - _env_keys(target)
             if missing:
                 differences.append(f"{rel}: this bundle needs {', '.join(sorted(missing))}")
+        elif rel == "secrets/realm.json":
+            # Keycloak imports the realm once, at the first start (`--import-realm` skips a realm it has): this file's
+            # settings do not reach an installed realm, so a setting added to it later is not a difference. The README
+            # (Upgrade) says how to give an installed realm a new setting.
+            continue
         elif rel.endswith(".json"):
             missing = set(json.loads(path.read_text())) - set(json.loads(target.read_text()))
             if missing:
