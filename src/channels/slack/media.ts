@@ -2,6 +2,7 @@ import { configStore } from "../../config-store.js";
 import type { CredentialBrokerAuthority } from "../../credentials/broker.js";
 import type { ChannelConfig } from "../../router/router-db.js";
 import { readRegularFileSync } from "../../fs/safe-realpath.js";
+import { guardedSessionForChatStrict, guardTextForGuardedSession } from "../../knowledge/egress/guard.js";
 import { assertUploadablePath } from "../../security/sensitive-upload-path.js";
 import { findNativeChannelAccount } from "../account-resolution.js";
 import { resolveSlackCredentialConfigFromEnv, type SlackCredentialResolver } from "./credentials.js";
@@ -68,6 +69,9 @@ export function resolveSlackMediaChannel(
  * Otherwise the file is read once. Successful completion returns a file id
  * and, when Slack includes share metadata, a message timestamp.
  *
+ * A caption bound for a Knowledge-guarded chat passes the egress guard here, at the one place every Slack upload goes
+ * through; a guard that cannot be read rejects before any byte leaves.
+ *
  * Configuration, file and provider errors reject. An error after an external
  * request may leave accepted remote work: this helper has no receipt ledger,
  * retry/idempotency guarantee or local-file cleanup.
@@ -82,6 +86,11 @@ export async function sendSlackMedia(
   // fileBytes were read by the automatic-delivery caller, which applies the
   // same refusal at its read (readSlackAutomaticTerminalMediaBytes).
   const source = input.fileBytes ? undefined : assertUploadablePath(input.filePath);
+  let caption = input.caption;
+  if (caption) {
+    const guarded = guardedSessionForChatStrict("slack", input.chatId);
+    if (guarded) caption = guardTextForGuardedSession(caption, guarded).text;
+  }
   const channels = dependencies.channels ?? configStore.getConfig().channels ?? {};
   const channel = resolveSlackMediaChannel(channels, input.accountId);
   if (!channel) {
@@ -144,7 +153,7 @@ export async function sendSlackMedia(
     body: {
       files: JSON.stringify([{ id: ticketFileId, title: input.filename }]),
       channel_id: input.chatId,
-      ...(input.caption ? { initial_comment: input.caption } : {}),
+      ...(caption ? { initial_comment: caption } : {}),
       ...(input.threadId ? { thread_ts: input.threadId } : {}),
     },
   });

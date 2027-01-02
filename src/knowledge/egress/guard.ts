@@ -261,7 +261,10 @@ export function guardedSessionForInstanceChatStrict(
     const name = (deps.instanceNameForOmniId ?? defaultInstanceNameForOmniId)(omniId);
     if (name) names.add(name);
   } catch (error) {
+    // Guard rows are keyed by the instance name, and there are rows for this chat: without the name a failed lookup
+    // cannot tell "another instance's row" from "this instance's row". Unknown is not "not guarded".
     log.warn("instance lookup failed", { error: error instanceof Error ? error.message : String(error) });
+    throw new KnowledgeGuardUnavailableError(error);
   }
   const row = rows.find((candidate) => names.has(candidate.instance_id));
   return row ? rowToGuarded(row) : null;
@@ -469,14 +472,18 @@ export function guardTextForGuardedSession(
   return result;
 }
 
-/** Guards a text bound for a chat: unchanged when the chat is not guarded. */
+/**
+ * Guards a text bound for a chat: unchanged when the chat is not guarded. With `strict`, an unreadable store throws
+ * `KnowledgeGuardUnavailableError` instead of reading as "not guarded".
+ */
 export function guardTextForChat(
   channel: string,
   chatId: string,
   text: string,
-  deps: EgressGuardDeps & { guarded?: GuardedSession | null } = {},
+  deps: EgressGuardDeps & { guarded?: GuardedSession | null; strict?: boolean } = {},
 ): { text: string; guarded: GuardedSession | null } {
-  const guarded = deps.guarded !== undefined ? deps.guarded : guardedSessionForChat(channel, chatId, deps.now);
+  const lookup = deps.strict ? guardedSessionForChatStrict : guardedSessionForChat;
+  const guarded = deps.guarded !== undefined ? deps.guarded : lookup(channel, chatId, deps.now);
   if (!guarded) return { text, guarded: null };
   return { text: guardTextForGuardedSession(text, guarded, deps).text, guarded };
 }

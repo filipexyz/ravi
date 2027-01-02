@@ -2866,9 +2866,19 @@ export class Gateway {
       guarded = guardedSessionForChatStrict(data.channel, data.to);
     } catch (error) {
       this.workDrain.recordFailure("response-knowledge-guard");
-      log.warn("Knowledge guard lookup failed; direct send refused", { channel: data.channel, error });
+      const refusal = {
+        success: false,
+        error: errorDiagnostic(error, { operation: "knowledge_guard_direct_send" }).cause,
+      };
+      // Without a replyTopic nobody is waiting for the answer: the refusal is logged as an error, not lost.
       if (data.replyTopic) {
-        await this.emitEvent(data.replyTopic, { success: false, error: "Knowledge guard unavailable; message held." });
+        log.warn("Knowledge guard lookup failed; direct send refused", { channel: data.channel, error });
+        await this.emitEvent(data.replyTopic, refusal);
+      } else {
+        log.error("Knowledge guard lookup failed; direct send refused and nobody was waiting for the answer", {
+          channel: data.channel,
+          error,
+        });
       }
       return;
     }
@@ -3219,7 +3229,16 @@ export class Gateway {
     };
 
     const messageId = data.messageId?.trim();
-    const text = guardTextForChat(data.channel ?? "", data.chatId, data.text ?? "").text.trim();
+    let text: string;
+    try {
+      text = guardTextForChat(data.channel ?? "", data.chatId, data.text ?? "", { strict: true }).text.trim();
+    } catch (error) {
+      this.workDrain.recordFailure("edit-knowledge-guard");
+      log.warn("Knowledge guard lookup failed; message edit refused", { channel: data.channel, error });
+      const refusal = { success: false, error: errorDiagnostic(error, { operation: "knowledge_guard_edit" }).cause };
+      await emitReply(refusal);
+      return;
+    }
     if (!messageId || !text) {
       await emitReply({
         success: false,
@@ -3399,7 +3418,9 @@ export class Gateway {
 
   private async handleMediaSendEvent(data: MediaSendRequest): Promise<void> {
     try {
-      if (data.caption) data = { ...data, caption: guardTextForChat(data.channel, data.chatId, data.caption).text };
+      if (data.caption) {
+        data = { ...data, caption: guardTextForChat(data.channel, data.chatId, data.caption, { strict: true }).text };
+      }
       const resolved = resolveOutboundAccount(data.accountId, { channel: data.channel });
       if (resolved.kind === "native") {
         if (resolved.provider !== "slack") {

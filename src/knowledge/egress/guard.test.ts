@@ -22,6 +22,7 @@ import {
   guardedSessionForInstanceChat,
   guardedSessionForInstanceChatStrict,
   guardEgressText,
+  guardTextForChat,
   guardTextForGuardedSession,
   isGuardedSession,
   isGuardedSessionStrict,
@@ -215,6 +216,50 @@ describe("guard rows", () => {
     expect(guardedSessionForChatStrict("whatsapp", CHAT)?.sessionName).toBe("kagent-dm-1");
     expect(isGuardedSessionStrict("kagent-dm-1")?.sessionName).toBe("kagent-dm-1");
     expect(guardedSessionForInstanceChatStrict(OMNI_UUID, CHAT)?.sessionName).toBe("kagent-dm-1");
+  });
+
+  it("does not read a failed instance-name lookup as 'not guarded' when the chat has guard rows", () => {
+    upsertGuardedSession(guardRow());
+    const resolvers = {
+      throws: () => {
+        throw new Error("ravi.db is locked");
+      },
+      sameInstance: () => "wa-main",
+      otherInstance: () => "another-instance",
+    };
+    expect(() =>
+      guardedSessionForInstanceChatStrict(OMNI_UUID, CHAT, Date.now(), { instanceNameForOmniId: resolvers.throws }),
+    ).toThrow(KnowledgeGuardUnavailableError);
+    // The lenient lookup keeps its old reading for the callers not yet fail-closed.
+    expect(
+      guardedSessionForInstanceChat(OMNI_UUID, CHAT, Date.now(), { instanceNameForOmniId: resolvers.throws }),
+    ).toBeNull();
+    expect(
+      guardedSessionForInstanceChatStrict(OMNI_UUID, CHAT, Date.now(), {
+        instanceNameForOmniId: resolvers.sameInstance,
+      })?.sessionName,
+    ).toBe("kagent-dm-1");
+    expect(
+      guardedSessionForInstanceChatStrict(OMNI_UUID, CHAT, Date.now(), {
+        instanceNameForOmniId: resolvers.otherInstance,
+      }),
+    ).toBeNull();
+    // No guard row for the chat: the failed lookup changes nothing and is not needed.
+    expect(
+      guardedSessionForInstanceChatStrict(OMNI_UUID, "5511888880000@s.whatsapp.net", Date.now(), {
+        instanceNameForOmniId: resolvers.throws,
+      }),
+    ).toBeNull();
+  });
+
+  it("guards a chat text strictly on request: an unreadable store throws instead of passing the text", () => {
+    writeFileSync(
+      getKnowledgeDbPath(),
+      "this is not a sqlite database, only bytes long enough to look like a header. ".repeat(80),
+    );
+    const text = "veja https://acme.ravi.page/x";
+    expect(guardTextForChat("whatsapp", CHAT, text).text).toBe(text);
+    expect(() => guardTextForChat("whatsapp", CHAT, text, { strict: true })).toThrow(KnowledgeGuardUnavailableError);
   });
 
   it("reads a missing store as confirmed absence in the strict lookups", () => {
@@ -483,10 +528,10 @@ describe("gateway egress", () => {
       replyTopic: "test.direct.reply",
     });
     expect(send).not.toHaveBeenCalled();
-    expect(emitted.find(([topic]) => topic === "test.direct.reply")?.[1]).toMatchObject({
-      success: false,
-      error: "Knowledge guard unavailable; message held.",
-    });
+    expect(emitted.find(([topic]) => topic === "test.direct.reply")?.[1]).toMatchObject({ success: false });
+    expect(String(emitted.find(([topic]) => topic === "test.direct.reply")?.[1].error)).toContain(
+      "Knowledge guard unavailable",
+    );
 
     // Once the store is readable again the same send goes out, guarded.
     rmSync(getKnowledgeDbPath(), { force: true });
@@ -498,6 +543,35 @@ describe("gateway egress", () => {
       text: "https://acme.ravi.page/x",
     });
     expect(send.mock.calls[0]?.[2]).toBe(REMOVED_LINK_TEXT);
+  });
+
+  it("refuses a message edit and a media caption when the Knowledge store cannot be read", async () => {
+    writeFileSync(
+      getKnowledgeDbPath(),
+      "this is not a sqlite database, only bytes long enough to look like a header. ".repeat(80),
+    );
+    const { gateway, emitted, editMessage, sendMedia } = await makeGateway();
+    await gateway.handleMessageEditEvent({
+      channel: "whatsapp",
+      accountId: "wa-main",
+      chatId: CHAT,
+      messageId: "m1",
+      text: "corrigido: https://acme.ravi.page/d",
+      replyTopic: "test.edit.reply",
+    });
+    await gateway.handleMediaSendEvent({
+      channel: "whatsapp",
+      accountId: "wa-main",
+      chatId: CHAT,
+      filePath: "/tmp/none.png",
+      mimetype: "image/png",
+      type: "image",
+      filename: "none.png",
+      caption: "https://acme.ravi.page/c",
+    });
+    expect(editMessage).not.toHaveBeenCalled();
+    expect(sendMedia).not.toHaveBeenCalled();
+    expect(emitted.find(([topic]) => topic === "test.edit.reply")?.[1]).toMatchObject({ success: false });
   });
 
   it("guards a TTS request bound to a guarded session", async () => {

@@ -8,8 +8,8 @@
 // With the Console unreachable the current mirror is kept until it expires.
 
 import { dbListInstances, type InstanceConfig } from "../../router/router-db.js";
-import { nats } from "../../nats.js";
 import { logger } from "../../utils/logger.js";
+import { RequestReplyTimeoutError, requestReply } from "../../utils/request-reply.js";
 import { DAEMON_KNOWLEDGE_TURN, isConsoleUnavailable, openKnowledgeClient, type KnowledgeClient } from "../client.js";
 import {
   claimGapsForNotification,
@@ -60,7 +60,18 @@ export interface KnowledgeMirrorSyncResult {
 
 /** The default delivery: `ravi.outbound.deliver`, as `ravi whatsapp dm send` sends. */
 export const deliverThroughOutbound: OutboundDeliver = async (payload) => {
-  await nats.emit("ravi.outbound.deliver", { ...payload });
+  // Waits for the gateway's answer: a refusal (for example a Knowledge guard that cannot be read) rejects, so the
+  // caller puts the message back instead of recording it as sent. A timeout may still have delivered it: that one is
+  // not retried, a duplicate to a contact is worse than a late one.
+  try {
+    await requestReply("ravi.outbound.deliver", { ...payload }, 30_000);
+  } catch (error) {
+    if (error instanceof RequestReplyTimeoutError) {
+      log.warn("outbound delivery gave no answer in time; not retried", { error: error.message });
+      return;
+    }
+    throw error;
+  }
 };
 
 export async function syncKnowledgeMirror(deps: KnowledgeMirrorSyncDeps = {}): Promise<KnowledgeMirrorSyncResult> {

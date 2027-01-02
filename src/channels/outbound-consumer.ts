@@ -134,8 +134,12 @@ export interface ChannelOutboundConsumerOptions {
   recordDeliveryTrace?: typeof recordDeliveryTrace;
   claimLeaseMs?: number;
   now?: () => number;
-  /** Knowledge guard row for `(target.channel, target.chatId)`; defaults to the read-only knowledge.db lookup. */
-  knowledgeGuard?: (channel: string, chatId: string) => GuardedSession | null;
+  /**
+   * Knowledge guard row for `(target.channel, target.chatId)`; defaults to the read-only knowledge.db lookup. `asOf` is
+   * the moment the reply was produced (`job.createdAt`, never later than now): a reply held back and redelivered after
+   * the guard expired is still judged by the guard it was produced under.
+   */
+  knowledgeGuard?: (channel: string, chatId: string, asOf?: number) => GuardedSession | null;
   /** Rewrites a guarded text; defaults to the live allow list and mirror. */
   guardKnowledgeText?: (text: string, guarded: GuardedSession) => string;
 }
@@ -398,9 +402,15 @@ function logNativeOutboundSendFailure(
  * chat (`text` content, `chat_action` text and a thread card's note). Other
  * jobs are returned as is.
  */
+/** The guard is judged as of the moment the reply was produced, so a redelivery after the TTL cannot release it. */
+function guardAsOf(job: ChannelOutboundJob, options: Pick<ChannelOutboundConsumerOptions, "now">): number {
+  const now = (options.now ?? Date.now)();
+  return Number.isFinite(job.createdAt) && job.createdAt > 0 ? Math.min(now, job.createdAt) : now;
+}
+
 export function guardChannelOutboundJob(
   job: ChannelOutboundJob,
-  options: Pick<ChannelOutboundConsumerOptions, "knowledgeGuard" | "guardKnowledgeText"> = {},
+  options: Pick<ChannelOutboundConsumerOptions, "knowledgeGuard" | "guardKnowledgeText" | "now"> = {},
 ): ChannelOutboundJob {
   const content = job.request.content as { type?: unknown; text?: unknown };
   if (content.type === "media") return guardChannelOutboundMediaCaption(job, options);
@@ -409,6 +419,7 @@ export function guardChannelOutboundJob(
   const guarded: GuardedSession | null = (options.knowledgeGuard ?? guardedSessionForChatStrict)(
     job.request.target.channel,
     job.request.target.chatId,
+    guardAsOf(job, options),
   );
   if (!guarded) return job;
   const guardText = options.guardKnowledgeText ?? ((value, row) => guardTextForGuardedSession(value, row).text);
@@ -492,7 +503,7 @@ function guardThreadCardText<T extends GuardableThreadCard>(card: T, guard: (val
 /** The caption of a media job passes the same egress guard as a text. The file itself is never rewritten. */
 function guardChannelOutboundMediaCaption(
   job: ChannelOutboundJob,
-  options: Pick<ChannelOutboundConsumerOptions, "knowledgeGuard" | "guardKnowledgeText">,
+  options: Pick<ChannelOutboundConsumerOptions, "knowledgeGuard" | "guardKnowledgeText" | "now">,
 ): ChannelOutboundJob {
   const content = job.request.content;
   if (content.type !== "media" || typeof content.media.caption !== "string" || !content.media.caption) return job;
@@ -500,6 +511,7 @@ function guardChannelOutboundMediaCaption(
   const guarded: GuardedSession | null = (options.knowledgeGuard ?? guardedSessionForChatStrict)(
     job.request.target.channel,
     job.request.target.chatId,
+    guardAsOf(job, options),
   );
   if (!guarded) return job;
   const guardText = options.guardKnowledgeText ?? ((value, row) => guardTextForGuardedSession(value, row).text);

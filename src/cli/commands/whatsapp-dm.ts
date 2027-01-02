@@ -9,6 +9,7 @@ import { contractDryRun, contractFail, pickFields, suggestSimilar } from "../age
 import { hashForAudit } from "../provenance.js";
 import { commandEnvelopeReturnSchema, declareCommandReturns } from "./operational-return-schemas.js";
 import { nats } from "../../nats.js";
+import { requestReply } from "../../utils/request-reply.js";
 import { getContact, getContactIdentities, normalizePhone, formatPhone, searchContacts } from "../../contacts.js";
 import { resolveWhatsAppAccount } from "../whatsapp-account.js";
 import { phoneToJid, jidToSessionId } from "../../utils/phone.js";
@@ -129,12 +130,18 @@ export class WhatsAppDmCommands {
       );
     }
 
-    await nats.emit("ravi.outbound.deliver", {
-      channel: "whatsapp",
-      accountId,
-      to: jid,
-      text: cleanMessage,
-    });
+    // Waits for the gateway's answer: a refusal (for example a Knowledge guard that cannot be read) is a failure of
+    // this command, never a "sent".
+    await requestReply(
+      "ravi.outbound.deliver",
+      {
+        channel: "whatsapp",
+        accountId,
+        to: jid,
+        text: cleanMessage,
+      },
+      30_000,
+    );
 
     const payload = {
       status: "sent" as const,

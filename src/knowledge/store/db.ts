@@ -230,8 +230,11 @@ export function acquireKnowledgeDbReadonlyShared(env: NodeJS.ProcessEnv = proces
   } catch (error) {
     try {
       db.close();
-    } catch {
+    } catch (closeError) {
       // The open already failed; the original error is the one to report.
+      log.warn("knowledge.db shared read-only close after a failed open also failed", {
+        error: closeError instanceof Error ? closeError.message : String(closeError),
+      });
     }
     throw error;
   }

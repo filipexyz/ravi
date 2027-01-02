@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { CloudAuthError } from "../../cloud-auth/errors.js";
 import type { InstanceConfig } from "../../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
@@ -13,7 +13,8 @@ import {
   listRaviHosts,
   replaceMarkedPages,
 } from "./store.js";
-import { buildGapAnswerText, syncKnowledgeMirror } from "./sync.js";
+import { nats } from "../../nats.js";
+import { buildGapAnswerText, deliverThroughOutbound, syncKnowledgeMirror } from "./sync.js";
 
 let stateDir: string | null = null;
 
@@ -418,5 +419,44 @@ describe("syncKnowledgeMirror", () => {
     const text = buildGapAnswerText({ question: "a".repeat(300), answer: "Sim.", link: "https://x.ravi.page/faq#a" });
     const quoted = text.slice(text.indexOf('"') + 1, text.indexOf('":'));
     expect([...quoted]).toHaveLength(200);
+  });
+});
+
+describe("deliverThroughOutbound", () => {
+  afterEach(() => {
+    mock.restore();
+  });
+
+  /** A gateway that answers the request on its replyTopic with `reply`. */
+  function gatewayAnswering(reply: Record<string, unknown>) {
+    let answer!: (result: IteratorResult<{ data: unknown }>) => void;
+    const first = new Promise<IteratorResult<{ data: unknown }>>((resolve) => {
+      answer = resolve;
+    });
+    spyOn(nats, "subscribe").mockImplementation(
+      () => ({ next: () => first, return: async () => ({ done: true, value: undefined }) }) as never,
+    );
+    const requests: Array<{ topic: string; data: Record<string, unknown> }> = [];
+    spyOn(nats, "emit").mockImplementation(async (topic: string, data: Record<string, unknown>) => {
+      requests.push({ topic, data });
+      answer({ done: false, value: { data: reply } });
+    });
+    return requests;
+  }
+
+  const payload = { channel: "whatsapp", accountId: "main", to: "5511999990000@s.whatsapp.net", text: "oi" };
+
+  it("waits for the gateway's answer and rejects when the gateway refuses, so the caller keeps the message", async () => {
+    const requests = gatewayAnswering({ success: false, error: "Knowledge guard unavailable: disk I/O error" });
+    await expect(deliverThroughOutbound(payload)).rejects.toThrow("Knowledge guard unavailable");
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.topic).toBe("ravi.outbound.deliver");
+    expect(typeof requests[0]?.data.replyTopic).toBe("string");
+    expect(requests[0]?.data).toMatchObject(payload);
+  });
+
+  it("resolves when the gateway accepts the delivery", async () => {
+    gatewayAnswering({ success: true, messageId: "m1" });
+    await expect(deliverThroughOutbound(payload)).resolves.toBeUndefined();
   });
 });
